@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot;
 
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
@@ -27,6 +30,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /** End-to-end ownership, exact recovery, and world-generation isolation checks. */
 public final class McTerrainCompilePipelineSelfTest {
@@ -67,7 +72,7 @@ public final class McTerrainCompilePipelineSelfTest {
         pipeline.close();
     }
 
-    private static void convertsOwnerCaptureFailureIntoExactVanillaRecovery() {
+    private static void convertsOwnerCaptureFailureIntoExactVanillaRecovery() throws Exception {
         Thread owner = Thread.currentThread();
         SectionKey key = new SectionKey(8, 1, 9);
         McWorldLedger ledger = attachedLedger(owner, key);
@@ -85,13 +90,33 @@ public final class McTerrainCompilePipelineSelfTest {
                 IllegalStateException.class.getName(),
                 "intentional capture failure"
         );
-        pipeline.acceptCapture(new McTerrainSourceCaptureResult(
-                new McTerrainSourceBatch<>(2L, List.of()), List.of(failure)
-        ));
+        Path recordingPath = Files.createTempFile("mcvulkanrt-source-capture-", ".jfr");
+        try (Recording recording = new Recording()) {
+            recording.enable("top.ceroxe.mcvulkanrt.McSourceCaptureFailure").withoutThreshold();
+            recording.start();
+            pipeline.acceptCapture(new McTerrainSourceCaptureResult(
+                    new McTerrainSourceBatch<>(2L, List.of()), List.of(failure)
+            ));
+            recording.stop();
+            recording.dump(recordingPath);
+        }
         var resync = pipeline.beginExtraction();
         require(resync.sectionCauseMasks().get(key)
                         == McTerrainResyncCause.SOURCE_CAPTURE_FAILURE.bit(),
                 "owner capture failure must return to Vanilla as an exact dirty section");
+        try {
+            List<RecordedEvent> events = RecordingFile.readAllEvents(recordingPath);
+            require(events.size() == 1, "capture failure must emit one causal JFR event");
+            RecordedEvent event = events.getFirst();
+            require(event.getLong("worldEpoch") == 1L
+                            && event.getInt("sectionX") == key.x()
+                            && event.getInt("snapshotStage")
+                            == McSectionSnapshotStage.LIGHT_CAPTURE.ordinal()
+                            && event.getString("message").contains("intentional"),
+                    "capture JFR event lost world, section, stage, or root-cause evidence");
+        } finally {
+            Files.deleteIfExists(recordingPath);
+        }
         pipeline.close();
     }
 

@@ -56,6 +56,26 @@ public record McTerrainSourceCaptureFailure(
         );
     }
 
+    static McTerrainSourceCaptureFailure resourceResolution(
+            SectionKey key,
+            boolean playerChanged,
+            Throwable failure
+    ) {
+        Objects.requireNonNull(key, "key");
+        Throwable root = rootCause(Objects.requireNonNull(failure, "failure"));
+        String detail = root.getMessage();
+        return new McTerrainSourceCaptureFailure(
+                key,
+                playerChanged,
+                McSectionSnapshotStage.RESOURCE_RESOLUTION,
+                key.x() << 4,
+                key.y() << 4,
+                key.z() << 4,
+                root.getClass().getName(),
+                detail == null ? "<no message>" : detail
+        );
+    }
+
     private static Throwable rootCause(Throwable failure) {
         Throwable current = failure;
         for (int depth = 0; depth < 16 && current.getCause() != null
