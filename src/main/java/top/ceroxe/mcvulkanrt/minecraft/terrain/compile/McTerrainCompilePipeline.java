@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.minecraft.terrain.compile;
 
 import top.ceroxe.mcvulkanrt.minecraft.diagnostics.McBridgeClock;
+import top.ceroxe.mcvulkanrt.minecraft.diagnostics.McBridgeJfr;
 import top.ceroxe.mcvulkanrt.minecraft.publication.McRendererWorldPublicationSink;
 import top.ceroxe.mcvulkanrt.minecraft.publication.McRendererWorldPublisher;
 import top.ceroxe.mcvulkanrt.minecraft.terrain.McCompileRequestBacklog;
@@ -115,6 +116,11 @@ public final class McTerrainCompilePipeline implements AutoCloseable {
         McTerrainSourceCaptureResult checked = Objects.requireNonNull(capture, "capture");
         for (McTerrainSourceCaptureFailure failure : checked.failures()) {
             resyncOwner.request(failure.sectionKey(), McTerrainResyncCause.SOURCE_CAPTURE_FAILURE);
+            // Recovery ownership is durable before optional telemetry, so a diagnostics defect
+            // cannot turn a known capture failure into an unrepairable cleared-dirty section.
+            McBridgeJfr.recordSourceCaptureFailure(
+                    ledger.version(), checked.sources().capturedNanos(), failure
+            );
         }
         McTerrainSourceAdmissionResult<McSectionSnapshotSource> admission =
                 McTerrainSourceAdmission.admit(checked.sources(), ledger);
@@ -145,6 +151,12 @@ public final class McTerrainCompilePipeline implements AutoCloseable {
     public int inFlightCount() {
         requireOpenOwner();
         return executor.inFlightCount();
+    }
+
+    /** Retries the exact unacknowledged lease without servicing Minecraft source work. */
+    public RendererWorldPublication publishPending() {
+        requireOpenOwner();
+        return publisher.publishPending();
     }
 
     @Override

@@ -36,4 +36,9 @@ public abstract class MinecraftLifecycleMixin {
     ) {
         McBridgeHooks.onResourceReloadCompleted();
     }
+
+    @Inject(method = "close()V", at = @At("HEAD"), remap = false)
+    private void mcvulkanrt$closeBridgeBeforeMinecraftOwners(CallbackInfo callbackInfo) {
+        McBridgeHooks.close();
+    }
 }

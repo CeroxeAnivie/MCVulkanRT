@@ -5,6 +5,7 @@
   "client": [
     "MinecraftLifecycleMixin",
     "LevelExtractorMembershipMixin",
+    "LevelExtractorTerrainMixin",
     "RenderSystemFenceTaskMixin",
     "GpuSurfacePresentModeMixin",
     "VulkanBackendMixin",

@@ -1,6 +1,10 @@
 package top.ceroxe.mcvulkanrt.minecraft;
 
+import top.ceroxe.mcvulkanrt.MCVulkanRT;
 import top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainMembershipDelta;
+import top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainResyncBatch;
+import top.ceroxe.mcvulkanrt.minecraft.terrain.compile.McTerrainPipelineLimits;
+import top.ceroxe.mcvulkanrt.minecraft.terrain.vanilla.McTerrainSourceCaptureResult;
 
 import java.util.Objects;
 
@@ -37,10 +41,43 @@ public final class McBridgeHooks {
         current.onTerrainMembership(Objects.requireNonNull(delta, "delta"));
     }
 
+    public static McTerrainResyncBatch beginTerrainExtraction() {
+        return requireRuntime().beginTerrainExtraction();
+    }
+
+    public static void onTerrainSourceCapture(McTerrainSourceCaptureResult capture) {
+        requireRuntime().onTerrainSourceCapture(Objects.requireNonNull(capture, "capture"));
+    }
+
+    public static void close() {
+        McBridgeRuntime current = runtime;
+        if (current == null) {
+            return;
+        }
+        current.close();
+        synchronized (McBridgeHooks.class) {
+            if (runtime == current) {
+                runtime = null;
+            }
+        }
+    }
+
+    private static McBridgeRuntime requireRuntime() {
+        McBridgeRuntime current = runtime;
+        if (current == null) {
+            throw new IllegalStateException("Minecraft bridge runtime was not initialized by world lifecycle");
+        }
+        return current;
+    }
+
     private static McBridgeRuntime initializeOnCurrentThread() {
         synchronized (McBridgeHooks.class) {
             if (runtime == null) {
-                runtime = new McBridgeRuntime(Thread.currentThread());
+                runtime = new McBridgeRuntime(
+                        Thread.currentThread(),
+                        MCVulkanRT.sceneObservations()::onWorldPublication,
+                        McTerrainPipelineLimits.productionDefaults()
+                );
             }
             return runtime;
         }

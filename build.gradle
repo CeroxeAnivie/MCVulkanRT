@@ -210,6 +210,14 @@ tasks.register('mcTerrainCompilePipelineSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.snapshot.McTerrainCompilePipelineSelfTest'
 }
 
+tasks.register('mcBridgeRuntimeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies MC world/resource generations and exact lifecycle publication retry.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.McBridgeRuntimeSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'

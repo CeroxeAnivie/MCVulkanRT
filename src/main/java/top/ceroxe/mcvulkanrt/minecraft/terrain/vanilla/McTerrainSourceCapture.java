@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.minecraft.terrain.vanilla;
 
 import net.minecraft.client.color.block.BlockColors;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.FluidStateModelSet;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -17,6 +18,26 @@ import java.util.Objects;
 /** Freezes CFR SectionUpdateRenderState sources without retaining their frame container. */
 public final class McTerrainSourceCapture {
     private McTerrainSourceCapture() {
+    }
+
+    /** Resolves the same resource generation used by Vanilla's SectionCompiler. */
+    public static McTerrainSourceCaptureResult capture(
+            LevelRenderState renderState,
+            Minecraft minecraft,
+            long capturedNanos
+    ) {
+        LevelRenderState checked = Objects.requireNonNull(renderState, "renderState");
+        Minecraft checkedMinecraft = Objects.requireNonNull(minecraft, "minecraft");
+        try {
+            return capture(
+                    checked,
+                    checkedMinecraft.getBlockColors(),
+                    checkedMinecraft.getModelManager().getFluidStateModelSet(),
+                    capturedNanos
+            );
+        } catch (RuntimeException | LinkageError failure) {
+            return resourceResolutionFailed(checked, capturedNanos, failure);
+        }
     }
 
     public static McTerrainSourceCaptureResult capture(
@@ -53,6 +74,27 @@ public final class McTerrainSourceCapture {
         }
         return new McTerrainSourceCaptureResult(
                 new McTerrainSourceBatch<>(capturedNanos, facts), failures
+        );
+    }
+
+    private static McTerrainSourceCaptureResult resourceResolutionFailed(
+            LevelRenderState renderState,
+            long capturedNanos,
+            Throwable failure
+    ) {
+        ArrayList<McTerrainSourceCaptureFailure> failures =
+                new ArrayList<>(renderState.sectionUpdateRenderStates.size());
+        for (SectionUpdateRenderState state : renderState.sectionUpdateRenderStates) {
+            long node = state.sectionNode();
+            SectionKey key = new SectionKey(
+                    SectionPos.x(node), SectionPos.y(node), SectionPos.z(node)
+            );
+            failures.add(McTerrainSourceCaptureFailure.resourceResolution(
+                    key, state.playerChanged(), failure
+            ));
+        }
+        return new McTerrainSourceCaptureResult(
+                new McTerrainSourceBatch<>(capturedNanos, java.util.List.of()), failures
         );
     }
 }

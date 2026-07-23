@@ -8,6 +8,8 @@ import jdk.jfr.StackTrace;
 import top.ceroxe.mcvulkanrt.minecraft.world.McCompileAcceptance;
 import top.ceroxe.mcvulkanrt.minecraft.world.McSectionCompileTicket;
 import top.ceroxe.mcvulkanrt.minecraft.world.McSectionRevision;
+import top.ceroxe.mcvulkanrt.minecraft.world.McWorldVersion;
+import top.ceroxe.mcvulkanrt.minecraft.terrain.vanilla.McTerrainSourceCaptureFailure;
 
 import java.util.Objects;
 
@@ -108,6 +110,33 @@ public final class McBridgeJfr {
         event.commit();
     }
 
+    public static void recordSourceCaptureFailure(
+            McWorldVersion world,
+            long capturedNanos,
+            McTerrainSourceCaptureFailure failure
+    ) {
+        McWorldVersion checkedWorld = Objects.requireNonNull(world, "world");
+        McTerrainSourceCaptureFailure checked = Objects.requireNonNull(failure, "failure");
+        SourceCaptureFailureEvent event = new SourceCaptureFailureEvent();
+        if (!event.isEnabled()) {
+            return;
+        }
+        event.worldEpoch = checkedWorld.worldEpoch();
+        event.resourceEpoch = checkedWorld.resourceEpoch();
+        event.capturedNanos = capturedNanos;
+        event.sectionX = checked.sectionKey().x();
+        event.sectionY = checked.sectionKey().y();
+        event.sectionZ = checked.sectionKey().z();
+        event.playerChanged = checked.playerChanged();
+        event.snapshotStage = checked.stage().ordinal();
+        event.blockX = checked.blockX();
+        event.blockY = checked.blockY();
+        event.blockZ = checked.blockZ();
+        event.exceptionClass = checked.exceptionClass();
+        event.message = checked.message();
+        event.commit();
+    }
+
     private static void populate(CompileCompletionEvent event, McSectionCompileTicket ticket) {
         McSectionRevision revision = ticket.sectionRevision();
         event.worldEpoch = ticket.worldVersion().worldEpoch();
@@ -200,5 +229,25 @@ public final class McBridgeJfr {
         String message;
         int failureMailboxSize;
         int failureMailboxCapacity;
+    }
+
+    @Name("top.ceroxe.mcvulkanrt.McSourceCaptureFailure")
+    @Label("Minecraft Source Capture Failure")
+    @Category({"MCVulkanRT", "Bridge", "Causality"})
+    @StackTrace(false)
+    static final class SourceCaptureFailureEvent extends Event {
+        long worldEpoch;
+        long resourceEpoch;
+        long capturedNanos;
+        int sectionX;
+        int sectionY;
+        int sectionZ;
+        boolean playerChanged;
+        int snapshotStage;
+        int blockX;
+        int blockY;
+        int blockZ;
+        String exceptionClass;
+        String message;
     }
 }

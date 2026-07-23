@@ -43,6 +43,12 @@ public final class HookSignatureAudit {
                     "net.minecraft.client.GameLoadCookie"
             ),
             TargetMethod.of(
+                    "client owner shutdown",
+                    "net.minecraft.client.Minecraft",
+                    "close",
+                    "void"
+            ),
+            TargetMethod.of(
                     "level extraction membership boundary",
                     "net.minecraft.client.renderer.extract.LevelExtractor",
                     "extract",
@@ -56,6 +62,39 @@ public final class HookSignatureAudit {
                     "net.minecraft.client.multiplayer.ClientChunkCache",
                     "flipUpdateTrackingSets",
                     "void"
+            ),
+            TargetMethod.of(
+                    "level extraction full terrain recovery",
+                    "net.minecraft.client.renderer.extract.LevelExtractor",
+                    "allChanged",
+                    "void"
+            ),
+            TargetMethod.of(
+                    "level extraction exact section recovery",
+                    "net.minecraft.client.renderer.extract.LevelExtractor",
+                    "setSectionDirty",
+                    "void",
+                    "int",
+                    "int",
+                    "int"
+            ),
+            TargetMethod.of(
+                    "Minecraft block color generation",
+                    "net.minecraft.client.Minecraft",
+                    "getBlockColors",
+                    "net.minecraft.client.color.block.BlockColors"
+            ),
+            TargetMethod.of(
+                    "Minecraft model generation owner",
+                    "net.minecraft.client.Minecraft",
+                    "getModelManager",
+                    "net.minecraft.client.resources.model.ModelManager"
+            ),
+            TargetMethod.of(
+                    "Minecraft fluid model generation",
+                    "net.minecraft.client.resources.model.ModelManager",
+                    "getFluidStateModelSet",
+                    "net.minecraft.client.renderer.block.FluidStateModelSet"
             )
     );
 
