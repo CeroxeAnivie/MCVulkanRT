@@ -170,6 +170,14 @@ tasks.register('mcTerrainSourceAdmissionSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainSourceAdmissionSelfTest'
 }
 
+tasks.register('mcTerrainResyncOwnerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded exact resync and escalation back into Vanilla allChanged semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.minecraft.terrain.McTerrainResyncOwnerSelfTest'
+}
+
 tasks.register('minecraftWorldPublicationCoordinatorSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies versioned Minecraft world publication without Minecraft or Vulkan smoke runtime.'
