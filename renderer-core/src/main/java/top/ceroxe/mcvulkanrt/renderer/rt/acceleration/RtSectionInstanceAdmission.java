@@ -39,6 +39,7 @@ public final class RtSectionInstanceAdmission {
     private final boolean persistentResidentCoverage;
     private final boolean growFarFieldCapacityToFit;
     private final boolean growBaseCapacityToAuthoritativeView;
+    private final boolean farFieldProxyEnabled;
     private int baseCapacityHighWater;
     private int farFieldCellHighWater;
     private Set<SectionKey> retainedBaseSections = Set.of();
@@ -103,7 +104,8 @@ public final class RtSectionInstanceAdmission {
                 retentionMargin,
                 persistentResidentCoverage,
                 growFarFieldCapacityToFit,
-                false
+                false,
+                true
         );
     }
 
@@ -114,6 +116,26 @@ public final class RtSectionInstanceAdmission {
             boolean persistentResidentCoverage,
             boolean growFarFieldCapacityToFit,
             boolean growBaseCapacityToAuthoritativeView
+    ) {
+        this(
+                baseCapacity,
+                farFieldCellCapacity,
+                retentionMargin,
+                persistentResidentCoverage,
+                growFarFieldCapacityToFit,
+                growBaseCapacityToAuthoritativeView,
+                true
+        );
+    }
+
+    RtSectionInstanceAdmission(
+            int baseCapacity,
+            int farFieldCellCapacity,
+            int retentionMargin,
+            boolean persistentResidentCoverage,
+            boolean growFarFieldCapacityToFit,
+            boolean growBaseCapacityToAuthoritativeView,
+            boolean farFieldProxyEnabled
     ) {
         if (baseCapacity <= 0) {
             throw new IllegalArgumentException("baseCapacity must be positive");
@@ -130,6 +152,7 @@ public final class RtSectionInstanceAdmission {
         this.persistentResidentCoverage = persistentResidentCoverage;
         this.growFarFieldCapacityToFit = growFarFieldCapacityToFit;
         this.growBaseCapacityToAuthoritativeView = growBaseCapacityToAuthoritativeView;
+        this.farFieldProxyEnabled = farFieldProxyEnabled;
         this.baseCapacityHighWater = baseCapacity;
         this.farFieldCellHighWater = farFieldCellCapacity;
     }
@@ -291,6 +314,21 @@ public final class RtSectionInstanceAdmission {
                 retainedFarFieldCells = Set.of();
                 return Admission.trusted(baseSections, List.of(), residentSections.size(), 0);
             }
+            if (!farFieldProxyEnabled) {
+                /*
+                 * Persistent coverage is the normal Minecraft RT path. Do not let its warm-up
+                 * fast path bypass the exact-fidelity contract: a not-yet-built section must
+                 * remain an explicit coverage deficit, never become an expanded proxy quad.
+                 */
+                retainedBaseSections = baseSet;
+                retainedFarFieldCells = Set.of();
+                return Admission.trusted(
+                        baseSections,
+                        List.of(),
+                        residentSections.size(),
+                        residentSections.size() - baseSections.size()
+                );
+            }
             List<SectionKey> rankedResidentSections = stableSectionList(residentSections);
             List<FarFieldCell> farFieldCells = selectFarFieldCellsWithRetention(
                     buildFarFieldCells(RendererViewState.allResident(), rankedResidentSections, baseSet, true)
@@ -335,6 +373,23 @@ public final class RtSectionInstanceAdmission {
                 baseCapacity,
                 retentionMargin
         );
+        if (!farFieldProxyEnabled) {
+            /*
+             * Exact parity consumers must leave missing sections uncovered until their exact
+             * BLAS installs. A proxy cell is a different geometry/material model, so publishing
+             * it here would turn resource pressure into visible fake terrain.
+             */
+            PackedSectionMembership previousBase = retainedBaseSections instanceof PackedSectionMembership packed
+                    ? packed : PackedSectionMembership.empty();
+            retainedBaseSections = PackedSectionMembership.copyOf(baseSections, previousBase);
+            retainedFarFieldCells = Set.of();
+            return Admission.trusted(
+                    baseSections,
+                    List.of(),
+                    coverageSections.size(),
+                    coverageSections.size() - baseSections.size()
+            );
+        }
         PackedSectionMembership previousBase = retainedBaseSections instanceof PackedSectionMembership packed
                 ? packed
                 : PackedSectionMembership.empty();

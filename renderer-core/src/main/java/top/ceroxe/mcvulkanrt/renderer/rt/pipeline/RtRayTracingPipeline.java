@@ -1495,10 +1495,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
             throw new IllegalArgumentException("requiredFrameStateSequence must not be negative");
         }
         pollPendingFrameSubmissionsForActiveFrame();
-        if (completedFrames.frameStateSequence() != requiredFrameStateSequence) {
-            return null;
-        }
-        return exportLatestSharedFrameImage();
+        return sharedFrames.exportRequired(requiredFrameStateSequence, closed, this::pendingWritesImage);
     }
 
     public synchronized boolean acknowledgeSharedFramePresented(long frameStateSequence, long vulkanImage) {
@@ -1681,6 +1678,7 @@ public final class RtRayTracingPipeline implements AutoCloseable {
                 + ", groups=" + RtRayTracingPipelineFactory.GROUP_COUNT
                 + ", " + shaderBindingTable.layoutSummary()
                 + ", frameSlots=" + sharedFrames.slotRingSummary()
+                + ", " + sharedFrames.slotRingResourceSummary()
                 + ", nextFrameSlotIndex=" + sharedFrames.nextSlotIndex()
                 + ", activeDescriptorGeneration=" + activeDescriptorGeneration
                 + ", frameSlotDescriptorRefreshes=" + frameSlotDescriptorRefreshes

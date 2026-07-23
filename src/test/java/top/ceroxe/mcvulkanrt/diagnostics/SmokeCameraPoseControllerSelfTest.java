@@ -9,6 +9,7 @@ public final class SmokeCameraPoseControllerSelfTest {
         enabledControllerAppliesUntilSmokeScreenshotIsRequested();
         explicitReleaseOptOutKeepsDeterministicSmokePose();
         rotationUsesElapsedTimeInsteadOfFrameCount();
+        residencyTraversalDoesNotRequireCameraLock();
         flightTrajectoryClimbsWithoutOvershooting();
         horizontalTraversalCrossesChunksAndStopsAtTarget();
         System.out.println("SmokeCameraPoseControllerSelfTest passed");
@@ -54,6 +55,29 @@ public final class SmokeCameraPoseControllerSelfTest {
         );
         expectFailure(() -> SmokeCameraPoseController.rotatingYaw(0.0F, 0.0F, 1L));
         expectFailure(() -> SmokeCameraPoseController.rotatingYaw(0.0F, 90.0F, -1L));
+    }
+
+    private static void residencyTraversalDoesNotRequireCameraLock() {
+        require(
+                !SmokeCameraPoseController.shouldLockPose(false, false),
+                "unattended residency traversal must not overwrite the observer's camera pose"
+        );
+        require(
+                SmokeCameraPoseController.shouldLockPose(false, true),
+                "an explicitly requested fixed pose must remain deterministic"
+        );
+        require(
+                SmokeCameraPoseController.shouldLockPose(true, false),
+                "rotating dynamic-view smoke must retain camera ownership"
+        );
+        require(
+                SmokeCameraPoseController.shouldAdvanceFlight(false, true),
+                "X-axis traversal must climb above terrain without requiring camera rotation"
+        );
+        require(
+                !SmokeCameraPoseController.shouldAdvanceFlight(false, false),
+                "ordinary smoke must not change player flight state"
+        );
     }
 
     private static void flightTrajectoryClimbsWithoutOvershooting() {

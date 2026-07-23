@@ -1,15 +1,15 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
-import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
-import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
-
-import java.util.List;
-import java.util.Set;
+import top.ceroxe.mcvulkanrt.renderer.scene.RendererWorldPublication;
 
 /** Commands that mutate renderer-owned terrain or dynamic-scene state. */
 public interface RendererSceneObservationPort {
+    /**
+     * The sole ordered terrain-lifetime write path for host bridge code.
+     * Individual callbacks may collect raw facts, but must not apply them to
+     * the renderer outside this versioned publication boundary.
+     */
+    void onWorldPublication(RendererWorldPublication publication);
     void onObservedDynamicScene(DynamicRenderScene dynamicScene);
     void onObservedDynamicFrameCollectionStart();
     void onObservedDynamicFrameCollectionEnd();
@@ -23,14 +23,4 @@ public interface RendererSceneObservationPort {
     void onObservedDynamicLight(DynamicRenderScene.SceneLight light);
     void onObservedDynamicEnvironmentState(DynamicRenderScene.EnvironmentState state);
     void onObservedDynamicSceneClear();
-    void onForegroundSectionSnapshotReplacements(List<ChunkSnapshot> snapshots, Set<SectionKey> requestedSectionKeys);
-    void onVisibleSectionKeys(Set<SectionKey> visibleSectionKeys);
-    void onSectionDirtyWithNeighbors(int sectionX, int sectionY, int sectionZ);
-    void onSectionRangeDirty(int sectionMinX, int sectionMinY, int sectionMinZ,
-                             int sectionMaxX, int sectionMaxY, int sectionMaxZ);
-    void onBlockMutation(int blockX, int blockY, int blockZ, boolean changed);
-    void onBlockMutationSectionSnapshot(SectionVoxelSnapshot snapshot);
-    void onChunkPacketReplacement(int chunkX, int chunkZ);
-    void onChunkUnload(int chunkX, int chunkZ);
-    void onTerrainResidency(TerrainResidencySnapshot snapshot);
 }

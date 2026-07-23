@@ -987,6 +987,8 @@ public final class RtCommandContext implements AutoCloseable {
         private final List<RtGpuTimestampPool.Capture> gpuTimestampCaptures;
         private long lastNotReadyPollNanos;
         private long completionObservedNanos;
+        /* Separates GPU command execution from queue residency before the fence signalled. */
+        private long resolvedGpuWorkNanos = -1L;
         private long notReadyPolls;
         private boolean released;
 
@@ -1106,9 +1108,14 @@ public final class RtCommandContext implements AutoCloseable {
         }
 
         private void resolveGpuTimestamps() {
+            long resolvedNanos = 0L;
+            boolean resolvedAny = false;
             for (RtGpuTimestampPool.Capture capture : gpuTimestampCaptures) {
                 try {
-                    capture.resolve();
+                    if (capture.resolve()) {
+                        resolvedNanos = saturatingAdd(resolvedNanos, capture.totalNanos());
+                        resolvedAny = true;
+                    }
                 } catch (RuntimeException | LinkageError ex) {
                     top.ceroxe.mcvulkanrt.renderer.RendererLog.warn(
                             "Unable to resolve optional Vulkan GPU timestamp evidence",
@@ -1117,6 +1124,9 @@ public final class RtCommandContext implements AutoCloseable {
                 } finally {
                     closeGpuTimestampCapture(capture);
                 }
+            }
+            if (resolvedAny) {
+                resolvedGpuWorkNanos = resolvedNanos;
             }
         }
 
@@ -1134,7 +1144,8 @@ public final class RtCommandContext implements AutoCloseable {
                     Math.max(0L, observedNanos - submitCompleteNanos),
                     lastNotReadyPollNanos == 0L ? 0L : Math.max(0L, observedNanos - lastNotReadyPollNanos),
                     notReadyPolls,
-                    completionObservedNanos != 0L
+                    completionObservedNanos != 0L,
+                    resolvedGpuWorkNanos
             );
         }
     }
@@ -1145,7 +1156,13 @@ public final class RtCommandContext implements AutoCloseable {
             long fenceResidencyUpperBoundNanos,
             long lastNotReadyToObservationNanos,
             long notReadyPolls,
-            boolean completionObserved
-    ) {
+            boolean completionObserved,
+            long gpuWorkNanos
+        ) {
+        public Timing {
+            if (gpuWorkNanos < -1L) {
+                throw new IllegalArgumentException("gpuWorkNanos must be -1 or non-negative");
+            }
+        }
     }
 }

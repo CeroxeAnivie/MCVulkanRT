@@ -35,6 +35,14 @@ public final class HookSignatureAudit {
                     "boolean"
             ),
             TargetMethod.of(
+                    "resource reload lifecycle",
+                    "net.minecraft.client.Minecraft",
+                    "reloadResourcePacks",
+                    "java.util.concurrent.CompletableFuture",
+                    "boolean",
+                    "net.minecraft.client.GameLoadCookie"
+            ),
+            TargetMethod.of(
                     "client world install lifecycle",
                     "net.minecraft.client.Minecraft",
                     "setLevel",

@@ -7,9 +7,12 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
 
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Locks the worker-to-render-thread latest-generation transfer contract. */
 public final class CompiledSectionSnapshotInboxSelfTest {
@@ -19,6 +22,7 @@ public final class CompiledSectionSnapshotInboxSelfTest {
     public static void main(String[] args) {
         schedulesInteractiveSectionWorkWithoutConsumingUnboundedPayloads();
         reconcilesOnlyChangedPackedTargetPublications();
+        resourceInvalidationRejectsLateWorkerCompletionAndPreservesMutationGeneration();
         SectionKey admissionKey = new SectionKey(1, 2, 3);
         AsyncRtSectionSnapshotPipeline.SourceAdmission acceptedAdmission =
                 new AsyncRtSectionSnapshotPipeline.SourceAdmission(
@@ -173,6 +177,65 @@ public final class CompiledSectionSnapshotInboxSelfTest {
         pipeline.reset();
         require(pipeline.reconcileTarget(changed),
                 "reset must invalidate the remembered target generation for a new world");
+    }
+
+    private static void resourceInvalidationRejectsLateWorkerCompletionAndPreservesMutationGeneration() {
+        SectionKey key = new SectionKey(12, 4, -7);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AsyncRtSectionSnapshotPipeline pipeline = new AsyncRtSectionSnapshotPipeline((region, position) -> {
+            started.countDown();
+            await(release, "resource-race fixture worker was never released");
+            return snapshot(key, 19);
+        });
+        pipeline.reconcileTarget(PackedSectionMembership.canonicalDistinct(java.util.List.of(key)));
+        AsyncRtSectionSnapshotPipeline.SourceAdmission admission = pipeline.submitExistingRegion(
+                key,
+                BlockAndTintGetter.EMPTY,
+                SceneUpdateBatch.sourceFlagsForBlockMutation(),
+                73L
+        );
+        require(admission.accepted(), "precondition: mutation source must enter the worker lane");
+        await(started, "resource-race fixture worker did not start");
+
+        AsyncRtSectionSnapshotPipeline.ResourceInvalidation invalidation =
+                pipeline.invalidateResourceGeneration();
+        require(invalidation.preservedMutationGenerations() == 1 && invalidation.recoveryTickets() == 1,
+                "resource invalidation must convert the consumed mutation into one recovery fact");
+        AsyncRtSectionSnapshotPipeline.FailedSourceBatch recovery =
+                pipeline.snapshotFailuresForTarget(Set.of());
+        AsyncRtSectionSnapshotPipeline.FailedSource failure = recovery.failures().get(key);
+        require(failure != null && failure.mutationGeneration() == 73L
+                        && failure.version() != admission.version(),
+                "recovery must preserve producer generation while replacing the stale worker generation");
+
+        release.countDown();
+        awaitCondition(() -> pipeline.supersededWorkerCompletions() > 0L,
+                "the old worker did not reach the stale-completion gate");
+        require(pipeline.drainForSourceFlags(SceneUpdateBatch.SOURCE_BLOCK_MUTATION).snapshots().isEmpty(),
+                "an old worker completion crossed the resource-generation boundary");
+        AsyncRtSectionSnapshotPipeline.FailedSourceBatch afterLateCompletion =
+                pipeline.snapshotFailuresForTarget(Set.of());
+        require(afterLateCompletion.failures().get(key).equals(failure),
+                "late old-generation completion must not overwrite the synthetic recovery fact");
+    }
+
+    private static void await(CountDownLatch latch, String message) {
+        try {
+            if (!latch.await(5L, TimeUnit.SECONDS)) throw new AssertionError(message);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(message, interrupted);
+        }
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition, String message) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (System.nanoTime() < deadline) {
+            if (condition.getAsBoolean()) return;
+            Thread.onSpinWait();
+        }
+        throw new AssertionError(message);
     }
 
     private static SectionVoxelSnapshot snapshot(SectionKey key, int voxelTypeId) {

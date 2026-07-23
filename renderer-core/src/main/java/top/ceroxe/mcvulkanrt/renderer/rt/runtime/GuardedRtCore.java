@@ -106,16 +106,28 @@ public final class GuardedRtCore implements RtCore {
             return;
         }
 
+        long initializationStartNanos = System.nanoTime();
+        long factoryOpenNanos = 0L;
+        long foregroundAdmissionNanos = 0L;
+        long summaryNanos = 0L;
+        boolean successful = false;
         try {
+            long stageStartNanos = System.nanoTime();
             NativeBackend openedBackend = nativeBackendFactory.open(capability, resourceScope);
+            factoryOpenNanos = System.nanoTime() - stageStartNanos;
             NativeViewAdmission viewAdmission = latestViewAdmission.get();
+            stageStartNanos = System.nanoTime();
             openedBackend.acceptForegroundWork(viewAdmission.work());
+            foregroundAdmissionNanos = System.nanoTime() - stageStartNanos;
             nativeBackend.set(Objects.requireNonNull(openedBackend, "openedBackend"));
+            stageStartNanos = System.nanoTime();
             backendSummary.set(openedBackend.summary());
+            summaryNanos = System.nanoTime() - stageStartNanos;
             sceneReadiness.set(openedBackend.sceneReadiness());
             if (!state.compareAndSet(State.INITIALIZING_BACKEND, State.READY_FOR_SCENE_UPDATES)) {
                 closeResourceScopeAfterBackendFailure(new IllegalStateException("RTCore state changed during backend initialization"));
             }
+            successful = state.get() == State.READY_FOR_SCENE_UPDATES;
         } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
             recordFailure(FailureKind.BACKEND_INITIALIZATION, "acceptCapability", ex);
             sceneReadiness.set(RtSceneReadiness.unavailable());
@@ -127,6 +139,14 @@ public final class GuardedRtCore implements RtCore {
                 );
                 closeResourceScopeAfterBackendFailure(ex);
             }
+        } finally {
+            RtBackendInitializationFlightRecorder.record(
+                    System.nanoTime() - initializationStartNanos,
+                    factoryOpenNanos,
+                    foregroundAdmissionNanos,
+                    summaryNanos,
+                    successful
+            );
         }
     }
 

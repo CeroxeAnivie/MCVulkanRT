@@ -284,12 +284,12 @@ public final class RtPipelineFrameLifecycleSelfTest {
                     "default RT frame resource ring should keep a writable slot separate from the latest shared frame"
             );
             require(
-                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, true, false) == 12,
-                    "GPU-shared render replacement should use a deeper resident output ring by default"
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, true, false) == 6,
+                    "GPU-shared render replacement should cover the complete six-slot ownership set"
             );
             require(
-                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, false, true) == 12,
-                    "GPU-shared visual output should keep enough slots for writer, presenter, and front-buffer hold"
+                    RtRayTracingPipeline.frameResourceRingSizeByProperties(true, false, true) == 6,
+                    "GPU-shared visual output should cover writer, presenter, and front-buffer ownership"
             );
             require(
                     RtRayTracingPipeline.frameResourceRingSizeByProperties(true, false, false) == 3,

@@ -209,7 +209,7 @@ public final class VanillaItemRenderStateAdapter {
                     template.uv3(),
                     tint,
                     template.tinted(),
-                    template.alphaCutout(),
+                    itemAlphaCutout(template),
                     blendMode(template.translucent()),
                     template.lightEmission(),
                     Byte.toUnsignedInt(layer.foilMode()),
@@ -291,7 +291,7 @@ public final class VanillaItemRenderStateAdapter {
                     template.uv3(),
                     tint,
                     template.tinted(),
-                    template.alphaCutout(),
+                    itemAlphaCutout(template),
                     blendMode(template.translucent()),
                     template.lightEmission(),
                     Byte.toUnsignedInt(foilModes[template.materialLayer()]),
@@ -374,6 +374,32 @@ public final class VanillaItemRenderStateAdapter {
         return translucent
                 ? RtBlendMode.TRANSLUCENT
                 : RtBlendMode.OPAQUE;
+    }
+
+    /**
+     * Item submissions do not use the chunk-section render layer as their
+     * alpha-test authority. Vanilla routes both ITEM_CUTOUT and ITEM_TRANSLUCENT
+     * through an ALPHA_CUTOUT shader define, so a transparent item sprite must
+     * reject its transparent texels even when its baked quad reports SOLID.
+     *
+     * <p>Using the texture region, rather than the texture-wide flag, preserves
+     * opaque faces that share an atlas texture with a transparent sprite.</p>
+     */
+    private static boolean itemAlphaCutout(FaceMaterialTemplate template) {
+        return itemAlphaCutout(
+                template.alphaCutout(),
+                VanillaMaterialExtractor.textureRegionHasAlphaCutoutTexels(
+                        template.textureId(),
+                        template.uv0(),
+                        template.uv1(),
+                        template.uv2(),
+                        template.uv3()
+                )
+        );
+    }
+
+    static boolean itemAlphaCutout(boolean sourceAlphaCutout, boolean regionHasTransparentTexels) {
+        return sourceAlphaCutout || regionHasTransparentTexels;
     }
 
     private static float signedOffset(RandomSource random, float scale) {

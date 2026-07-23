@@ -16,6 +16,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
+import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,6 +43,14 @@ import java.util.Set;
  * current Minecraft view and must be wholly covered by the shared RT frame.</p>
  */
 public final class RtForegroundSectionEpoch {
+    /*
+     * This is a logical drawable-authority bound, not a dense voxel-source cache bound.
+     * Keeping it independent from SceneDatabase avoids turning a CPU memory safety limit into
+     * a visible-world clipping plane.
+     */
+    private static final int DEFAULT_MAX_AUTHORITATIVE_DRAWABLE_SECTIONS = 65_536;
+    private static final String MAX_AUTHORITATIVE_DRAWABLE_SECTIONS_PROPERTY =
+            "mcvulkanrt.takeover.maxAuthoritativeDrawableSections";
     public static final String READY_REASON = "foregroundSectionEpochReady";
     public static final String INVALID_FRAME_STATE_REASON = "foregroundSectionEpochMissingFrameState";
     public static final String EMPTY_EPOCH_REASON = "foregroundSectionEpochEmpty";
@@ -81,13 +90,16 @@ public final class RtForegroundSectionEpoch {
     private long bootstrapResidentGenerationRevision = -1L;
     private Set<SectionKey> loadingCandidate = Set.of();
     private Set<SectionKey> frozenEpoch = Set.of();
+    /*
+     * Short-lived source-admission suppression for lifetime removals that the latest view or
+     * rebuilt topology has not absorbed yet. This is intentionally separate from the committed
+     * presentation fence: source lookahead may include never-presented keys, while presentation
+     * may fence only keys capable of resurrecting geometry from an old shared frame.
+     */
+    private Set<SectionKey> retiredSourceSectionKeys = Set.of();
+    /** Coalesces any number of lifetime deltas into one versioned successor replacement. */
+    private boolean successorReplacementRequiredAfterRetirement;
     private final Map<SectionKey, Long> completedBootstrapRenderableRevisions = new LinkedHashMap<>();
-    private PackedSectionMembership retainedSourceSuccessorIdentity = PackedSectionMembership.empty();
-    private PackedSectionMembership retainedSourceCommittedIdentity = PackedSectionMembership.empty();
-    private PackedSectionMembership retainedSourceResolvedEmptyIdentity = PackedSectionMembership.empty();
-    private PackedSectionMembership retainedSourcePublication = PackedSectionMembership.empty();
-    private final PackedSectionMembership.Builder retainedSourceMembershipBuilder =
-            PackedSectionMembership.builder(0);
     private PackedSectionMembership sourcePreparationSectionKeys = PackedSectionMembership.empty();
     private final PackedSectionMembership.Builder sourcePreparationMembershipBuilder =
             PackedSectionMembership.builder(0);
@@ -103,16 +115,30 @@ public final class RtForegroundSectionEpoch {
     private Set<SectionKey> sourcePreparationCommittedFrontIdentity = Set.of();
     private Set<SectionKey> sourcePreparationSuccessorIdentity = Set.of();
     private Set<SectionKey> sourcePreparationResolvedEmptyIdentity = Set.of();
-    private Set<SectionKey> sourcePreparationInvalidatedIdentity = Set.of();
+    private Set<SectionKey> sourcePreparationRetiredIdentity = Set.of();
     private Set<SectionKey> sourcePreparationPreparedIdentity = Set.of();
 
     public RtForegroundSectionEpoch() {
-        this(SceneDatabase.configuredResidentSectionCapacity());
+        this(configuredAuthoritativeDrawableSectionCapacity());
+    }
+
+    private static int configuredAuthoritativeDrawableSectionCapacity() {
+        String value = System.getProperty(MAX_AUTHORITATIVE_DRAWABLE_SECTIONS_PROPERTY);
+        if (value == null || value.isBlank()) {
+            return DEFAULT_MAX_AUTHORITATIVE_DRAWABLE_SECTIONS;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            return parsed > 0 ? parsed : DEFAULT_MAX_AUTHORITATIVE_DRAWABLE_SECTIONS;
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_MAX_AUTHORITATIVE_DRAWABLE_SECTIONS;
+        }
     }
 
     /**
-     * Owns the hard CPU/GPU working-set boundary independently from Minecraft's full authority.
-     * Persistent section identities may outlive a view, but dense mesh/material/BLAS residency may not.
+     * Owns the authoritative drawable-set boundary independently from the dense CPU source cache.
+     * Persistent section identities may outlive a view; source and BLAS retention are separate
+     * owners with their own budgets.
      */
     public RtForegroundSectionEpoch(int maxResidentSections) {
         if (maxResidentSections <= 0) {
@@ -260,6 +286,7 @@ public final class RtForegroundSectionEpoch {
                 observedVisibleSet,
                 System.nanoTime()
         );
+        retainSourceRetirementsReferencedBy(observedVisibleSet);
         if (observation.viewRelevanceChanged()
                 && !loadingCandidateObserved
                 && observation.settlementReset()) {
@@ -417,10 +444,19 @@ public final class RtForegroundSectionEpoch {
                     ? successorWork.presentationSectionKeys()
                     : successorWork.generationSectionKeys();
         }
-        if (!authority.visibleSectionMembership().isEmpty()) {
-            return authority.visibleSectionMembership();
-        }
-        return frozenEpoch;
+        /*
+         * A resident-world authority is a source of future successor work, not one native
+         * foreground transaction. In a 32-chunk Minecraft window it legitimately contains tens
+         * of thousands of vertical sections. Publishing that complete set during the short gap
+         * after retirement removed an in-flight successor made the BLAS owner report every
+         * not-yet-selected section as uncovered foreground work. The world TLAS then transitioned
+         * to empty and waited for an atomic transaction that no bounded scheduler could finish.
+         *
+         * Preserve only the currently presented contraction until captureSuccessorGeneration()
+         * freezes the next bounded transaction. Source preparation has its own finite lookahead
+         * and therefore does not need this unsafe resident-authority fallback.
+         */
+        return nativeFrontSectionKeys();
     }
 
     /**
@@ -466,7 +502,7 @@ public final class RtForegroundSectionEpoch {
                 && sourcePreparationCommittedFrontIdentity == committedFront.sectionKeys()
                 && sourcePreparationSuccessorIdentity == successorWork.generationSectionKeys()
                 && sourcePreparationResolvedEmptyIdentity == successorWork.resolvedEmptySectionKeys()
-                && sourcePreparationInvalidatedIdentity == committedFront.invalidatedSectionKeys()
+                && sourcePreparationRetiredIdentity == retiredSourceSectionKeys
                 && sourcePreparationPreparedIdentity == preparedSections) {
             return sourcePreparationSectionKeys;
         }
@@ -482,7 +518,7 @@ public final class RtForegroundSectionEpoch {
                 currentTransaction,
                 committedFront.sectionKeys(),
                 successorWork.resolvedEmptySectionKeys(),
-                committedFront.invalidatedSectionKeys(),
+                retiredSourceSectionKeys,
                 preparedSections
         );
 
@@ -505,7 +541,7 @@ public final class RtForegroundSectionEpoch {
         sourcePreparationCommittedFrontIdentity = committedFront.sectionKeys();
         sourcePreparationSuccessorIdentity = successorWork.generationSectionKeys();
         sourcePreparationResolvedEmptyIdentity = successorWork.resolvedEmptySectionKeys();
-        sourcePreparationInvalidatedIdentity = committedFront.invalidatedSectionKeys();
+        sourcePreparationRetiredIdentity = retiredSourceSectionKeys;
         sourcePreparationPreparedIdentity = preparedSections;
         return sourcePreparationSectionKeys;
     }
@@ -567,6 +603,36 @@ public final class RtForegroundSectionEpoch {
     }
 
     private boolean captureSuccessorGeneration(RendererViewState authoritativeView, int maxAdditions) {
+        return captureSuccessorGeneration(authoritativeView, maxAdditions, false);
+    }
+
+    /**
+     * Atomically versions a successor after terrain retirement made its old membership stale.
+     * Ordinary view publications retain immutable in-flight work; only the renderer-world lifetime
+     * owner is allowed to replace it.
+     */
+    public synchronized boolean replaceSuccessorGenerationAfterRetirement(
+            RendererViewState authoritativeView
+    ) {
+        if (!successorReplacementRequiredAfterRetirement) {
+            return false;
+        }
+        boolean replaced = captureSuccessorGeneration(
+                authoritativeView,
+                productionSuccessorAdditionLimit(committedFront.sectionKeys().size(), maxResidentSections),
+                true
+        );
+        if (replaced) {
+            successorReplacementRequiredAfterRetirement = false;
+        }
+        return replaced;
+    }
+
+    private boolean captureSuccessorGeneration(
+            RendererViewState authoritativeView,
+            int maxAdditions,
+            boolean replaceAfterRetirement
+    ) {
         Objects.requireNonNull(authoritativeView, "authoritativeView");
         if (maxAdditions <= 0) {
             throw new IllegalArgumentException("successor addition batch must be positive");
@@ -574,14 +640,23 @@ public final class RtForegroundSectionEpoch {
         Set<SectionKey> desiredSections = authority.viewRevision() == authoritativeView.revision()
                 ? authority.visibleSectionMembership()
                 : authoritativeView.visibleSectionMembership();
-        RtSuccessorWorkState.CaptureResult capture = successorWork.capture(
-                authoritativeView,
-                desiredSections,
-                committedFront.sectionKeys(),
-                committedFront.invalidatedSectionKeys(),
-                maxAdditions,
-                successorPriority(authoritativeView)
-        );
+        RtSuccessorWorkState.CaptureResult capture = replaceAfterRetirement
+                ? successorWork.replaceAfterRetirement(
+                        authoritativeView,
+                        desiredSections,
+                        committedFront.sectionKeys(),
+                        retiredSourceSectionKeys,
+                        maxAdditions,
+                        successorPriority(authoritativeView)
+                )
+                : successorWork.capture(
+                        authoritativeView,
+                        desiredSections,
+                        committedFront.sectionKeys(),
+                        retiredSourceSectionKeys,
+                        maxAdditions,
+                        successorPriority(authoritativeView)
+                );
         if (!capture.captured()) {
             return false;
         }
@@ -642,6 +717,13 @@ public final class RtForegroundSectionEpoch {
         return captureSuccessorGeneration(authoritativeView, maxAdditions);
     }
 
+    public synchronized boolean replaceSuccessorGenerationAfterRetirementForTest(
+            RendererViewState authoritativeView,
+            int maxAdditions
+    ) {
+        return captureSuccessorGeneration(authoritativeView, maxAdditions, true);
+    }
+
     /**
      * Converts a completed topology workset into the exact native/TLAS
      * successor. Empty meshes are resolved work but never presentation members.
@@ -665,6 +747,7 @@ public final class RtForegroundSectionEpoch {
      * out of the bounded queue.
      */
     public synchronized void observeSuccessorTopologyChanges(Set<SectionKey> changedSectionKeys) {
+        releaseSourceRetirements(changedSectionKeys);
         successorWork.observeTopologyChanges(changedSectionKeys);
     }
 
@@ -719,13 +802,20 @@ public final class RtForegroundSectionEpoch {
                     PackedSectionMembership.canonicalDistinct(buildKeys)
             );
         }
-        return buildKeys.isEmpty()
-                ? minecraftView
-                : RendererViewState.host(
-                        revision,
-                        frameState,
-                        PackedSectionMembership.canonicalDistinct(buildKeys)
-                );
+        if (firstWorldFrontPending && buildKeys.isEmpty()) {
+            return minecraftView;
+        }
+        /*
+         * After takeover an empty key set is an explicit committed/successor contraction, not
+         * absence of a bridge opinion. Falling back to Minecraft's complete resident authority
+         * here bypasses the bounded transaction contract and recreates the 32K-section native
+         * foreground explosion for exactly one retirement frame.
+         */
+        return RendererViewState.host(
+                revision,
+                frameState,
+                PackedSectionMembership.canonicalDistinct(buildKeys)
+        );
     }
 
     synchronized int activeBuildGenerationSectionCount(boolean firstWorldFrontPending) {
@@ -1299,45 +1389,6 @@ public final class RtForegroundSectionEpoch {
     }
 
     /**
-     * Returns the small source set that must survive dense-cache pressure.
-     *
-     * <p>The committed front already has bound BLAS/TLAS ownership, so retaining
-     * all of its voxel snapshots competes directly with the additions needed to
-     * complete the next atomic successor. At the 4096-source limit that left a
-     * few successor additions without a snapshot, CPU work or native work, and
-     * permanently held the old front. Protect only the successor delta while it
-     * is in flight; once it commits, those additions are represented by the
-     * bound front and no longer need dense source retention.</p>
-     */
-    public synchronized Set<SectionKey> retainedSourceSectionKeys(boolean firstWorldFrontPending) {
-        if (firstWorldFrontPending) {
-            /* An unsealed authoritative frustum is not yet a finite source transaction. */
-            return frozenEpoch.isEmpty() ? Set.of() : frozenEpoch;
-        }
-        if (successorWork.inFlight()) {
-            PackedSectionMembership successorSections = successorWork.generationSectionKeys();
-            PackedSectionMembership resolvedEmptySections = successorWork.resolvedEmptySectionKeys();
-            if (retainedSourceSuccessorIdentity != successorSections
-                    || retainedSourceCommittedIdentity != committedFront.sectionKeys()
-                    || retainedSourceResolvedEmptyIdentity != resolvedEmptySections) {
-                retainedSourceMembershipBuilder.reset(successorSections.size());
-                for (SectionKey key : successorSections) {
-                    if (!committedFront.sectionKeys().contains(key)
-                            && !resolvedEmptySections.contains(key)) {
-                        retainedSourceMembershipBuilder.add(key);
-                    }
-                }
-                retainedSourcePublication = retainedSourceMembershipBuilder.buildCanonical(retainedSourcePublication);
-                retainedSourceSuccessorIdentity = successorSections;
-                retainedSourceCommittedIdentity = committedFront.sectionKeys();
-                retainedSourceResolvedEmptyIdentity = resolvedEmptySections;
-            }
-            return retainedSourcePublication;
-        }
-        return committedFront.sectionKeys();
-    }
-
-    /**
      * Consumes the only authoritative evidence that a section lifetime ended.
      *
      * <p>{@link SectionMeshCache} is intentionally absent from this boundary:
@@ -1369,14 +1420,27 @@ public final class RtForegroundSectionEpoch {
             return false;
         }
 
-        LinkedHashSet<SectionKey> nextInvalidated = new LinkedHashSet<>(committedFront.invalidatedSectionKeys());
-        nextInvalidated.addAll(retired);
-        publishInvalidatedSections(Set.copyOf(nextInvalidated));
+        accumulateSourceRetirements(retired);
+        /*
+         * A presentation fence protects only geometry that an accepted frame could resurrect.
+         * Terrain residency routinely retires source/BLAS keys that were never part of the
+         * committed front. Fencing those unrelated keys lets a later reincarnation of the same
+         * coordinate poison presentation forever, because a key-only tombstone cannot distinguish
+         * the old lifetime from the new one.
+         */
+        Set<SectionKey> presentedFront = committedFront.sectionKeys().isEmpty()
+                ? frozenEpoch
+                : committedFront.sectionKeys();
+        committedFront.invalidateSections(intersection(retired, presentedFront));
         frozenEpoch = withoutSections(frozenEpoch, retired);
         bootstrapResidentWorkset = withoutSections(bootstrapResidentWorkset, retired);
         loadingCandidate = withoutSections(loadingCandidate, retired);
         prewarmGeneration = withoutSections(prewarmGeneration, retired);
-        successorWork.removeExplicitSections(retired);
+        boolean successorContracted = successorWork.removeExplicitSections(retired);
+        if (successorContracted
+                || (!successorWork.inFlight() && !Collections.disjoint(presentedFront, retired))) {
+            successorReplacementRequiredAfterRetirement = true;
+        }
         completedBootstrapRenderableRevisions.keySet().removeAll(retired);
         MCVulkanRT.LOGGER.info(
                 "rt foreground input: T={}ms, edge=explicitWorldRemoval, removedSections={}, unloadedChunks={}, retiredTrackedSections={}, frozenSections={}, committedSections={}, invalidatedSections={}, retiredFingerprint=0x{}, removalProvenance={}",
@@ -1391,6 +1455,22 @@ public final class RtForegroundSectionEpoch {
                 removalProvenance.asLogFragment()
         );
         return true;
+    }
+
+    /** Applies one complete terrain-lifetime delta to both admission and presentation owners. */
+    public synchronized boolean observeTerrainResidency(
+            TerrainResidencySnapshot snapshot,
+            SceneDatabase.RemovalProvenance removalProvenance
+    ) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        Objects.requireNonNull(removalProvenance, "removalProvenance");
+        releaseSourceRetirements(snapshot.enteredSections());
+        committedFront.restoreSections(snapshot.enteredSections());
+        return observeExplicitWorldRemovals(
+                snapshot.retiredSections(),
+                snapshot.retiredChunks(),
+                removalProvenance
+        );
     }
 
     public synchronized long committedFrontViewRevision() {
@@ -1508,7 +1588,22 @@ public final class RtForegroundSectionEpoch {
                     validation.survivingCoverage()
             );
         }
-        if (validation.removedCommittedSectionStillShared()) {
+        if (!validation.blockingRemovedSections().isEmpty()) {
+            rememberCommittedFrontDiagnostic(
+                    "removedCommittedSectionStillShared",
+                    renderableSectionKeys,
+                    sharedFrameState,
+                    validation.survivingCommittedSections(),
+                    validation.blockingRemovedSections()
+            );
+            logCommittedReject(
+                    "removedCommittedSectionStillShared",
+                    validation,
+                    sharedFrameState,
+                    renderableSectionKeys,
+                    validation.survivingCommittedSections(),
+                    validation.blockingRemovedSections()
+            );
             return RtScenePresentationGate.Decision.rejected(
                     MISSING_SHARED_SECTIONS_REASON,
                     validation.survivingCoverage()
@@ -1669,14 +1764,19 @@ public final class RtForegroundSectionEpoch {
                 committedFront.sectionKeys(),
                 committedFront.invalidatedSectionKeys()
         );
-        boolean removedCommittedSectionStillShared = false;
+        LinkedHashSet<SectionKey> blockingRemoved = null;
         for (SectionKey invalidated : committedFront.invalidatedSectionKeys()) {
             if (committedFront.sectionKeys().contains(invalidated)
                     && sharedFrameSectionKeys.contains(invalidated)) {
-                removedCommittedSectionStillShared = true;
-                break;
+                if (blockingRemoved == null) {
+                    blockingRemoved = new LinkedHashSet<>();
+                }
+                blockingRemoved.add(invalidated);
             }
         }
+        Set<SectionKey> blockingRemovedSections = blockingRemoved == null
+                ? Set.of()
+                : Set.copyOf(blockingRemoved);
 
         boolean authoritativeCandidate = candidateViewState.authoritative()
                 && !candidateViewState.visibleSectionKeys().isEmpty();
@@ -1766,6 +1866,7 @@ public final class RtForegroundSectionEpoch {
                 committedFront.viewRevision(),
                 committedFront.invalidatedSectionKeys(),
                 committedFront.invalidationGeneration(),
+                blockingRemovedSections,
                 successorWork.generationSectionKeys(),
                 successorWork.presentationSectionKeys(),
                 successorWork.resolvedEmptySectionKeys(),
@@ -1779,7 +1880,6 @@ public final class RtForegroundSectionEpoch {
                 requiredCoverage.coverage(),
                 requiredCoverage.complete(),
                 requiredCoverage.missingSections(),
-                removedCommittedSectionStillShared,
                 olderViewRevision,
                 successorComplete,
                 successorEligible
@@ -2173,7 +2273,6 @@ public final class RtForegroundSectionEpoch {
             frozenEpoch = authority.visibleSectionMembership();
             loadingCandidate = frozenEpoch;
             loadingCandidateObserved = true;
-            publishInvalidatedSections(Set.of());
             MCVulkanRT.LOGGER.info(
                     "rt foreground input: T={}ms, edge=firstVisualGenerationSealed, source=levelExtractorVisibleGeneration, viewRevision={}, sections={}, fingerprint=0x{}, prewarmSections={}, prewarmFingerprint=0x{}",
                     RtTakeoverTimeline.elapsedMillis(),
@@ -2782,8 +2881,39 @@ public final class RtForegroundSectionEpoch {
         sourcePreparationCommittedFrontIdentity = Set.of();
         sourcePreparationSuccessorIdentity = Set.of();
         sourcePreparationResolvedEmptyIdentity = Set.of();
-        sourcePreparationInvalidatedIdentity = Set.of();
+        sourcePreparationRetiredIdentity = Set.of();
         sourcePreparationPreparedIdentity = Set.of();
+    }
+
+    private void accumulateSourceRetirements(Set<SectionKey> retiredSections) {
+        if (retiredSections.isEmpty() || retiredSourceSectionKeys.containsAll(retiredSections)) {
+            return;
+        }
+        LinkedHashSet<SectionKey> next = new LinkedHashSet<>(retiredSourceSectionKeys);
+        next.addAll(retiredSections);
+        retiredSourceSectionKeys = Set.copyOf(next);
+        clearSourcePreparationCache();
+    }
+
+    private void releaseSourceRetirements(Set<SectionKey> reenteredSections) {
+        if (retiredSourceSectionKeys.isEmpty() || reenteredSections.isEmpty()
+                || Collections.disjoint(retiredSourceSectionKeys, reenteredSections)) {
+            return;
+        }
+        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(retiredSourceSectionKeys);
+        retained.removeAll(reenteredSections);
+        retiredSourceSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        clearSourcePreparationCache();
+    }
+
+    private void retainSourceRetirementsReferencedBy(Set<SectionKey> authoritativeSections) {
+        if (retiredSourceSectionKeys.isEmpty() || authoritativeSections.containsAll(retiredSourceSectionKeys)) {
+            return;
+        }
+        LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(retiredSourceSectionKeys);
+        retained.retainAll(authoritativeSections);
+        retiredSourceSectionKeys = retained.isEmpty() ? Set.of() : Set.copyOf(retained);
+        clearSourcePreparationCache();
     }
 
     private void resetHandoff() {
@@ -2797,7 +2927,6 @@ public final class RtForegroundSectionEpoch {
         loadingCandidate = Set.of();
         frozenEpoch = Set.of();
         completedBootstrapRenderableRevisions.clear();
-        publishInvalidatedSections(Set.of());
         loadingCandidateObserved = false;
         if (!preserveObservedAuthority) {
             authority.invalidateHandoff();
@@ -2908,27 +3037,21 @@ public final class RtForegroundSectionEpoch {
         }
     }
 
-    /** Retires only the removal fence proven absent from the presented frame. */
+    /** Retires only removal tombstones proven absent from the frame that actually presented. */
     private void retireRemovalFenceAfterCoverage(Set<SectionKey> sharedFrameSectionKeys) {
-        if (committedFront.invalidatedSectionKeys().isEmpty()
-                || !Collections.disjoint(sharedFrameSectionKeys, committedFront.invalidatedSectionKeys())) {
-            return;
-        }
-        publishInvalidatedSections(Set.of());
-    }
-
-    private void publishInvalidatedSections(Set<SectionKey> nextInvalidatedSectionKeys) {
-        committedFront.publishInvalidatedSections(nextInvalidatedSectionKeys);
+        committedFront.retireInvalidatedSectionsAbsentFrom(sharedFrameSectionKeys);
     }
 
     public synchronized void reset() {
         cameraSection = null;
         authority.reset();
         resetHandoff();
+        retiredSourceSectionKeys = Set.of();
         renderDistanceSections = 0;
         pendingBridgeChunkKeys = Set.of();
         pendingBridgeSectionKeys = Set.of();
         successorWork.reset();
+        successorReplacementRequiredAfterRetirement = false;
         committedFront.reset();
         lastCommittedFrontDiagnostic = CommittedFrontDiagnostic.unavailable();
     }

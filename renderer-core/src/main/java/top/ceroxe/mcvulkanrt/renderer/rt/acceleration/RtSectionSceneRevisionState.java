@@ -4,6 +4,7 @@ package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 final class RtSectionSceneRevisionState {
     private long geometry;
     private long scene;
+    private long sceneGeometry;
 
     long geometry() {
         return geometry;
@@ -35,5 +36,21 @@ final class RtSectionSceneRevisionState {
     long advanceScene() {
         scene = Math.incrementExact(scene);
         return scene;
+    }
+
+    /**
+     * Advances the cheap scheduler-visible topology token once for the current geometry
+     * generation. Expensive active-view materialization may happen later without publishing the
+     * same ownership mutation twice.
+     */
+    long publishGeometryToScene() {
+        if (sceneGeometry == geometry) {
+            return scene;
+        }
+        if (sceneGeometry > geometry) {
+            throw new IllegalStateException("scene geometry revision cannot exceed live geometry");
+        }
+        sceneGeometry = geometry;
+        return advanceScene();
     }
 }

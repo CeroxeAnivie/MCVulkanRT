@@ -1,7 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer.rt.acceleration;
 
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneCacheBudget;
-import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.RendererHeapBudget;
 
 /**
@@ -24,7 +23,8 @@ record RtSectionBlasConfiguration(
         long maxCachedSourceMeshBytes,
         int maxViewInstances,
         int maxFarFieldInstances,
-        int viewInstanceRetentionMargin
+        int viewInstanceRetentionMargin,
+        boolean farFieldProxyEnabled
 ) {
     private static final int DEFAULT_MAX_BUILDS_PER_FRAME = 128;
     private static final long DEFAULT_MAX_TRIANGLES_PER_FRAME = 3_072_000L;
@@ -36,6 +36,14 @@ record RtSectionBlasConfiguration(
      */
     private static final int DEFAULT_MAX_ASYNC_BUILD_SECTIONS_IN_FLIGHT = 128;
     private static final long DEFAULT_MAX_ASYNC_BUILD_BYTES_IN_FLIGHT = 256L * 1024L * 1024L;
+    /*
+     * Exact GPU residency is deliberately independent from SceneDatabase's bounded dense-source
+     * cache. A 32-chunk Minecraft view can expose far more drawable sections than the 4K CPU
+     * source window; sharing that value made completed BLAS resources churn and substituted
+     * lossy far-field quads for real terrain.
+     */
+    private static final int DEFAULT_MAX_CACHED_EXACT_SECTIONS = 65_536;
+    private static final int DEFAULT_MAX_EXACT_VIEW_INSTANCES = 65_536;
     private static final int DEFAULT_MAX_FAR_FIELD_INSTANCES = 256;
     private static final int DEFAULT_VIEW_INSTANCE_RETENTION_MARGIN = 32;
     private static final int MIN_ADAPTIVE_BUILDS_PER_FRAME = 1;
@@ -69,6 +77,8 @@ record RtSectionBlasConfiguration(
             "mcvulkanrt.rt.view.maxFarFieldInstances";
     private static final String VIEW_INSTANCE_RETENTION_MARGIN_PROPERTY =
             "mcvulkanrt.rt.view.instanceRetentionMargin";
+    private static final String FAR_FIELD_PROXY_ENABLED_PROPERTY =
+            "mcvulkanrt.rt.farFieldProxy.enabled";
 
     RtSectionBlasConfiguration {
         requirePositive(maxBuildsPerFrame, "maxBuildsPerFrame");
@@ -112,16 +122,17 @@ record RtSectionBlasConfiguration(
                 positiveLongProperty(MAX_PENDING_BYTES_PROPERTY, SceneCacheBudget.DEFAULT.maxRtPendingMeshBytes()),
                 positiveIntProperty(
                         MAX_CACHED_SECTIONS_PROPERTY,
-                        SceneCacheBudget.DEFAULT.maxRtCachedMeshSections()
+                        DEFAULT_MAX_CACHED_EXACT_SECTIONS
                 ),
                 positiveLongProperty(MAX_CACHED_BYTES_PROPERTY, SceneCacheBudget.DEFAULT.maxRtCachedBlasBytes()),
                 positiveLongProperty(MAX_CACHED_SOURCE_MESH_BYTES_PROPERTY, SceneCacheBudget.DEFAULT.meshBytes()),
-                positiveIntProperty(MAX_VIEW_INSTANCES_PROPERTY, SceneDatabase.configuredResidentSectionCapacity()),
+                positiveIntProperty(MAX_VIEW_INSTANCES_PROPERTY, DEFAULT_MAX_EXACT_VIEW_INSTANCES),
                 positiveIntProperty(MAX_FAR_FIELD_INSTANCES_PROPERTY, DEFAULT_MAX_FAR_FIELD_INSTANCES),
                 positiveIntProperty(
                         VIEW_INSTANCE_RETENTION_MARGIN_PROPERTY,
                         DEFAULT_VIEW_INSTANCE_RETENTION_MARGIN
-                )
+                ),
+                Boolean.parseBoolean(System.getProperty(FAR_FIELD_PROXY_ENABLED_PROPERTY, "false"))
         );
     }
 
@@ -168,12 +179,13 @@ record RtSectionBlasConfiguration(
                 maxCachedSections,
                 maxCachedBytes,
                 positiveLongProperty(MAX_CACHED_SOURCE_MESH_BYTES_PROPERTY, SceneCacheBudget.DEFAULT.meshBytes()),
-                positiveIntProperty(MAX_VIEW_INSTANCES_PROPERTY, SceneDatabase.configuredResidentSectionCapacity()),
+                positiveIntProperty(MAX_VIEW_INSTANCES_PROPERTY, DEFAULT_MAX_EXACT_VIEW_INSTANCES),
                 positiveIntProperty(MAX_FAR_FIELD_INSTANCES_PROPERTY, DEFAULT_MAX_FAR_FIELD_INSTANCES),
                 positiveIntProperty(
                         VIEW_INSTANCE_RETENTION_MARGIN_PROPERTY,
                         DEFAULT_VIEW_INSTANCE_RETENTION_MARGIN
-                )
+                ),
+                Boolean.parseBoolean(System.getProperty(FAR_FIELD_PROXY_ENABLED_PROPERTY, "false"))
         );
     }
 

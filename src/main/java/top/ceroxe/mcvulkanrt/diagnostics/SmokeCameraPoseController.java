@@ -82,42 +82,49 @@ public final class SmokeCameraPoseController {
             minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
         }
 
-        float pitch = clampedFloatProperty(PITCH_PROPERTY, DEFAULT_PITCH, -90.0F, 90.0F);
-        float initialYaw = normalizedYaw(floatProperty(YAW_PROPERTY, DEFAULT_YAW));
         boolean rotate = Boolean.getBoolean(ROTATE_PROPERTY);
         boolean residencyTraverse = Boolean.getBoolean(RESIDENCY_TRAVERSE_PROPERTY);
-        if (rotate || residencyTraverse) {
-            configureFlight(player, rotate);
+        boolean explicitFixedPose = hasExplicitProperty(PITCH_PROPERTY) || hasExplicitProperty(YAW_PROPERTY);
+        boolean lockPose = shouldLockPose(rotate, explicitFixedPose);
+        float pitch = clampedFloatProperty(PITCH_PROPERTY, DEFAULT_PITCH, -90.0F, 90.0F);
+        float initialYaw = normalizedYaw(floatProperty(YAW_PROPERTY, DEFAULT_YAW));
+        boolean altitudeFlight = shouldAdvanceFlight(rotate, residencyTraverse);
+        if (altitudeFlight) {
+            configureFlight(player, true);
         }
-        if (rotate) {
+        if (altitudeFlight) {
             advanceFlight(player);
         }
         if (residencyTraverse) {
             advanceResidencyTraversal(player);
         }
-        float yaw = rotate
-                ? rotatingYaw(
-                        initialYaw,
-                        positiveFloatProperty(
-                                YAW_DEGREES_PER_SECOND_PROPERTY,
-                                DEFAULT_YAW_DEGREES_PER_SECOND
-                        ),
-                        elapsedRotationNanos(System.nanoTime())
-                )
-                : initialYaw;
-        player.setXRot(pitch);
-        player.xRotO = pitch;
-        player.setYRot(yaw);
-        player.yRotO = yaw;
-        player.setYHeadRot(yaw);
-        player.setYBodyRot(yaw);
+        float yaw = initialYaw;
+        if (lockPose) {
+            yaw = rotate
+                    ? rotatingYaw(
+                            initialYaw,
+                            positiveFloatProperty(
+                                    YAW_DEGREES_PER_SECOND_PROPERTY,
+                                    DEFAULT_YAW_DEGREES_PER_SECOND
+                            ),
+                            elapsedRotationNanos(System.nanoTime())
+                    )
+                    : initialYaw;
+            player.setXRot(pitch);
+            player.xRotO = pitch;
+            player.setYRot(yaw);
+            player.yRotO = yaw;
+            player.setYHeadRot(yaw);
+            player.setYBodyRot(yaw);
+        }
 
         if (logged.compareAndSet(false, true)) {
             MCVulkanRT.LOGGER.info(
-                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, rotate={}, residencyTraverse={}, "
+                    "mcvulkanrt smoke camera pose applied: pitch={}, yaw={}, poseLocked={}, rotate={}, residencyTraverse={}, "
                             + "yawDegreesPerSecond={}, flightAltitude={}, thirdPerson={}, player=({}, {}, {})",
                     format(pitch),
                     format(yaw),
+                    lockPose,
                     rotate,
                     residencyTraverse,
                     format(positiveFloatProperty(
@@ -142,6 +149,10 @@ public final class SmokeCameraPoseController {
         if (!flightConfigured.compareAndSet(false, true)) {
             return;
         }
+        // The client and integrated server both require mayfly before accepting
+        // flying. Setting only flying creates a camera controller which appears
+        // active but is immediately rejected by normal survival movement rules.
+        player.getAbilities().mayfly = true;
         player.getAbilities().flying = true;
         player.onUpdateAbilities();
         if (altitudeFlight) {
@@ -255,6 +266,18 @@ public final class SmokeCameraPoseController {
 
     static boolean dynamicTrajectoryReady() {
         return !Boolean.getBoolean(ROTATE_PROPERTY) || flightAltitudeReached.get();
+    }
+
+    static boolean shouldLockPose(boolean rotate, boolean explicitFixedPose) {
+        return rotate || explicitFixedPose;
+    }
+
+    static boolean shouldAdvanceFlight(boolean rotate, boolean residencyTraverse) {
+        return rotate || residencyTraverse;
+    }
+
+    private static boolean hasExplicitProperty(String property) {
+        return System.getProperty(property) != null;
     }
 
     private static float flightAltitude() {

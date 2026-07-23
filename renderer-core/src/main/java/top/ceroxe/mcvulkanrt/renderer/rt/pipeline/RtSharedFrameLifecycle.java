@@ -169,9 +169,58 @@ final class RtSharedFrameLifecycle implements AutoCloseable {
             return null;
         }
 
+        return export(slot, state, true);
+    }
+
+    /**
+     * Exports the exact already-presented front when a new incomplete scene
+     * generation temporarily fails the visual gate. The ledger retains that
+     * slot precisely for this purpose; requiring it to still be the latest
+     * completion turns a valid hold into a fail-closed clear.
+     */
+    RtCore.SharedFrameImage exportRequired(
+            long requiredFrameStateSequence,
+            boolean closed,
+            Predicate<RtGpuImage> pendingWritesImage
+    ) {
+        if (requiredFrameStateSequence < 0L) {
+            throw new IllegalArgumentException("requiredFrameStateSequence must not be negative");
+        }
+        RtCore.SharedFrameState latest = publications.latestCompletedState();
+        if (latest.available() && latest.frameStateSequence() == requiredFrameStateSequence) {
+            return exportLatest(closed, pendingWritesImage);
+        }
+        RtPipelineFrameSlot presented = publications.presentedSlot();
+        RtCore.SharedFrameState presentedState = publications.presentedState();
+        RtGpuImage image = presented == null ? null : presented.outputImage();
+        if (!presentedState.available()
+                || presentedState.frameStateSequence() != requiredFrameStateSequence
+                || presented == null
+                || presented.completedFrameStateSequence() != requiredFrameStateSequence
+                || !sharedFrameAvailable(
+                        closed,
+                        image != null && pendingWritesImage.test(image),
+                        requiredFrameStateSequence,
+                        image != null && image.exportableWin32Memory()
+                )) {
+            return null;
+        }
+        return export(presented, presentedState, false);
+    }
+
+    private RtCore.SharedFrameImage export(
+            RtPipelineFrameSlot slot,
+            RtCore.SharedFrameState state,
+            boolean latestCompletion
+    ) {
+        RtGpuImage image = slot.outputImage();
+
         reserveForExport(slot);
-        long syncHandleType = latestSignalSemaphore == null ? 0L : latestSignalSemaphore.handleType();
-        long syncHandle = detachLatestSignalHandle();
+        /* A presented slot already completed before its acknowledgement. */
+        long syncHandleType = latestCompletion && latestSignalSemaphore != null
+                ? latestSignalSemaphore.handleType()
+                : 0L;
+        long syncHandle = latestCompletion ? detachLatestSignalHandle() : 0L;
         int resolvedSyncHandleType = sharedFrameSyncHandleType(syncHandle, Math.toIntExact(syncHandleType));
         try {
             return new RtCore.SharedFrameImage(
@@ -180,6 +229,7 @@ final class RtSharedFrameLifecycle implements AutoCloseable {
                     image.width(),
                     image.height(),
                     image.format(),
+                    slot.imageLayout(),
                     image.image(),
                     image.memory(),
                     image.allocationSize(),
@@ -241,6 +291,10 @@ final class RtSharedFrameLifecycle implements AutoCloseable {
 
     String slotRingSummary() {
         return slotRing.summary();
+    }
+
+    String slotRingResourceSummary() {
+        return slotRing.resourceSummary();
     }
 
     int nextSlotIndex() {

@@ -199,6 +199,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
     private long lastSlowPreBuildDiagnosticNanos;
     private long lastSlowPreBuildPolicyDiagnosticNanos;
     private final VulkanAcceptFrameTiming acceptFrameTiming;
+    private final VulkanAcceptFrameStallRecorder acceptFrameStallRecorder = new VulkanAcceptFrameStallRecorder();
     private final RendererRtDiagnostics diagnostics;
 
     private VulkanRtDeviceContext(
@@ -476,6 +477,7 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         RendererFrameUpdate update = submission.update();
         RendererFrameCausality causality = submission.causality();
         long acceptStartNanos = System.nanoTime();
+        acceptFrameTiming.beginFrame();
         long stageStartNanos = acceptStartNanos;
         long detailStartNanos;
         RendererFrameCommitPlan commitPlan = update.commitPlan();
@@ -550,6 +552,15 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
         detailStartNanos = System.nanoTime();
         releaseRetiredFrameBoundResourcesIfFrameIdle();
         acceptFrameTiming.preBuildRetirement.record(System.nanoTime() - detailStartNanos);
+        /*
+         * Completed section BLAS builds hold the ordered Vulkan submission window until their
+         * results are applied. Presentation pacing below may return early, so this maintenance
+         * phase must run before every such return while remaining forbidden from admitting new
+         * recording or GPU work.
+         */
+        detailStartNanos = System.nanoTime();
+        sectionBlasCache.pumpCompletedAsyncBuilds();
+        acceptFrameTiming.buildSectionCompletionPump.record(System.nanoTime() - detailStartNanos);
         detailStartNanos = System.nanoTime();
         completePendingWorldSceneBindIfReady(update, worldSceneDescriptorsCanBeUpdated);
         boolean completedMaterialOnlyThisFrame =
@@ -851,7 +862,15 @@ public final class VulkanRtDeviceContext implements GuardedRtCore.NativeBackend 
             long acceptStartNanos
     ) {
         stage.record(System.nanoTime() - stageStartNanos);
-        acceptFrameTiming.total.record(System.nanoTime() - acceptStartNanos);
+        long elapsedNanos = System.nanoTime() - acceptStartNanos;
+        acceptFrameTiming.total.record(elapsedNanos);
+        acceptFrameStallRecorder.record(
+                elapsedNanos,
+                stage.name(),
+                observedSceneReadiness(),
+                rayTracingPipeline.runtimeActivity(),
+                acceptFrameTiming.frameBreakdown()
+        );
         acceptFrameTiming.maybeLogSmokeWindow();
     }
 

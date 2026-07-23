@@ -67,6 +67,56 @@ final class RtSuccessorWorkState {
             int maxAdditions,
             Comparator<SectionKey> priority
     ) {
+        return capture(
+                authoritativeView,
+                desiredSections,
+                committedFront,
+                invalidatedSections,
+                maxAdditions,
+                priority,
+                false
+        );
+    }
+
+    /**
+     * Replaces a successor whose membership was contracted by an authoritative lifetime removal.
+     *
+     * <p>An ordinary frustum update must never retarget an in-flight transaction: doing that would
+     * let camera motion supersede a complete shared frame before presentation can commit it. A
+     * terrain retirement is different. It makes the old transaction impossible to commit, so
+     * preserving that generation while merely deleting retired members creates a one-way state
+     * machine (members can leave but replacements can never enter). Rebuild from the latest
+     * versioned authority and advance {@link #generation}; every downstream proof can therefore
+     * reject the obsolete transaction without observing a mutable membership.</p>
+     */
+    CaptureResult replaceAfterRetirement(
+            RendererViewState authoritativeView,
+            Set<SectionKey> desiredSections,
+            PackedSectionMembership committedFront,
+            Set<SectionKey> invalidatedSections,
+            int maxAdditions,
+            Comparator<SectionKey> priority
+    ) {
+        return capture(
+                authoritativeView,
+                desiredSections,
+                committedFront,
+                invalidatedSections,
+                maxAdditions,
+                priority,
+                true
+        );
+    }
+
+    private CaptureResult capture(
+            RendererViewState authoritativeView,
+            Set<SectionKey> desiredSections,
+            PackedSectionMembership committedFront,
+            Set<SectionKey> invalidatedSections,
+            int maxAdditions,
+            Comparator<SectionKey> priority,
+            boolean replaceInFlight
+    ) {
         Objects.requireNonNull(authoritativeView, "authoritativeView");
         Objects.requireNonNull(desiredSections, "desiredSections");
         Objects.requireNonNull(committedFront, "committedFront");
@@ -78,7 +128,7 @@ final class RtSuccessorWorkState {
         if (!authoritativeView.authoritative()
                 || committedFront.isEmpty()
                 || authoritativeView.visibleSectionKeys().isEmpty()
-                || inFlight()) {
+                || (inFlight() && !replaceInFlight)) {
             return CaptureResult.notCaptured();
         }
 
@@ -122,7 +172,11 @@ final class RtSuccessorWorkState {
                 nextGeneration,
                 committedFront
         );
-        if (nextMembership.isEmpty() || nextMembership == committedFront) {
+        if (replaceInFlight && sameMembership(nextMembership, generationSectionKeys)
+                && generationViewRevision == authoritativeView.revision()) {
+            return CaptureResult.notCaptured();
+        }
+        if (!replaceInFlight && (nextMembership.isEmpty() || nextMembership == committedFront)) {
             settledAuthorityViewRevision = authoritativeView.revision();
             settledCommittedFrontSectionKeys = committedFront;
             return CaptureResult.notCaptured();
@@ -131,19 +185,27 @@ final class RtSuccessorWorkState {
         int previousSections = generationSectionKeys.size();
         clearSettledAuthority();
         generation = Math.incrementExact(generation);
-        generationSectionKeys = nextMembership;
-        presentationSectionKeys = PackedSectionMembership.empty();
-        topologyResolved = false;
-        topologyDirty = true;
-        topologySnapshotRevision = -1L;
-        generationViewRevision = authoritativeView.revision();
+        if (nextMembership.isEmpty() || nextMembership == committedFront) {
+            /* The current committed contraction is already the complete desired transaction. */
+            clearActiveTransaction();
+            settledAuthorityViewRevision = authoritativeView.revision();
+            settledCommittedFrontSectionKeys = committedFront;
+        } else {
+            generationSectionKeys = nextMembership;
+            presentationSectionKeys = PackedSectionMembership.empty();
+            topologyResolved = false;
+            topologyDirty = true;
+            topologyDeltaObserved = false;
+            topologySnapshotRevision = -1L;
+            generationViewRevision = authoritativeView.revision();
+        }
         return new CaptureResult(
                 true,
                 previousSections,
                 admittedAdditions,
                 desiredSections.size(),
                 generation,
-                generationViewRevision,
+                authoritativeView.revision(),
                 generationSectionKeys.size(),
                 resolvedEmptySectionKeys.size()
         );
@@ -211,10 +273,17 @@ final class RtSuccessorWorkState {
         }
     }
 
-    void removeExplicitSections(Set<SectionKey> retiredSections) {
+    boolean removeExplicitSections(Set<SectionKey> retiredSections) {
         Objects.requireNonNull(retiredSections, "retiredSections");
         if (retiredSections.isEmpty()) {
-            return;
+            return false;
+        }
+        boolean generationContracted = !generationSectionKeys.isEmpty()
+                && !java.util.Collections.disjoint(generationSectionKeys, retiredSections);
+        boolean emptyResolutionContracted = !resolvedEmptySectionKeys.isEmpty()
+                && !java.util.Collections.disjoint(resolvedEmptySectionKeys, retiredSections);
+        if (!generationContracted && !emptyResolutionContracted) {
+            return false;
         }
         clearSettledAuthority();
         generationSectionKeys = withoutSections(generationSectionKeys, retiredSections);
@@ -222,6 +291,7 @@ final class RtSuccessorWorkState {
         resolvedEmptySectionKeys = withoutSections(resolvedEmptySectionKeys, retiredSections);
         topologyDirty = true;
         topologySnapshotRevision = -1L;
+        return generationContracted;
     }
 
     void commitEligibleSuccessor() {
@@ -305,6 +375,10 @@ final class RtSuccessorWorkState {
         LinkedHashSet<SectionKey> retained = new LinkedHashSet<>(source);
         retained.removeAll(removed);
         return PackedSectionMembership.copyOf(retained);
+    }
+
+    private static boolean sameMembership(Set<SectionKey> first, Set<SectionKey> second) {
+        return first == second || (first.size() == second.size() && first.containsAll(second));
     }
 
     record CaptureResult(

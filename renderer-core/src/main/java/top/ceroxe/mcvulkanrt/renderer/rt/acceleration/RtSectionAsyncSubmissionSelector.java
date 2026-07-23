@@ -17,7 +17,8 @@ final class RtSectionAsyncSubmissionSelector {
             Set<SectionKey> interactiveSections,
             boolean authoritativeViewEstablished,
             boolean foregroundCoverageIncomplete,
-            boolean firstWorldFrontPending
+            boolean firstWorldFrontPending,
+            boolean releaseCompletedRecordingForForegroundProgress
     ) {
         Objects.requireNonNull(inventory, "inventory");
         Objects.requireNonNull(preferredSections, "preferredSections");
@@ -72,7 +73,34 @@ final class RtSectionAsyncSubmissionSelector {
                 return index;
             }
         }
+
+        if (releaseCompletedRecordingForForegroundProgress) {
+            /*
+             * A recording admitted by an older camera-local authority can finish after that
+             * authority has moved. The strict foreground gate correctly gives a completed
+             * current-front page first choice, but it must not turn every completed older page
+             * into a permanent queue head while that current page is still recording.
+             *
+             * Submit exactly the oldest completed page as a liveness dependency. The caller has
+             * already proved that the ordered GPU window is empty, and the one-page GPU window
+             * stops this loop immediately after promotion. Consequently older work can delay the
+             * current foreground by at most one bounded page; it cannot occupy the queue
+             * recursively or relax the presentation coverage contract.
+             */
+            for (int index = 0; index < inventory.recordingBatchCount(); index++) {
+                if (inventory.recordingAt(index).isDone()) {
+                    return index;
+                }
+            }
+        }
         return -1;
+    }
+
+    static boolean shouldReleaseCompletedRecordingForForegroundProgress(
+            boolean foregroundGateActive,
+            boolean foregroundBuildQueued
+    ) {
+        return foregroundGateActive && foregroundBuildQueued;
     }
 
     static boolean shouldSubmit(

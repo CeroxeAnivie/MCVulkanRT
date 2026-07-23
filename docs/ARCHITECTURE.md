@@ -33,11 +33,44 @@ host 的 `RenderTarget`、command encoder 或 swapchain。
 Minecraft/Fabric 只是未来的一个宿主。其观测、模型/材质翻译、OpenGL/Vulkan import 和 visual
 takeover 都在 core 外部；不能为了缩短兼容层而把它们重新耦合进 RT device 或 pipeline。
 
+Minecraft bridge 的 terrain 写入遵循与 core 相同的单写入规则：Mixin 只记录 CFR 已确认的
+cache/compiler/invalidation 事实，`MinecraftWorldPublicationCoordinator` 将这些事实合成为带
+`worldEpoch + publicationSequence` 的不可变 `RendererWorldPublication`，只有
+`RendererWorldPublicationIngress` 可以把该 publication 应用于 renderer。缓存离窗后完成的
+CompileTask、重复 callback 和旧 world 的异步完成都会在 publication 边界被拒绝，不能重新创建
+source、BLAS、材质或 presentation 覆盖。该 coordinator 与 ingress 分别有不启动 Minecraft/Vulkan
+的自检；JFR `WorldPublication` 事件仅用于把已验证的契约与运行时帧冻结关联。
+
+`MinecraftSourceAdmissionOwner` 是 compiler/LevelExtractor 到 world publication 之间的唯一
+immutable-source 所有者。它独占 block-mutation generation、packet/render refresh ticket、bounded
+compiler inbox、异步 snapshot worker 以及本帧 admission ticket。它把 raster/renderer source target
+与未消费的 producer refresh ticket 合成 retention target：相机移开不能取消仍有效的 block mutation，
+但 ticket 被消费、world epoch reset 或 cache residency retirement 后，旧 source 不能回流。`RenderObservationRuntime`
+只保留 CFR hook 适配、缺源查询和 `SectionUpdateTracker.setDirty(...)`，不得重新持有上述任一状态。
+`MinecraftSourceAdmissionOwnerSelfTest` 覆盖 frustum 切换、compiler ticket 替换、reset，以及 mutation /
+missing-source recovery / packet refresh 同帧竞争；`MinecraftBridgeArchitectureSelfTest` 反射禁止这些字段
+回流到 runtime。
+
+`MinecraftChunkIngressOwner` 是 cache packet 到 foreground/resident/pre-camera 三条 routing queue 的唯一
+所有者，同时拥有 snapshot/background 索引和 packet generation 去重账本。`ClientChunkCache.drop` 必须以一个
+`retireChunk` 事务移除该 chunk 的全部延迟 ingress 事实，不能只移除当前可见队列后让 resident、deferred 或
+background 路径复活旧内容。`MinecraftChunkIngressOwnerSelfTest` 在无 Minecraft/Vulkan 的条件下验证该
+retirement 闭包和 packet generation 的 fresh/duplicate 语义；架构测试同样禁止 queue/index/generation 字段
+回流至 runtime。
+
+Chunk retirement 还必须先传播到 `MinecraftSourceAdmissionOwner`，再交给
+`MinecraftTerrainResidencyOwner` 发布新的 `TerrainResidencySnapshot`。该顺序会同时退休该 chunk 的
+pending refresh generation、compiler inbox payload、foreground/interactive worker ticket 与 admission ticket；
+不能只依赖 coordinator 在“当前不 resident”时拒绝结果，因为同坐标 chunk 重入后，未退休的旧事实会再次满足
+residency 条件。source-admission 自检覆盖 drop/re-entry 后 generation 必须重新递增的反例。
+
 ```text
 Fabric Loader entrypoint
-  -> MinecraftBridge
   -> HookSignatureAudit
-  -> RenderObservationHooks
+  -> RenderObservationHooks (one-hop callback facade)
+  -> MinecraftWorldLifecycleOwner (world/reload/WSI lifecycle)
+  -> MinecraftWorldPublicationCoordinator
+  -> RendererWorldPublicationIngress
   -> RendererTelemetry
   -> Renderer scene database
   -> RendererUpdateLoop
@@ -118,7 +151,7 @@ proof of work ownership.
 Minecraft 26.2 does not route teardown back through `setLevel`: `disconnect(...)`
 and `clearClientLevel(...)` assign `level = null` directly. `MinecraftMixin`
 therefore maps world install, both teardown paths, and final client close onto
-the explicit `RendererClientLifecycle` boundary. World install selects a new
+one `MinecraftWorldPublicationCoordinator` epoch. World install selects a new
 `SectionSourcePageCache` world identity and clears only model-derived material
 caches. Client-level teardown additionally replaces the complete WSI lifecycle
 generation. Final client close performs the same reset and closes `RendererCore`
@@ -135,6 +168,13 @@ world-dependent model selections/publications are invalidated together.
 `telemetry -> capability handoff -> scene drain -> admission -> retention -> bounded backfill -> diagnostics`.
 It never waits for CPU workers or GPU completion. Minecraft/takeover policy remains in a preallocated
 callback boundary in `RendererCore`, so the coordinator adds no per-frame closure allocation.
+
+`MinecraftResidentWindowState` owns the server-authoritative `ClientChunkCache`
+center/radius facts, the last published 32-view resident-window telemetry, and
+its identity-based overlap memo. `TerrainResidencyCoordinator` remains the sole
+owner of loaded/resident chunk and ray-geometry membership. World reset retires
+both owners, so a prior world's cache radius or resident-only count cannot
+constrain or describe the next world.
 
 `RendererBootstrapCoordinator` owns the early terrain preparation and bounded warmup pump. It can
 consult Minecraft loading/frustum facts only through its policy hooks, but always drains into the
@@ -288,6 +328,23 @@ also blocked while a dynamic BLAS is pending or while the bound world TLAS dynam
 revision lags behind `RtDynamicBlasCache.revision()`. Old dynamic BLASes may stay
 alive for protected TLAS/frame lifetimes, but stale dynamic TLAS revisions must
 not be presented as new completed frames.
+
+Dynamic capture and material resource lifetimes are separate from both the
+dynamic scene and terrain publication clocks. `CapturedModelObservationRegistry`
+owns only the short producer-side stable-ID slots used while a vanilla submit
+session is captured. `RendererUpdateLoop.resetWorldState()` retires that registry
+before accepting the next world; a late observation from the retired registry is
+rejected even when the next world reuses the same entity ID. The registry must
+never return to `DynamicRenderSceneCollector`, which owns only frame collection
+and renderer publication.
+
+`VanillaModelMaterialCache` similarly owns only client-resource identity caches
+for `TextureAtlasSprite` and `RenderType` resolution. It survives a normal world
+transition because a dimension change does not replace client resources. A
+successful resource reload and final client teardown both retire it together with
+`VanillaMaterialExtractor`'s resource-derived caches. This prevents a replaced
+atlas or render pass from being kept alive or resolved through an obsolete
+material fact.
 
 Dynamic extraction rule: future Minecraft mixins must not pass `Entity`,
 `Particle`, `BlockEntity`, `PoseStack`, `SubmitNodeCollector`, or any native

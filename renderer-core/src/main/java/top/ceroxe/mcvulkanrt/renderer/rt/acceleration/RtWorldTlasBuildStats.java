@@ -15,6 +15,11 @@ record RtWorldTlasBuildStats(
         long dynamicSceneRevision,
         int instances,
         int sectionInstances,
+        int sectionActiveViewSections,
+        int sectionExactInstances,
+        int sectionFarFieldInstances,
+        boolean sectionViewAuthoritative,
+        boolean sectionForegroundAuthoritative,
         int dynamicInstances,
         int pendingSectionBuilds,
         long pendingTriangles,
@@ -30,8 +35,13 @@ record RtWorldTlasBuildStats(
                 || dynamicMaterialRevision < 0L || dynamicSceneRevision < 0L) {
             throw new IllegalArgumentException("world TLAS stats revisions must not be negative");
         }
-        if (instances < 0 || sectionInstances < 0 || dynamicInstances < 0 || pendingSectionBuilds < 0) {
+        if (instances < 0 || sectionInstances < 0 || sectionActiveViewSections < 0
+                || sectionExactInstances < 0 || sectionFarFieldInstances < 0
+                || dynamicInstances < 0 || pendingSectionBuilds < 0) {
             throw new IllegalArgumentException("world TLAS stats counts must not be negative");
+        }
+        if (sectionInstances != Math.addExact(sectionExactInstances, sectionFarFieldInstances)) {
+            throw new IllegalArgumentException("section instance breakdown must equal total section instances");
         }
         if (pendingTriangles < 0L || cachedTriangles < 0L
                 || dynamicPrimitives < 0L || dynamicFaces < 0L || dynamicTriangles < 0L) {
@@ -58,6 +68,11 @@ record RtWorldTlasBuildStats(
                 dynamicStats.latestSceneRevision(),
                 sectionStats.instances(),
                 sectionStats.instances(),
+                sectionStats.activeViewSections(),
+                sectionStats.activeExactInstances(),
+                sectionStats.farFieldInstances(),
+                sectionStats.authoritativeView(),
+                sectionStats.authoritativeForeground(),
                 dynamicStats.visibleInstances(),
                 sectionStats.pendingSectionBuilds(),
                 sectionStats.pendingTriangles(),

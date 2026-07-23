@@ -1,14 +1,13 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.MCVulkanRT;
-import top.ceroxe.mcvulkanrt.bridge.MinecraftBridge;
 import top.ceroxe.mcvulkanrt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionGeometryCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.PackedSectionMembership;
-import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
+import top.ceroxe.mcvulkanrt.renderer.scene.RendererWorldPublication;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMaterialCache;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionMeshCache;
 import top.ceroxe.mcvulkanrt.renderer.rt.runtime.GuardedRtCore;
@@ -166,6 +165,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             frameEndCoordinator,
             bootstrapCoordinator
     );
+    private final RendererWorldPublicationIngress worldPublicationIngress =
+            new RendererWorldPublicationIngress(sceneIngress, observationController);
 
     public RendererCore() {
     }
@@ -253,14 +254,10 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
             return this != NONE;
         }
     }
-    private volatile MinecraftBridge bridge;
-
-    public void bootstrap(MinecraftBridge bridge) {
-        Objects.requireNonNull(bridge, "bridge");
+    public void bootstrap() {
         if (!state.compareAndSet(RendererState.NEW, RendererState.DISCOVERY)) {
             throw new IllegalStateException("Renderer bootstrap called in state " + state.get());
         }
-        this.bridge = bridge;
     }
 
     public void markClientEntrypointReady() {
@@ -279,16 +276,8 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         return state.get();
     }
 
-    public SceneDatabase sceneDatabase() {
-        return sceneDatabase;
-    }
-
     public RendererTelemetry telemetry() {
         return telemetry;
-    }
-
-    public RendererSceneIngress sceneIngress() {
-        return sceneIngress;
     }
 
     public RendererUpdateLoop updateLoop() {
@@ -297,6 +286,23 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
 
     public RendererUpdateLoop.BacklogSnapshot rendererBacklogSnapshot() {
         return updateLoop.backlogSnapshot();
+    }
+
+    /**
+     * Read-only source ownership queries for host scheduling. Mutable terrain
+     * ingress is intentionally not exposed: host facts must cross the single
+     * {@link RendererWorldPublication} boundary instead.
+     */
+    public boolean hasResidentChunkSource(ChunkKey chunkKey) {
+        return sceneIngress.hasResidentChunkSource(chunkKey);
+    }
+
+    public boolean hasResidentSectionSources(Set<SectionKey> sectionKeys) {
+        return sceneIngress.hasResidentSectionSources(sectionKeys);
+    }
+
+    public Set<SectionKey> missingResidentSectionSources(Set<SectionKey> sectionKeys) {
+        return sceneIngress.missingResidentSectionSources(sectionKeys);
     }
 
     /**
@@ -415,7 +421,13 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
     }
 
     public void onObservedWorldChanged() {
+        worldPublicationIngress.reset();
         observationController.onWorldChanged();
+    }
+
+    /** Applies one complete, versioned host-world publication. */
+    public void onWorldPublication(RendererWorldPublication publication) {
+        worldPublicationIngress.accept(publication);
     }
 
     public void onObservedFrameStart(boolean tick) {
@@ -615,11 +627,6 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         observationController.onVisibleSections(visibleSections, drawableSections);
     }
 
-    /** Applies one coherent terrain lifetime publication to scene ingress and renderer authority. */
-    public void onObservedTerrainResidency(TerrainResidencySnapshot snapshot) {
-        observationController.onTerrainResidency(snapshot);
-    }
-
     static int overlapCount(PackedSectionMembership requiredSections, Set<SectionKey> available) {
         return RendererForegroundCoordinator.overlapCount(requiredSections, available);
     }
@@ -709,14 +716,6 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
         );
     }
 
-    public MinecraftBridge bridge() {
-        MinecraftBridge current = bridge;
-        if (current == null) {
-            throw new IllegalStateException("Renderer bridge is not initialized");
-        }
-        return current;
-    }
-
     public VulkanRtCapabilityProbe.Result vulkanRtCapability() {
         return capabilityLifecycle.publishedCapability();
     }
@@ -797,7 +796,6 @@ public final class RendererCore implements AutoCloseable, RendererDiagnosticsPor
                         rtCore.close();
                     } finally {
                         sceneDatabase.clear();
-                        bridge = null;
                     }
                 }
             }

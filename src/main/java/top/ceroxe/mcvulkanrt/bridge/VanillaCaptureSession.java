@@ -36,6 +36,7 @@ final class VanillaCaptureSession {
     private final VanillaFrameCameraSnapshots.Snapshot cameraSnapshot;
     private final Matrix4f submitPrefix;
     private final long frameEpoch;
+    private final long lifecycleEpoch;
     private final CaptureMode captureMode;
     private final boolean legacyTestSink;
     private final GeometryAssetResolver geometryAssetResolver;
@@ -52,6 +53,7 @@ final class VanillaCaptureSession {
             Owner owner,
             VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
+            long lifecycleEpoch,
             boolean legacyTestSink,
             GeometryAssetResolver geometryAssetResolver,
             ModelOrdinalResolver modelOrdinalResolver,
@@ -61,6 +63,7 @@ final class VanillaCaptureSession {
         this.cameraSnapshot = Objects.requireNonNull(cameraSnapshot, "cameraSnapshot");
         this.submitPrefix = new Matrix4f();
         this.frameEpoch = frameEpoch;
+        this.lifecycleEpoch = lifecycleEpoch;
         this.captureMode = CaptureMode.WORLD;
         this.legacyTestSink = legacyTestSink;
         this.geometryAssetResolver = Objects.requireNonNull(geometryAssetResolver, "geometryAssetResolver");
@@ -71,6 +74,7 @@ final class VanillaCaptureSession {
     private VanillaCaptureSession(
             VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
+            long lifecycleEpoch,
             Matrix4fc submitPrefix,
             GeometryAssetResolver geometryAssetResolver,
             ModelOrdinalResolver modelOrdinalResolver,
@@ -86,6 +90,7 @@ final class VanillaCaptureSession {
         this.cameraSnapshot = Objects.requireNonNull(cameraSnapshot, "cameraSnapshot");
         this.submitPrefix = new Matrix4f(Objects.requireNonNull(submitPrefix, "submitPrefix"));
         this.frameEpoch = frameEpoch;
+        this.lifecycleEpoch = lifecycleEpoch;
         this.captureMode = CaptureMode.FIRST_PERSON_OVERLAY;
         this.legacyTestSink = false;
         this.geometryAssetResolver = Objects.requireNonNull(geometryAssetResolver, "geometryAssetResolver");
@@ -96,6 +101,7 @@ final class VanillaCaptureSession {
     static VanillaCaptureSession firstPerson(
             VanillaFrameCameraSnapshots.Snapshot cameraSnapshot,
             long frameEpoch,
+            long lifecycleEpoch,
             Matrix4fc submitPrefix,
             GeometryAssetResolver geometryAssetResolver,
             ModelOrdinalResolver modelOrdinalResolver,
@@ -104,6 +110,7 @@ final class VanillaCaptureSession {
         return new VanillaCaptureSession(
                 cameraSnapshot,
                 frameEpoch,
+                lifecycleEpoch,
                 submitPrefix,
                 geometryAssetResolver,
                 modelOrdinalResolver,
@@ -128,6 +135,10 @@ final class VanillaCaptureSession {
 
     long frameEpoch() {
         return frameEpoch;
+    }
+
+    long lifecycleEpoch() {
+        return lifecycleEpoch;
     }
 
     CameraRenderState diagnosticCamera() {
@@ -175,7 +186,9 @@ final class VanillaCaptureSession {
             }
         }
         submissions.add(candidate);
-        return modelOrdinalResolver.resolve(owner, submitOrder, model, material, occurrence, frameEpoch);
+        return modelOrdinalResolver.resolve(
+                owner, submitOrder, model, material, occurrence, frameEpoch, lifecycleEpoch
+        );
     }
 
     int captureModel(
@@ -367,7 +380,7 @@ final class VanillaCaptureSession {
             return;
         }
         int ordinal = submission.ordinalForNextPart();
-        DynamicMeshAsset asset = geometryAssetResolver.resolve(owner, ordinal, mesh.geometry());
+        DynamicMeshAsset asset = geometryAssetResolver.resolve(owner, ordinal, mesh.geometry(), lifecycleEpoch);
         List<DynamicMeshInstance.FaceMaterial> faceMaterials = mesh.faceMaterials();
         pendingModelInstances.add(retainedModelInstance(
                 owner.featurePrimitiveId(submission.kind.id, ordinal),
@@ -653,7 +666,8 @@ final class VanillaCaptureSession {
         DynamicMeshAsset resolve(
                 Owner owner,
                 int ordinal,
-                VanillaFeatureGeometryExtractor.GeometryKey geometry
+                VanillaFeatureGeometryExtractor.GeometryKey geometry,
+                long lifecycleEpoch
         );
     }
 
@@ -665,7 +679,8 @@ final class VanillaCaptureSession {
                 Model<?> model,
                 VanillaMaterialPass material,
                 int occurrence,
-                long frameEpoch
+                long frameEpoch,
+                long lifecycleEpoch
         );
     }
 
@@ -678,7 +693,8 @@ final class VanillaCaptureSession {
                 Object classifier,
                 int occurrence,
                 int partOrdinal,
-                long frameEpoch
+                long frameEpoch,
+                long lifecycleEpoch
         );
     }
 
@@ -723,7 +739,8 @@ final class VanillaCaptureSession {
                     classifier,
                     occurrence,
                     partOrdinal,
-                    frameEpoch
+                    frameEpoch,
+                    lifecycleEpoch
             );
             return requireFeatureOrdinal(ordinal);
         }

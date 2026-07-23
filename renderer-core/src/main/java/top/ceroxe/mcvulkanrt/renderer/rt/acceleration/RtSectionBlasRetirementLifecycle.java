@@ -7,6 +7,15 @@ import java.util.Objects;
 
 /** Couples deferred section-BLAS destruction with its corresponding JFR retirement evidence. */
 final class RtSectionBlasRetirementLifecycle {
+    /** Stable diagnostic cause attached to both retirement and deferred release edges. */
+    enum Reason {
+        FULL_RESYNC,
+        SUCCESSOR_RESERVATION,
+        REPLACEMENT,
+        EXPLICIT_REMOVAL,
+        BUDGET_EVICTION
+    }
+
     private final RtSectionBlasRetirementQueue queue = new RtSectionBlasRetirementQueue();
     private final RtSectionBlasLifecycleFlightRecorder flightRecorder;
 
@@ -21,11 +30,19 @@ final class RtSectionBlasRetirementLifecycle {
             long resourceRevision,
             long contentRevision,
             long buildSequence,
-            RendererFrameCausality causality
+            RendererFrameCausality causality,
+            Reason reason
     ) {
         queue.retire(key, safeAfterRevision, blas);
         flightRecorder.retireQueued(
-                blas, key, safeAfterRevision, resourceRevision, contentRevision, buildSequence, causality
+                blas,
+                key,
+                safeAfterRevision,
+                resourceRevision,
+                contentRevision,
+                buildSequence,
+                causality,
+                Objects.requireNonNull(reason, "reason")
         );
     }
 

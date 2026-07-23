@@ -35,6 +35,7 @@ public final class SceneDatabaseSelfTest {
         commitsStreamingChunkBatchesAfterNeighborhoodSettlement();
         distinguishesDirectStreamingFromNeighborDependencyRebuilds();
         omittedChunkSnapshotSectionsRemoveStaleSections();
+        residentWindowDepartureRetiresRendererWorldSections();
         evictsNonVisibleResidentSourcesWithinBudget();
         protectsPendingSourcesUntilAtomicDrain();
         protectsRendererInFlightSourcesUntilCpuPublication();
@@ -111,7 +112,7 @@ public final class SceneDatabaseSelfTest {
         emitsOutwardTriangleWindingForEachFaceDirection();
         appliesGeometryBatchesToMeshCache();
         tracksMeshCacheBudgetPressure();
-        retainsRenderableMeshStagingWhenBudgetIsExceeded();
+        evictsSupersededRenderableMeshStagingWhenBudgetIsExceeded();
         tracksKnownRenderableMeshSectionsAcrossBudgetPressure();
         tracksResolvedEmptyTopologyAcrossStagingRelease();
         distinguishesTopologyLedgerFromRecoverableOutputOwnership();
@@ -565,7 +566,7 @@ public final class SceneDatabaseSelfTest {
         database.replaceRenderDirtySectionSnapshot(filledSection(evicted, 92));
         database.drainPendingUpdates();
         database.updateResidentSectionPins(Set.of(pinned));
-        database.updateResidentChunkPins(Set.of(pinned.chunkKey()));
+        database.updateResidentChunkPins(Set.of(pinned.chunkKey(), evicted.chunkKey(), newest.chunkKey()));
         database.replaceRenderDirtySectionSnapshot(filledSection(newest, 93));
 
         SceneUpdateBatch batch = database.drainPendingUpdates();
@@ -581,6 +582,38 @@ public final class SceneDatabaseSelfTest {
                 "source eviction must remain observable without being promoted to a world removal");
     }
 
+    private static void residentWindowDepartureRetiresRendererWorldSections() {
+        SceneDatabase database = new SceneDatabase();
+        SectionKey retained = new SectionKey(4, 3, 6);
+        SectionKey departedLower = new SectionKey(9, -2, 6);
+        SectionKey departedUpper = new SectionKey(9, 5, 6);
+        database.replaceStreamingChunkSnapshots(List.of(
+                new ChunkSnapshot(retained.chunkKey(), retained.y(), List.of(filledSection(retained, 71))),
+                new ChunkSnapshot(departedLower.chunkKey(), departedLower.y(), List.of(
+                        filledSection(departedLower, 72),
+                        filledSection(departedUpper, 73)
+                ))
+        ));
+        database.drainPendingUpdates();
+        database.updateResidentChunkPins(Set.of(retained.chunkKey(), departedLower.chunkKey()));
+
+        database.applyResidentChunkPinDelta(Set.of(), Set.of(departedLower.chunkKey()));
+        SceneUpdateBatch departure = database.drainPendingUpdates();
+
+        require(departure.removedSections().equals(Set.of(departedLower, departedUpper)),
+                "leaving the resident window must publish every departing section as renderer removal");
+        require(!departure.unloadedChunks().contains(departedLower.chunkKey()),
+                "resident-window departure is renderer retirement, not a fabricated Minecraft chunk unload");
+        require((departure.sourceFlagsForSection(departedLower)
+                & (SceneUpdateBatch.SOURCE_CHUNK_STREAMING | SceneUpdateBatch.SOURCE_SECTION_REMOVAL))
+                == (SceneUpdateBatch.SOURCE_CHUNK_STREAMING | SceneUpdateBatch.SOURCE_SECTION_REMOVAL),
+                "resident-window departure must retain explicit streaming-removal provenance");
+        require(!database.hasResidentSection(departedLower) && !database.hasResidentSection(departedUpper),
+                "departed source pages must not remain behind the player until capacity pressure");
+        require(database.hasResidentSection(retained),
+                "resident-window retirement must preserve source ownership for columns still in range");
+    }
+
     private static void distinguishesResidentCountFromCapacityLimit() {
         SceneDatabase database = new SceneDatabase(3);
         database.replaceRenderDirtySectionSnapshot(filledSection(new SectionKey(1, 2, 3), 41));
@@ -588,7 +621,7 @@ public final class SceneDatabaseSelfTest {
                 "resident count must report current source ownership rather than configured capacity");
         require(database.residentSectionCapacityLimit() == 3,
                 "capacity limit must report the configured source ownership bound");
-        expectFailure(() -> database.updateRetainedGenerationSectionPins(Set.of(
+        expectFailure(() -> database.updateInFlightSectionSourcePins(Set.of(
                 new SectionKey(0, 0, 0),
                 new SectionKey(1, 0, 0),
                 new SectionKey(2, 0, 0),
@@ -667,7 +700,7 @@ public final class SceneDatabaseSelfTest {
         SectionKey visible = new SectionKey(2, 4, 2);
         SectionKey retainedGeneration = new SectionKey(3, 4, 3);
         database.updateResidentSectionPins(Set.of(visible));
-        database.updateRetainedGenerationSectionPins(Set.of(retainedGeneration));
+        database.updateInFlightSectionSourcePins(Set.of(retainedGeneration));
         database.replaceRenderDirtySectionSnapshot(filledSection(visible, 17));
         database.replaceRenderDirtySectionSnapshot(filledSection(retainedGeneration, 18));
 
@@ -3503,7 +3536,7 @@ public final class SceneDatabaseSelfTest {
         require(!removal.overBudget(), "empty mesh cache should not be over budget");
     }
 
-    private static void retainsRenderableMeshStagingWhenBudgetIsExceeded() {
+    private static void evictsSupersededRenderableMeshStagingWhenBudgetIsExceeded() {
         SectionKey first = new SectionKey(13, 0, 14);
         SectionKey second = new SectionKey(13, 1, 14);
         SectionGeometrySnapshot firstGeometry = new SectionMesher().build(SectionEncodedSnapshot.encode(filledSection(first, 31)));
@@ -3524,11 +3557,14 @@ public final class SceneDatabaseSelfTest {
                 false
         );
 
-        require(cache.snapshot(first) != null, "renderable mesh staging must survive budget pressure for RT backfill");
+        require(cache.snapshot(first) == null,
+                "superseded renderable CPU staging must be evicted when the mesh budget is exceeded");
         require(cache.snapshot(second) != null, "new mesh staging must survive the frame that produced it");
-        require(secondResult.evictedInBatch() == 0, "renderable mesh staging must not be evicted");
-        require(secondResult.cachedSections() == 2, "mesh cache must retain all renderable RT backfill sources");
-        require(secondResult.overBudget(), "retaining renderable mesh staging should report budget pressure");
+        require(secondResult.evictedInBatch() == 1, "mesh budget must evict the oldest unprotected staging payload");
+        require(secondResult.cachedSections() == 1, "mesh cache must retain only the current protected staging mesh");
+        require(!secondResult.overBudget(), "evicting old staging must bring cached mesh bytes back within budget");
+        require(secondResult.knownRenderableSections() == 2,
+                "CPU staging eviction must not retire renderable topology ownership");
         require(secondResult.builtMeshes().containsKey(second), "mesh apply result must still expose this frame's RT payload");
     }
 
@@ -3548,11 +3584,12 @@ public final class SceneDatabaseSelfTest {
         cache.applyPrepared(Map.of(second, secondMesh), Set.of(), false);
 
         SectionMeshCache.Summary afterBudgetPressure = cache.summary();
-        require(afterBudgetPressure.cachedSections() == 2, "renderable CPU staging must remain available for RT backfill");
-        require(afterBudgetPressure.cachedRenderableSections() == 2,
-                "cached renderable sections should describe retained RT backfill staging");
+        require(afterBudgetPressure.cachedSections() == 1,
+                "the byte budget must evict old renderable CPU staging instead of retaining it indefinitely");
+        require(afterBudgetPressure.cachedRenderableSections() == 1,
+                "cached renderable sections should describe only retained heavyweight staging");
         require(afterBudgetPressure.knownRenderableSections() == 2,
-                "known renderable sections must match retained RT backfill coverage");
+                "known renderable sections must preserve topology independently from retained staging");
 
         cache.applyPrepared(Map.of(), Set.of(first), false);
         require(cache.summary().cachedRenderableSections() == 1,

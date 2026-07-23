@@ -67,7 +67,6 @@ public final class SceneDatabase {
     /* Logical dense sources are palette-packed and bounded; they are never the RT generation authority. */
     private final int maxResidentSectionSnapshots;
     private Set<SectionKey> visibleResidentSections = Set.of();
-    private Set<SectionKey> retainedGenerationSections = Set.of();
     /*
      * Dense source payloads already transferred to the renderer scheduler have a different
      * lifetime from presentation pins.  Pending CPU work must retain its immutable input until
@@ -689,28 +688,6 @@ public final class SceneDatabase {
     }
 
     /**
-     * Pins only the finite source transaction that cannot be reconstructed
-     * without delaying the currently displayed front. The complete successor
-     * generation remains authoritative in renderer orchestration, but it must
-     * not turn this dense CPU cache into an unbounded copy of a 32-chunk world.
-     */
-    public void updateRetainedGenerationSectionPins(Set<SectionKey> sectionKeys) {
-        Objects.requireNonNull(sectionKeys, "sectionKeys");
-        requireBoundedSourcePins(sectionKeys, "sectionKeys");
-        long stamp = lock.acquire(SceneDatabaseLock.Stage.MUTATION);
-        try {
-            Set<SectionKey> nextRetainedSections = Set.copyOf(sectionKeys);
-            if (!retainedGenerationSections.equals(nextRetainedSections)) {
-                retainedGenerationSections = nextRetainedSections;
-                advanceOwnershipPublicationRevisionLocked();
-            }
-            evictNonResidentSourcesLocked();
-        } finally {
-            lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
-        }
-    }
-
-    /**
      * Publishes immutable dense-source ownership held by pending/active CPU mesh work.
      *
      * <p>This is deliberately a separate lane from foreground presentation retention.  A source
@@ -744,6 +721,13 @@ public final class SceneDatabase {
                 streamingResidentChunks.clear();
                 streamingResidentChunks.addAll(residentChunkKeys);
                 advanceOwnershipPublicationRevisionLocked();
+                /*
+                 * A full bridge publication repairs a missed delta.  Chunk residency is renderer
+                 * world authority, not merely a CPU-source eviction hint: any source column absent
+                 * from this authoritative window must emit the same section-removal transaction as
+                 * an explicit client chunk unload, so mesh, material, BLAS and TLAS owners converge.
+                 */
+                sectionSnapshotRemovals += retireSourceColumnsOutsideResidentWindowLocked();
             }
             evictNonResidentSourcesLocked();
         } finally {
@@ -770,6 +754,12 @@ public final class SceneDatabase {
             if (membershipChanged) {
                 advanceOwnershipPublicationRevisionLocked();
             }
+            /*
+             * Do not wait for the bounded source cache to overflow.  A player crossing the 32-chunk
+             * boundary has removed these columns from the authoritative world now; publishing their
+             * section removals is the only path that retires CPU meshes and native RT resources.
+             */
+            sectionSnapshotRemovals += retireDepartedResidentChunkColumnsLocked(leftChunks);
             evictNonResidentSourcesLocked();
         } finally {
             lock.release(SceneDatabaseLock.Stage.MUTATION, stamp);
@@ -1148,7 +1138,6 @@ public final class SceneDatabase {
             sectionGeometryRevisions.clear();
             sectionSourceFlags.clear();
             visibleResidentSections = Set.of();
-            retainedGenerationSections = Set.of();
             inFlightSectionSourcePins = Set.of();
             cachedMissingSourceRequestIdentity = Set.of();
             cachedMissingSourceResolvedIdentity = Set.of();
@@ -1276,7 +1265,6 @@ public final class SceneDatabase {
             while (iterator.hasNext()) {
                 SectionKey key = iterator.next().getKey();
                 if (visibleResidentSections.contains(key)
-                        || retainedGenerationSections.contains(key)
                         || inFlightSectionSourcePins.contains(key)
                         || dirtySections.contains(key)) {
                     continue;
@@ -1309,6 +1297,41 @@ public final class SceneDatabase {
         }
     }
 
+    /**
+     * Reconciles a complete resident-window publication with source ownership.  Iterating immutable
+     * chunk identities before mutation keeps removal atomic while {@link #removeChunkSectionsLocked}
+     * updates the direct source index.
+     */
+    private int retireSourceColumnsOutsideResidentWindowLocked() {
+        Set<ChunkKey> departedChunks = new HashSet<>();
+        for (SectionKey key : sectionSnapshots.keySet()) {
+            ChunkKey chunkKey = key.chunkKey();
+            if (!streamingResidentChunks.contains(chunkKey)) {
+                departedChunks.add(chunkKey);
+            }
+        }
+        return retireDepartedResidentChunkColumnsLocked(departedChunks);
+    }
+
+    /**
+     * Converts an authoritative resident-window departure into normal section-removal work.
+     * A column that re-entered in the same publication is deliberately retained.
+     */
+    private int retireDepartedResidentChunkColumnsLocked(Set<ChunkKey> departedChunks) {
+        int removed = 0;
+        int sourceFlags = SceneUpdateBatch.sourceFlagsForChunkStreaming();
+        for (ChunkKey chunkKey : departedChunks) {
+            if (!streamingResidentChunks.contains(chunkKey)) {
+                removed += removeChunkSectionsLocked(
+                        chunkKey,
+                        sourceFlags,
+                        RemovalProducer.COLUMN_RECONCILIATION
+                );
+            }
+        }
+        return removed;
+    }
+
     private void requireBoundedSourcePins(Set<SectionKey> sectionKeys, String name) {
         if (sectionKeys.size() > maxResidentSectionSnapshots) {
             throw new IllegalArgumentException(
@@ -1325,7 +1348,6 @@ public final class SceneDatabase {
         int both = 0;
         for (SectionKey key : sectionSnapshots.keySet()) {
             boolean visible = visibleResidentSections.contains(key)
-                    || retainedGenerationSections.contains(key)
                     || inFlightSectionSourcePins.contains(key);
             boolean streaming = streamingResidentChunks.contains(key.chunkKey());
             if (visible && streaming) {

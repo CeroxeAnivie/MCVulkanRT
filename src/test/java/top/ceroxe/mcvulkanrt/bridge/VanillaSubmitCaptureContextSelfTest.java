@@ -17,7 +17,10 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Locks frame ownership, nesting, abort, and real-geometry-only commit semantics. */
 public final class VanillaSubmitCaptureContextSelfTest {
@@ -48,7 +51,11 @@ public final class VanillaSubmitCaptureContextSelfTest {
         keepsDynamicPayloadOutsideFeatureIdentity();
         rejectsUnboundedSameFrameFeatures();
         versionsCustomGeometryPerOwnerSlot();
+        retiresDynamicCaptureCachesAtClientBoundary();
+        rejectsStaleLifecycleCacheWrites();
+        rejectsStaleSessionCommitAcrossClientBoundary();
         preservesMovingBlockTopologyMaterialAndTransform();
+        preservesTransparentItemAlphaCutoutSemantics();
         System.out.println("VanillaSubmitCaptureContextSelfTest passed");
     }
 
@@ -256,6 +263,44 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 "different custom ordinals for one owner must remain independent assets");
     }
 
+    private static void retiresDynamicCaptureCachesAtClientBoundary() {
+        DynamicMeshAsset beforeReset = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                41L,
+                0,
+                new float[]{
+                        0.0F, 0.0F, 0.0F,
+                        1.0F, 0.0F, 0.0F,
+                        1.0F, 1.0F, 0.0F,
+                        0.0F, 1.0F, 0.0F
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                List.of(new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Z.ordinal(), true))
+        );
+        require(VanillaSubmitCaptureContext.cachedCustomGeometryAssetCount() > 0,
+                "world capture cache must own the persistent custom asset before teardown");
+
+        VanillaSubmitCaptureContext.resetClientCaches();
+        require(VanillaSubmitCaptureContext.cachedCustomGeometryAssetCount() == 0,
+                "client teardown must release every retained custom asset");
+
+        DynamicMeshAsset afterReset = VanillaSubmitCaptureContext.customGeometryAsset(
+                VanillaCaptureSession.OwnerKind.ENTITY,
+                41L,
+                0,
+                new float[]{
+                        0.0F, 0.0F, 0.0F,
+                        1.0F, 0.0F, 0.0F,
+                        1.0F, 1.0F, 0.0F,
+                        0.0F, 1.0F, 0.0F
+                },
+                new int[]{0, 1, 2, 0, 2, 3},
+                List.of(new DynamicMeshAsset.Face(FaceDirection.POSITIVE_Z.ordinal(), true))
+        );
+        require(afterReset.id() != beforeReset.id() && afterReset.revision() == 1L,
+                "reused owner ids after teardown must receive a fresh dynamic asset identity");
+    }
+
     private static void preservesMovingBlockTopologyMaterialAndTransform() {
         PoseStack poseStack = new PoseStack();
         poseStack.translate(7.25D, 3.5D, -2.75D);
@@ -308,6 +353,15 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 "moving blocks must stay in their dedicated dynamic model lane instead of the item fallback");
         require(instance.packedLight() == capture.packedLight(),
                 "moving-block packed light must reach the dynamic material publication");
+    }
+
+    private static void preservesTransparentItemAlphaCutoutSemantics() {
+        require(VanillaItemRenderStateAdapter.itemAlphaCutout(false, true),
+                "a transparent item sprite must use alpha rejection even when its baked quad is not a chunk CUTOUT layer");
+        require(VanillaItemRenderStateAdapter.itemAlphaCutout(true, false),
+                "source alpha-cutout metadata must remain authoritative for opaque texture regions");
+        require(!VanillaItemRenderStateAdapter.itemAlphaCutout(false, false),
+                "an opaque item face must not be moved into the alpha-cutout BLAS geometry");
     }
 
     private static VanillaMovingBlockRenderStateAdapter.EmittedQuad movingQuad(
@@ -478,10 +532,11 @@ public final class VanillaSubmitCaptureContextSelfTest {
         VanillaCaptureSession session = VanillaCaptureSession.firstPerson(
                 new VanillaFrameCameraSnapshots().snapshot(camera),
                 7L,
+                1L,
                 new Matrix4f().translation(3.0F, 4.0F, 5.0F),
-                (owner, ordinal, geometry) -> geometry.createAsset(10_000L + ordinal, 1L),
-                (owner, submitOrder, model, material, occurrence, epoch) -> occurrence,
-                (owner, featureKind, submitOrder, classifier, occurrence, partOrdinal, epoch) -> partOrdinal
+                (owner, ordinal, geometry, lifecycle) -> geometry.createAsset(10_000L + ordinal, 1L),
+                (owner, submitOrder, model, material, occurrence, epoch, lifecycle) -> occurrence,
+                (owner, featureKind, submitOrder, classifier, occurrence, partOrdinal, epoch, lifecycle) -> partOrdinal
         );
         VanillaCaptureSession.FeatureSubmission submission = session.beginFeature(
                 0,
@@ -695,11 +750,94 @@ public final class VanillaSubmitCaptureContextSelfTest {
                 owner,
                 new VanillaFrameCameraSnapshots().snapshot(camera()),
                 epoch,
+                VanillaSubmitCaptureContext.lifecycleEpochSnapshot(),
                 false,
-                (assetOwner, ordinal, geometry) -> geometry.createAsset(20_000L + ordinal, 1L),
+                (assetOwner, ordinal, geometry, lifecycle) -> geometry.createAsset(20_000L + ordinal, 1L),
                 VanillaSubmitCaptureContext::stableModelOrdinal,
                 VanillaSubmitCaptureContext::stableFeatureOrdinal
         );
+    }
+
+    private static void rejectsStaleLifecycleCacheWrites() {
+        VanillaSubmitCaptureContext.resetClientCaches();
+        long staleLifecycle = VanillaSubmitCaptureContext.lifecycleEpochSnapshot();
+        VanillaCaptureSession.Owner owner = featureOwner(91L, "stale-lifecycle");
+        VanillaSubmitCaptureContext.resetClientCaches();
+
+        Throwable failure = expectFailure(() -> VanillaSubmitCaptureContext.stableFeatureOrdinal(
+                owner,
+                5,
+                0,
+                "stale-feature",
+                0,
+                0,
+                1L,
+                staleLifecycle
+        ));
+        require(failure instanceof IllegalStateException,
+                "a reset-before-resolve session must not repopulate the new lifecycle's dynamic cache");
+    }
+
+    private static void rejectsStaleSessionCommitAcrossClientBoundary() {
+        ArrayList<DynamicRenderScene.Beam> committedBeams = new ArrayList<>();
+        CountDownLatch captureReady = new CountDownLatch(1);
+        CountDownLatch lifecycleReset = new CountDownLatch(1);
+        AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+
+        try (VanillaSubmitCaptureContext.TestSinkScope ignored =
+                     VanillaSubmitCaptureContext.installTestSinks(primitive -> { }, committedBeams::add)) {
+            VanillaSubmitCaptureContext.frameStart();
+            EntityRenderState state = new EntityRenderState();
+            VanillaSubmitCaptureContext.registerEntity(state, 92L, fallback(92L));
+
+            Thread worker = Thread.ofPlatform().name("stale-vanilla-capture-test").start(() -> {
+                try (VanillaSubmitCaptureContext.CaptureSession session =
+                             VanillaSubmitCaptureContext.open(state, camera())) {
+                    VanillaSubmitCaptureContext.captureGizmoLine(
+                            0,
+                            new Vec3(0.0D, 0.0D, 0.0D),
+                            new Vec3(1.0D, 0.0D, 0.0D),
+                            0xFFFF_FFFF,
+                            0.02F
+                    );
+                    captureReady.countDown();
+                    await(lifecycleReset, "client lifecycle reset was not released");
+                    session.commit();
+                } catch (Throwable failure) {
+                    workerFailure.set(failure);
+                    captureReady.countDown();
+                }
+            });
+
+            await(captureReady, "worker did not open and populate the stale capture session");
+            VanillaSubmitCaptureContext.resetClientCaches();
+            lifecycleReset.countDown();
+            join(worker, "stale capture worker did not terminate");
+
+            require(workerFailure.get() == null,
+                    "retiring a stale cross-thread session must be a normal discard, failure=" + workerFailure.get());
+            require(committedBeams.isEmpty(),
+                    "a session opened before client reset must not publish old-world beam facts afterward");
+        }
+    }
+
+    private static void await(CountDownLatch latch, String timeoutMessage) {
+        try {
+            require(latch.await(10L, TimeUnit.SECONDS), timeoutMessage);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while awaiting test coordination", interrupted);
+        }
+    }
+
+    private static void join(Thread worker, String timeoutMessage) {
+        try {
+            worker.join(TimeUnit.SECONDS.toMillis(10L));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("interrupted while joining test worker", interrupted);
+        }
+        require(!worker.isAlive(), timeoutMessage);
     }
 
     private static VanillaFeatureGeometryExtractor.CapturedLines singleLine() {

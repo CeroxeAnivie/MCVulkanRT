@@ -255,11 +255,6 @@ final class RendererForegroundCoordinator {
         visiblePublishTiming.epochMicros += elapsedMicros(stageStartNanos);
         stageStartNanos = System.nanoTime();
 
-        sceneDatabase.updateRetainedGenerationSectionPins(
-                foregroundEpoch.retainedSourceSectionKeys(!committedFrame.getAsBoolean())
-        );
-        visiblePublishTiming.capacityMicros += elapsedMicros(stageStartNanos);
-        stageStartNanos = System.nanoTime();
         dumpCausalityOnCommittedFrontDivergence(stableCoverageKeys.size());
         takeoverTelemetry.observeForegroundEpoch(
                 publicationState.latestRendererView().revision(),
@@ -283,11 +278,7 @@ final class RendererForegroundCoordinator {
         RendererSceneIngress.ResidencyApplyResult ingressResult = sceneIngress.onTerrainResidency(snapshot);
         if (ingressResult == RendererSceneIngress.ResidencyApplyResult.APPLIED) {
             sceneAuthority.applyTerrainResidency(snapshot);
-            if (foregroundEpoch.observeExplicitWorldRemovals(
-                    snapshot.retiredSections(),
-                    snapshot.retiredChunks(),
-                    sceneDatabase.removalProvenance()
-            )) {
+            if (foregroundEpoch.observeTerrainResidency(snapshot, sceneDatabase.removalProvenance())) {
                 publishRetiredSuccessorMembership();
             }
         }
@@ -303,11 +294,9 @@ final class RendererForegroundCoordinator {
             observeVisibleSections(publicationState.latestRasterSectionObservation());
             authorityView = publicationState.latestRendererView();
         }
-        sceneDatabase.updateRetainedGenerationSectionPins(foregroundEpoch.retainedSourceSectionKeys(false));
         if (!foregroundEpoch.captureSuccessorGeneration(authorityView)) {
             return;
         }
-        sceneDatabase.updateRetainedGenerationSectionPins(foregroundEpoch.retainedSourceSectionKeys(false));
         updateLoop.updateForegroundSectionKeys(foregroundEpoch.bootstrapPrioritySectionKeys(false));
         acceptRtAuthoritativeBuildView();
     }
@@ -350,9 +339,18 @@ final class RendererForegroundCoordinator {
 
     /** Publishes one successor-retirement transaction to every downstream lifecycle owner. */
     private void publishRetiredSuccessorMembership() {
-        sceneDatabase.updateRetainedGenerationSectionPins(
-                foregroundEpoch.retainedSourceSectionKeys(!committedFrame.getAsBoolean())
-        );
+        if (committedFrame.getAsBoolean()) {
+            /*
+             * A lifetime retirement invalidates the old successor transaction even when some of
+             * its members survive. Replace it from the latest versioned authority before native
+             * publication so continuous movement cannot turn an in-flight generation into a
+             * deletion-only queue. The replacement remains bounded; complete resident authority
+             * is never published as one native transaction.
+             */
+            foregroundEpoch.replaceSuccessorGenerationAfterRetirement(
+                    publicationState.latestRendererView()
+            );
+        }
         updateLoop.updateForegroundSectionKeys(
                 foregroundEpoch.bootstrapPrioritySectionKeys(!committedFrame.getAsBoolean())
         );
@@ -491,11 +489,12 @@ final class RendererForegroundCoordinator {
 
         NativeTerrainOwnership nativeOwnership = rtCore.nativeTerrainOwnership();
         /*
-         * RtSectionSourceStore publishes the compact FarField payload synchronously with source
-         * admission.  Once that immutable native-side source identity exists, SectionMeshCache is
-         * staging rather than authority even when the section is intentionally not an exact Base
-         * BLAS candidate yet.  Retaining those complete Java meshes until exact activation made
-         * background preparation exceed the mesh byte budget indefinitely.
+         * CPU staging can be discarded only after an exact native owner exists. A source-only
+         * publication retains the compact FarField proxy, not enough data to rebuild the exact
+         * Base BLAS; treating it as exact ownership would create unrecoverable terrain if its
+         * CPU mesh disappeared. SectionMeshCache independently applies its bounded LRU to older
+         * staging entries and asks SceneDatabase for a new voxel source when exact coverage is
+         * later needed.
          */
         sectionMeshCache.releaseTransferredToRt(nativeOwnership::ownsExactSection);
         /*

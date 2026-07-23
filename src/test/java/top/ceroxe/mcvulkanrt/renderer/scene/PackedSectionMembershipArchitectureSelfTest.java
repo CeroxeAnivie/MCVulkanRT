@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.renderer.scene;
 
 import top.ceroxe.mcvulkanrt.renderer.SectionRevisionSnapshot;
 
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,7 +29,8 @@ public final class PackedSectionMembershipArchitectureSelfTest {
         require(first.columnIndexStorage() instanceof PackedSectionColumnIndex,
                 "chunk columns must be owned by PackedSectionColumnIndex");
         require(second.transitionStorage().predecessor() == first,
-                "transition owner must retain the predecessor publication identity");
+                "transition owner must observe the caller-owned predecessor publication identity");
+        requiresWeakPredecessorOwnership();
         require(second.transitionStorage().enteredSections().length == 1,
                 "transition owner must expose exactly one entered packed section");
         require(second.sectionsByChunk().get(new ChunkKey(1, 0)).contains(secondKey),
@@ -36,6 +39,17 @@ public final class PackedSectionMembershipArchitectureSelfTest {
                 "facade canonical index must remain unchanged after owner extraction");
         preservesExactMembershipAcrossSameSizeReplacementChurn();
         System.out.println("PackedSectionMembershipArchitectureSelfTest passed");
+    }
+
+    /** Prevents a transition fast path from retaining every historical membership publication. */
+    private static void requiresWeakPredecessorOwnership() {
+        try {
+            Field predecessor = PackedSectionTransition.class.getDeclaredField("predecessor");
+            require(predecessor.getType() == WeakReference.class,
+                    "transition predecessor must be weakly owned to prevent an unbounded publication chain");
+        } catch (NoSuchFieldException exception) {
+            throw new AssertionError("transition predecessor ownership field is missing", exception);
+        }
     }
 
     /** Reproduces the active-view builder's persistent same-size replacement pattern. */

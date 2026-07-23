@@ -502,6 +502,7 @@ public interface RtCore extends AutoCloseable {
             int width,
             int height,
             int vulkanFormat,
+            int vulkanImageLayout,
             long vulkanImage,
             long vulkanMemory,
             long allocationSize,
@@ -521,6 +522,12 @@ public interface RtCore extends AutoCloseable {
             }
             if (width <= 0 || height <= 0) {
                 throw new IllegalArgumentException("shared frame dimensions must be positive");
+            }
+            if (vulkanImageLayout != org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL
+                    && vulkanImageLayout != org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+                throw new IllegalArgumentException(
+                        "shared frame image layout must be GENERAL or TRANSFER_SRC_OPTIMAL"
+                );
             }
             if (vulkanImage == 0L) {
                 throw new IllegalArgumentException("vulkanImage must not be null");

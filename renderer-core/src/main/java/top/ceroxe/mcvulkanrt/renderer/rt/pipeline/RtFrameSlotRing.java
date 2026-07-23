@@ -142,6 +142,22 @@ final class RtFrameSlotRing implements AutoCloseable {
         return retiredSlots.size();
     }
 
+    String resourceSummary() {
+        long currentBytes = resourceBytes(currentSlots);
+        long retiredBytes = 0L;
+        int retiredSlotCount = 0;
+        for (RtPipelineFrameSlot[] retiredRing : retiredSlots) {
+            retiredBytes = Math.addExact(retiredBytes, resourceBytes(retiredRing));
+            retiredSlotCount = Math.addExact(retiredSlotCount, retiredRing.length);
+        }
+        return "frameSlotResources{currentSlots=" + currentSlots.length
+                + ", currentNativeBytes=" + currentBytes
+                + ", retiredRings=" + retiredSlots.size()
+                + ", retiredSlots=" + retiredSlotCount
+                + ", retiredNativeBytes=" + retiredBytes
+                + '}';
+    }
+
     String summary() {
         StringBuilder summary = new StringBuilder("[");
         for (int index = 0; index < currentSlots.length; index++) {
@@ -201,6 +217,14 @@ final class RtFrameSlotRing implements AutoCloseable {
             }
         }
         return false;
+    }
+
+    private static long resourceBytes(RtPipelineFrameSlot[] slots) {
+        long bytes = 0L;
+        for (RtPipelineFrameSlot slot : slots) {
+            bytes = Math.addExact(bytes, slot.nativeResourceBytes());
+        }
+        return bytes;
     }
 
     private static RtPipelineFrameSlot findCompleted(

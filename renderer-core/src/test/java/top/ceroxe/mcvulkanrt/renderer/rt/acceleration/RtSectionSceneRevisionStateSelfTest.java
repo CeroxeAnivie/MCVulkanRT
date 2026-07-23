@@ -9,6 +9,7 @@ public final class RtSectionSceneRevisionStateSelfTest {
         reservationDoesNotPublishBeforeCommit();
         staleGeometryCommitFailsFast();
         directAdvancesRemainIndependentAndMonotonic();
+        geometryPublishesOneCheapSceneTokenPerGeneration();
         System.out.println("RtSectionSceneRevisionStateSelfTest passed");
     }
 
@@ -42,6 +43,18 @@ public final class RtSectionSceneRevisionStateSelfTest {
         require(revisions.advanceScene() == 2L, "scene advance must remain monotonic");
         require(revisions.geometry() == 2L, "scene advance changed geometry ownership");
         require(revisions.scene() == 2L, "scene revision did not retain its latest publication");
+    }
+
+    private static void geometryPublishesOneCheapSceneTokenPerGeneration() {
+        RtSectionSceneRevisionState revisions = new RtSectionSceneRevisionState();
+        require(revisions.publishGeometryToScene() == 0L, "empty geometry must not publish topology work");
+        revisions.advanceGeometry();
+        require(revisions.publishGeometryToScene() == 1L, "first geometry generation was not published");
+        require(revisions.publishGeometryToScene() == 1L, "same geometry generation published twice");
+        revisions.advanceScene();
+        revisions.advanceGeometry();
+        require(revisions.publishGeometryToScene() == 3L,
+                "independent scene changes must not suppress the next geometry generation");
     }
 
     private static void expectIllegalState(Runnable action) {

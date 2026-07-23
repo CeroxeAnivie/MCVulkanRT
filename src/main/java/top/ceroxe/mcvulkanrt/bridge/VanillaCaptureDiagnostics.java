@@ -308,6 +308,8 @@ final class VanillaCaptureDiagnostics {
                             + ", capturedCubes=" + capturedCubes
                             + ", committedOwners=" + committedOwners
                             + ", committedPrimitives=" + committedPrimitives
+                            + ", retainedCaptureSlots=" + VanillaCaptureSession.retainedModelInstanceCount()
+                            + ", cachedCubeTemplates=" + VanillaModelRenderStateAdapter.cachedAssetCount()
                             + ", micros={" + stages + "}"
             );
         }

@@ -2,6 +2,7 @@
 /build/
 /renderer-core/build/
 **/build/
+/tools/out/
 /out/
 /run/
 /logs/

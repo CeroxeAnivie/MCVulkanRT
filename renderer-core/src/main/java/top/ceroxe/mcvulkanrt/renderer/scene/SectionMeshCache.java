@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer.scene;
 
+import top.ceroxe.mcvulkanrt.renderer.SectionLifecycleFlightRecorder;
+
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -437,6 +439,7 @@ public final class SectionMeshCache {
         boolean topologyChanged = false;
         for (SectionKey key : removedSectionKeys) {
             SectionTriangleMesh removed = sections.remove(key);
+            boolean resolved = knownResolvedSections.contains(key);
             if (removed != null) {
                 cachedEstimatedBytes -= removed.estimatedBytes();
                 if (removed.triangleCount() > 0) {
@@ -452,6 +455,26 @@ public final class SectionMeshCache {
                 topologyChanged = true;
                 recordRetirement(key, pendingResolvedEntries, pendingResolvedRetirements);
             }
+            /*
+             * A retirement request can legitimately reach the CPU cache before this section ever
+             * completed a mesh build.  Preserve that distinction in JFR; otherwise an absent mesh
+             * is indistinguishable from a cache that ignored the request.
+             */
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_CPU_MESH_RETIRED,
+                    SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                    removed != null || resolved
+                            ? SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED
+                            : SectionLifecycleFlightRecorder.OUTCOME_STALE,
+                    key,
+                    0,
+                    knownTopologyRevision,
+                    -1L,
+                    -1L,
+                    0,
+                    sections.size(),
+                    removed == null ? 0L : removed.estimatedBytes()
+            );
         }
         if (topologyChanged) {
             knownTopologyRevision++;
@@ -505,19 +528,28 @@ public final class SectionMeshCache {
     private int evictUntilWithinBudget(Set<SectionKey> protectedKeys) {
         int evictedInBatch = 0;
         /*
-         * LinkedHashMap already exposes LRU order. Walk it once: restarting from the head for
-         * every empty mesh made an over-budget cache repeatedly rescan thousands of renderable
-         * entries and showed up directly in execution samples.
+         * LinkedHashMap already exposes LRU order. The map owns only recoverable CPU staging,
+         * not renderer topology or native BLAS lifetime. Retaining every non-empty mesh here
+         * turns the nominal byte budget into a no-op during streaming because the expensive
+         * entries are precisely the entries which were previously skipped.
+         *
+         * The current batch is protected until its ApplyResult reaches the RT transaction. An
+         * older entry may be released regardless of triangle count: its lightweight topology
+         * fact stays in knownRenderableSections, and a later exact-owner loss requests a fresh
+         * voxel source rather than treating that fact as geometry ownership.
          */
         var iterator = sections.entrySet().iterator();
         while (cachedEstimatedBytes > budget.meshBytes() && iterator.hasNext()) {
             Map.Entry<SectionKey, SectionTriangleMesh> entry = iterator.next();
-            if (protectedKeys.contains(entry.getKey()) || entry.getValue().triangleCount() > 0) {
+            if (protectedKeys.contains(entry.getKey())) {
                 continue;
             }
             SectionTriangleMesh removed = entry.getValue();
             iterator.remove();
             cachedEstimatedBytes -= removed.estimatedBytes();
+            if (removed.triangleCount() > 0) {
+                cachedRenderableSectionCount--;
+            }
             evictedInBatch++;
         }
         evictedSections += evictedInBatch;

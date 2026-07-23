@@ -22,6 +22,7 @@ public final class RtSectionAsyncBuildInventorySelfTest {
     public static void main(String[] arguments) {
         boundsProductionRecordingParallelism();
         protectsForegroundSubmissionBoundary();
+        releasesCompletedRecordingForQueuedForegroundProgress();
         queuedRecordingLifecycleIsAtomic();
         rejectedRecordingNeverPublishesOwnership();
         System.out.println("RtSectionAsyncBuildInventorySelfTest passed");
@@ -40,6 +41,18 @@ public final class RtSectionAsyncBuildInventorySelfTest {
         } catch (IllegalArgumentException expected) {
             // Invalid membership must fail before any recording state is inspected.
         }
+    }
+
+    private static void releasesCompletedRecordingForQueuedForegroundProgress() {
+        require(RtSectionAsyncSubmissionSelector.shouldReleaseCompletedRecordingForForegroundProgress(
+                        true, true),
+                "incomplete foreground could not release one completed dependency page");
+        require(!RtSectionAsyncSubmissionSelector.shouldReleaseCompletedRecordingForForegroundProgress(
+                        true, false),
+                "background-only work incorrectly relaxed the foreground submission gate");
+        require(!RtSectionAsyncSubmissionSelector.shouldReleaseCompletedRecordingForForegroundProgress(
+                        false, true),
+                "stable foreground incorrectly used the incomplete-coverage dependency breaker");
     }
 
     private static void boundsProductionRecordingParallelism() {
@@ -74,6 +87,10 @@ public final class RtSectionAsyncBuildInventorySelfTest {
                 "recording list and membership revision were not published together");
         require(inventory.recordingMembership().contains(mesh.key()),
                 "recording membership omitted its active section");
+        require(inventory.hasPendingPreferredRecording(Set.of(mesh.key())),
+                "queued preferred recording was invisible to foreground dependency admission");
+        require(!inventory.hasPendingPreferredRecording(Set.of(new SectionKey(99, 0, 0))),
+                "unrelated preferred key matched a queued recording");
         RtSectionAsyncBuildInventory.Metrics metrics = inventory.metrics(Set.of(mesh.key()));
         require(metrics.recordingBatches() == 1 && metrics.gpuBatches() == 0,
                 "recording/GPU batch metrics were not stage-specific");
@@ -92,6 +109,8 @@ public final class RtSectionAsyncBuildInventorySelfTest {
                 "invalidation trace did not retain the recording sequence");
         require(inventory.recordingRevision() == 2L && inventory.recordingMembership().isEmpty(),
                 "recording invalidation did not atomically publish empty active membership");
+        require(!inventory.hasPendingPreferredRecording(Set.of(mesh.key())),
+                "invalidated recording remained a foreground dependency");
         metrics = inventory.metrics(Set.of(mesh.key()));
         require(metrics.activeSections() == 0 && metrics.retainedSections() == 1,
                 "invalidation incorrectly released native recording retention");

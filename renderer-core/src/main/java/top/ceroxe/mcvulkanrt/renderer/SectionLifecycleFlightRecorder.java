@@ -50,6 +50,31 @@ public final class SectionLifecycleFlightRecorder {
     public static final int STAGE_INTERACTIVE_ACTIVE_READY = 19;
     public static final int STAGE_INTERACTIVE_PRESENTED = 20;
     public static final int STAGE_SOURCE_RECOVERY_DECISION = 21;
+    /**
+     * A section material fact has acquired its stable terrain custom index.
+     *
+     * <p>For this stage, {@code generation} is the material revision,
+     * {@code relatedGeneration} is the unsigned face-record hash,
+     * {@code queueDepth} is the section face count, and {@code value} is the
+     * material slot. Keeping those facts on the section lifecycle event makes
+     * a live block mutation joinable with MaterialSlot and ScenePublication
+     * JFR events without retaining section keys in the material allocator.</p>
+     */
+    public static final int STAGE_MATERIAL_SLOT_INSTALLED = 22;
+    /** The authoritative ClientLevel mutation has received its bridge generation. */
+    public static final int STAGE_INTERACTIVE_MUTATION_OBSERVED = 23;
+    /** An authoritative terrain-window publication retired this section from the drawable world. */
+    public static final int STAGE_RESIDENCY_RETIRE_REQUESTED = 24;
+    /** The CPU mesh owner processed a terrain-retirement request for this section. */
+    public static final int STAGE_CPU_MESH_RETIRED = 25;
+    /** The native compact-source owner processed a terrain-retirement request for this section. */
+    public static final int STAGE_NATIVE_SOURCE_RETIRED = 26;
+    /** The native exact-BLAS owner processed a terrain-retirement request for this section. */
+    public static final int STAGE_NATIVE_BLAS_RETIRED = 27;
+    /** The native section-material owner processed a terrain-retirement request for this section. */
+    public static final int STAGE_NATIVE_MATERIAL_RETIRED = 28;
+    /** A player mutation section refresh was accepted or rejected before immutable-source work began. */
+    public static final int STAGE_INTERACTIVE_REFRESH_DECISION = 29;
 
     public static final int OUTCOME_ACCEPTED = 1;
     public static final int OUTCOME_REPLACED = 2;

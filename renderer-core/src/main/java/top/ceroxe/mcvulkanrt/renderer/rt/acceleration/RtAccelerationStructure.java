@@ -2467,6 +2467,7 @@ public final class RtAccelerationStructure implements AutoCloseable {
 
             List<SectionBlasBuildResult> results = new ArrayList<>(preparedBuilds.size());
             try {
+                RtCommandContext.Timing completionTiming = submission.timing();
                 results.addAll(releaseSectionBlasResults(preparedBuilds));
                 resultsReleased = true;
                 closePreparedBuilds(preparedBuilds);
@@ -2475,7 +2476,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
                         List.copyOf(results),
                         sectionCount,
                         triangleCount,
-                        System.nanoTime() - submittedNanos
+                        System.nanoTime() - submittedNanos,
+                        completionTiming.gpuWorkNanos(),
+                        completionTiming.lastNotReadyToObservationNanos(),
+                        completionTiming.notReadyPolls()
                 );
             } catch (RuntimeException | LinkageError | OutOfMemoryError ex) {
                 closeReleasedBlasesSuppressing(ex, results);
@@ -2788,7 +2792,10 @@ public final class RtAccelerationStructure implements AutoCloseable {
             List<SectionBlasBuildResult> results,
             int sectionCount,
             long triangleCount,
-            long elapsedNanos
+            long elapsedNanos,
+            long gpuExecutionNanos,
+            long lastNotReadyToObservationNanos,
+            long notReadyPolls
     ) {
         CompletedSectionBlasBuild {
             results = List.copyOf(results);
@@ -2798,8 +2805,9 @@ public final class RtAccelerationStructure implements AutoCloseable {
             if (triangleCount <= 0L) {
                 throw new IllegalArgumentException("completed BLAS triangle count must be positive");
             }
-            if (elapsedNanos < 0L) {
-                throw new IllegalArgumentException("completed BLAS elapsed time must not be negative");
+            if (elapsedNanos < 0L || gpuExecutionNanos < -1L
+                    || lastNotReadyToObservationNanos < 0L || notReadyPolls < 0L) {
+                throw new IllegalArgumentException("completed BLAS timings must be valid");
             }
         }
     }

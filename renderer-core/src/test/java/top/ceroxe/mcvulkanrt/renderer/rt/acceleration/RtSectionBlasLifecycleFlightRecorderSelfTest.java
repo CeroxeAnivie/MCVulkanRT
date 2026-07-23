@@ -37,7 +37,16 @@ public final class RtSectionBlasLifecycleFlightRecorderSelfTest {
             recorder.record("BLAS_RECORD_SUBMIT", key, 12L, 91L, -1L, -1L, "submitted", causality);
             recorder.record("GPU_COMPLETE", key, 12L, 91L, -1L, -1L, "completed", causality);
             recorder.applied(resource, key, 12L, 91L, 8L, causality, "installed");
-            recorder.retireQueued(resource, key, 11L, 8L, 12L, 91L, causality);
+            recorder.retireQueued(
+                    resource,
+                    key,
+                    11L,
+                    8L,
+                    12L,
+                    91L,
+                    causality,
+                    RtSectionBlasRetirementLifecycle.Reason.BUDGET_EVICTION
+            );
             recorder.releaseThrough(10L, true);
             recorder.releaseThrough(11L, true);
             recording.stop();
@@ -53,6 +62,8 @@ public final class RtSectionBlasLifecycleFlightRecorderSelfTest {
             require(release.getLong("safeAfterRevision") == 11L, "retirement fence was not preserved");
             require(release.getLong("traceId") == 0x44L, "causality trace id was not preserved");
             require(release.getLong("buildSequence") == 91L, "build sequence was not joined");
+            require(release.getString("retirementReason").equals("BUDGET_EVICTION"),
+                    "retirement reason was not preserved through deferred release");
             RtSectionBlasLifecycleFlightRecorder.Snapshot snapshot = recorder.snapshot();
             require(snapshot.dropped() == 0L && snapshot.trackedRetirements() == 0,
                     "successful release must clear the diagnostic retirement mirror");

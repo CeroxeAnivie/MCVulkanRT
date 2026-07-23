@@ -11,6 +11,7 @@ import top.ceroxe.mcvulkanrt.renderer.scene.ChunkKey;
 import top.ceroxe.mcvulkanrt.renderer.scene.ChunkSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.SceneDatabase;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionKey;
+import top.ceroxe.mcvulkanrt.renderer.scene.SceneUpdateBatch;
 import top.ceroxe.mcvulkanrt.renderer.scene.SectionVoxelSnapshot;
 import top.ceroxe.mcvulkanrt.renderer.scene.TerrainResidencySnapshot;
 
@@ -27,7 +28,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * Keeping writes out of {@link RendererTelemetry} makes an "observation"
  * failure incapable of silently hiding a required scene transition.</p>
  */
-public final class RendererSceneIngress {
+/** Renderer-internal implementation behind {@link RendererWorldPublicationIngress}. */
+final class RendererSceneIngress {
     /*
      * Ingress is deliberately independent from the render-frame owner.  A
      * negative frame/revision makes that missing edge explicit in JFR instead
@@ -95,6 +97,23 @@ public final class RendererSceneIngress {
                 * ((long) sectionMaxY - sectionMinY + 1L)
                 * ((long) sectionMaxZ - sectionMinZ + 1L);
         record(SECTION_RANGE_DIRTY, sectionMinX, sectionMinY, sectionMinZ, sequence, extent);
+    }
+
+    /**
+     * Applies an already-authorized finite section set. The world-publication
+     * ingress uses this for a host range invalidation after clipping it to the
+     * immutable residency membership; expanding a raw host range here could
+     * recreate sections that the same publication just retired.
+     */
+    public void onResidentRenderDirtySections(Set<SectionKey> sectionKeys) {
+        Objects.requireNonNull(sectionKeys, "sectionKeys");
+        for (SectionKey key : sectionKeys) {
+            SectionKey checked = Objects.requireNonNull(key, "section key");
+            sceneDatabase.markRenderSectionDirty(checked.x(), checked.y(), checked.z());
+        }
+        if (!sectionKeys.isEmpty()) {
+            record(SECTION_RANGE_DIRTY, 0, 0, 0, sectionKeys.size(), sectionKeys.size());
+        }
     }
 
     public void onBlockMutation(int blockX, int blockY, int blockZ, boolean changed) {
@@ -170,8 +189,10 @@ public final class RendererSceneIngress {
         } else if (snapshot.hasChunkMembershipDelta()) {
             sceneDatabase.applyResidentChunkPinDelta(snapshot.enteredChunks(), snapshot.retiredChunks());
         }
+        long previousRevision = terrainResidencyInitialized ? lastTerrainResidency.revision() : -1L;
         lastTerrainResidency = snapshot;
         terrainResidencyInitialized = true;
+        recordTerrainRetirements(snapshot, previousRevision);
         recordTerrainResidency(snapshot, !sequential);
         return ResidencyApplyResult.APPLIED;
     }
@@ -356,6 +377,34 @@ public final class RendererSceneIngress {
         event.retiredSectionCount = snapshot.retiredSections().size();
         event.fullReconciliation = fullReconciliation;
         event.commit();
+    }
+
+    /**
+     * Emits one ownership request per retired section rather than relying on the aggregate residency
+     * counter.  The downstream CPU and native owners use the same key in their own events, which lets
+     * a smoke recording prove where a moving render window stops retiring state.
+     */
+    private static void recordTerrainRetirements(TerrainResidencySnapshot snapshot, long previousRevision) {
+        int sourceFlags = SceneUpdateBatch.sourceFlagsForRemoval(
+                SceneUpdateBatch.sourceFlagsForChunkStreaming()
+        );
+        int liveSections = snapshot.geometrySections().size();
+        long residentChunks = snapshot.residentChunks().size();
+        for (SectionKey key : snapshot.retiredSections()) {
+            SectionLifecycleFlightRecorder.record(
+                    SectionLifecycleFlightRecorder.STAGE_RESIDENCY_RETIRE_REQUESTED,
+                    SectionLifecycleFlightRecorder.SOURCE_UNKNOWN,
+                    SectionLifecycleFlightRecorder.OUTCOME_ACCEPTED,
+                    key,
+                    0,
+                    snapshot.revision(),
+                    -1L,
+                    previousRevision,
+                    sourceFlags,
+                    liveSections,
+                    residentChunks
+            );
+        }
     }
 
     private static long sectionKeyFingerprint(Set<SectionKey> sectionKeys) {
