@@ -123,24 +123,3 @@ tasks.withType(ProcessResources).configureEach {
 tasks.named('test') {
     failOnNoDiscoveredTests = false
 }
-
-tasks.register('rendererProviderSmoke', JavaExec) {
-    group = 'verification'
-    description = 'Opens and closes the Central RTAPI provider on the installed Vulkan RT GPU.'
-    dependsOn(tasks.named('testClasses'))
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.bridge.RendererProviderSmoke'
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
-}
-
-def bridgeLifecycleSelfTest = tasks.register('bridgeLifecycleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Checks scene revision and deferred frame ordering without opening a GPU.'
-    dependsOn(tasks.named('testClasses'))
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.bridge.RendererTimelineSelfTest'
-}
-
-tasks.named('check') {
-    dependsOn(bridgeLifecycleSelfTest)
-}

@@ -3,21 +3,13 @@
   "id": "${mod_id}",
   "version": "${version}",
   "name": "${mod_name}",
-  "description": "Minecraft 26.2 full-stack renderer bridge backed by RTRendererAPI.",
+  "description": "Minecraft 26.2 Vulkan RT renderer scaffold with RTRendererAPI bundled.",
   "authors": [
     "Codex"
   ],
   "contact": {},
   "license": "All-Rights-Reserved",
   "environment": "client",
-  "entrypoints": {
-    "client": [
-      "top.ceroxe.mcvulkanrt.MCVulkanRTClient"
-    ]
-  },
-  "mixins": [
-    "mcvulkanrt.mixins.json"
-  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": "${minecraft}",
