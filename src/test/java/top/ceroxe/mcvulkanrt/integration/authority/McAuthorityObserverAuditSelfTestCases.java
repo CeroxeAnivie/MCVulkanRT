@@ -1,0 +1,113 @@
+package top.ceroxe.mcvulkanrt.integration.authority;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static top.ceroxe.mcvulkanrt.integration.authority.McAuthorityTestSupport.check;
+
+final class McAuthorityObserverAuditSelfTestCases {
+    private McAuthorityObserverAuditSelfTestCases() {
+    }
+
+    static void runAll() throws InterruptedException {
+        cleanDrainProducesCompleteSnapshot();
+        tickDrainBudgetRetainsAndThenClearsDebt();
+        overflowPermanentlyFailsGate();
+        wrongThreadsPermanentlyFailGate();
+        externalFailurePermanentlyFailsGate();
+    }
+
+    private static void tickDrainBudgetRetainsAndThenClearsDebt() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(1 << 13);
+        int events = McAuthorityObserverHub.MAX_DRAIN_PER_TICK + 904;
+        for (int i = 0; i < events; i++) {
+            check(hub.observe(
+                    McAuthorityEventType.SECTION_LIGHT_DIRTY, 0, i, 0L,
+                    0L, 0L, 0L, 0L, 0L, 0L
+            ), "tick-budget setup rejected event");
+        }
+
+        check(hub.drainAvailableBounded() == McAuthorityObserverHub.MAX_DRAIN_PER_TICK,
+                "tick drain exceeded or missed its budget");
+        McAuthorityObserverSnapshot draining = hub.snapshot();
+        check(draining.queueDepth() == 904L, "bounded tick drain lost debt accounting");
+        check(McAuthorityObserverReporter.verdict(draining).equals("DRAINING"),
+                "bounded debt was reported as a terminal failure");
+        check(hub.drainAvailableBounded() == 904, "second tick did not clear retained debt");
+        McAuthorityObserverSnapshot snapshot = hub.snapshot();
+        check(snapshot.queueDepth() == 0L, "tick-budget test left queue debt");
+        check(McAuthorityObserverReporter.verdict(snapshot).equals("PASS"),
+                "cleared debt did not restore the pass verdict");
+        check(snapshot.maximumObservedDepth() == events, "tick-budget peak depth mismatch");
+        check(snapshot.maximumDrainBatch() == McAuthorityObserverHub.MAX_DRAIN_PER_TICK,
+                "tick-budget maximum batch mismatch");
+    }
+
+    private static void cleanDrainProducesCompleteSnapshot() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(64);
+        for (int i = 0; i < 32; i++) {
+            check(hub.observe(
+                    McAuthorityEventType.CHUNK_ADD_HINT, 0, i, 0L,
+                    0L, 0L, 0L, 0L, 0L, 0L
+            ), "clean hub rejected event");
+        }
+        check(hub.drain(32) == 32, "clean hub drain mismatch");
+        McAuthorityObserverSnapshot snapshot = hub.snapshot();
+        check(!snapshot.gateFailed(), "clean audit failed");
+        check(snapshot.logicalEventBytes() == 96 && snapshot.storedEventBytes() == 88,
+                "snapshot event sizing");
+        check(snapshot.reservedPrimitiveBytes() == 6_144L, "snapshot reserved primitive bytes");
+        check(snapshot.acceptedEvents() == 32L && snapshot.consumedEvents() == 32L, "clean counts");
+        check(snapshot.queueDepth() == 0L, "clean audit debt");
+        check(snapshot.drainPasses() == 1L, "drain pass count");
+        check(snapshot.maximumObservedDepth() == 32L, "peak queue depth");
+        check(snapshot.maximumDrainBatch() == 32L, "maximum drain batch");
+        check(snapshot.maximumDrainNanos() >= 0L, "maximum drain duration");
+        check(snapshot.firstSequence() == 0L && snapshot.nextExpectedSequence() == 32L, "sequence range");
+        check(snapshot.observedTypeMask() == 1L, "observed type mask");
+        check(snapshot.countsByType()[McAuthorityEventType.CHUNK_ADD_HINT.id()] == 32L, "type count");
+    }
+
+    private static void overflowPermanentlyFailsGate() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(64);
+        for (int i = 0; i < 64; i++) {
+            check(hub.observe(
+                    McAuthorityEventType.PARTICLE_FACTORY_CREATED, 0, i, 0L,
+                    0L, 0L, 0L, 0L, 0L, 0L
+            ), "overflow setup failed");
+        }
+        check(!hub.observe(
+                McAuthorityEventType.PARTICLE_FACTORY_CREATED, 0, 64L, 0L,
+                0L, 0L, 0L, 0L, 0L, 0L
+        ), "overflow event was accepted");
+        check(hub.drain(64) == 64, "overflow drain mismatch");
+        McAuthorityObserverSnapshot snapshot = hub.snapshot();
+        check(snapshot.gateFailed() && snapshot.overflowEvents() == 1L, "overflow did not fail gate");
+        check(McAuthorityObserverReporter.verdict(snapshot).equals("FAIL"),
+                "overflow did not produce the terminal failure verdict");
+        check(snapshot.queueDepth() == 0L, "overflow recovery left debt");
+        check(snapshot.maximumObservedDepth() == 64L, "overflow peak depth was not retained");
+    }
+
+    private static void wrongThreadsPermanentlyFailGate() throws InterruptedException {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(64);
+        check(hub.observe(
+                McAuthorityEventType.LEVEL_CHANGED, 0, 0L, 0L,
+                0L, 0L, 0L, 0L, 0L, 0L
+        ), "thread setup offer failed");
+        AtomicInteger drained = new AtomicInteger();
+        Thread consumer = Thread.ofPlatform().start(() -> drained.set(hub.drain(64)));
+        consumer.join();
+        check(drained.get() == 1, "first consumer did not drain");
+        check(hub.drain(64) == 0, "second consumer acquired audit ownership");
+        McAuthorityObserverSnapshot snapshot = hub.snapshot();
+        check(snapshot.gateFailed(), "thread violations did not fail gate");
+        check(snapshot.producerThreadViolations() == 1L, "producer thread violation missing");
+        check(snapshot.consumerThreadViolations() == 1L, "consumer thread violation missing");
+    }
+
+    private static void externalFailurePermanentlyFailsGate() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(64);
+        hub.markExternalFailure();
+        check(hub.snapshot().gateFailed(), "external failure did not fail gate");
+    }
+}

@@ -6,7 +6,11 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 $repositoryRoot = $PSScriptRoot
-$versionDirectory = 'D:\local专用\soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
+# Windows PowerShell 5.1 decodes a UTF-8 script without a BOM through the active
+# ANSI code page. Keep the source ASCII-only so the fixed Unicode game path is
+# reconstructed identically under both Windows PowerShell 5.1 and PowerShell 7.
+$gameUserDirectory = -join ([char[]](0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
+$versionDirectory = Join-Path "D:\$gameUserDirectory" 'soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
 $sourceJar = Join-Path $repositoryRoot 'build\libs\MCVulkanRT-0.1.0.jar'
 $deployedJar = Join-Path $versionDirectory 'mods\MCVulkanRT-0.1.0.jar'
 $optionsPath = Join-Path $versionDirectory 'options.txt'
@@ -42,6 +46,7 @@ $smokeArguments = @(
     '--height', '1440'
     '--max-heap', '8G'
     '--enable-smoke-causality'
+    '--memory-audit'
     '--require-runtime-dispatch'
     '--require-world-tlas-dispatch'
     '--require-gpu-shared-presentation'
