@@ -20,6 +20,7 @@ def resourceExpansionProperties = [
         mod_name          : project.mod_name,
         minecraft         : project.minecraft_version,
         loader_version    : project.loader_version,
+        lifecycle_version : project.fabric_lifecycle_events_version,
         java_version      : project.java_version,
         build_revision    : buildRevision,
         build_epoch_millis: buildEpochMillis
@@ -35,8 +36,14 @@ loom {
 }
 
 def rtRendererCoordinate = "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+def fabricLifecycleCoordinate = "net.fabricmc.fabric-api:fabric-lifecycle-events-v1:${project.fabric_lifecycle_events_version}"
 def sharedLwjglVersion = '3.4.2'
 def rtRendererRuntime = configurations.create('rtRendererRuntime') {
+    canBeConsumed = false
+    canBeResolved = true
+    transitive = true
+}
+def fabricLifecycleRuntime = configurations.create('fabricLifecycleRuntime') {
     canBeConsumed = false
     canBeResolved = true
     transitive = true
@@ -57,6 +64,8 @@ configurations.configureEach {
 dependencies {
     implementation rtRendererCoordinate
     add('rtRendererRuntime', rtRendererCoordinate)
+    implementation fabricLifecycleCoordinate
+    add('fabricLifecycleRuntime', fabricLifecycleCoordinate)
 
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings files('gradle/mappings/minecraft-26.1-empty-named.jar')
@@ -70,11 +79,12 @@ dependencies {
 // or compiling against an implementation module in this project.
 afterEvaluate {
     def rendererArtifacts = rtRendererRuntime.resolvedConfiguration.resolvedArtifacts
+    def lifecycleArtifacts = fabricLifecycleRuntime.resolvedConfiguration.resolvedArtifacts
     def minecraftLwjglArtifacts = configurations.runtimeClasspath
             .resolvedConfiguration
             .resolvedArtifacts
             .findAll { artifact -> artifact.moduleVersion.id.group == 'org.lwjgl' }
-    (rendererArtifacts + minecraftLwjglArtifacts)
+    (rendererArtifacts + lifecycleArtifacts + minecraftLwjglArtifacts)
             .unique { artifact -> artifact.file.absolutePath }
             .findAll { artifact ->
                 !artifact.file.name.contains('natives-windows-arm64')
@@ -109,6 +119,17 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs.addAll(['-Xlint:deprecation', '-Xlint:unchecked'])
 }
 
+def nativeRuntimeJvmArgs = [
+        '--enable-native-access=ALL-UNNAMED',
+        '--sun-misc-unsafe-memory-access=allow'
+]
+tasks.withType(JavaExec).configureEach {
+    jvmArgs nativeRuntimeJvmArgs
+}
+tasks.withType(Test).configureEach {
+    jvmArgs nativeRuntimeJvmArgs
+}
+
 tasks.withType(ProcessResources).configureEach {
     filteringCharset = 'UTF-8'
     inputs.properties(resourceExpansionProperties)
@@ -122,4 +143,58 @@ tasks.withType(ProcessResources).configureEach {
 
 tasks.named('test') {
     failOnNoDiscoveredTests = false
+}
+
+tasks.register('rtRendererLifecycleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the host-only G1 lifecycle, concurrency, teardown, and throughput gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycleSelfTest'
+}
+
+tasks.register('rtRendererProviderLifecycleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Opens and closes the published RTRenderer provider without Minecraft.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererProviderLifecycleSelfTest'
+}
+
+tasks.register('mcAuthorityObserverSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the host-only G2 authority transport, fault, allocation, and throughput gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverSelfTest'
+}
+
+tasks.register('rtAuthorityRegistrySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G3 registry convergence, ABA, fault, diagnostic, and joint G2-G3 performance gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRegistrySelfTest'
+    // The measured burst deliberately materializes a 65x65x24 persistent registry. Prevent
+    // the standalone JVM's tiny adaptive startup heap from inserting expansion GC into a
+    // sub-3ms host timing gate; Minecraft itself runs this path inside a multi-GB client heap.
+    minHeapSize = '512m'
+    maxHeapSize = '1g'
+}
+
+tasks.register('rtContentDependencySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G4 content, light-ticket, dependency-fanout, stamp, and throughput gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtContentDependencySelfTest'
+    minHeapSize = '512m'
+    maxHeapSize = '1g'
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('rtRendererLifecycleSelfTest')
+    dependsOn tasks.named('mcAuthorityObserverSelfTest')
+    dependsOn tasks.named('rtAuthorityRegistrySelfTest')
+    dependsOn tasks.named('rtContentDependencySelfTest')
 }

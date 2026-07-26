@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "top.ceroxe.mcvulkanrt.mixin",
+  "client": [
+    "BlockEntityRenderDispatcherMixin",
+    "BlockEntityMixin",
+    "ClientChunkCacheMixin",
+    "ClientChunkCacheStorageMixin",
+    "ClientLevelEntityCallbacksMixin",
+    "ClientLevelMixin",
+    "ClientPacketListenerMixin",
+    "EntityRenderDispatcherMixin",
+    "GameRendererMixin",
+    "LevelChunkMixin",
+    "LevelExtractorMixin",
+    "ModelManagerMixin",
+    "ParticleEngineMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

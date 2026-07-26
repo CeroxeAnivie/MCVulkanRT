@@ -3,15 +3,24 @@
   "id": "${mod_id}",
   "version": "${version}",
   "name": "${mod_name}",
-  "description": "Minecraft 26.2 Vulkan RT renderer scaffold with RTRendererAPI bundled.",
+  "description": "Minecraft 26.2 Vulkan RT host with a gated renderer lifecycle.",
   "authors": [
     "Codex"
   ],
   "contact": {},
   "license": "All-Rights-Reserved",
   "environment": "client",
+  "entrypoints": {
+    "client": [
+      "top.ceroxe.mcvulkanrt.MCVulkanRTClient"
+    ]
+  },
+  "mixins": [
+    "mcvulkanrt.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
+    "fabric-lifecycle-events-v1": "${lifecycle_version}",
     "minecraft": "${minecraft}",
     "java": ">=${java_version}"
   }
