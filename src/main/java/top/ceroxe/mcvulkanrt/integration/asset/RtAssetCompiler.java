@@ -69,6 +69,13 @@ public final class RtAssetCompiler implements AutoCloseable {
                 DEFAULT_RESULT_BYTE_CAPACITY, DEFAULT_PER_RESULT_BYTE_CAPACITY);
     }
 
+    /** Allocation-free downstream readiness observation; detailed counters remain snapshot-only. */
+    public boolean gateFailed() {
+        synchronized (lock) {
+            return gateFailed;
+        }
+    }
+
     public RtAssetCompiler(
             RtAssetBuildValidity validity,
             int taskCapacity,

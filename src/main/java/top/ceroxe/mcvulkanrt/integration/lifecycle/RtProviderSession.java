@@ -17,11 +17,11 @@ import java.util.Objects;
  */
 final class RtProviderSession {
     private final RayTracingRenderer renderer;
-    private final boolean vulkanInteropAvailable;
+    private final VulkanFrameInterop vulkanInterop;
 
-    private RtProviderSession(RayTracingRenderer renderer, boolean vulkanInteropAvailable) {
+    private RtProviderSession(RayTracingRenderer renderer, VulkanFrameInterop vulkanInterop) {
         this.renderer = renderer;
-        this.vulkanInteropAvailable = vulkanInteropAvailable;
+        this.vulkanInterop = vulkanInterop;
     }
 
     static RtProviderSession open(
@@ -39,11 +39,11 @@ final class RtProviderSession {
             if (!evidence.readyAndConsistent()) {
                 throw new ProviderHealthException("provider status/health is not READY after open");
             }
-            boolean interopAvailable = opened.extension(VulkanFrameInterop.class).isPresent();
-            if (requireVulkanInterop && !interopAvailable) {
+            VulkanFrameInterop interop = opened.extension(VulkanFrameInterop.class).orElse(null);
+            if (requireVulkanInterop && interop == null) {
                 throw new MissingVulkanInteropException();
             }
-            return new RtProviderSession(opened, interopAvailable);
+            return new RtProviderSession(opened, interop);
         } catch (Throwable openFailure) {
             if (opened != null) {
                 verifyOpenFailureCleanup(opened, openFailure);
@@ -80,6 +80,15 @@ final class RtProviderSession {
             }
         }
         return attempt;
+    }
+
+    VulkanFrameInterop.FramePollResult pollLatestFrame() {
+        if (vulkanInterop == null) throw new MissingVulkanInteropException();
+        VulkanFrameInterop.FramePollResult result = vulkanInterop.pollLatestFrame();
+        if (result == null) {
+            throw new ProviderContractException("renderer returned null Vulkan frame poll evidence");
+        }
+        return result;
     }
 
     ProviderEvidence observe() {
@@ -119,7 +128,7 @@ final class RtProviderSession {
     }
 
     boolean vulkanInteropAvailable() {
-        return vulkanInteropAvailable;
+        return vulkanInterop != null;
     }
 
     private static ProviderEvidence observe(RayTracingRenderer renderer) {

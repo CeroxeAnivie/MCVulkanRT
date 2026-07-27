@@ -262,6 +262,14 @@ tasks.register('rtSceneTransactionSelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('rtFrameCoordinatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G9 frame admission, rendered-revision and lease ownership gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.frame.RtFrameCoordinatorSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
@@ -271,4 +279,5 @@ tasks.named('check') {
     dependsOn tasks.named('rtSemanticGateSelfTest')
     dependsOn tasks.named('rtAssetCompilerSelfTest')
     dependsOn tasks.named('rtSceneTransactionSelfTest')
+    dependsOn tasks.named('rtFrameCoordinatorSelfTest')
 }

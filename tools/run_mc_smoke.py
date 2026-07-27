@@ -65,6 +65,7 @@ G6_SEMANTIC_EXPRESSIBILITY_MARKER = "MCVulkanRT G6 semantic expressibility"
 G7_HOST_ASSET_COMPILATION_MARKER = "MCVulkanRT G7 host asset compilation"
 G7_ASSET_COMPLETION_MARKER = "MCVulkanRT G7 host asset compilation first-completion:"
 G8_SCENE_TRANSACTION_MARKER = "MCVulkanRT G8 scene transaction audit"
+G9_FRAME_ADMISSION_MARKER = "MCVulkanRT G9 frame admission audit"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -104,6 +105,7 @@ DEFAULT_EXPECTED_MARKERS = (
     G6_SEMANTIC_EXPRESSIBILITY_MARKER,
     G7_ASSET_COMPLETION_MARKER,
     G8_SCENE_TRANSACTION_MARKER,
+    G9_FRAME_ADMISSION_MARKER,
     MINECRAFT_VULKAN_BACKEND_MARKER,
     CAPABILITY_MARKER,
     NATIVE_BACKEND_MARKER,
@@ -584,7 +586,7 @@ def validate_smoke_max_heap(max_heap: str) -> None:
         "g": 1024 * 1024 * 1024,
     }[match.group(2).lower()]
     if int(match.group(1)) * multiplier > MAX_SMOKE_HEAP_BYTES:
-        fail("smoke --max-heap must not exceed the cumulative G0-G8 ceiling of 5 GiB")
+        fail("smoke --max-heap must not exceed the cumulative G0-G9 ceiling of 5 GiB")
 
 
 def main() -> int:

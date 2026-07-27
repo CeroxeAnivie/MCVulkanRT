@@ -193,6 +193,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             scene.tick(blockedSections.size() != 0);
             retireOldWorldIdentitiesAfterAcceptedReset();
         }
+        if (compiler.gateFailed()) gateFailed = true;
     }
 
     RtAssetCompilationPipelineSnapshot snapshot() {
@@ -235,6 +236,22 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                         || sceneSnapshot != null && sceneSnapshot.gateFailed(),
                 compilerSnapshot, sceneSnapshot
         );
+    }
+
+    long acceptedSceneRevision() {
+        return scene == null ? -1L : scene.acceptedSceneRevision();
+    }
+
+    long acceptedSceneResetCount() {
+        return scene == null ? 0L : scene.acceptedResetCount();
+    }
+
+    boolean frameSemanticBlocked() {
+        return blockedSections.size() != 0;
+    }
+
+    boolean frameGateFailed() {
+        return gateFailed || scene != null && scene.gateFailed();
     }
 
     @Override

@@ -157,6 +157,22 @@ public final class McAuthorityObserverHub {
         return assetPipeline == null ? null : assetPipeline.snapshot();
     }
 
+    long acceptedSceneRevision() {
+        return assetPipeline == null ? -1L : assetPipeline.acceptedSceneRevision();
+    }
+
+    long acceptedSceneResetCount() {
+        return assetPipeline == null ? 0L : assetPipeline.acceptedSceneResetCount();
+    }
+
+    boolean frameSemanticBlocked() {
+        return assetPipeline == null || assetPipeline.frameSemanticBlocked();
+    }
+
+    boolean frameGateFailed() {
+        return gateFailed() || assetPipeline == null || assetPipeline.frameGateFailed();
+    }
+
     void drainAndResetForShutdown() {
         int passes = 0;
         while (queue.depth() != 0L && passes < MAX_SHUTDOWN_DRAIN_PASSES) {

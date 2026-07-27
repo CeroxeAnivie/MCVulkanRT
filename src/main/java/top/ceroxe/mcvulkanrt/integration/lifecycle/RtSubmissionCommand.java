@@ -56,7 +56,8 @@ final class RtSubmissionCommand<T> {
 
     enum Kind {
         APPLY(1),
-        FRAME(2);
+        FRAME(2),
+        POLL_FRAME(3);
 
         private final int traceId;
 

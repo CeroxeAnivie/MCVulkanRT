@@ -1,23 +1,25 @@
 package top.ceroxe.mcvulkanrt.integration.scene;
 
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetBuildResult;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotTaskStamp;
 
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Predicate;
 
 /** Fixed-capacity result owner with latest-key coalescing and exact pre-apply validity checks. */
 final class RtSceneResultQueue {
     private final RtAssetBuildResult[] results;
-    private final LongOpenHashSet sectionKeys = new LongOpenHashSet();
+    private final Long2IntOpenHashMap indexBySection = new Long2IntOpenHashMap();
     private int size;
     private int maximumSize;
+    private long staleBeforeDrain;
+    private long releasedBeforeDrain;
 
     RtSceneResultQueue(int capacity) {
         if (capacity <= 0) throw new IllegalArgumentException("result capacity must be positive");
         results = new RtAssetBuildResult[capacity];
+        indexBySection.defaultReturnValue(-1);
     }
 
     boolean canOffer() {
@@ -25,62 +27,73 @@ final class RtSceneResultQueue {
     }
 
     boolean offer(RtAssetBuildResult result) {
+        RtAssetBuildResult checked = Objects.requireNonNull(result, "result");
+        long sectionKey = checked.stamp().key();
+        int existing = indexBySection.get(sectionKey);
+        if (existing >= 0) {
+            // The newest result is the only candidate that can still pass exact validity. Close
+            // the superseded lease now so a deep backlog cannot turn drain into O(N^2) rescans.
+            results[existing].close();
+            results[existing] = checked;
+            staleBeforeDrain++;
+            releasedBeforeDrain++;
+            return true;
+        }
         if (!canOffer()) return false;
-        results[size++] = Objects.requireNonNull(result, "result");
+        results[size] = checked;
+        indexBySection.put(sectionKey, size);
+        size++;
         maximumSize = Math.max(maximumSize, size);
         return true;
     }
 
     Drain drainCurrent(Predicate<RtSnapshotTaskStamp> validity, int limit) {
         Objects.requireNonNull(validity, "validity");
-        sectionKeys.clear();
-        long stale = 0L;
-        long released = 0L;
+        long stale = staleBeforeDrain;
+        long released = releasedBeforeDrain;
+        staleBeforeDrain = 0L;
+        releasedBeforeDrain = 0L;
         Throwable failure = null;
-        for (int index = size - 1; index >= 0; index--) {
-            RtAssetBuildResult result = results[index];
+        RtAssetBuildResult[] drained = new RtAssetBuildResult[Math.min(size, limit)];
+        int count = 0;
+        long locallyAccepted = 0L;
+        while (size != 0) {
+            RtAssetBuildResult newest = results[size - 1];
+            boolean localNoOp = newest.empty() && !newest.hasAssetIdentity();
+            if (count >= limit && !localNoOp) break;
+            int index = --size;
+            RtAssetBuildResult result = newest;
+            results[index] = null;
+            indexBySection.remove(result.stamp().key());
             boolean current = false;
             try {
                 current = validity.test(result.stamp());
             } catch (Throwable caught) {
                 failure = caught;
             }
-            if (failure != null || !current || !sectionKeys.add(result.stamp().key())) {
+            if (failure != null || !current) {
                 result.close();
-                results[index] = null;
                 released++;
                 if (failure == null) stale++;
-            }
-        }
-        compact();
-        if (failure != null) {
-            released += clearAndRelease();
-            return new Drain(new RtAssetBuildResult[0], stale, released, 0L, failure);
-        }
-
-        RtAssetBuildResult[] drained = new RtAssetBuildResult[Math.min(size, limit)];
-        int count = 0;
-        int retained = 0;
-        long locallyAccepted = 0L;
-        for (int index = 0; index < size; index++) {
-            RtAssetBuildResult result = results[index];
-            if (result.empty() && !result.hasAssetIdentity()) {
-                // A never-published empty Section changes no Provider state. It therefore must
-                // not consume the scarce scene-change budget: doing so fragments sparse real
-                // changes into many expensive apply calls during initial world convergence.
+            } else if (localNoOp) {
                 result.close();
                 released++;
                 locallyAccepted++;
-            } else if (count < limit) {
-                drained[count++] = result;
             } else {
-                results[retained++] = result;
+                drained[count++] = result;
             }
+            if (failure != null) break;
         }
-        Arrays.fill(results, retained, size, null);
-        size = retained;
+        if (failure != null) {
+            for (int index = 0; index < count; index++) {
+                drained[index].close();
+                released++;
+            }
+            released += clearAndRelease();
+            return new Drain(new RtAssetBuildResult[0], stale, released, 0L, failure);
+        }
         return new Drain(
-                count == drained.length ? drained : Arrays.copyOf(drained, count),
+                count == drained.length ? drained : java.util.Arrays.copyOf(drained, count),
                 stale, released, locallyAccepted, null
         );
     }
@@ -89,13 +102,17 @@ final class RtSceneResultQueue {
         long released = 0L;
         for (int index = 0; index < size; index++) {
             RtAssetBuildResult result = results[index];
-            if (result != null && result.isOpen()) {
+            if (result != null) {
                 result.close();
                 released++;
             }
             results[index] = null;
         }
         size = 0;
+        indexBySection.clear();
+        released += releasedBeforeDrain;
+        staleBeforeDrain = 0L;
+        releasedBeforeDrain = 0L;
         return released;
     }
 
@@ -105,15 +122,6 @@ final class RtSceneResultQueue {
 
     int maximumSize() {
         return maximumSize;
-    }
-
-    private void compact() {
-        int write = 0;
-        for (int read = 0; read < size; read++) {
-            if (results[read] != null) results[write++] = results[read];
-        }
-        Arrays.fill(results, write, size, null);
-        size = write;
     }
 
     record Drain(

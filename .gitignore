@@ -3,6 +3,8 @@
 /renderer-core/build/
 **/build/
 /tools/out/
+**/__pycache__/
+*.py[cod]
 /out/
 /run/
 /logs/
