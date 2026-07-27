@@ -7,7 +7,7 @@
 
 本结论只证明 Renderer 的宿主所有权、启动、单写提交、失败冻结、受控关闭和有界
 诊断基础可靠。本节原始阶段不证明 Minecraft authority observer、场景语义、GPU 帧呈现或
-最终 replacement 性能；当前 G2-G7 已分别闭合各自 host scope，G8-G12 仍阻塞。
+最终 replacement 性能；当前 G2-G8 已分别闭合各自 host scope，G9-G12 仍阻塞。
 
 ## 架构与契约
 
@@ -56,7 +56,7 @@
   Provider close、worker termination、bounded trace。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0/G1 工作树；RTRenderer
-  当时发布能力固定为 Maven `0.2.0`，只读源码状态见上。当前累计 G0-G7 候选已升级并
+  当时发布能力固定为 Maven `0.2.0`，只读源码状态见上。当前累计 G0-G8 候选已升级并
   重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：`compileJava`、`testClasses`、完整 `build`、host lifecycle self-test、
   发布 Provider lifecycle self-test、Gradle 三组 dependency report、最终 JAR
@@ -84,6 +84,6 @@
 
 ## 历史阶段边界与当前状态
 
-本报告形成时下一门只能是 G2，且当时严格停止在 G1。当前累计实现已闭合到 G7；最新
-host asset、Minecraft/JFR/NMT 和下一门边界见 `G7_HOST_ASSET_COMPILATION_GATE.md`。G8
-transaction assembler、frame coordinator 和 presenter 仍未实现。
+本报告形成时下一门只能是 G2，且当时严格停止在 G1。当前累计实现已闭合到 G8；最新
+transaction、Minecraft/JFR/NMT 和 Provider apply 性能边界见
+`G8_SCENE_TRANSACTION_GATE.md`。G9 frame coordinator 和 presenter 仍未实现。

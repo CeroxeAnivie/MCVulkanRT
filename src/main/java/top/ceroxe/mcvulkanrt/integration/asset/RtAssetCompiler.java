@@ -207,6 +207,23 @@ public final class RtAssetCompiler implements AutoCloseable {
         return ids.retire(sectionKey, levelEpoch, recordGeneration);
     }
 
+    /**
+     * Exposes only the exact immutable identity needed by G8 retirement.
+     * A busy result means a worker/result lease still owns the generation and must drain first.
+     */
+    public RtAssetRetirementLookup retirement(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        return ids.retirement(sectionKey, levelEpoch, recordGeneration);
+    }
+
+    /** Retires only identities from worlds older than the accepted reset's retained epoch. */
+    public int retireOtherLevelEpochs(long retainedLevelEpoch) {
+        return ids.retireOtherLevelEpochs(retainedLevelEpoch);
+    }
+
     public RtAssetCompilerSnapshot snapshot() {
         synchronized (lock) {
             return new RtAssetCompilerSnapshot(

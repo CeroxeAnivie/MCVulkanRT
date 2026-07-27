@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFailureStage;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 
 /** Point-in-time G5-to-G7 admission, completion and ownership evidence. */
 public record RtAssetCompilationPipelineSnapshot(
@@ -68,6 +69,7 @@ public record RtAssetCompilationPipelineSnapshot(
         long admissionTraceOverwritten,
         boolean closed,
         boolean gateFailed,
-        RtAssetCompilerSnapshot compiler
+        RtAssetCompilerSnapshot compiler,
+        RtSceneGateSnapshot scene
 ) {
 }

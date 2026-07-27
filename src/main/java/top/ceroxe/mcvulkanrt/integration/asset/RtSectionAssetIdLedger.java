@@ -108,6 +108,23 @@ final class RtSectionAssetIdLedger {
         return true;
     }
 
+    synchronized RtAssetRetirementLookup retirement(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        validateOwner(levelEpoch, recordGeneration);
+        int slot = find(sectionKey, levelEpoch, recordGeneration);
+        if (slot < 0) return RtAssetRetirementLookup.absent();
+        if (reserved[slot]) return RtAssetRetirementLookup.busy();
+        if (assetGenerations[slot] <= 0L) {
+            throw new IllegalStateException("unreserved Section identity has no published generation");
+        }
+        return RtAssetRetirementLookup.ready(new RtSectionAssetIds(
+                meshIds[slot], instanceIds[slot], assetGenerations[slot]
+        ));
+    }
+
     synchronized int size() {
         return size;
     }
@@ -125,6 +142,21 @@ final class RtSectionAssetIdLedger {
         Arrays.fill(reserved, false);
         size = 0;
         tombstones = 0;
+    }
+
+    synchronized int retireOtherLevelEpochs(long retainedLevelEpoch) {
+        if (retainedLevelEpoch < 0L) {
+            throw new IllegalArgumentException("retained level epoch must be non-negative");
+        }
+        int retired = 0;
+        for (int slot = 0; slot < states.length; slot++) {
+            if (states[slot] != OCCUPIED || levelEpochs[slot] == retainedLevelEpoch) continue;
+            // A late worker retains its own immutable inputs. Removing its ledger slot makes
+            // publication fail exact commit; its normal discard path then releases byte debt.
+            removeAt(slot);
+            retired++;
+        }
+        return retired;
     }
 
     private Reservation reserveOccupied(

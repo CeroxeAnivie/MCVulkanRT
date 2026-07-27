@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 import top.ceroxe.mcvulkanrt.integration.snapshot.MinecraftSnapshotSource;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 
 /** Owns the bounded G2 transport and its audit consumer. */
 public final class McAuthorityObserverHub {
@@ -16,33 +17,37 @@ public final class McAuthorityObserverHub {
     private final RtAssetCompilationPipeline assetPipeline;
     private final McAuthorityEventConsumer consumer = this::accept;
 
-    public McAuthorityObserverHub() {
+    public McAuthorityObserverHub(RtSceneApplyGateway sceneGateway) {
         this(
                 McAuthorityEventQueue.DEFAULT_CAPACITY,
                 new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
-                true
+                true,
+                sceneGateway
         );
     }
 
     public McAuthorityObserverHub(int capacity) {
-        this(capacity, null, false);
+        this(capacity, null, false, null);
     }
 
     McAuthorityObserverHub(int capacity, RtAuthorityRegistry registry) {
-        this(capacity, registry, false);
+        this(capacity, registry, false, null);
     }
 
     private McAuthorityObserverHub(
             int capacity,
             RtAuthorityRegistry registry,
-            boolean installProductionSnapshots
+            boolean installProductionSnapshots,
+            RtSceneApplyGateway sceneGateway
     ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
         if (installProductionSnapshots) {
             snapshotFactory = new RtSnapshotFactory(registry, new MinecraftSnapshotSource());
-            assetPipeline = new RtAssetCompilationPipeline(registry, snapshotFactory);
+            assetPipeline = new RtAssetCompilationPipeline(
+                    registry, snapshotFactory, java.util.Objects.requireNonNull(sceneGateway, "sceneGateway")
+            );
         } else {
             snapshotFactory = null;
             assetPipeline = null;

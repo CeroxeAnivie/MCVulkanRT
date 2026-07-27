@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityFabricBindings;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverReporter;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -23,7 +24,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 .name("mcvulkanrt-renderer-shutdown")
                 .unstarted(MCVulkanRTClient::shutdownRenderer);
         try {
-            McAuthorityFabricBindings.install();
+            McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
             Runtime.getRuntime().addShutdownHook(shutdownHook);
             ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
                 McAuthorityObserverReporter.reportFinal();

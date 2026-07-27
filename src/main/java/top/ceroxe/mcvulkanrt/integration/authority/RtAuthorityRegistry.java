@@ -33,6 +33,7 @@ public final class RtAuthorityRegistry
     private final RtContentEventBuffer contentEvents = new RtContentEventBuffer();
     private final RtReadySectionQueue readySections;
     private final RtContentDependencyTracker content;
+    private RtSectionRetirementGate sectionRetirementGate = RtSectionRetirementGate.IMMEDIATE;
     private long ownerThreadId = UNBOUND_THREAD;
     private long lastEventSequence = NO_SEQUENCE;
     private long levelEpoch;
@@ -60,6 +61,14 @@ public final class RtAuthorityRegistry
         this.reconciliation = new RtAuthorityReconciliationQueue(health, limits);
         this.readySections = new RtReadySectionQueue(limits.sections());
         this.content = new RtContentDependencyTracker(chunks, health, readySections);
+    }
+
+    void installSectionRetirementGate(RtSectionRetirementGate gate) {
+        Objects.requireNonNull(gate, "gate");
+        if (sectionRetirementGate != RtSectionRetirementGate.IMMEDIATE) {
+            throw new IllegalStateException("Section retirement gate was installed twice");
+        }
+        sectionRetirementGate = gate;
     }
 
     @Override
@@ -464,8 +473,15 @@ public final class RtAuthorityRegistry
             long retiredGeneration,
             long retirementGeneration
     ) {
-        if (retirementGeneration <= retiredGeneration
-                || !content.releaseMembership(kind, key, expectedLevelEpoch, retiredGeneration)) {
+        if (retirementGeneration <= retiredGeneration) {
+            health.failReconciliation();
+            return false;
+        }
+        if (kind == RtAuthorityRecordKind.SECTION
+                && !sectionRetirementGate.release(key, expectedLevelEpoch, retiredGeneration)) {
+            return false;
+        }
+        if (!content.releaseMembership(kind, key, expectedLevelEpoch, retiredGeneration)) {
             health.failReconciliation();
             return false;
         }

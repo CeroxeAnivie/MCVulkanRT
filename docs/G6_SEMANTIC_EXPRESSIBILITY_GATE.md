@@ -14,7 +14,7 @@ RTRendererAPI 0.3.0 correctness capability 而阻塞。
 
 这不等于 67 个 feature 已实现，更不等于 replacement ready。G6 不生成 texture/material/
 mesh/instance/light，不调用 `SceneTransaction`，不访问 Provider 实现包、shader 或 presentation，
-本门自身不推进 G7。当前累计实现已完成 G7 host asset compilation，但
+本门自身不推进 G7。当前累计实现已完成 G7 host asset compilation 与 G8 atomic transaction，但
 `replacementReady=false`；所有 BLOCKED 与性能债务必须由后续 Gate 消费，不能静默 fallback
 或绕过。
 
@@ -159,5 +159,6 @@ execution 栈没有 MCVulkanRT G0-G6 热点。JFR SHA-256 为
 ## 历史阶段边界与当前状态
 
 本报告形成时下一门严格是 G7，且当时停在 G6。当前 G7 已按 `SUPPORTED` fail-closed 消费并
-把 granularity/cost/debt 带入资产 owner、queue、benchmark；结果见
-`G7_HOST_ASSET_COMPILATION_GATE.md`。当前下一门是 G8，本轮不推进。
+把 granularity/cost/debt 带入资产 owner、queue、benchmark；G8 又将该债务带入公开 API
+transaction 与实机 apply 漏斗。结果见 `G7_HOST_ASSET_COMPILATION_GATE.md` 与
+`G8_SCENE_TRANSACTION_GATE.md`。当前下一门是 G9，本轮不推进。

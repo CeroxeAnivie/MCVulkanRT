@@ -12,6 +12,8 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 import top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticReporter;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -22,11 +24,11 @@ public final class McAuthorityFabricBindings {
     private McAuthorityFabricBindings() {
     }
 
-    public static void install() {
+    public static void install(RtSceneApplyGateway sceneGateway) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
-        McAuthorityObservers.activateProduction();
+        McAuthorityObservers.activateProduction(sceneGateway);
         try {
             // Fabric's CHUNK_LOAD fires after every successful packet application, including an
             // in-place refresh. Its current TAIL injection also fires with null when vanilla
@@ -67,6 +69,7 @@ public final class McAuthorityFabricBindings {
             RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
             RtSemanticReporter.reportInstalled();
             RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
+            RtSceneReporter.reportInstalled(McAuthorityObservers.sceneSnapshot());
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;
