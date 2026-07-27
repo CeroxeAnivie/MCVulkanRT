@@ -4,6 +4,7 @@ import com.sun.management.ThreadMXBean;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
+import top.ceroxe.mcvulkanrt.integration.snapshot.MinecraftSnapshotSourceColorSelfTest;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtBlockEntitySnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtBlockEntitySnapshotData;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtEntitySnapshot;
@@ -14,8 +15,9 @@ import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotAuthority;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFailureStage;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotSourceException;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotTraceEntry;
-import top.ceroxe.mcvulkanrt.integration.snapshot.RtTintChannel;
 
 import java.lang.management.ManagementFactory;
 import java.util.concurrent.atomic.AtomicReference;
@@ -31,6 +33,7 @@ public final class RtSnapshotFactorySelfTest {
     public static void main(String[] args) throws InterruptedException {
         long started = System.nanoTime();
         immutableSectionSurvivesSourceMutation();
+        MinecraftSnapshotSourceColorSelfTest.verifyArgbToRgbBoundary();
         maximumAndEmptySectionsAreDeterministic();
         staleDependencyAfterCopyIsRejected();
         incompleteDuplicateAndExceptionalSourcesReleaseLeases();
@@ -62,7 +65,6 @@ public final class RtSnapshotFactorySelfTest {
         int state = snapshot.blockStateId(4, 5, 6);
         int light = snapshot.packedLight(-1, 0, 16);
         long seed = snapshot.modelSeed(3, 2, 1);
-        int tint = snapshot.tintRgb(RtTintChannel.WATER, 3, 2, 1);
         long firstBe = snapshot.blockEntityPosition(0);
         check(snapshot.stamp().resources().originEpoch() == 7L, "origin epoch was not captured");
         check(snapshot.stamp().dependencyStamp().fingerprint() != 0L, "missing dependency evidence");
@@ -74,8 +76,6 @@ public final class RtSnapshotFactorySelfTest {
         check(snapshot.blockStateId(4, 5, 6) == state, "snapshot retained mutable block source");
         check(snapshot.packedLight(-1, 0, 16) == light, "snapshot retained mutable light source");
         check(snapshot.modelSeed(3, 2, 1) == seed, "snapshot model seed changed after capture");
-        check(snapshot.tintRgb(RtTintChannel.WATER, 3, 2, 1) == tint,
-                "snapshot retained mutable tint source");
         check(snapshot.blockEntityPosition(0) == firstBe, "snapshot BE list changed after capture");
         check(snapshot.blockEntityPosition(0) < snapshot.blockEntityPosition(1),
                 "BE positions were not canonicalized");
@@ -166,14 +166,37 @@ public final class RtSnapshotFactorySelfTest {
                 "duplicate voxel write was accepted");
         check(duplicateFactory.snapshot().activeLeases() == 0, "duplicate source leaked a lease");
 
+        RtSnapshotTestSource argbModelTint = new RtSnapshotTestSource();
+        argbModelTint.invalidModelTint = true;
+        RtSnapshotFactory argbModelTintFactory =
+                new RtSnapshotFactory(fixture.registry, argbModelTint, () -> 0L, 1, 16);
+        RtSnapshotCaptureResult<RtSectionSnapshot> argbModelTintResult =
+                argbModelTintFactory.captureSection(sectionKey);
+        check(argbModelTintResult.status() == RtSnapshotCaptureStatus.INVALID_SOURCE
+                        && argbModelTintResult.failureStage() == RtSnapshotFailureStage.POST_VALIDATION,
+                "strict RGB24 writer accepted an unnormalized ARGB model tint");
+        check(argbModelTintFactory.snapshot().activeLeases() == 0,
+                "invalid ARGB source leaked its acquired snapshot slot");
+
         RtSnapshotTestSource throwing = new RtSnapshotTestSource();
-        throwing.sectionFailure = new RuntimeException("injected source failure");
+        throwing.sectionFailure = new RtSnapshotSourceException(
+                RtSnapshotFailureStage.LIGHT,
+                new RuntimeException("injected source failure")
+        );
         RtSnapshotFactory throwingFactory = new RtSnapshotFactory(fixture.registry, throwing, () -> 0L, 1, 16);
-        check(throwingFactory.captureSection(sectionKey).status() == RtSnapshotCaptureStatus.SOURCE_FAILURE,
+        RtSnapshotCaptureResult<RtSectionSnapshot> throwingResult =
+                throwingFactory.captureSection(sectionKey);
+        check(throwingResult.status() == RtSnapshotCaptureStatus.SOURCE_FAILURE
+                        && throwingResult.failureStage() == RtSnapshotFailureStage.LIGHT
+                        && throwingResult.dependencyFingerprint() != 0L,
                 "source exception was not classified");
         RtSnapshotFactorySnapshot failure = throwingFactory.snapshot();
         check(failure.activeLeases() == 0 && failure.sourceFailures() == 1L && failure.gateFailed(),
                 "source exception did not close and fail the gate");
+        RtSnapshotTraceEntry failureTrace = throwingFactory.traceEntry(0L);
+        check(failureTrace != null && failureTrace.failureStage() == RtSnapshotFailureStage.LIGHT
+                        && failureTrace.key() == sectionKey,
+                "source failure stage or owner key was lost from the bounded trace");
     }
 
     private static void postCopyAuthorityFailureReleasesLease() {
@@ -208,7 +231,9 @@ public final class RtSnapshotFactorySelfTest {
         RtSnapshotFactory factory = new RtSnapshotFactory(
                 failingAuthority, new RtSnapshotTestSource(), () -> 0L, 1, 16
         );
-        check(factory.captureSection(sectionKey).status() == RtSnapshotCaptureStatus.SOURCE_FAILURE,
+        RtSnapshotCaptureResult<RtSectionSnapshot> result = factory.captureSection(sectionKey);
+        check(result.status() == RtSnapshotCaptureStatus.SOURCE_FAILURE
+                        && result.failureStage() == RtSnapshotFailureStage.POST_VALIDATION,
                 "post-copy authority exception was not classified");
         RtSnapshotFactorySnapshot failure = factory.snapshot();
         check(failure.activeLeases() == 0 && failure.sourceFailures() == 1L && failure.gateFailed(),

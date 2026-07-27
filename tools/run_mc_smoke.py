@@ -62,6 +62,8 @@ RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
 RUNTIME_IDENTITY_MARKER = "mcvulkanrt runtime identity:"
 RT_TAKEOVER_TELEMETRY_MARKER = "rt takeover telemetry:"
 G6_SEMANTIC_EXPRESSIBILITY_MARKER = "MCVulkanRT G6 semantic expressibility"
+G7_HOST_ASSET_COMPILATION_MARKER = "MCVulkanRT G7 host asset compilation"
+G7_ASSET_COMPLETION_MARKER = "MCVulkanRT G7 host asset compilation first-completion:"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -99,6 +101,7 @@ SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
     G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+    G7_ASSET_COMPLETION_MARKER,
     MINECRAFT_VULKAN_BACKEND_MARKER,
     CAPABILITY_MARKER,
     NATIVE_BACKEND_MARKER,
@@ -564,6 +567,24 @@ def validate_smoke_timeout(
         fail("smoke --timeout must be within 20..120 seconds")
 
 
+MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
+
+
+def validate_smoke_max_heap(max_heap: str) -> None:
+    """Keep every stage smoke inside the repository-wide 5 GiB heap budget."""
+    match = re.fullmatch(r"([1-9][0-9]*)([kKmMgG]?)", max_heap)
+    if match is None:
+        fail("smoke --max-heap must be a positive JVM byte size using an optional K, M, or G suffix")
+    multiplier = {
+        "": 1,
+        "k": 1024,
+        "m": 1024 * 1024,
+        "g": 1024 * 1024 * 1024,
+    }[match.group(2).lower()]
+    if int(match.group(1)) * multiplier > MAX_SMOKE_HEAP_BYTES:
+        fail("smoke --max-heap must not exceed the cumulative G0-G7 ceiling of 5 GiB")
+
+
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
@@ -573,6 +594,7 @@ def main() -> int:
         args.require_smoke_screenshot = True
     apply_production_smoke_contract(args)
     validate_smoke_timeout(args.timeout, args.observation_only, args.manual_acceptance)
+    validate_smoke_max_heap(args.max_heap)
     if args.disable_render_replacement and args.enable_render_replacement:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:

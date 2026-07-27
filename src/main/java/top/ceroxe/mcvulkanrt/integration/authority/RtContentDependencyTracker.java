@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCapturePreflight;
+
 import it.unimi.dsi.fastutil.longs.Long2LongMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -12,11 +15,13 @@ final class RtContentDependencyTracker {
     private final RtPacketReconciliationFrontierLedger packetFrontiers;
     private final RtDependencyFanout fanout;
     private final RtDependencyStampFactory stamps;
+    private final RtReadySectionQueue readySections;
     private final Long2LongOpenHashMap stagedSectionLightGenerations =
             new Long2LongOpenHashMap(1 << 17);
 
     private long geometryResourceEpoch;
     private long materialResourceEpoch;
+    private long assetResourceGeneration;
     private long renderConfigEpoch;
     private long lightCommitSerial;
     private long processedEvents;
@@ -43,15 +48,23 @@ final class RtContentDependencyTracker {
     private long lastProcessedBoundarySequence = -1L;
     private int maximumStagedSectionLights;
     private long levelEpoch;
+    private RtSectionRecord resourceInvalidationCursor;
+    private long resourceInvalidationMembershipSerial;
+    private boolean resourceInvalidationPending;
 
-    RtContentDependencyTracker(RtChunkMembershipIndex chunks, RtAuthorityRegistryHealth health) {
+    RtContentDependencyTracker(
+            RtChunkMembershipIndex chunks,
+            RtAuthorityRegistryHealth health,
+            RtReadySectionQueue readySections
+    ) {
         this.chunks = chunks;
         this.health = health;
         this.lightTickets = new RtLightTicketLedger(health);
         this.packetFrontiers = new RtPacketReconciliationFrontierLedger(
                 health, RtContentEventBuffer.DEFAULT_CAPACITY
         );
-        this.fanout = new RtDependencyFanout(chunks, health);
+        this.readySections = readySections;
+        this.fanout = new RtDependencyFanout(chunks, health, readySections);
         this.stamps = new RtDependencyStampFactory(chunks);
     }
 
@@ -110,8 +123,14 @@ final class RtContentDependencyTracker {
                     sequence, subject, capturedGeneration
             );
             case MODEL_RESOURCES_RELOADED -> {
+                if (payload0 <= 0L || payload0 <= assetResourceGeneration) {
+                    failInvalid();
+                    break;
+                }
+                assetResourceGeneration = payload0;
                 geometryResourceEpoch = nextEpoch(geometryResourceEpoch);
                 materialResourceEpoch = nextEpoch(materialResourceEpoch);
+                beginResourceInvalidation();
             }
             case RENDER_CONFIG_INVALIDATED -> renderConfigEpoch = nextEpoch(renderConfigEpoch);
             default -> failInvalid();
@@ -124,6 +143,9 @@ final class RtContentDependencyTracker {
         stagedSectionLightGenerations.clear();
         lightTickets.clear();
         fanout.reset();
+        readySections.clear();
+        resourceInvalidationCursor = null;
+        resourceInvalidationPending = false;
         lightCommitSerial = 0L;
         lastStagedSectionLightSequence = -1L;
         lastProcessedBoundarySequence = -1L;
@@ -200,11 +222,102 @@ final class RtContentDependencyTracker {
         );
     }
 
+    void preflightSection(
+            long sectionKey,
+            boolean admissionBlocked,
+            RtSectionCapturePreflight result
+    ) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
+        if (section == null || !RtContentReadiness.ready(section, chunks, levelEpoch)) return;
+        result.set(
+                admissionBlocked
+                        ? RtSectionCaptureAdmission.AWAITING_AUTHORITY_DRAIN
+                        : RtSectionCaptureAdmission.CAPTURE_REQUIRED,
+                sectionKey, section.levelEpoch, section.generation,
+                section.geometryInputRevision, assetResourceGeneration, renderConfigEpoch
+        );
+    }
+
+    boolean matchesBlockedSectionRevision(
+            long sectionKey,
+            long expectedLevelEpoch,
+            long expectedRecordGeneration,
+            long expectedGeometryInputRevision,
+            long expectedAssetResourceGeneration,
+            long expectedRenderConfigEpoch
+    ) {
+        if (expectedLevelEpoch != levelEpoch
+                || expectedAssetResourceGeneration != assetResourceGeneration
+                || expectedRenderConfigEpoch != renderConfigEpoch) return false;
+        RtSectionRecord section = chunks.activeSection(sectionKey, expectedLevelEpoch);
+        return section != null
+                && section.generation == expectedRecordGeneration
+                && section.geometryInputRevision == expectedGeometryInputRevision;
+    }
+
+    /**
+     * Allocation-free G7 completion validation on the registry owner thread.
+     *
+     * <p>The worker must never read the mutable membership maps. Validation therefore happens
+     * only when the client thread polls a completed immutable build, immediately before its ID
+     * reservation becomes observable. Keeping the record/readiness/vector checks together also
+     * prevents a caller from accidentally validating only part of the captured authority.</p>
+     */
+    boolean matchesAssetBuild(
+            long sectionKey,
+            long expectedLevelEpoch,
+            long expectedRecordGeneration,
+            long expectedChunkGeneration,
+            long expectedLastMutationSequence,
+            RtDependencyStamp dependencyStamp
+    ) {
+        if (dependencyStamp == null || expectedLevelEpoch != levelEpoch) return false;
+        RtSectionRecord section = chunks.activeSection(sectionKey, expectedLevelEpoch);
+        return section != null
+                && section.generation == expectedRecordGeneration
+                && section.chunkGeneration == expectedChunkGeneration
+                && section.lastMutationSequence == expectedLastMutationSequence
+                && RtContentReadiness.ready(section, chunks, expectedLevelEpoch)
+                && validateStamp(dependencyStamp);
+    }
+
     RtDependencyStamp captureStamp(long centerSectionKey) {
         return stamps.capture(
                 centerSectionKey, levelEpoch,
-                geometryResourceEpoch, materialResourceEpoch, renderConfigEpoch
+                geometryResourceEpoch, materialResourceEpoch, assetResourceGeneration,
+                renderConfigEpoch
         );
+    }
+
+    int processResourceInvalidations(int limit) {
+        if (!resourceInvalidationPending || limit <= 0) return 0;
+        long currentSerial = chunks.activeSectionMutationSerial();
+        if (currentSerial != resourceInvalidationMembershipSerial) {
+            resourceInvalidationCursor = chunks.firstActiveSection();
+            resourceInvalidationMembershipSerial = currentSerial;
+        }
+        int processed = 0;
+        while (resourceInvalidationCursor != null && processed < limit) {
+            RtSectionRecord current = resourceInvalidationCursor;
+            resourceInvalidationCursor = current.nextActive;
+            fanout.resourceChanged(current);
+            processed++;
+        }
+        if (resourceInvalidationCursor == null
+                && resourceInvalidationMembershipSerial == chunks.activeSectionMutationSerial()) {
+            resourceInvalidationPending = false;
+        }
+        return processed;
+    }
+
+    boolean resourceInvalidationPending() {
+        return resourceInvalidationPending;
+    }
+
+    private void beginResourceInvalidation() {
+        resourceInvalidationPending = true;
+        resourceInvalidationMembershipSerial = chunks.activeSectionMutationSerial();
+        resourceInvalidationCursor = chunks.firstActiveSection();
     }
 
     void rejectStampCapture() {
@@ -260,7 +373,8 @@ final class RtContentDependencyTracker {
     boolean validateStamp(RtDependencyStamp stamp) {
         return stamps.validate(
                 stamp, levelEpoch,
-                geometryResourceEpoch, materialResourceEpoch, renderConfigEpoch
+                geometryResourceEpoch, materialResourceEpoch, assetResourceGeneration,
+                renderConfigEpoch
         );
     }
 
@@ -271,7 +385,8 @@ final class RtContentDependencyTracker {
             int maximumPendingQueueEvents
     ) {
         return new RtContentTrackerSnapshot(
-                fanout.lastRevision(), geometryResourceEpoch, materialResourceEpoch, renderConfigEpoch,
+                fanout.lastRevision(), geometryResourceEpoch, materialResourceEpoch,
+                assetResourceGeneration, renderConfigEpoch,
                 processedEvents, fullPackets, supersededFullPackets,
                 fullTicketsStaged, fullTicketsCommitted,
                 incrementalTicketsQueued, incrementalTicketsCommitted,
@@ -280,6 +395,7 @@ final class RtContentDependencyTracker {
                 blockMutations, blockEntityMutations, biomeMutations, lightCommitBoundaries,
                 fanout.geometryFanoutSections(), fanout.shadingFanoutSections(),
                 fanout.lightFanoutSections(), fanout.maximumFanoutSections(),
+                fanout.readyAdmissions(), fanout.notReadyAdmissionsFiltered(),
                 stamps.readyCaptures(), stamps.rejectedCaptures(),
                 stamps.validations(), stamps.staleRejections(),
                 membershipReleaseChecks, releasedPacketFrontiers,

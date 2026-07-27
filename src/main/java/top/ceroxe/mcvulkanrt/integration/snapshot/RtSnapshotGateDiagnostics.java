@@ -61,6 +61,22 @@ final class RtSnapshotGateDiagnostics {
             RtSnapshotCaptureStatus status,
             long started
     ) {
+        return rejected(
+                kind, ticket, key, record, status,
+                RtSnapshotFailureStage.NONE, 0L, started
+        );
+    }
+
+    synchronized <T> RtSnapshotCaptureResult<T> rejected(
+            RtAuthorityRecordKind kind,
+            long ticket,
+            long key,
+            RtAuthorityRecordView record,
+            RtSnapshotCaptureStatus status,
+            RtSnapshotFailureStage failureStage,
+            long dependencyFingerprint,
+            long started
+    ) {
         switch (status) {
             case NOT_READY -> notReady++;
             case BACKPRESSURE -> backpressure++;
@@ -80,8 +96,11 @@ final class RtSnapshotGateDiagnostics {
             case CLOSED -> closedAttempts++;
             case CAPTURED -> throw new IllegalArgumentException("captured is not a rejection");
         }
-        record(ticket, kind, status, key, record, 0L, started);
-        return RtSnapshotCaptureResult.rejected(status);
+        record(
+                ticket, kind, status, key, record,
+                dependencyFingerprint, failureStage, started
+        );
+        return RtSnapshotCaptureResult.rejected(status, failureStage, dependencyFingerprint);
     }
 
     synchronized void captured(
@@ -95,7 +114,7 @@ final class RtSnapshotGateDiagnostics {
         captured++;
         record(
                 ticket, kind, RtSnapshotCaptureStatus.CAPTURED,
-                key, record, dependencyFingerprint, started
+                key, record, dependencyFingerprint, RtSnapshotFailureStage.NONE, started
         );
     }
 
@@ -150,6 +169,7 @@ final class RtSnapshotGateDiagnostics {
             long key,
             RtAuthorityRecordView record,
             long fingerprint,
+            RtSnapshotFailureStage failureStage,
             long started
     ) {
         long duration = Math.max(0L, System.nanoTime() - started);
@@ -164,7 +184,7 @@ final class RtSnapshotGateDiagnostics {
                 ticket, kind, status, key,
                 record == null ? 0L : record.levelEpoch(),
                 record == null ? 0L : record.generation(),
-                fingerprint, duration
+                fingerprint, failureStage, duration
         );
     }
 }

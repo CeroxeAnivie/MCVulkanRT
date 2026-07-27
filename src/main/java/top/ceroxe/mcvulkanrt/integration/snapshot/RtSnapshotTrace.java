@@ -23,6 +23,7 @@ final class RtSnapshotTrace {
     private final long[] durations;
     private final byte[] kinds;
     private final byte[] statuses;
+    private final byte[] failureStages;
 
     RtSnapshotTrace(int capacity) {
         if (capacity <= 0 || Integer.bitCount(capacity) != 1) {
@@ -41,6 +42,7 @@ final class RtSnapshotTrace {
         durations = new long[capacity];
         kinds = new byte[capacity];
         statuses = new byte[capacity];
+        failureStages = new byte[capacity];
     }
 
     synchronized void record(
@@ -51,6 +53,7 @@ final class RtSnapshotTrace {
             long levelEpoch,
             long generation,
             long fingerprint,
+            RtSnapshotFailureStage failureStage,
             long durationNanos
     ) {
         long sequence = nextSequence.getAndIncrement();
@@ -65,6 +68,7 @@ final class RtSnapshotTrace {
         durations[index] = durationNanos;
         kinds[index] = (byte) kind.ordinal();
         statuses[index] = (byte) status.ordinal();
+        failureStages[index] = (byte) failureStage.ordinal();
         published.set(index, sequence);
     }
 
@@ -79,7 +83,9 @@ final class RtSnapshotTrace {
                 nanos[index],
                 RtAuthorityRecordKind.values()[Byte.toUnsignedInt(kinds[index])],
                 RtSnapshotCaptureStatus.values()[Byte.toUnsignedInt(statuses[index])],
-                keys[index], levelEpochs[index], generations[index], fingerprints[index], durations[index]
+                keys[index], levelEpochs[index], generations[index], fingerprints[index],
+                RtSnapshotFailureStage.values()[Byte.toUnsignedInt(failureStages[index])],
+                durations[index]
         );
     }
 
@@ -96,8 +102,8 @@ final class RtSnapshotTrace {
     }
 
     long boundedPayloadBytes() {
-        // Eight long arrays (including publication) and two byte arrays. This intentionally
+        // Eight long arrays (including publication) and three byte arrays. This intentionally
         // reports primitive payload, not VM-specific object headers or alignment.
-        return (long) capacity * (Long.BYTES * 8L + Byte.BYTES * 2L);
+        return (long) capacity * (Long.BYTES * 8L + Byte.BYTES * 3L);
     }
 }

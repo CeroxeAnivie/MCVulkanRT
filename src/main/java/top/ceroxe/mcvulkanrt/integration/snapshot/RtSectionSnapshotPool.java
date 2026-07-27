@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.integration.snapshot;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
 
 /** Fixed-memory, non-blocking lease pool. A versioned free-list head prevents stack ABA. */
 final class RtSectionSnapshotPool {
@@ -9,9 +10,11 @@ final class RtSectionSnapshotPool {
     static final int HALO_VOLUME = HALO_EDGE * HALO_EDGE * HALO_EDGE;
     static final int SECTION_EDGE = 16;
     static final int SECTION_VOLUME = SECTION_EDGE * SECTION_EDGE * SECTION_EDGE;
-    static final int TINT_CHANNELS = 4;
+    static final int MODEL_TINTS = RtAssetResourceGeneration.MAX_TINTS_PER_BLOCK;
     static final int MAX_BLOCK_ENTITIES = SECTION_VOLUME;
-    static final int DEFAULT_CAPACITY = 32;
+    // RD32 contains close to 90k Section owners. A 128-slot batch lets the all-air fast path
+    // retire that initial authority set promptly while retaining a small, hard 27 MiB pool bound.
+    static final int DEFAULT_CAPACITY = 128;
     static final int MAX_CAPACITY = 256;
 
     private final Slot[] slots;
@@ -80,9 +83,9 @@ final class RtSectionSnapshotPool {
     long bytesPerSlot() {
         return (long) Integer.BYTES * HALO_VOLUME * 3L
                 + (long) Long.BYTES * SECTION_VOLUME
-                + (long) Integer.BYTES * SECTION_VOLUME * TINT_CHANNELS
+                + (long) Integer.BYTES * SECTION_VOLUME * MODEL_TINTS
                 + (long) Long.BYTES * MAX_BLOCK_ENTITIES
-                + HALO_VOLUME + SECTION_VOLUME;
+                + HALO_VOLUME + SECTION_VOLUME * 2L;
     }
 
     static int haloIndex(int localX, int localY, int localZ) {
@@ -121,11 +124,14 @@ final class RtSectionSnapshotPool {
         final AtomicLong leaseToken = new AtomicLong();
         final int[] voxels = new int[HALO_VOLUME * 3];
         final long[] modelSeeds = new long[SECTION_VOLUME];
-        final int[] tints = new int[SECTION_VOLUME * TINT_CHANNELS];
+        final int[] modelTints = new int[SECTION_VOLUME * MODEL_TINTS];
+        final byte[] modelTintCounts = new byte[SECTION_VOLUME];
         final long[] blockEntityPositions = new long[MAX_BLOCK_ENTITIES];
         final byte[] voxelCoverage = new byte[HALO_VOLUME];
         final byte[] centerCoverage = new byte[SECTION_VOLUME];
+        final byte[] modelTintCoverage = new byte[SECTION_VOLUME];
         int blockEntityCount;
+        boolean emptyCenter;
         int nextFree;
 
         Slot(int index) {

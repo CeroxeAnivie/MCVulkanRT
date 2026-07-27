@@ -17,6 +17,10 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.G6_SEMANTIC_EXPRESSIBILITY_MARKER,
             run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
         )
+        self.assertIn(
+            run_mc_smoke.G7_ASSET_COMPLETION_MARKER,
+            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
+        )
 
 
 class _FakeProcess:
@@ -43,6 +47,13 @@ class _FakeProcess:
 
 
 class SmokeProcessLifecycleTest(unittest.TestCase):
+    def test_smoke_heap_is_mechanically_capped_at_five_gibibytes(self) -> None:
+        for value in ("1", "2G", "5G", "5g", "5120M", "5242880K", "5368709120"):
+            run_mc_smoke.validate_smoke_max_heap(value)
+        for value in ("0", "-1G", "5.1G", "6G", "5121M", "5T", "unbounded"):
+            with self.assertRaises(SystemExit, msg=value):
+                run_mc_smoke.validate_smoke_max_heap(value)
+
     def test_smoke_timeout_is_bounded_to_twenty_through_one_hundred_twenty_seconds(self) -> None:
         run_mc_smoke.validate_smoke_timeout(20.0, False)
         run_mc_smoke.validate_smoke_timeout(120.0, False)

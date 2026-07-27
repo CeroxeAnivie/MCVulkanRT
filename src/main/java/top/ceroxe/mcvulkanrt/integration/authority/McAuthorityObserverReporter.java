@@ -93,6 +93,7 @@ public final class McAuthorityObserverReporter {
         if (snapshot != null) report("client-stopping", snapshot);
         RtAuthorityRegistryReporter.reportFinal(McAuthorityObservers.registrySnapshot());
         RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
+        RtAssetCompilerReporter.reportFinal(McAuthorityObservers.assetPipelineSnapshot());
         RtSnapshotReporter.reportFinal(McAuthorityObservers.snapshotFactorySnapshot());
     }
 

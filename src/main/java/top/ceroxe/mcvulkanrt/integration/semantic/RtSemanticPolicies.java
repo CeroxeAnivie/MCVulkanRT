@@ -35,7 +35,8 @@ final class RtSemanticPolicies {
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
                         RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
                         RtSnapshotCapability.SECTION_MODEL_SEED,
-                        RtSnapshotCapability.RESOURCE_EPOCHS), MESH_GEOMETRY);
+                        RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS), MESH_GEOMETRY);
     }
 
     static RtSemanticPolicy sectionSeed() {
@@ -50,7 +51,8 @@ final class RtSemanticPolicies {
                 RtUpdateGranularity.SECTION_CONTENT_REVISION,
                 RtSemanticCostClass.SECTION_MESH_GENERATION,
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
-                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO), MESH_GEOMETRY);
+                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS), MESH_GEOMETRY);
     }
 
     static RtSemanticPolicy sectionSurface() {
@@ -59,7 +61,9 @@ final class RtSemanticPolicies {
                 RtSemanticCostClass.SECTION_MESH_GENERATION,
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
                         RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
-                        RtSnapshotCapability.RESOURCE_EPOCHS),
+                        RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS,
+                        RtSnapshotCapability.EXACT_MODEL_TINTS),
                 TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
                 MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS);
     }
@@ -69,7 +73,8 @@ final class RtSemanticPolicies {
                 RtUpdateGranularity.SECTION_SHADING_REVISION,
                 RtSemanticCostClass.SECTION_MESH_GENERATION,
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
-                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO),
+                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
+                        RtSnapshotCapability.SECTION_AMBIENT_OCCLUSION),
                 MESH_GEOMETRY, MESH_VERTEX_ATTRIBUTES);
     }
 
@@ -81,7 +86,15 @@ final class RtSemanticPolicies {
                 MESH_GEOMETRY, MESH_VERTEX_ATTRIBUTES);
     }
 
-    static RtSemanticPolicy sectionTint() {
+    static RtSemanticPolicy exactModelTint() {
+        return policyWithInput(RtGenericMapping.MESH_VERTEX_SHADING,
+                RtUpdateGranularity.SECTION_SHADING_REVISION,
+                RtSemanticCostClass.SECTION_MESH_GENERATION,
+                snapshots(RtSnapshotCapability.EXACT_MODEL_TINTS),
+                MESH_GEOMETRY, MESH_VERTEX_ATTRIBUTES);
+    }
+
+    static RtSemanticPolicy sectionBiomeTint() {
         return policyWithInput(RtGenericMapping.MESH_VERTEX_SHADING,
                 RtUpdateGranularity.SECTION_SHADING_REVISION,
                 RtSemanticCostClass.SECTION_MESH_GENERATION,
@@ -89,18 +102,50 @@ final class RtSemanticPolicies {
                 MESH_GEOMETRY, MESH_VERTEX_ATTRIBUTES);
     }
 
+    static RtSemanticPolicy fluidNeighborhood() {
+        return policyWithInput(RtGenericMapping.CPU_SECTION_MESH,
+                RtUpdateGranularity.SECTION_CONTENT_REVISION,
+                RtSemanticCostClass.SECTION_MESH_GENERATION,
+                snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
+                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_FLUID_ASSETS), MESH_GEOMETRY);
+    }
+
+    static RtSemanticPolicy fluidSurface() {
+        return policyWithInput(RtGenericMapping.CPU_SECTION_MESH,
+                RtUpdateGranularity.SECTION_CONTENT_REVISION,
+                RtSemanticCostClass.SECTION_MESH_GENERATION,
+                snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
+                        RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
+                        RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_FLUID_ASSETS),
+                TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
+                MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS);
+    }
+
+    static RtSemanticPolicy fluidTint() {
+        return policyWithInput(RtGenericMapping.MESH_VERTEX_SHADING,
+                RtUpdateGranularity.SECTION_SHADING_REVISION,
+                RtSemanticCostClass.SECTION_MESH_GENERATION,
+                snapshots(RtSnapshotCapability.SECTION_BIOME_TINT,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_FLUID_ASSETS),
+                MESH_GEOMETRY, MESH_VERTEX_ATTRIBUTES);
+    }
+
     static RtSemanticPolicy opaqueMaterialFromResources() {
         return policyWithInput(RtGenericMapping.MATERIAL_ONLY,
                 RtUpdateGranularity.MATERIAL_GENERATION,
                 RtSemanticCostClass.MATERIAL_GENERATION,
-                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS), MATERIAL_ASSET);
+                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS), MATERIAL_ASSET);
     }
 
     static RtSemanticPolicy cutoutMaterialFromResources() {
         return policyWithInput(RtGenericMapping.MATERIAL_ONLY,
                 RtUpdateGranularity.MATERIAL_GENERATION,
                 RtSemanticCostClass.MATERIAL_GENERATION,
-                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS),
+                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS),
                 MATERIAL_ASSET, MATERIAL_BLEND_MODES);
     }
 
@@ -108,7 +153,8 @@ final class RtSemanticPolicies {
         return policyWithInput(RtGenericMapping.MATERIAL_ONLY,
                 RtUpdateGranularity.MATERIAL_GENERATION,
                 RtSemanticCostClass.MATERIAL_GENERATION,
-                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS),
+                snapshots(RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS),
                 MATERIAL_ASSET, MATERIAL_BLEND_MODES, MATERIAL_TRANSMISSION_IOR);
     }
 
@@ -117,7 +163,9 @@ final class RtSemanticPolicies {
                 RtUpdateGranularity.MATERIAL_GENERATION,
                 RtSemanticCostClass.MATERIAL_GENERATION,
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
-                        RtSnapshotCapability.RESOURCE_EPOCHS), MATERIAL_ASSET, MATERIAL_EMISSIVE);
+                        RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS),
+                MATERIAL_ASSET, MATERIAL_EMISSIVE);
     }
 
     static RtSemanticPolicy translucentMaterialFromSectionState() {
@@ -125,7 +173,8 @@ final class RtSemanticPolicies {
                 RtUpdateGranularity.MATERIAL_GENERATION,
                 RtSemanticCostClass.MATERIAL_GENERATION,
                 snapshots(RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
-                        RtSnapshotCapability.RESOURCE_EPOCHS),
+                        RtSnapshotCapability.RESOURCE_EPOCHS,
+                        RtSnapshotCapability.IMMUTABLE_RESOLVED_FLUID_ASSETS),
                 MATERIAL_ASSET, MATERIAL_BLEND_MODES, MATERIAL_TRANSMISSION_IOR);
     }
 

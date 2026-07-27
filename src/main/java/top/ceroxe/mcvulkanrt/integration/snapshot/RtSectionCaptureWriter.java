@@ -12,6 +12,8 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
     private long leaseToken;
     private int voxelCount;
     private int centerCount;
+    private int modelTintCount;
+    private boolean emptySection;
 
     void begin(RtSectionSnapshotPool.Slot target, long targetSectionKey, long targetLeaseToken) {
         if (slot != null) throw new IllegalStateException("capture writer is already active");
@@ -20,9 +22,22 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         leaseToken = targetLeaseToken;
         voxelCount = 0;
         centerCount = 0;
+        modelTintCount = 0;
+        emptySection = false;
+        target.emptyCenter = false;
         target.blockEntityCount = 0;
         Arrays.fill(target.voxelCoverage, (byte) 0);
         Arrays.fill(target.centerCoverage, (byte) 0);
+        Arrays.fill(target.modelTintCoverage, (byte) 0);
+    }
+
+    @Override
+    public void emptySection() {
+        activeSlot();
+        if (emptySection || voxelCount != 0 || centerCount != 0 || modelTintCount != 0) {
+            throw new IllegalStateException("empty Section must be the only capture payload");
+        }
+        emptySection = true;
     }
 
     @Override
@@ -35,6 +50,7 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
             int packedLight
     ) {
         RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
         if (blockStateId < 0 || fluidStateId < 0) {
             throw new IllegalArgumentException("block/fluid state IDs must be non-negative");
         }
@@ -55,30 +71,62 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
             int localX,
             int localY,
             int localZ,
-            long modelSeed,
-            int grassTintRgb,
-            int foliageTintRgb,
-            int dryFoliageTintRgb,
-            int waterTintRgb
+            long modelSeed
     ) {
         RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
         int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
         if (target.centerCoverage[index] != 0) {
             throw new IllegalArgumentException("snapshot source wrote a center voxel twice");
         }
         target.centerCoverage[index] = 1;
         target.modelSeeds[index] = modelSeed;
-        int base = index * RtSectionSnapshotPool.TINT_CHANNELS;
-        target.tints[base] = requireRgb(grassTintRgb);
-        target.tints[base + 1] = requireRgb(foliageTintRgb);
-        target.tints[base + 2] = requireRgb(dryFoliageTintRgb);
-        target.tints[base + 3] = requireRgb(waterTintRgb);
         centerCount++;
+    }
+
+    @Override
+    public void modelTints(
+            int localX,
+            int localY,
+            int localZ,
+            int count,
+            int color0,
+            int color1,
+            int color2,
+            int color3
+    ) {
+        RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
+        int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
+        if (target.modelTintCoverage[index] != 0) {
+            throw new IllegalArgumentException("snapshot source wrote model tints twice");
+        }
+        if (count < 0 || count > RtSectionSnapshotPool.MODEL_TINTS) {
+            throw new IllegalArgumentException("model tint count exceeds the fixed slot shape");
+        }
+        target.modelTintCoverage[index] = 1;
+        target.modelTintCounts[index] = (byte) count;
+        int base = index * RtSectionSnapshotPool.MODEL_TINTS;
+        // Slot reuse does not require clearing inactive colors: readers are bounded by count.
+        // Avoiding four unconditional stores for every one of 4096 cells keeps untinted worlds
+        // on the original G5 hot-path cost while preserving an exact fixed-capacity shape.
+        for (int offset = 0; offset < count; offset++) {
+            int color = switch (offset) {
+                case 0 -> color0;
+                case 1 -> color1;
+                case 2 -> color2;
+                case 3 -> color3;
+                default -> throw new AssertionError(offset);
+            };
+            target.modelTints[base + offset] = requireRgb(color);
+        }
+        modelTintCount++;
     }
 
     @Override
     public void blockEntity(long blockPos) {
         RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
         if (target.blockEntityCount >= RtSectionSnapshotPool.MAX_BLOCK_ENTITIES) {
             throw new IllegalArgumentException("Section contains more block entities than block cells");
         }
@@ -93,12 +141,22 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
     void finish() {
         RtSectionSnapshotPool.Slot target = activeSlot();
         try {
+            if (emptySection) {
+                if (target.blockEntityCount != 0) {
+                    throw new IllegalArgumentException("empty Section retained block entities");
+                }
+                target.emptyCenter = true;
+                return;
+            }
             if (voxelCount != RtSectionSnapshotPool.HALO_VOLUME
                     || centerCount != RtSectionSnapshotPool.SECTION_VOLUME) {
                 throw new IllegalArgumentException(
                         "snapshot source did not fill the complete Section/halo: voxels="
                                 + voxelCount + ", centers=" + centerCount
                 );
+            }
+            if (modelTintCount != RtSectionSnapshotPool.SECTION_VOLUME) {
+                throw new IllegalArgumentException("snapshot source did not fill model tint slots");
             }
             Arrays.sort(target.blockEntityPositions, 0, target.blockEntityCount);
             for (int index = 1; index < target.blockEntityCount; index++) {
@@ -127,11 +185,16 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         slot = null;
         sectionKey = 0L;
         leaseToken = 0L;
+        emptySection = false;
+    }
+
+    private void requireNonEmpty() {
+        if (emptySection) throw new IllegalStateException("empty Section cannot accept cell payload");
     }
 
     private static int requireRgb(int rgb) {
         if ((rgb & 0xff00_0000) != 0) {
-            throw new IllegalArgumentException("biome tint must be an RGB24 value");
+            throw new IllegalArgumentException("model tint must be an RGB24 value");
         }
         return rgb;
     }

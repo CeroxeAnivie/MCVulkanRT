@@ -13,6 +13,7 @@ public final class McAuthorityObserverHub {
     private final McAuthorityObserverAudit audit;
     private final RtAuthorityRegistry registry;
     private final RtSnapshotFactory snapshotFactory;
+    private final RtAssetCompilationPipeline assetPipeline;
     private final McAuthorityEventConsumer consumer = this::accept;
 
     public McAuthorityObserverHub() {
@@ -39,9 +40,13 @@ public final class McAuthorityObserverHub {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
-        this.snapshotFactory = installProductionSnapshots
-                ? new RtSnapshotFactory(registry, new MinecraftSnapshotSource())
-                : null;
+        if (installProductionSnapshots) {
+            snapshotFactory = new RtSnapshotFactory(registry, new MinecraftSnapshotSource());
+            assetPipeline = new RtAssetCompilationPipeline(registry, snapshotFactory);
+        } else {
+            snapshotFactory = null;
+            assetPipeline = null;
+        }
     }
 
     public boolean observe(
@@ -94,6 +99,7 @@ public final class McAuthorityObserverHub {
             registry.reclaimAcknowledgedRetirements(
                     RtAuthorityRegistry.MAX_RETIREMENT_MAINTENANCE_PER_TICK
             );
+            if (assetPipeline != null) assetPipeline.tick();
         }
         return drained;
     }
@@ -142,6 +148,10 @@ public final class McAuthorityObserverHub {
         return snapshotFactory == null ? null : snapshotFactory.snapshot();
     }
 
+    RtAssetCompilationPipelineSnapshot assetPipelineSnapshot() {
+        return assetPipeline == null ? null : assetPipeline.snapshot();
+    }
+
     void drainAndResetForShutdown() {
         int passes = 0;
         while (queue.depth() != 0L && passes < MAX_SHUTDOWN_DRAIN_PASSES) {
@@ -150,6 +160,7 @@ public final class McAuthorityObserverHub {
             passes++;
         }
         if (queue.depth() != 0L) markExternalFailure();
+        if (assetPipeline != null) assetPipeline.close();
         if (snapshotFactory != null) snapshotFactory.close();
         if (registry != null) registry.shutdown();
     }

@@ -4,23 +4,27 @@ import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordKind;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordState;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordView;
 import top.ceroxe.mcvulkanrt.integration.authority.RtContentTrackerSnapshot;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
 
 /** Entity/BE immutable-copy owner; Section pool and neighborhood rules remain separate. */
 final class RtActorSnapshotCapturer {
     private final RtSnapshotAuthority authority;
     private final RtSnapshotSource source;
     private final RtSnapshotEpochSource epochSource;
+    private final RtAssetResourceSource assetResourceSource;
     private final RtSnapshotGateDiagnostics diagnostics;
 
     RtActorSnapshotCapturer(
             RtSnapshotAuthority authority,
             RtSnapshotSource source,
             RtSnapshotEpochSource epochSource,
+            RtAssetResourceSource assetResourceSource,
             RtSnapshotGateDiagnostics diagnostics
     ) {
         this.authority = authority;
         this.source = source;
         this.epochSource = epochSource;
+        this.assetResourceSource = assetResourceSource;
         this.diagnostics = diagnostics;
     }
 
@@ -41,10 +45,12 @@ final class RtActorSnapshotCapturer {
         RtAuthorityRecordView before;
         RtContentTrackerSnapshot contentBefore;
         long originEpoch;
+        RtAssetResourceGeneration assetResources;
         try {
             before = authority.recordView(RtAuthorityRecordKind.ENTITY, key);
             contentBefore = authority.contentSnapshot();
             originEpoch = epochSource.originEpoch();
+            assetResources = assetResourceSource.current();
         } catch (Throwable authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, null,
@@ -61,6 +67,12 @@ final class RtActorSnapshotCapturer {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, before,
                     RtSnapshotCaptureStatus.INVALID_SOURCE, started
+            );
+        }
+        if (!matches(contentBefore, assetResources)) {
+            return diagnostics.rejected(
+                    RtAuthorityRecordKind.ENTITY, ticket, key, before,
+                    RtSnapshotCaptureStatus.NOT_READY, started
             );
         }
         RtEntitySnapshotData data;
@@ -109,7 +121,15 @@ final class RtActorSnapshotCapturer {
                     RtSnapshotCaptureStatus.STALE, started
             );
         }
-        RtSnapshotTaskStamp stamp = actorStamp(ticket, before, originEpoch, contentBefore);
+        if (assetResourceSource.current() != assetResources) {
+            return diagnostics.rejected(
+                    RtAuthorityRecordKind.ENTITY, ticket, key, after,
+                    RtSnapshotCaptureStatus.STALE, started
+            );
+        }
+        RtSnapshotTaskStamp stamp = actorStamp(
+                ticket, before, originEpoch, contentBefore, assetResources
+        );
         RtEntitySnapshot snapshot = new RtEntitySnapshot(stamp, data);
         diagnostics.captured(ticket, before.kind(), key, before, 0L, started);
         return RtSnapshotCaptureResult.captured(snapshot);
@@ -125,10 +145,12 @@ final class RtActorSnapshotCapturer {
         RtAuthorityRecordView before;
         RtContentTrackerSnapshot contentBefore;
         long originEpoch;
+        RtAssetResourceGeneration assetResources;
         try {
             before = authority.recordView(RtAuthorityRecordKind.BLOCK_ENTITY, blockPos);
             contentBefore = authority.contentSnapshot();
             originEpoch = epochSource.originEpoch();
+            assetResources = assetResourceSource.current();
         } catch (Throwable authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, null,
@@ -145,6 +167,12 @@ final class RtActorSnapshotCapturer {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, before,
                     RtSnapshotCaptureStatus.INVALID_SOURCE, started
+            );
+        }
+        if (!matches(contentBefore, assetResources)) {
+            return diagnostics.rejected(
+                    RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, before,
+                    RtSnapshotCaptureStatus.NOT_READY, started
             );
         }
         RtBlockEntitySnapshotData data;
@@ -193,7 +221,15 @@ final class RtActorSnapshotCapturer {
                     RtSnapshotCaptureStatus.STALE, started
             );
         }
-        RtSnapshotTaskStamp stamp = actorStamp(ticket, before, originEpoch, contentBefore);
+        if (assetResourceSource.current() != assetResources) {
+            return diagnostics.rejected(
+                    RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, after,
+                    RtSnapshotCaptureStatus.STALE, started
+            );
+        }
+        RtSnapshotTaskStamp stamp = actorStamp(
+                ticket, before, originEpoch, contentBefore, assetResources
+        );
         RtBlockEntitySnapshot snapshot = new RtBlockEntitySnapshot(stamp, data);
         diagnostics.captured(ticket, before.kind(), blockPos, before, 0L, started);
         return RtSnapshotCaptureResult.captured(snapshot);
@@ -227,13 +263,15 @@ final class RtActorSnapshotCapturer {
             long ticket,
             RtAuthorityRecordView record,
             long originEpoch,
-            RtContentTrackerSnapshot content
+            RtContentTrackerSnapshot content,
+            RtAssetResourceGeneration assetResources
     ) {
         RtResourceSnapshot resources = new RtResourceSnapshot(
                 originEpoch,
                 content.geometryResourceEpoch(),
                 content.materialResourceEpoch(),
-                content.renderConfigEpoch()
+                content.renderConfigEpoch(),
+                assetResources
         );
         return new RtSnapshotTaskStamp(
                 ticket, record.kind(), record.key(), record.levelEpoch(), record.generation(),
@@ -254,7 +292,16 @@ final class RtActorSnapshotCapturer {
                 && !first.gateFailed() && !second.gateFailed()
                 && first.geometryResourceEpoch() == second.geometryResourceEpoch()
                 && first.materialResourceEpoch() == second.materialResourceEpoch()
+                && first.assetResourceGeneration() == second.assetResourceGeneration()
                 && first.renderConfigEpoch() == second.renderConfigEpoch();
+    }
+
+    private static boolean matches(
+            RtContentTrackerSnapshot content,
+            RtAssetResourceGeneration assetResources
+    ) {
+        return content != null && assetResources != null
+                && content.assetResourceGeneration() == assetResources.generation();
     }
 
     private static boolean validBlockEntity(

@@ -35,6 +35,8 @@ final class RtSectionRecord {
     long retiredGeneration;
     RtSectionRecord previousRetiring;
     RtSectionRecord nextRetiring;
+    RtSectionRecord previousActive;
+    RtSectionRecord nextActive;
     boolean empty;
     RtAuthorityRecordState state;
 

@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -41,6 +42,8 @@ public final class McAuthorityObservers {
         }
         RtAuthorityRegistryReporter.reportAfterDrain(hub.registry());
         RtContentDependencyReporter.reportAfterDrain(hub.registry());
+        RtAssetCompilerReporter.reportAfterTick(hub.assetPipelineSnapshot());
+        RtSnapshotReporter.reportAfterTick(hub.snapshotFactorySnapshot());
         return drained;
     }
 
@@ -68,6 +71,11 @@ public final class McAuthorityObservers {
     public static RtSnapshotFactorySnapshot snapshotFactorySnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.snapshotFactorySnapshot();
+    }
+
+    public static RtAssetCompilationPipelineSnapshot assetPipelineSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.assetPipelineSnapshot();
     }
 
     public static void markInstallationFailure() {

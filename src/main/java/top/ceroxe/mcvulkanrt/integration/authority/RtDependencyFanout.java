@@ -10,6 +10,7 @@ import net.minecraft.world.level.ChunkPos;
 final class RtDependencyFanout {
     private final RtChunkMembershipIndex chunks;
     private final RtAuthorityRegistryHealth health;
+    private final RtReadySectionQueue readySections;
     private final RtAuthorityRevisionClock revisions = new RtAuthorityRevisionClock();
     private final LongOpenHashSet sourceScratch = new LongOpenHashSet(1 << 10);
     private final LongOpenHashSet targetScratch = new LongOpenHashSet(1 << 11);
@@ -17,10 +18,17 @@ final class RtDependencyFanout {
     private long shadingFanoutSections;
     private long lightFanoutSections;
     private long maximumFanoutSections;
+    private long readyAdmissions;
+    private long notReadyAdmissionsFiltered;
 
-    RtDependencyFanout(RtChunkMembershipIndex chunks, RtAuthorityRegistryHealth health) {
+    RtDependencyFanout(
+            RtChunkMembershipIndex chunks,
+            RtAuthorityRegistryHealth health,
+            RtReadySectionQueue readySections
+    ) {
         this.chunks = chunks;
         this.health = health;
+        this.readySections = readySections;
     }
 
     void reset() {
@@ -116,7 +124,7 @@ final class RtDependencyFanout {
             RtSectionRecord target = chunks.activeSection(iterator.nextLong(), levelEpoch);
             if (target == null) continue;
             target.lightRevision = revisions.next(health);
-            bumpShading(target);
+            bumpShading(target, true);
             affected++;
         }
         lightFanoutSections += affected;
@@ -141,6 +149,19 @@ final class RtDependencyFanout {
 
     long maximumFanoutSections() {
         return maximumFanoutSections;
+    }
+
+    long readyAdmissions() {
+        return readyAdmissions;
+    }
+
+    long notReadyAdmissionsFiltered() {
+        return notReadyAdmissionsFiltered;
+    }
+
+    void resourceChanged(RtSectionRecord section) {
+        bumpGeometry(section);
+        bumpShading(section, true);
     }
 
     private void bumpGeometryAndShadingNeighborhood(LongOpenHashSet sources, long levelEpoch) {
@@ -216,8 +237,22 @@ final class RtDependencyFanout {
     }
 
     private void bumpShading(RtSectionRecord section) {
+        bumpShading(section, false);
+    }
+
+    private void bumpShading(RtSectionRecord section, boolean requireDependencyClosure) {
         section.shadingInputRevision = revisions.next(health);
         shadingFanoutSections++;
+        if (!RtContentReadiness.ready(section, chunks, section.levelEpoch)
+                || requireDependencyClosure
+                && !RtContentReadiness.dependenciesReady(section, chunks, section.levelEpoch)) {
+            notReadyAdmissionsFiltered++;
+            return;
+        }
+        readyAdmissions++;
+        if (!readySections.offer(section.sectionKey)) {
+            health.failCapacity(readySections.capacity(), readySections.size() + 1L);
+        }
     }
 
     private void recordFanout(long affected) {

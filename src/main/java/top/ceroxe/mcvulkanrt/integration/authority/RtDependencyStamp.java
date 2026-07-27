@@ -14,6 +14,7 @@ public final class RtDependencyStamp {
     private final long levelEpoch;
     private final long geometryResourceEpoch;
     private final long materialResourceEpoch;
+    private final long assetResourceGeneration;
     private final long renderConfigEpoch;
     private final long centerSectionKey;
     private final long[] sectionKeys;
@@ -28,6 +29,7 @@ public final class RtDependencyStamp {
             long levelEpoch,
             long geometryResourceEpoch,
             long materialResourceEpoch,
+            long assetResourceGeneration,
             long renderConfigEpoch,
             long centerSectionKey,
             long[] sectionKeys,
@@ -47,6 +49,7 @@ public final class RtDependencyStamp {
         this.levelEpoch = levelEpoch;
         this.geometryResourceEpoch = geometryResourceEpoch;
         this.materialResourceEpoch = materialResourceEpoch;
+        this.assetResourceGeneration = assetResourceGeneration;
         this.renderConfigEpoch = renderConfigEpoch;
         this.centerSectionKey = centerSectionKey;
         // The constructor is package-private and the tracker transfers fresh arrays that are not
@@ -70,6 +73,10 @@ public final class RtDependencyStamp {
 
     public long materialResourceEpoch() {
         return materialResourceEpoch;
+    }
+
+    public long assetResourceGeneration() {
+        return assetResourceGeneration;
     }
 
     public long renderConfigEpoch() {

@@ -17,6 +17,7 @@ public final class RtContentDependencySelfTest {
         consecutiveFullPacketsRejectOldTicket();
         backloggedReconciliationFrontiersRemainOrdered();
         contentDebtDiagnosticsSeparateQueueAndStagedLights();
+        readyAdmissionFiltersIncompleteActiveNeighbors();
         unloadReplacementRejectsOldIncrementalTicket();
         boundaryAndExactDependencyInvalidation();
         RtPacketReconciliationFrontierSelfTestCases.run();
@@ -33,6 +34,42 @@ public final class RtContentDependencySelfTest {
                 performance.maximumBatchNanos(),
                 System.nanoTime() - started
         );
+    }
+
+    private static void readyAdmissionFiltersIncompleteActiveNeighbors() {
+        Fixture fixture = new Fixture();
+        fixture.activateLevel();
+        long centerChunk = ChunkPos.pack(0, 0);
+        long neighborChunk = ChunkPos.pack(1, 0);
+        long centerSection = SectionPos.asLong(0, 0, 0);
+        fixture.world.putChunk(centerChunk, -2, 5);
+        fixture.world.putChunk(neighborChunk, -2, 5);
+        fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, centerChunk, 0L, 0L, 0L);
+        fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, neighborChunk, 0L, 0L, 0L);
+
+        long centerTicket = fixture.nextTicket();
+        fixture.fullPacket(centerChunk, centerTicket);
+        fixture.fullQueued(centerChunk, centerTicket, -3, 0b111_1111L);
+        fixture.lightApplied(centerChunk, centerTicket, true);
+        fixture.commitBoundary();
+        fixture.flush();
+        check(fixture.registry.sectionContentView(centerSection).ready(),
+                "center Section did not reach local readiness");
+        check(fixture.registry.readySectionDebt() == 0
+                        && fixture.registry.contentSnapshot().notReadyAdmissionsFiltered() > 0L,
+                "active but incomplete neighbor entered the hot ready FIFO");
+
+        long neighborTicket = fixture.nextTicket();
+        fixture.fullPacket(neighborChunk, neighborTicket);
+        fixture.fullQueued(neighborChunk, neighborTicket, -3, 0b111_1111L);
+        fixture.lightApplied(neighborChunk, neighborTicket, true);
+        fixture.commitBoundary();
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() > 0
+                        && fixture.registry.contentSnapshot().readyAdmissions() > 0L,
+                "neighbor completion did not re-admit the previously filtered Section");
+        check(fixture.registry.captureDependencyStamp(centerSection) != null,
+                "re-admitted center Section still lacked an exact dependency stamp");
     }
 
     private static void fullTicketLifecycleAndClassification() {
@@ -102,7 +139,7 @@ public final class RtContentDependencySelfTest {
                 "old stamp survived light/biome changes");
 
         RtDependencyStamp resourceStamp = fixture.registry.captureDependencyStamp(sectionKey);
-        fixture.event(McAuthorityEventType.MODEL_RESOURCES_RELOADED, 0, 0L, 0L, 0L, 0L);
+        fixture.event(McAuthorityEventType.MODEL_RESOURCES_RELOADED, 0, 0L, 0L, 1L, 0L);
         fixture.event(McAuthorityEventType.RENDER_CONFIG_INVALIDATED, 0, 0L, 0L, 0L, 0L);
         fixture.flush();
         check(!fixture.registry.validateDependencyStamp(resourceStamp),

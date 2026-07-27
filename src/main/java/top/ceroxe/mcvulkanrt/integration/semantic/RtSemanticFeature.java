@@ -16,6 +16,9 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.enti
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.frameEnvironment;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.frameFog;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.frameLightmap;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.fluidNeighborhood;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.fluidSurface;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.fluidTint;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.cutoutMaterialFromResources;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.emissiveMaterialFromSectionState;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.opaqueMaterialFromResources;
@@ -29,7 +32,8 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sect
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionSeed;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionState;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionSurface;
-import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionTint;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.exactModelTint;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionBiomeTint;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.spriteAnimation;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.transientState;
 
@@ -47,15 +51,15 @@ public enum RtSemanticFeature {
     BLOCK_EMISSIVE_RESPONSE(RtSemanticDomain.BLOCK, emissiveMaterialFromSectionState()),
 
     FLUID_STATE_IDENTITY(RtSemanticDomain.FLUID, sectionState()),
-    FLUID_SURFACE_HEIGHT(RtSemanticDomain.FLUID, sectionNeighborhood()),
-    FLUID_FACE_VISIBILITY(RtSemanticDomain.FLUID, sectionNeighborhood()),
-    FLUID_FLOW_VECTOR_UV(RtSemanticDomain.FLUID, sectionSurface()),
-    FLUID_STILL_MATERIAL(RtSemanticDomain.FLUID, sectionSurface()),
-    FLUID_FLOWING_MATERIAL(RtSemanticDomain.FLUID, sectionSurface()),
-    FLUID_OVERLAY_MATERIAL(RtSemanticDomain.FLUID, sectionSurface()),
-    FLUID_TINT(RtSemanticDomain.FLUID, sectionTint()),
+    FLUID_SURFACE_HEIGHT(RtSemanticDomain.FLUID, fluidNeighborhood()),
+    FLUID_FACE_VISIBILITY(RtSemanticDomain.FLUID, fluidNeighborhood()),
+    FLUID_FLOW_VECTOR_UV(RtSemanticDomain.FLUID, fluidSurface()),
+    FLUID_STILL_MATERIAL(RtSemanticDomain.FLUID, fluidSurface()),
+    FLUID_FLOWING_MATERIAL(RtSemanticDomain.FLUID, fluidSurface()),
+    FLUID_OVERLAY_MATERIAL(RtSemanticDomain.FLUID, fluidSurface()),
+    FLUID_TINT(RtSemanticDomain.FLUID, fluidTint()),
     FLUID_SURFACE_TRANSMISSION_IOR(RtSemanticDomain.FLUID, translucentMaterialFromSectionState()),
-    FLUID_DEPTH_GEOMETRY(RtSemanticDomain.FLUID, sectionNeighborhood()),
+    FLUID_DEPTH_GEOMETRY(RtSemanticDomain.FLUID, fluidNeighborhood()),
     FLUID_CAMERA_MEDIUM(RtSemanticDomain.FLUID, cameraMedium()),
 
     MATERIAL_SOLID_LAYER(RtSemanticDomain.MATERIAL, opaqueMaterialFromResources()),
@@ -68,10 +72,10 @@ public enum RtSemanticFeature {
     LIGHT_BLOCK_ENTITY_PACKED(RtSemanticDomain.LIGHT, blockEntityLight()),
     LIGHT_DYNAMIC_SCENE(RtSemanticDomain.LIGHT, sceneLight()),
 
-    TINT_BIOME_GRASS(RtSemanticDomain.TINT, sectionTint()),
-    TINT_BIOME_FOLIAGE(RtSemanticDomain.TINT, sectionTint()),
-    TINT_BIOME_DRY_FOLIAGE(RtSemanticDomain.TINT, sectionTint()),
-    TINT_BIOME_WATER(RtSemanticDomain.TINT, sectionTint()),
+    TINT_BIOME_GRASS(RtSemanticDomain.TINT, exactModelTint()),
+    TINT_BIOME_FOLIAGE(RtSemanticDomain.TINT, exactModelTint()),
+    TINT_BIOME_DRY_FOLIAGE(RtSemanticDomain.TINT, exactModelTint()),
+    TINT_BIOME_WATER(RtSemanticDomain.TINT, sectionBiomeTint()),
 
     ANIMATION_BLOCK_SPRITE(RtSemanticDomain.ANIMATION, spriteAnimation()),
     ANIMATION_FLUID_SPRITE(RtSemanticDomain.ANIMATION, spriteAnimation()),

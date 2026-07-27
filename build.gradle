@@ -242,6 +242,16 @@ tasks.register('rtSemanticGateSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGateSelfTest'
 }
 
+tasks.register('rtAssetCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G7 deterministic asset, ownership, fault, backpressure, and performance gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSelfTest'
+    minHeapSize = '512m'
+    maxHeapSize = '1g'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
@@ -249,4 +259,5 @@ tasks.named('check') {
     dependsOn tasks.named('rtContentDependencySelfTest')
     dependsOn tasks.named('rtSnapshotFactorySelfTest')
     dependsOn tasks.named('rtSemanticGateSelfTest')
+    dependsOn tasks.named('rtAssetCompilerSelfTest')
 }

@@ -66,6 +66,7 @@ public final class McAuthorityFabricBindings {
             RtContentDependencyReporter.reportInstalled();
             RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
             RtSemanticReporter.reportInstalled();
+            RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;

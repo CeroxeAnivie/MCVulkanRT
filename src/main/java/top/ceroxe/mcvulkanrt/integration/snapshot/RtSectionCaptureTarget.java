@@ -5,6 +5,9 @@ package top.ceroxe.mcvulkanrt.integration.snapshot;
  * Implementations reject duplicates, missing cells, out-of-range coordinates and late writes.
  */
 public interface RtSectionCaptureTarget {
+    /** Declares an owner-verified all-air center Section; no halo payload is semantically read. */
+    void emptySection();
+
     void voxel(
             int localX,
             int localY,
@@ -18,11 +21,18 @@ public interface RtSectionCaptureTarget {
             int localX,
             int localY,
             int localZ,
-            long modelSeed,
-            int grassTintRgb,
-            int foliageTintRgb,
-            int dryFoliageTintRgb,
-            int waterTintRgb
+            long modelSeed
+    );
+
+    void modelTints(
+            int localX,
+            int localY,
+            int localZ,
+            int count,
+            int color0,
+            int color1,
+            int color2,
+            int color3
     );
 
     void blockEntity(long blockPos);

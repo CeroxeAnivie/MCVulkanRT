@@ -163,6 +163,7 @@ presentation markers 尚不存在；本报告没有把它写成完整 smoke PASS
 - verdict：`PASS (G0+G1+G2+G3 joint closed scope)`；
   `BLOCKED (G4-G12 and final performance/replacement cutover)`。
 
-## 下一门
+## 历史阶段边界与当前状态
 
-下一步只能是 G4 content/light ticket/dependency revision gate。本次严格停止在 G3。
+本报告形成时下一门只能是 G4，且当时严格停止在 G3。当前累计链已闭合到 G7；最新状态与
+G8 交接边界见 `G7_HOST_ASSET_COMPILATION_GATE.md`。

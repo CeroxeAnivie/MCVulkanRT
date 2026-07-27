@@ -6,7 +6,7 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
 
 ## 当前状态
 
-- 当前完成阶段：`G0 + G1 + G2 + G3 + G4 + G5 + G6`。
+- 当前完成阶段：`G0 + G1 + G2 + G3 + G4 + G5 + G6 + G7`。
 - G0 correctness scope：`PASS`。
 - G1 renderer lifecycle/single-writer scope：`PASS`。
 - G2 bounded MC authority observer scope：`PASS`。
@@ -14,14 +14,16 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
 - G4 content/light ticket/dependency scope：`PASS`。
 - G5 immutable Section/entity/BE snapshot scope：`PASS`。
 - G6 semantic expressibility/classification scope：`PASS`。
+- G7 host asset compilation/ownership scope：`PASS`。
 - 最终 performance/replacement cutover：`BLOCKED`，必须由后续 Gate 和
   MC-like 实测解除。
-- 下一步严格是：`G7 - host asset compilation`；本次不推进。
+- 下一步严格是：`G8 - atomic SceneTransaction acceptance`；本次不推进。
 - 当前已有唯一 Fabric client entrypoint、GPU-only Renderer 生命周期和有界 Minecraft
   authority observer、final-state membership registry、ABA-safe record generation、
   generation-bound light ticket、四域 revision、exact 27-neighbor dependency stamp，以及
   bounded primitive-only immutable snapshot lease，以及逐字段 G6 mapping/granularity/cost/blocker/
-  performance-debt 门禁；尚无 G7 资产编译或 RT replacement presentation。
+  performance-debt 门禁，以及有界 G7 资源冻结、双 worker 资产编译、stable ID、completion
+  validity、result lease/byte ownership；尚无 G8 transaction acceptance 或 RT presentation。
 
 完整证据和能力矩阵见
 [`docs/G0_RENDER_AUTHORITY_AUDIT.md`](docs/G0_RENDER_AUTHORITY_AUDIT.md)；G1 的
@@ -37,6 +39,8 @@ G5 的 live-read 边界、不可变快照、租约/内存、故障与性能证�
 [`docs/G5_IMMUTABLE_SNAPSHOT_GATE.md`](docs/G5_IMMUTABLE_SNAPSHOT_GATE.md)。
 G6 的双能力矩阵、逐字段分类、性能债务和故障/性能证据见
 [`docs/G6_SEMANTIC_EXPRESSIBILITY_GATE.md`](docs/G6_SEMANTIC_EXPRESSIBILITY_GATE.md)。
+G7 的资源冻结、host asset 编译、稳定 ID、内存/故障、Minecraft/JFR/NMT 证据见
+[`docs/G7_HOST_ASSET_COMPILATION_GATE.md`](docs/G7_HOST_ASSET_COMPILATION_GATE.md)。
 
 ## 权威参考
 
@@ -65,10 +69,10 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 ```
 
 当前构建验证 G0 依赖基础、G1 host lifecycle、G2 authority transport、G3
-membership registry/ABA、G4 content/light/dependency、G5 immutable snapshot 与 G6 semantic
-expressibility 自测。发布
+membership registry/ABA、G4 content/light/dependency、G5 immutable snapshot、G6 semantic
+expressibility 与 G7 host asset compilation 自测。发布
 Provider 的硬件 open/close 验证需单独运行
-`rtRendererProviderLifecycleSelfTest`。这些结果不能解释为 G7-G12、Minecraft 游戏内
+`rtRendererProviderLifecycleSelfTest`。这些结果不能解释为 G8-G12、Minecraft 游戏内
 RT 画面或最终 replacement 已可用。
 
 ## 保留工具

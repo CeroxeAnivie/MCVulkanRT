@@ -19,20 +19,17 @@ final class RtDependencyStampFactory {
             long levelEpoch,
             long geometryResourceEpoch,
             long materialResourceEpoch,
+            long assetResourceGeneration,
             long renderConfigEpoch
     ) {
         RtSectionRecord center = chunks.activeSection(centerSectionKey, levelEpoch);
-        if (center == null || !RtContentReadiness.ready(center, chunks, levelEpoch)) {
+        if (center == null || !RtContentReadiness.dependenciesReady(center, chunks, levelEpoch)) {
             rejectedCaptures++;
             return null;
         }
         int centerX = SectionPos.x(centerSectionKey);
         int centerY = SectionPos.y(centerSectionKey);
         int centerZ = SectionPos.z(centerSectionKey);
-        if (!allActiveNeighborsReady(centerX, centerY, centerZ, levelEpoch)) {
-            rejectedCaptures++;
-            return null;
-        }
         long[] keys = new long[RtDependencyStamp.NEIGHBOR_COUNT];
         long[] generations = new long[RtDependencyStamp.NEIGHBOR_COUNT];
         long[] geometry = new long[RtDependencyStamp.NEIGHBOR_COUNT];
@@ -58,12 +55,14 @@ final class RtDependencyStampFactory {
             }
         }
         long fingerprint = fingerprint(
-                levelEpoch, geometryResourceEpoch, materialResourceEpoch, renderConfigEpoch,
+                levelEpoch, geometryResourceEpoch, materialResourceEpoch, assetResourceGeneration,
+                renderConfigEpoch,
                 keys, generations, geometry, shading, light, biome
         );
         readyCaptures++;
         return new RtDependencyStamp(
-                levelEpoch, geometryResourceEpoch, materialResourceEpoch, renderConfigEpoch,
+                levelEpoch, geometryResourceEpoch, materialResourceEpoch, assetResourceGeneration,
+                renderConfigEpoch,
                 centerSectionKey, keys, generations, geometry, shading, light, biome, fingerprint
         );
     }
@@ -73,6 +72,7 @@ final class RtDependencyStampFactory {
             long levelEpoch,
             long geometryResourceEpoch,
             long materialResourceEpoch,
+            long assetResourceGeneration,
             long renderConfigEpoch
     ) {
         validations++;
@@ -80,6 +80,7 @@ final class RtDependencyStampFactory {
                 || stamp.levelEpoch() != levelEpoch
                 || stamp.geometryResourceEpoch() != geometryResourceEpoch
                 || stamp.materialResourceEpoch() != materialResourceEpoch
+                || stamp.assetResourceGeneration() != assetResourceGeneration
                 || stamp.renderConfigEpoch() != renderConfigEpoch) return stale();
         for (int index = 0; index < RtDependencyStamp.NEIGHBOR_COUNT; index++) {
             RtSectionRecord section = chunks.activeSection(stamp.sectionKeyAt(index), levelEpoch);
@@ -117,21 +118,6 @@ final class RtDependencyStampFactory {
         rejectedCaptures++;
     }
 
-    private boolean allActiveNeighborsReady(int centerX, int centerY, int centerZ, long levelEpoch) {
-        for (int dz = -1; dz <= 1; dz++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    RtSectionRecord dependency = chunks.activeSection(
-                            SectionPos.asLong(centerX + dx, centerY + dy, centerZ + dz), levelEpoch
-                    );
-                    if (dependency != null
-                            && !RtContentReadiness.ready(dependency, chunks, levelEpoch)) return false;
-                }
-            }
-        }
-        return true;
-    }
-
     private boolean stale() {
         staleRejections++;
         return false;
@@ -141,6 +127,7 @@ final class RtDependencyStampFactory {
             long levelEpoch,
             long geometryResourceEpoch,
             long materialResourceEpoch,
+            long assetResourceGeneration,
             long renderConfigEpoch,
             long[] keys,
             long[] generations,
@@ -152,6 +139,7 @@ final class RtDependencyStampFactory {
         long hash = mix(0x9E37_79B9_7F4A_7C15L, levelEpoch);
         hash = mix(hash, geometryResourceEpoch);
         hash = mix(hash, materialResourceEpoch);
+        hash = mix(hash, assetResourceGeneration);
         hash = mix(hash, renderConfigEpoch);
         for (int index = 0; index < keys.length; index++) {
             hash = mix(hash, keys[index]);
