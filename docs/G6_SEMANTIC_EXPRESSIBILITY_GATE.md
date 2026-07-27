@@ -8,8 +8,9 @@
 
 `G6 - semantic expressibility` 在“分类完整、映射无损、阻塞诚实、债务可追踪”的 scope
 内为 `PASS`。封闭 inventory 的 67 个字段均恰好得到一个 `SUPPORTED` 或 `BLOCKED`，没有
-`UNKNOWN`、缺项或重复项：33 项 `SUPPORTED`，34 项因 G5 尚无 animation/entity-renderer/
-BE-renderer/transient/frame-environment input 而结构化 `BLOCKED(INPUT_*)`；0 项因已发布
+`UNKNOWN`、缺项或重复项：22 项 `SUPPORTED`，45 项因 G5 尚无 animation/entity-renderer/
+BE-renderer/transient/frame-environment、resolved fluid asset 与 Section AO input 而结构化
+`BLOCKED(INPUT_*)`；0 项因已发布
 RTRendererAPI 0.3.0 correctness capability 而阻塞。
 
 这不等于 67 个 feature 已实现，更不等于 replacement ready。G6 不生成 texture/material/
@@ -82,12 +83,12 @@ G6 本身是启动/审计冷路径。每次完整重新分类分配一个 67-ent
 数组读取，运行时只报告一次聚合；debug 日志才逐 feature 输出。累计最终结果：
 
 ```text
-features=67 supported=33 blocked=34 blockedByApi=0 blockedByInput=34
+features=67 supported=22 blocked=45 blockedByApi=0 blockedByInput=45
 unknown=0 missing=0 duplicate=0
 highCostFeatures=43 debtFeatures=58 debtOccurrences=178
-fingerprint=4f9c6cd5724b0efe
-evaluationsPerSecond=187411 allocatedBytesPerEvaluation=6065
-lookupsPerSecond=141854032 lookupAllocatedBytes=6544 (2,000,000 lookups total)
+fingerprint=2353a171281a2932
+evaluationsPerSecond=118492 allocatedBytesPerEvaluation=6076
+lookupsPerSecond=89135298 lookupAllocatedBytes=6544 (2,000,000 lookups total)
 ```
 
 机械门为完整分类至少 20,000 次/s、每次不高于 16 KiB、缓存 lookup 至少 10,000,000 次/s、
@@ -133,8 +134,9 @@ scene light 或 frame environment，而不是从 shader/Provider 内部倒推 Mi
 同一候选已实际运行 80 秒 Minecraft smoke：2560x1440、render distance 32、动态视角、
 方块变更、1536-block residency traverse、JFR、NMT。部署前后候选哈希一致。G6 runtime
 marker 机械命中，报告 `scopeVerdict=PASS`、`apiVersion=0.3.0`、`apiProbe=PASSED`、
-`33 SUPPORTED / 34 BLOCKED(INPUT_*)`、`0 UNKNOWN/missing/duplicate`、`178` 项 debt，
-fingerprint 为 `4f9c6cd5724b0efe`。
+`22 SUPPORTED / 45 BLOCKED(INPUT_*)`、`0 UNKNOWN/missing/duplicate`、`178` 项 debt，
+fingerprint 为 `2353a171281a2932`。旧文档中的 `33/34` 统计漏计 resolved fluid assets、
+Section AO 与部分 frame/entity 输入，现已由 G10 累计复验纠正；旧数字不得再作为 readiness 证据。
 
 累计链在 MC-like 洪峰后收敛：G2 最终样本 `accepted=consumed=699719`，peak depth
 `73552/262144`、最大 drain `1.7273 ms`，overflow/sequence/thread/external failure 全 0；
@@ -161,4 +163,5 @@ execution 栈没有 MCVulkanRT G0-G6 热点。JFR SHA-256 为
 本报告形成时下一门严格是 G7，且当时停在 G6。当前 G7 已按 `SUPPORTED` fail-closed 消费并
 把 granularity/cost/debt 带入资产 owner、queue、benchmark；G8 又将该债务带入公开 API
 transaction 与实机 apply 漏斗。结果见 `G7_HOST_ASSET_COMPILATION_GATE.md` 与
-`G8_SCENE_TRANSACTION_GATE.md`。当前下一门是 G9，本轮不推进。
+`G8_SCENE_TRANSACTION_GATE.md` 与 `G10_VULKAN_PRESENTATION_GATE.md`。当前下一门是 G11；
+45 个显式 input blocker 必须由 feature adapter/owner handoff 消费，不能由 presentation 绕过。

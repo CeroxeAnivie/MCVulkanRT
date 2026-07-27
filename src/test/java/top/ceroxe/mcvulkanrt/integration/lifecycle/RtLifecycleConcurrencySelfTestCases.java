@@ -39,10 +39,17 @@ final class RtLifecycleConcurrencySelfTestCases {
         RtCommandAdmission<VulkanFrameInterop.FramePollResult> admission =
                 lifecycle.pollLatestGpuFrame();
         RtLifecycleTestSupport.require(admission.accepted(), "GPU frame poll was not admitted");
+        RtCompletion<VulkanFrameInterop.FramePollResult> completion = admission.completion();
         RtLifecycleTestSupport.require(
-                admission.completion().await(RtLifecycleTestSupport.TIMEOUT)
+                completion.await(RtLifecycleTestSupport.TIMEOUT)
                         == VulkanFrameInterop.FrameNotReady.INSTANCE,
                 "GPU frame poll did not preserve typed not-ready evidence"
+        );
+        RtLifecycleTestSupport.require(
+                completion.commandTimingAvailable()
+                        && completion.commandQueueNanosNow() >= 0L
+                        && completion.commandExecutionNanosNow() >= 0L,
+                "single-writer completion did not publish its coherent queue/execution timing"
         );
         RtLifecycleTestSupport.require(lifecycle.closeAndAwait(RtLifecycleTestSupport.TIMEOUT),
                 "GPU frame poll lifecycle did not close cleanly");

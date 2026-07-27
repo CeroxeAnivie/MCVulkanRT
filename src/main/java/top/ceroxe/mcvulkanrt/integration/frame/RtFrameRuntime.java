@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.integration.frame;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
+import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
 import top.ceroxe.rt.renderer.api.CameraState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
@@ -18,7 +19,11 @@ public final class RtFrameRuntime {
     }
 
     public static void install(RtFrameGateway gateway) {
-        RtFrameCoordinator coordinator = new RtFrameCoordinator(gateway);
+        install(gateway, RtFrameLeaseSink.unavailable());
+    }
+
+    public static void install(RtFrameGateway gateway, RtFrameLeaseSink leaseSink) {
+        RtFrameCoordinator coordinator = new RtFrameCoordinator(gateway, leaseSink);
         if (!ACTIVE.compareAndSet(null, coordinator)) {
             coordinator.close();
             throw new IllegalStateException("G9 frame runtime was installed twice");
@@ -66,6 +71,8 @@ public final class RtFrameRuntime {
         try {
             long acceptedSceneRevision = McAuthorityObservers.acceptedSceneRevision();
             boolean upstreamFailed = McAuthorityObservers.frameGateFailed();
+            boolean semanticBlocked = McAuthorityObservers.frameSemanticBlocked();
+            RtPresentationRuntime.semanticBlocked(semanticBlocked);
             if (acceptedSceneRevision < 0L) {
                 if (upstreamFailed) {
                     coordinator.recordExternalFailure(
@@ -104,7 +111,7 @@ public final class RtFrameRuntime {
                     width, height, camera, environment, fog,
                     acceptedSceneRevision,
                     McAuthorityObservers.acceptedSceneResetCount(),
-                    McAuthorityObservers.frameSemanticBlocked(),
+                    semanticBlocked,
                     upstreamFailed
             );
             RtFrameReporter.reportAfterCapture(coordinator);

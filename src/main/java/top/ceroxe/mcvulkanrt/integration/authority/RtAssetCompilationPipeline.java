@@ -16,6 +16,7 @@ import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFailureStage;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotTaskStamp;
+import top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGate;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtAssetResourceSource;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCapturePreflight;
@@ -247,7 +248,11 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     }
 
     boolean frameSemanticBlocked() {
-        return blockedSections.size() != 0;
+        // A scene-local blocked ledger is only the dynamic half of replacement readiness. G6 may
+        // already prove that an entire semantic domain lacks a correctness input before the first
+        // affected Section is discovered. Publishing during that window produced a real black/
+        // vanilla flicker in G10, so both sources now participate in the same fail-closed gate.
+        return RtSemanticGate.production().blockedCount() != 0 || blockedSections.size() != 0;
     }
 
     boolean frameGateFailed() {

@@ -7,10 +7,14 @@ import java.util.Objects;
 /** Observation-only publication point with an explicit G8-to-G9 single-writer handoff. */
 public final class RtTakeoverHud {
     private static final Component FPS_NOT_AVAILABLE = Component.literal("RT FPS: N/A");
+    private static final Component FPS_MEASURING = Component.literal("RT FPS: measuring");
     private static final RtTakeoverHudSnapshot[] SNAPSHOTS = createSnapshots();
     private static volatile RtTakeoverHudSnapshot current =
             SNAPSHOTS[RtSceneTakeoverState.HOST_ONLY.ordinal()];
     private static volatile boolean frameOwnerActive;
+    private static volatile boolean presentationOwnerActive;
+    private static RtSceneTakeoverState lastPresentationState;
+    private static int lastPresentationFps = Integer.MIN_VALUE;
 
     private RtTakeoverHud() {
     }
@@ -32,11 +36,46 @@ public final class RtTakeoverHud {
     }
 
     public static void publishFrame(RtSceneTakeoverState state) {
-        if (!frameOwnerActive) return;
+        if (!frameOwnerActive || presentationOwnerActive) return;
         publishOwned(state);
     }
 
+    public static void activatePresentationOwner() {
+        if (!frameOwnerActive) {
+            throw new IllegalStateException("presentation HUD owner requires the G9 frame owner");
+        }
+        if (presentationOwnerActive) {
+            throw new IllegalStateException("takeover HUD presentation owner was activated twice");
+        }
+        presentationOwnerActive = true;
+    }
+
+    public static void publishPresentation(RtSceneTakeoverState state, int framesPerSecond) {
+        if (!presentationOwnerActive) return;
+        RtSceneTakeoverState checked = Objects.requireNonNull(state, "state");
+        if (checked == lastPresentationState && framesPerSecond == lastPresentationFps) return;
+        lastPresentationState = checked;
+        lastPresentationFps = framesPerSecond;
+        Component fps = framesPerSecond < 0
+                ? FPS_NOT_AVAILABLE
+                : framesPerSecond == 0
+                ? FPS_MEASURING
+                : Component.literal("RT FPS: " + framesPerSecond);
+        current = new RtTakeoverHudSnapshot(
+                Component.literal("RT: " + displayName(checked)), fps, color(checked)
+        );
+    }
+
+    public static void deactivatePresentationOwner() {
+        presentationOwnerActive = false;
+        lastPresentationState = null;
+        lastPresentationFps = Integer.MIN_VALUE;
+    }
+
     public static void deactivateFrameOwner() {
+        if (presentationOwnerActive) {
+            throw new IllegalStateException("presentation HUD owner must stop before frame owner");
+        }
         frameOwnerActive = false;
     }
 

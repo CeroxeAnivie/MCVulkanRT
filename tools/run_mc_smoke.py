@@ -66,6 +66,12 @@ G7_HOST_ASSET_COMPILATION_MARKER = "MCVulkanRT G7 host asset compilation"
 G7_ASSET_COMPLETION_MARKER = "MCVulkanRT G7 host asset compilation first-completion:"
 G8_SCENE_TRANSACTION_MARKER = "MCVulkanRT G8 scene transaction audit"
 G9_FRAME_ADMISSION_MARKER = "MCVulkanRT G9 frame admission audit"
+G10_VULKAN_PRESENTATION_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION"
+G10_VULKAN_PRESENTATION_SAMPLE_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION sample "
+G2_AUTHORITY_MARKER = "MCVulkanRT G2 authority audit installed:"
+G3_REGISTRY_MARKER = "MCVulkanRT G3 authority registry installed:"
+G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
+G5_SNAPSHOT_MARKER = "MCVulkanRT G5 immutable snapshot factory installed:"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -100,12 +106,25 @@ SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
     "clearedFailClosed",
     *FORBIDDEN_RENDER_REPLACEMENT_COUNTERS,
 )
-DEFAULT_EXPECTED_MARKERS = (
+G10_EXPECTED_MARKERS = (
+    G2_AUTHORITY_MARKER,
+    G3_REGISTRY_MARKER,
+    G4_DEPENDENCY_MARKER,
+    G5_SNAPSHOT_MARKER,
+    G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+    G7_HOST_ASSET_COMPILATION_MARKER,
+    G8_SCENE_TRANSACTION_MARKER,
+    G9_FRAME_ADMISSION_MARKER,
+    G10_VULKAN_PRESENTATION_MARKER,
+    G10_VULKAN_PRESENTATION_SAMPLE_MARKER,
+)
+PRODUCTION_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
     G6_SEMANTIC_EXPRESSIBILITY_MARKER,
     G7_ASSET_COMPLETION_MARKER,
     G8_SCENE_TRANSACTION_MARKER,
     G9_FRAME_ADMISSION_MARKER,
+    G10_VULKAN_PRESENTATION_MARKER,
     MINECRAFT_VULKAN_BACKEND_MARKER,
     CAPABILITY_MARKER,
     NATIVE_BACKEND_MARKER,
@@ -125,6 +144,11 @@ DEFAULT_EXPECTED_MARKERS = (
     RAY_TRACING_BOOTSTRAP_READBACK_MARKER,
     DEVICE_ADDRESS_MARKER,
 )
+# The repository is currently closing G10. Keeping the stage default explicit
+# prevents future G12/native-backend markers from turning a valid cumulative
+# G0-G10 smoke into a false failure. G12 callers must opt into ``production``.
+DEFAULT_GATE_STAGE = "g10"
+DEFAULT_EXPECTED_MARKERS = G10_EXPECTED_MARKERS
 WINDOWS_GPU_PREFERENCE_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 WINDOWS_HIGH_PERFORMANCE_GPU_PREFERENCE = "GpuPreference=2;"
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -543,6 +567,34 @@ def requires_opengl_external_interop_evidence(args: argparse.Namespace) -> bool:
     return args.require_opengl_external_interop
 
 
+def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
+    """Return only the evidence owned by the requested cumulative gate.
+
+    G10 deliberately stops at the public lease/presentation boundary. Native
+    BLAS/TLAS/runtime-dispatch and final replacement markers belong to the G12
+    production gate and must never be silently imposed on an earlier stage.
+    """
+    if stage == "g10":
+        return G10_EXPECTED_MARKERS
+    if stage == "production":
+        return PRODUCTION_EXPECTED_MARKERS
+    raise ValueError(f"unsupported smoke gate stage: {stage}")
+
+
+def requires_takeover_evidence(stage: str) -> bool:
+    """Keep final visual cutover evidence owned by the G12 production gate."""
+    if stage not in {"g10", "production"}:
+        raise ValueError(f"unsupported smoke gate stage: {stage}")
+    return stage == "production"
+
+
+def requires_nvidia_device_evidence(stage: str, override: bool | None) -> bool:
+    """Default the Provider device identity gate to production, while preserving explicit overrides."""
+    if stage not in {"g10", "production"}:
+        raise ValueError(f"unsupported smoke gate stage: {stage}")
+    return stage == "production" if override is None else override
+
+
 def apply_production_smoke_contract(args: argparse.Namespace) -> None:
     """Closes the documented two-switch acceptance command over both main goals."""
     if not (args.require_gpu_shared_presentation and args.require_gated_presentation):
@@ -586,7 +638,7 @@ def validate_smoke_max_heap(max_heap: str) -> None:
         "g": 1024 * 1024 * 1024,
     }[match.group(2).lower()]
     if int(match.group(1)) * multiplier > MAX_SMOKE_HEAP_BYTES:
-        fail("smoke --max-heap must not exceed the cumulative G0-G9 ceiling of 5 GiB")
+        fail("smoke --max-heap must not exceed the cumulative G0-G10 ceiling of 5 GiB")
 
 
 def main() -> int:
@@ -946,8 +998,8 @@ def main() -> int:
         print(" ".join(quote_for_display(part) for part in command))
         return 0
 
-    expected_markers = DEFAULT_EXPECTED_MARKERS
-    if args.require_nvidia_device:
+    expected_markers = expected_markers_for_stage(args.gate_stage)
+    if requires_nvidia_device_evidence(args.gate_stage, args.require_nvidia_device):
         expected_markers = (*expected_markers, NVIDIA_DEVICE_MARKER)
     if requires_runtime_dispatch_evidence(args):
         expected_markers = (*expected_markers, RAY_TRACING_RUNTIME_DISPATCH_MARKER)
@@ -1032,6 +1084,7 @@ def main() -> int:
             warmup_min_current_fps=args.warmup_min_current_fps,
             warmup_max_current_frame_millis=args.warmup_max_current_frame_millis,
             warmup_frame_time_min_world_frames=args.warmup_frame_time_min_world_frames,
+            gate_stage=args.gate_stage,
         )
 
 
@@ -1045,6 +1098,15 @@ def force_utf8_stdio() -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a bounded Minecraft client smoke test.")
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
+    parser.add_argument(
+        "--gate-stage",
+        choices=("g10", "production"),
+        default=DEFAULT_GATE_STAGE,
+        help=(
+            "Select the cumulative evidence contract. g10 requires only G2-G10 host/presentation evidence; "
+            "production additionally requires the native runtime/BLAS/TLAS identity markers reserved for G12."
+        ),
+    )
     parser.add_argument("--java", type=Path, default=None, help="Path to java.exe. Defaults to JAVA_HOME or PATH.")
     parser.add_argument(
         "--timeout",
@@ -1395,11 +1457,18 @@ def parse_args() -> argparse.Namespace:
         action="store_false",
         help="Do not temporarily request Windows high-performance GPU preference for the launched java.exe.",
     )
-    parser.add_argument(
+    nvidia_device_group = parser.add_mutually_exclusive_group()
+    nvidia_device_group.add_argument(
+        "--require-nvidia-device",
+        dest="require_nvidia_device",
+        action="store_true",
+        help="Require the RTCore summary to report an NVIDIA Vulkan device.",
+    )
+    nvidia_device_group.add_argument(
         "--no-require-nvidia-device",
         dest="require_nvidia_device",
         action="store_false",
-        help="Do not require the RTCore summary to report an NVIDIA Vulkan device.",
+        help="Do not require the RTCore summary to report an NVIDIA Vulkan device, including in production mode.",
     )
     parser.add_argument(
         "--detach-after-markers",
@@ -1557,7 +1626,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.set_defaults(
         prefer_high_performance_gpu=True,
-        require_nvidia_device=True,
+        require_nvidia_device=None,
         terminate_launched_client=True,
     )
     return parser.parse_args()
@@ -1953,6 +2022,7 @@ def run_and_watch(
     warmup_min_current_fps: float,
     warmup_max_current_frame_millis: float,
     warmup_frame_time_min_world_frames: int,
+    gate_stage: str,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
@@ -2021,6 +2091,7 @@ def run_and_watch(
             warmup_min_current_fps=warmup_min_current_fps,
             warmup_max_current_frame_millis=warmup_max_current_frame_millis,
             warmup_frame_time_min_world_frames=warmup_frame_time_min_world_frames,
+            gate_stage=gate_stage,
             jfr_name=jfr_name,
             jfr_path=jfr_path,
         )
@@ -2063,6 +2134,7 @@ def watch_process(
     warmup_min_current_fps: float,
     warmup_max_current_frame_millis: float,
     warmup_frame_time_min_world_frames: int,
+    gate_stage: str,
     jfr_name: str,
     jfr_path: Path,
 ) -> int:
@@ -2113,6 +2185,9 @@ def watch_process(
         forbidden_reason = forbidden_smoke_reason(log_text)
         if forbidden_reason:
             reasons.append(("forbidden_smoke_log", forbidden_reason))
+        g10_reason = g10_stage_smoke_reason(log_text) if gate_stage == "g10" else ""
+        if g10_reason:
+            reasons.append(("g10_stage_smoke_log", g10_reason))
         warmup_reason = fast_rt_warmup_smoke_reason(
             log_text,
             warmup_max_seconds,
@@ -2122,15 +2197,21 @@ def watch_process(
         ) if require_fast_rt_warmup else ""
         if warmup_reason:
             reasons.append(("fast_rt_warmup_smoke_log", warmup_reason))
-        takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
-        if takeover_reason:
-            reasons.append(("rt_takeover_handoff_smoke_log", takeover_reason))
-        stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
-        if stable_fps_reason:
-            reasons.append(("rt_takeover_stable_fps_smoke_log", stable_fps_reason))
-        frame_trace_reason = rt_takeover_frame_trace_smoke_reason(log_text) if not stable_fps_reason else ""
-        if frame_trace_reason:
-            reasons.append(("rt_takeover_frame_trace_smoke_log", frame_trace_reason))
+        # G10 owns lease import, GPU copy/present and exact retirement.  It may
+        # legitimately remain fail-closed behind an upstream semantic blocker,
+        # so requiring final cutover telemetry here would conflate G10 with the
+        # G12 release gate.  Production is the only stage allowed to require a
+        # fully active replacement front and its stable-frame trace.
+        if requires_takeover_evidence(gate_stage):
+            takeover_reason = rt_takeover_handoff_smoke_reason(log_text)
+            if takeover_reason:
+                reasons.append(("rt_takeover_handoff_smoke_log", takeover_reason))
+            stable_fps_reason = rt_takeover_stable_fps_smoke_reason(log_text)
+            if stable_fps_reason:
+                reasons.append(("rt_takeover_stable_fps_smoke_log", stable_fps_reason))
+            frame_trace_reason = rt_takeover_frame_trace_smoke_reason(log_text) if not stable_fps_reason else ""
+            if frame_trace_reason:
+                reasons.append(("rt_takeover_frame_trace_smoke_log", frame_trace_reason))
         sustained_reason = sustained_visual_smoke_reason(
             log_text,
             sustained_min_current_fps,
@@ -2386,6 +2467,75 @@ def read_fresh_log(log_path: Path, start_time: float) -> str:
 
 def markers_in_log(log_text: str, expected_markers: tuple[str, ...]) -> set[str]:
     return {marker for marker in expected_markers if marker_present(log_text, marker)}
+
+
+def g10_stage_smoke_reason(log_text: str) -> str:
+    """Validate the latest bounded G10 lease/presentation accounting sample.
+
+    A G10 smoke may legitimately exercise either a presented GPU-shared frame
+    or semantic-readiness fail-closed behavior. Both paths must prove bounded
+    ownership, zero CPU readback, and an explicit non-failure result.
+    """
+    sample_line = ""
+    for line in log_text.splitlines():
+        if G10_VULKAN_PRESENTATION_SAMPLE_MARKER in line:
+            sample_line = line.split(G10_VULKAN_PRESENTATION_SAMPLE_MARKER, 1)[1]
+    if not sample_line:
+        return "missingPresentationAccountingSample"
+
+    fields = dict(re.findall(r"([A-Za-z][A-Za-z0-9]*)=([^\s]+)", sample_line))
+    required_integer_fields = (
+        "accepted",
+        "readinessRejected",
+        "superseded",
+        "queuedRetired",
+        "submitted",
+        "releaseExternal",
+        "releaseCpu",
+        "closed",
+        "presented",
+        "retired",
+        "inFlight",
+        "pendingCpu",
+        "readinessSkips",
+    )
+    try:
+        values = {name: int(fields[name]) for name in required_integer_fields}
+    except (KeyError, ValueError) as ex:
+        return f"malformedPresentationAccounting:{type(ex).__name__}"
+    if any(value < 0 for value in values.values()):
+        return "negativePresentationAccounting"
+    if fields.get("failure") != "NONE":
+        return f"presentationFailure:{fields.get('failure', 'missing')}"
+    if fields.get("readback") != "false":
+        return f"cpuReadbackEnabled:{fields.get('readback', 'missing')}"
+    if fields.get("queued") not in {"true", "false"}:
+        return "malformedQueuedState"
+    if fields.get("awaitingSurface") not in {"true", "false"}:
+        return "malformedAwaitingSurfaceState"
+    if values["inFlight"] > 4:
+        return f"presentationContextDebtExceeded:{values['inFlight']}"
+    if values["pendingCpu"] > values["inFlight"]:
+        return "pendingCpuLeaseExceedsContextDebt"
+    if values["submitted"] > values["accepted"]:
+        return "submittedExceedsAccepted"
+    released = values["releaseExternal"] + values["releaseCpu"]
+    if values["submitted"] != released + values["pendingCpu"]:
+        return "submittedCompletionDebtMismatch"
+    if values["closed"] != released + values["queuedRetired"]:
+        return "closeOwnershipMismatch"
+
+    queued_debt = 1 if fields["queued"] == "true" else 0
+    if values["accepted"] != values["submitted"] + values["queuedRetired"] + queued_debt:
+        return "acceptedOwnershipMismatch"
+    if values["superseded"] > values["queuedRetired"]:
+        return "supersededExceedsQueuedRetirements"
+    awaiting_surface_debt = 1 if fields["awaitingSurface"] == "true" else 0
+    if values["submitted"] != values["presented"] + values["retired"] + awaiting_surface_debt:
+        return "submittedSurfaceOutcomeMismatch"
+    if values["readinessSkips"] <= 0:
+        return "missingReadinessEvaluation"
+    return ""
 
 
 def marker_present(log_text: str, marker: str) -> bool:

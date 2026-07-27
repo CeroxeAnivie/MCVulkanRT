@@ -74,6 +74,26 @@ public interface RtSceneApplyGateway {
                     return failure instanceof top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleException lifecycle
                             ? lifecycle.failureCode() : RtLifecycleFailureCode.COMMAND_FAILED;
                 }
+
+                @Override
+                public boolean commandTimingAvailable() {
+                    return checked.commandTimingAvailable();
+                }
+
+                @Override
+                public long commandQueueNanos() {
+                    return checked.commandQueueNanosNow();
+                }
+
+                @Override
+                public long commandExecutionNanos() {
+                    return checked.commandExecutionNanosNow();
+                }
+
+                @Override
+                public long commandCompletedNanos() {
+                    return checked.commandCompletedNanosNow();
+                }
             };
         }
 
@@ -126,5 +146,21 @@ public interface RtSceneApplyGateway {
         Throwable failureNow();
 
         RtLifecycleFailureCode completionFailureCode();
+
+        default boolean commandTimingAvailable() {
+            return false;
+        }
+
+        default long commandQueueNanos() {
+            return 0L;
+        }
+
+        default long commandExecutionNanos() {
+            return 0L;
+        }
+
+        default long commandCompletedNanos() {
+            return 0L;
+        }
     }
 }

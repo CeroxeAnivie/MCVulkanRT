@@ -161,6 +161,7 @@ final class RtSubmissionLane {
             RtProviderSession session,
             RtSubmissionCommand<?> command
     ) {
+        command.markStarted(System.nanoTime());
         owner.commandStarted();
         long resultRevision = NO_REVISION;
         RtLifecycleTrace.ResultCode resultCode = RtLifecycleTrace.ResultCode.ACCEPTED;
@@ -215,10 +216,11 @@ final class RtSubmissionLane {
         }
         // Completion is the public handoff. Publish it only after counters and trace evidence are
         // committed, so an awakened consumer can never observe a half-finished host command.
+        long completedNanos = System.nanoTime();
         if (completionFailure == null) {
-            command.succeed(completionResult);
+            command.succeed(completionResult, completedNanos);
         } else {
-            command.fail(completionFailure);
+            command.fail(completionFailure, completedNanos);
         }
         return providerUsable;
     }

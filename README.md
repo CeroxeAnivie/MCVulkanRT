@@ -6,7 +6,7 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
 
 ## 当前状态
 
-- 当前完成阶段：`G0 + G1 + G2 + G3 + G4 + G5 + G6 + G7 + G8 + G9`。
+- 当前完成阶段：`G0 + G1 + G2 + G3 + G4 + G5 + G6 + G7 + G8 + G9 + G10`。
 - G0 correctness scope：`PASS`。
 - G1 renderer lifecycle/single-writer scope：`PASS`。
 - G2 bounded MC authority observer scope：`PASS`。
@@ -17,12 +17,14 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
 - G7 host asset compilation/ownership scope：`PASS`。
 - G8 atomic SceneTransaction acceptance/ownership scope：`PASS`。
 - G9 frame admission/rendered-revision/lease-causality scope：`PASS`。
+- G10 Vulkan import/presentation/consumer-completion/lease-retirement scope：`PASS`。
 - 最终 performance/replacement cutover：`BLOCKED`，必须由后续 Gate 和
   MC-like 实测解除。
-- Provider 0.3.0 scene apply 性能：`BLOCKED`；G9 最终 smoke 中 apply P95 `250 ms`，
-  JFR 仍采到 `VulkanGpuSceneUploadPlanner` 大额分配，不得描述为全链性能优秀。
-- 下一步严格是：`G10 - Vulkan lease presentation/retirement`；G9 仍不导入或呈现 GPU
-  lease，HUD 的 `RT FPS` 必须保持 `N/A`。
+- Provider 0.3.0 scene apply 性能：`BLOCKED`；G10 累计 smoke 中 execution P95 `3 ms`、
+  最大 `306.6509 ms`，JFR 仍采到完整 resource-generation 的
+  `VulkanGpuSceneUploadPlanner`/material validation 大额分配，不得描述为最终全链性能优秀。
+- 下一步严格是：`G11 - complete semantic domains/handoffs`。当前 45 个显式 input blocker 会让
+  G9/G10 正确 fail-closed，因此 HUD 的 `RT FPS` 仍为 `N/A`；这不是 presentation ownership 失败。
 - 当前已有唯一 Fabric client entrypoint、GPU-only Renderer 生命周期和有界 Minecraft
   authority observer、final-state membership registry、ABA-safe record generation、
   generation-bound light ticket、四域 revision、exact 27-neighbor dependency stamp，以及
@@ -31,7 +33,8 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
   validity、result lease/byte ownership，并已建立 G8 原子 transaction assembler、精确 accepted
   revision、retirement gate、bounded result ownership、异常/关闭逆序清理与零热分配只读 takeover HUD；
   G9 已加入 single-writer frame submit/poll、deferred request 保留、requested/scheduled/rendered
-  revision ledger 与 exact completed-lease close；尚无 G10 RT presentation。
+  revision ledger 与 exact completed-lease transfer；G10 已加入公开 Vulkan interop import、
+  acquire/release semaphore、CPU-fence completion、copy/blit、surface outcome 与 exact close 守恒。
 
 完整证据和能力矩阵见
 [`docs/G0_RENDER_AUTHORITY_AUDIT.md`](docs/G0_RENDER_AUTHORITY_AUDIT.md)；G1 的
@@ -52,7 +55,9 @@ G7 的资源冻结、host asset 编译、稳定 ID、内存/故障、Minecraft/J
 transaction 原子性、revision、HUD、retirement、性能放大与最终 smoke 证据见
 [`docs/G8_SCENE_TRANSACTION_GATE.md`](docs/G8_SCENE_TRANSACTION_GATE.md)。
 G9 的 frame admission、revision/lease 因果、首帧 camera 边界、性能与实机证据见
-[`docs/G9_FRAME_ADMISSION_GATE.md`](docs/G9_FRAME_ADMISSION_GATE.md)。
+[`docs/G9_FRAME_ADMISSION_GATE.md`](docs/G9_FRAME_ADMISSION_GATE.md)。G10 的 Vulkan import、
+consumer completion、presentation/retirement 守恒与累计 JFR/NMT 证据见
+[`docs/G10_VULKAN_PRESENTATION_GATE.md`](docs/G10_VULKAN_PRESENTATION_GATE.md)。
 
 ## 权威参考
 
@@ -82,9 +87,10 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 当前构建验证 G0 依赖基础、G1 host lifecycle、G2 authority transport、G3
 membership registry/ABA、G4 content/light/dependency、G5 immutable snapshot、G6 semantic
-expressibility、G7 host asset compilation、G8 scene transaction 与 G9 frame coordinator 自测。发布
+expressibility、G7 host asset compilation、G8 scene transaction、G9 frame coordinator 与 G10
+Vulkan lease presenter 自测。发布
 Provider 的硬件 open/close 验证需单独运行
-`rtRendererProviderLifecycleSelfTest`。这些结果不能解释为 G10-G12、Minecraft 游戏内
+`rtRendererProviderLifecycleSelfTest`。这些结果不能解释为 G11-G12、Minecraft 游戏内
 RT 画面或最终 replacement 已可用。
 
 ## 保留工具

@@ -47,12 +47,15 @@ public final class RtFrameReporter {
                 : snapshot.closed() && snapshot.scheduledDebt() == 0 && !snapshot.pollInFlight()
                 ? "PASS" : snapshot.framesScheduled() == 0 ? "WAITING" : "ACTIVE";
         LOGGER.info(
-                "{} {}: verdict={}, requests={}, admitted={}, scheduled={}, deferred={}, admissionBackpressure={}, ledgerBackpressure={}, polls={}/notReady:{}, completedLeases={}, leasesClosed={}, superseded={}, shutdownTransfer=scheduled:{}/commands:{}, debt={}/peak:{}, prepared={}, submitInFlight={}, pollInFlight={}, scheduledSequence/revision={}/{}, completedSequence/revision/resource={}/{}/{}, submit=P95:{}/max:{}/secondMax:{}, poll=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}/{}, closed={}",
+                "{} {}: verdict={}, requests={}, admitted={}, scheduled={}, deferred={}, admissionBackpressure={}, ledgerBackpressure={}, semanticBlockedSkips={}, semanticCancelledPrepared={}, polls={}/notReady:{}, completedLeases={}, leasesClosed={}, leasesTransferred={}, superseded={}, shutdownTransfer=scheduled:{}/commands:{}, debt={}/peak:{}, prepared={}, submitInFlight={}, pollInFlight={}, scheduledSequence/revision={}/{}, completedSequence/revision/resource={}/{}/{}, submit=P95:{}/max:{}/secondMax:{}, poll=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}/{}, closed={}",
                 RUNTIME_MARKER, phase, verdict, snapshot.requestsBuilt(),
                 snapshot.submissionsAdmitted(), snapshot.framesScheduled(),
                 snapshot.providerDeferred(), snapshot.admissionBackpressure(),
-                snapshot.ledgerBackpressure(), snapshot.pollCommands(), snapshot.pollNotReady(),
-                snapshot.completedLeases(), snapshot.leasesClosed(), snapshot.supersededFrames(),
+                snapshot.ledgerBackpressure(), snapshot.semanticBlockedSkips(),
+                snapshot.preparedRequestsCancelledForSemanticBlock(),
+                snapshot.pollCommands(), snapshot.pollNotReady(),
+                snapshot.completedLeases(), snapshot.leasesClosed(), snapshot.leasesTransferred(),
+                snapshot.supersededFrames(),
                 snapshot.shutdownTransferredScheduledFrames(), snapshot.shutdownTransferredCommands(),
                 snapshot.scheduledDebt(), snapshot.maximumScheduledDebt(),
                 snapshot.preparedRequest(), snapshot.submitInFlight(), snapshot.pollInFlight(),
