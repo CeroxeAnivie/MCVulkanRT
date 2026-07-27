@@ -214,6 +214,15 @@ public final class RtAssetCompiler implements AutoCloseable {
         return ids.retire(sectionKey, levelEpoch, recordGeneration);
     }
 
+    /** Allocation-free owner-thread predicate used to bypass never-published empty Sections. */
+    public boolean hasPublishedIdentity(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        return ids.hasPublishedIdentity(sectionKey, levelEpoch, recordGeneration);
+    }
+
     /**
      * Exposes only the exact immutable identity needed by G8 retirement.
      * A busy result means a worker/result lease still owns the generation and must drain first.

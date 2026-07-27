@@ -46,8 +46,9 @@ public final class RtSceneReporter {
             return;
         }
         lastReportNanos = System.nanoTime();
+        RtScenePipelineJfrEvent.emit(phase, snapshot);
         LOGGER.info(
-                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, assembly=P95:{}/max:{}/secondMax:{}, applyExecution=P95:{}/max:{}/secondMax:{}, applyTiming=timed:{}/untimed:{}, applyQueue=P95:{}/max:{}/secondMax:{}, applyObservation=P95:{}/max:{}/secondMax:{}, applyWall=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}, closed={}",
+                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/retryDeferredTicks:{}/retryBackoffNanos:{}/maxRetryBackoffNanos:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, assembly=P95:{}/max:{}/secondMax:{}, applyExecution=P95:{}/max:{}/secondMax:{}, applyTiming=timed:{}/untimed:{}, applyQueue=P95:{}/max:{}/secondMax:{}, applyObservation=P95:{}/max:{}/secondMax:{}, applyWall=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}, closed={}",
                 RUNTIME_MARKER, phase, verdict(snapshot), snapshot.takeoverState(),
                 snapshot.acceptedSceneRevision(), snapshot.nextSceneRevision(),
                 snapshot.acceptedResourceGeneration(), snapshot.pendingResults(),
@@ -55,7 +56,9 @@ public final class RtSceneReporter {
                 snapshot.acceptedRetirements(), snapshot.prepared(),
                 snapshot.inFlight(), snapshot.resetPending(), snapshot.transactionsBuilt(),
                 snapshot.transactionsAdmitted(), snapshot.transactionsAccepted(),
-                snapshot.admissionBackpressure(), snapshot.applyFailures(),
+                snapshot.admissionBackpressure(), snapshot.retryDeferredTicks(),
+                snapshot.currentRetryBackoffNanos(), snapshot.maximumRetryBackoffNanos(),
+                snapshot.applyFailures(),
                 snapshot.resultsAccepted(), snapshot.resultsReleased(), snapshot.staleResults(),
                 snapshot.openResultLeases(), snapshot.resetsRequested(), snapshot.resetsAccepted(),
                 snapshot.upsertedTextures(), snapshot.upsertedMaterials(), snapshot.upsertedMeshes(),

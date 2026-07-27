@@ -45,6 +45,8 @@ public final class AnalyzeSmokeJfr {
     private static final String SECTION_MESHER_LOSS_EVENT = PROJECT_EVENT_PREFIX + "SectionMesherCaptureLoss";
     private static final String FRAME_TRANSACTION_EVENT = PROJECT_EVENT_PREFIX + "RendererFrameTransaction";
     private static final String SCENE_PUBLICATION_EVENT = PROJECT_EVENT_PREFIX + "ScenePublication";
+    private static final String G7_ASSET_PIPELINE_EVENT = PROJECT_EVENT_PREFIX + "G7AssetPipeline";
+    private static final String G8_SCENE_PIPELINE_EVENT = PROJECT_EVENT_PREFIX + "G8ScenePipeline";
     private static final Pattern LOG_TIME = Pattern.compile("^\\[(\\d{2}:\\d{2}:\\d{2})]");
     private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Duration HUMONGOUS_LOOKBACK = Duration.ofMillis(50L);
@@ -720,6 +722,8 @@ public final class AnalyzeSmokeJfr {
         private long acceptedFrameTransactions;
         private long rejectedFrameTransactions;
         private long jfrDataLossBytes;
+        private String latestG7;
+        private String latestG8;
 
         private void record(RecordedEvent event, boolean active) {
             eventCounts.computeIfAbsent(event.getEventType().getName(), ignored -> new EventCount()).record(active);
@@ -749,6 +753,10 @@ public final class AnalyzeSmokeJfr {
                 if (traceId > 0L) {
                     publicationTransactionTraceIds.add(traceId);
                 }
+            } else if (G7_ASSET_PIPELINE_EVENT.equals(eventName)) {
+                latestG7 = formatG7(event, active);
+            } else if (G8_SCENE_PIPELINE_EVENT.equals(eventName)) {
+                latestG8 = formatG8(event, active);
             }
         }
 
@@ -771,6 +779,12 @@ public final class AnalyzeSmokeJfr {
                     + "}");
             eventCounts.forEach((name, count) -> System.out.println("  " + name
                     + "{total=" + count.total + ", active=" + count.active + "}"));
+            System.out.println(latestG7 == null
+                    ? "g7AssetPipeline{present=false}"
+                    : latestG7);
+            System.out.println(latestG8 == null
+                    ? "g8ScenePipeline{present=false}"
+                    : latestG8);
         }
 
         private long ingressSequenceGaps() {
@@ -783,6 +797,63 @@ public final class AnalyzeSmokeJfr {
 
         private long unlinkedAcceptedTransactionCount() {
             return acceptedTransactionTraceIds.size() - linkedTransactionCount();
+        }
+
+        private static String formatG7(RecordedEvent event, boolean active) {
+            return "g7AssetPipeline{present=true, active=" + active
+                    + ", phase=" + event.getString("phase")
+                    + ", preflightAttempts=" + event.getLong("preflightAttempts")
+                    + ", preflightAwaitingAuthority=" + event.getLong("preflightAwaitingAuthority")
+                    + ", empty=" + event.getLong("emptySections") + "/"
+                    + event.getLong("emptyLocalNoOps") + "/" + event.getLong("emptyRemovalCaptures")
+                    + ", captureAttempts=" + event.getLong("captureAttempts")
+                    + ", submitted=" + event.getLong("submitted")
+                    + ", backpressure=" + event.getLong("submissionBackpressure") + "/"
+                    + event.getLong("completionBackpressure")
+                    + ", compiler=" + event.getLong("compilerStarted") + "/"
+                    + event.getLong("compilerBuilt") + "/" + event.getLong("compilerEmpty")
+                    + ", queueDebt=" + event.getLong("readyDebt") + "/"
+                    + event.getLong("deferredDebt") + "/" + event.getLong("blockedDebt")
+                    + ", compilerDebt=" + event.getLong("compilerPending") + "/"
+                    + event.getLong("compilerBuilding") + "/" + event.getLong("compilerCompleted")
+                    + ", resultDebt=" + event.getLong("activeResultLeases") + "/"
+                    + event.getLong("reservedResultBytes")
+                    + ", traceOverwritten=" + event.getLong("admissionTraceOverwritten") + "/"
+                    + event.getLong("buildTraceOverwritten")
+                    + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
+        }
+
+        private static String formatG8(RecordedEvent event, boolean active) {
+            return "g8ScenePipeline{present=true, active=" + active
+                    + ", phase=" + event.getString("phase")
+                    + ", acceptedRevision=" + event.getLong("acceptedRevision")
+                    + ", transactions=" + event.getLong("transactionsBuilt") + "/"
+                    + event.getLong("transactionsAdmitted") + "/"
+                    + event.getLong("transactionsAccepted")
+                    + ", admissionBackpressure=" + event.getLong("admissionBackpressure")
+                    + ", retry=" + event.getLong("retryDeferredTicks") + "/"
+                    + event.getLong("currentRetryBackoffNanos") + "/"
+                    + event.getLong("maximumRetryBackoffNanos")
+                    + ", applyFailures=" + event.getLong("applyFailures")
+                    + ", ownershipDebt=" + event.getLong("pendingResults") + "/"
+                    + event.getLong("pendingRetirements") + "/" + event.getLong("openResultLeases")
+                    + ", results=" + event.getLong("resultsAccepted") + "/"
+                    + event.getLong("resultsReleased")
+                    + ", upserts=" + event.getLong("upsertedTextures") + "/"
+                    + event.getLong("upsertedMaterials") + "/" + event.getLong("upsertedMeshes")
+                    + "/" + event.getLong("upsertedInstances")
+                    + ", removals=" + event.getLong("removedMeshes") + "/"
+                    + event.getLong("removedInstances")
+                    + ", apply=" + event.getLong("applyP95Nanos") + "/"
+                    + event.getLong("applyMaximumNanos") + "/"
+                    + event.getLong("applySecondMaximumNanos")
+                    + ", queueObservationWallMax=" + event.getLong("applyQueueMaximumNanos") + "/"
+                    + event.getLong("applyObservationMaximumNanos") + "/"
+                    + event.getLong("applyWallMaximumNanos")
+                    + ", lastFailure=" + event.getString("lastFailureCode") + "/"
+                    + event.getString("lastFailureType")
+                    + ", inFlight=" + event.getBoolean("inFlight")
+                    + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
         }
     }
 

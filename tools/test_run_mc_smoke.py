@@ -707,7 +707,9 @@ class DynamicViewSmokeContractTest(unittest.TestCase):
                 "C:/test-version",
                 "--smoke-dynamic-view",
             ]
-            self.assertTrue(run_mc_smoke.parse_args().smoke_dynamic_view)
+            dynamic = run_mc_smoke.parse_args()
+            self.assertTrue(dynamic.smoke_dynamic_view)
+            self.assertFalse(dynamic.require_smoke_screenshot)
             sys.argv = [
                 "run_mc_smoke.py",
                 "--version-dir",
@@ -724,6 +726,7 @@ class DynamicViewSmokeContractTest(unittest.TestCase):
             traversal = run_mc_smoke.parse_args()
             self.assertTrue(traversal.smoke_residency_traverse)
             self.assertFalse(traversal.smoke_dynamic_view)
+            self.assertFalse(traversal.require_smoke_screenshot)
         finally:
             sys.argv = original_argv
 

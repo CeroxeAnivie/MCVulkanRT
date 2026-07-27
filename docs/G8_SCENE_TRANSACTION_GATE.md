@@ -39,7 +39,8 @@ G7 open result lease / exact retirement identity
 - revision 只在 submission lane 分配且不复用。只有返回 revision 与 transaction revision 精确
   相等时才推进 `acceptedSceneRevision`。
 - `NOT_READY`、command queue full 与 Provider backpressure 保留同一 transaction 和同一批 G7
-  leases 重试；validation/order/state/device/mismatch/异常均 fail-closed。
+  leases 重试；Provider backpressure 使用 1 ms 起、50 ms 封顶的有界指数退避，退避期间仍执行
+  G7/G8 maintenance。validation/order/state/device/mismatch/异常均 fail-closed。
 - world/resource epoch 改变串行提交 reset。reset 接纳前不清理旧 stable IDs；接纳后才按
   level epoch 退休旧身份。
 - Section retirement 在 removal 被 G8 接纳前保持 G3 `RETIRING`；`ABSENT/BUSY/READY` 精确
@@ -116,6 +117,15 @@ GraalVM `jvmcicompiler.dll` 曾间歇性 access violation；崩溃批次不计�
 8. shutdown 的审计顺序必须服从 ownership 方向。G8 已从 G7 completion queue 取得的 result lease
    必须先归还，随后 G7 compiler 才能执行 terminal zero-debt audit；反序会把正常 in-flight close
    误报成 compiler leak。确定性回归直接覆盖该退出窗口。
+9. Provider backpressure 原来可在相邻 client tick 立即重新进入相同的全场景 validation/upload
+   planning，native capacity 尚不可能变化，却重复支付高成本。现保留 exact immutable transaction、
+   revision、result leases 与 retirement marks，按 `1/2/4/.../50 ms` 有界退避；成功、终局失败、
+   reset 与 close 都清除当前 retry debt。故障注入证明首次 backpressure 后不会同 tick 重提，最终仍
+   以同一 transaction 接纳。
+10. 仅有低频 INFO 无法把 JFR allocation/execution 与 G7/G8 owner 状态对齐。现增加
+    `top.ceroxe.mcvulkanrt.G8ScenePipeline` aggregate，记录 retry deferred ticks/current/max backoff、
+    transaction 漏斗、ownership debt、apply 四段 latency、upsert/removal 与 failure；事件只由既有
+    reporter 冷路径发出，并有真实 `Recording` 逐字段回读测试。
 
 ## 最终 G8 Minecraft smoke
 
@@ -182,6 +192,26 @@ in-flight；29,336 个 Section 因 G6 明示缺少 AO/fluid 输入而显示 `BLO
   SHA-256 `489A8073E4FB3CAB3884871346F35680C0D10A6207D56765443FE59F9327395A`。
   205 次 pause 共 `1.16 s`，P95 `12.1 ms`、最大 `25.4 ms`；MCVulkanRT host 仍未进入 CPU top，
   Provider `VulkanGpuSceneUploadPlanner$Builder.build()` 占 allocation pressure `2.24%`。
+
+## G0-G10 最终收口追加证据（2026-07-28）
+
+最终同源码机械门为 G8 `1,031,816 batch results/s`；Provider backpressure 故障注入、真实 JFR
+aggregate 回读以及 `clean check remapJar` 全部通过。正式 80 秒、`-Xmx5G` smoke 的 deployed JAR
+SHA-256 为 `DE103F8C365767CC512BB7DE98E23E08DF595CDCD9D9153B62EF60D9155481`：
+
+- JFR：`<user-home>\AppData\Local\Temp\mcvulkanrt-smoke-1785175267.jfr`，SHA-256
+  `D714015FA27910E230D7B10DF6737F878128C8504EF8315A59FE0735B8761F80`。
+- NMT：`<user-home>\AppData\Local\Temp\mcvulkanrt-memory-audit-10872.txt`，SHA-256
+  `49BAA4AEFDB480496D94BE8BD13CF4B031214335DD8E298B9340D85B6D20003B`。
+- peak working set `3,598 MiB`；heap committed `2,387,968 KiB`；NMT committed
+  `2,844,375 KiB`。
+- active GC pause 合计 `523.844 ms`、最大 `28.454 ms`；无 visible stall、slow-frame、JFR data
+  loss、OOM。两次 humongous 前因均为 vanilla chunk/light/render。
+
+该轮世界进入较晚，足以验证最终 G10 marker/fail-closed/内存门，但不足以替代前述 G7/G8 世界
+负载证据。Provider `applyFailures=0`，宿主退避抑制重试放大；然而已实测的 Provider apply 最大值、
+全场景扫描/active-map copy 与 `VulkanGpuSceneUploadPlanner$Builder.build` allocation 仍是
+`BLOCKED(PROVIDER_*)`，没有被退避伪装为根因已修。
 
 ## 可排障性与 G9 交接
 

@@ -90,7 +90,15 @@ public final class AnalyzeSectionLifecycleJfr {
                     continue;
                 }
                 if (GARBAGE_COLLECTION_EVENT.equals(eventName)) {
-                    garbageCollections.record(event.getString("name"), event.getDuration().toNanos());
+                    // A GarbageCollection event spans concurrent work as well as stop-the-world
+                    // phases. Labeling its wall duration as a pause inflated this smoke from the
+                    // real 868 ms of STW time to 4.5 s. Use the event's explicit pause fields so
+                    // this report has the same physical meaning as AnalyzeSmokeJfr.
+                    garbageCollections.record(
+                            event.getString("name"),
+                            event.getDuration("sumOfPauses").toNanos(),
+                            event.getDuration("longestPause").toNanos()
+                    );
                     continue;
                 }
                 if (FRAME_END_RT_CORE_EVENT.equals(eventName)) {
@@ -1464,10 +1472,10 @@ public final class AnalyzeSectionLifecycleJfr {
         private long maxNanos;
         private final Map<String, Long> byName = new HashMap<>();
 
-        private void record(String name, long durationNanos) {
+        private void record(String name, long pauseNanos, long longestPauseNanos) {
             events++;
-            totalNanos += durationNanos;
-            maxNanos = Math.max(maxNanos, durationNanos);
+            totalNanos += pauseNanos;
+            maxNanos = Math.max(maxNanos, longestPauseNanos);
             byName.merge(name == null ? "unknown" : name, 1L, Long::sum);
         }
 

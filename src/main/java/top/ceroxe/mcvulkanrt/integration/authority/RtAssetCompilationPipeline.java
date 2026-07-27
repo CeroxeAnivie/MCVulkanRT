@@ -36,7 +36,6 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private final RtAssetCompiler compiler;
     private final RtAssetResourceSource assetResources;
     private final RtDeferredSectionQueue deferredSections;
-    private final RtAwaitingAuthoritySectionQueue awaitingAuthoritySections;
     private final RtBlockedSectionLedger blockedSections;
     private final RtSceneTransactionAssembler scene;
     private final RtSectionCapturePreflight preflight = new RtSectionCapturePreflight();
@@ -45,6 +44,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private long captureAttempts;
     private long preflightAttempts;
     private long preflightCaptureRequired;
+    private long preflightEmptySections;
+    private long preflightEmptyLocalNoOps;
+    private long preflightEmptyRemovalCaptures;
     private long preflightNotReady;
     private long preflightAwaitingAuthority;
     private long preflightBlocked;
@@ -119,7 +121,6 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 ? new RtAssetCompiler(this::isCurrent)
                 : injectedCompiler;
         deferredSections = new RtDeferredSectionQueue(registry.readySectionCapacity());
-        awaitingAuthoritySections = new RtAwaitingAuthoritySectionQueue(registry.readySectionCapacity());
         blockedSections = new RtBlockedSectionLedger(registry.readySectionCapacity());
         scene = sceneGateway == null ? null
                 : new RtSceneTransactionAssembler(sceneGateway, this::isCurrent);
@@ -147,6 +148,23 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             snapshots.preflightSection(sectionKey, preflight);
             RtSectionCaptureAdmission admission = preflight.admission();
             preflightAdmissionCounts[admission.ordinal()]++;
+            if (admission == RtSectionCaptureAdmission.EMPTY_SECTION) {
+                preflightEmptySections++;
+                if (!compiler.hasPublishedIdentity(
+                        sectionKey, preflight.levelEpoch(), preflight.recordGeneration())) {
+                    preflightEmptyLocalNoOps++;
+                    admissionTrace.record(
+                            sectionKey, admission, null, RtSnapshotFailureStage.NONE,
+                            0L, priorDeferrals, registry.readySectionDebt(),
+                            deferredSections.size()
+                    );
+                    continue;
+                }
+                // A prior non-empty generation owns real IDs. Preserve the normal immutable
+                // capture path so the compiler emits an EMPTY result carrying exact removals.
+                preflightEmptyRemovalCaptures++;
+                admission = RtSectionCaptureAdmission.CAPTURE_REQUIRED;
+            }
             if (admission != RtSectionCaptureAdmission.CAPTURE_REQUIRED) {
                 handlePreflightRefusal(sectionKey, preflight, priorDeferrals);
                 continue;
@@ -201,7 +219,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         RtAssetCompilerSnapshot compilerSnapshot = compiler.snapshot();
         RtSceneGateSnapshot sceneSnapshot = scene == null ? null : scene.snapshot();
         return new RtAssetCompilationPipelineSnapshot(
-                preflightAttempts, preflightCaptureRequired, preflightNotReady,
+                preflightAttempts, preflightCaptureRequired,
+                preflightEmptySections, preflightEmptyLocalNoOps,
+                preflightEmptyRemovalCaptures, preflightNotReady,
                 preflightAwaitingAuthority,
                 preflightBlocked, preflightFailures,
                 preflightAdmissionCounts[RtSectionCaptureAdmission.BLOCKED_RESOURCE_GENERATION.ordinal()],
@@ -220,10 +240,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 deferredSections.polled(), deferredSections.cancelled(),
                 deferredSections.backpressure(), deferredSections.boundedPrimitivePayloadBytes(),
                 maximumCaptureDeferrals,
-                awaitingAuthoritySections.size(), awaitingAuthoritySections.maximumSize(),
-                awaitingAuthoritySections.offers(), awaitingAuthoritySections.coalesced(),
-                awaitingAuthoritySections.polled(), awaitingAuthoritySections.backpressure(),
-                awaitingAuthoritySections.boundedPrimitivePayloadBytes(),
+                0, 0, 0L, 0L, 0L, 0L, 0L,
                 blockedSections.size(), blockedSections.maximumSize(), blockedSections.offers(),
                 blockedSections.coalesced(), blockedSections.wakeups(),
                 blockedSections.suppressedWakeups(), blockedSections.retiredGenerations(),
@@ -265,7 +282,6 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         closed = true;
         deferredDiscardedOnClose += deferredSections.size();
         deferredSections.clear();
-        awaitingAuthoritySections.clear();
         blockedSections.clear();
         drainCompletions(Integer.MAX_VALUE);
         // G8 owns every result already removed from the compiler completion queue. Return those
@@ -382,11 +398,13 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         RtSectionCaptureAdmission admission = preflight.admission();
         if (admission == RtSectionCaptureAdmission.AWAITING_AUTHORITY_DRAIN) {
             preflightAwaitingAuthority++;
-            if (!awaitingAuthoritySections.offer(sectionKey)) gateFailed = true;
+            // A same-thread state change between poll and preflight is not expected, but keeping
+            // the key in the registry's original coalescing owner is still lossless and bounded.
+            if (!registry.requeueReadySection(sectionKey)) gateFailed = true;
             admissionTrace.record(
                     sectionKey, admission, null, RtSnapshotFailureStage.AUTHORITY,
                     0L, priorDeferrals, registry.readySectionDebt(),
-                    awaitingAuthoritySections.size()
+                    deferredSections.size()
             );
             return;
         }
@@ -424,18 +442,19 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     }
 
     private long pollNextSection(boolean deferredFirst) {
+        // The registry ready queue is already bounded and coalesces by Section key. Consuming it
+        // while ordered G3/G4 work is outstanding only moves the same owner into a second queue
+        // after an avoidable live preflight. Leave every hint in its original queue until the
+        // exact-vector capture predicate can possibly succeed.
+        if (registry.snapshotAdmissionBlocked()) {
+            polledDeferrals = 0;
+            return RtReadySectionQueue.EMPTY;
+        }
         long sectionKey;
         if (deferredFirst) {
             sectionKey = deferredSections.pollDue(tickSequence);
             if (sectionKey != RtDeferredSectionQueue.EMPTY) {
                 polledDeferrals = deferredSections.lastPolledDeferrals();
-                return sectionKey;
-            }
-        }
-        if (!registry.snapshotAdmissionBlocked()) {
-            sectionKey = awaitingAuthoritySections.poll();
-            if (sectionKey != RtReadySectionQueue.EMPTY) {
-                polledDeferrals = deferredSections.cancel(sectionKey);
                 return sectionKey;
             }
         }

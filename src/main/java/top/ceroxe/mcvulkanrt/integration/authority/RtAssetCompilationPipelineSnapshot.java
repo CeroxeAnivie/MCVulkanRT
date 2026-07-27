@@ -9,6 +9,9 @@ import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 public record RtAssetCompilationPipelineSnapshot(
         long preflightAttempts,
         long preflightCaptureRequired,
+        long preflightEmptySections,
+        long preflightEmptyLocalNoOps,
+        long preflightEmptyRemovalCaptures,
         long preflightNotReady,
         long preflightAwaitingAuthority,
         long preflightBlocked,

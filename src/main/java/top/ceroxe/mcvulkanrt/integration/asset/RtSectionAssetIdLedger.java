@@ -129,6 +129,23 @@ final class RtSectionAssetIdLedger {
         return size;
     }
 
+    /**
+     * Returns whether the exact owner generation has an identity that reached publication.
+     *
+     * <p>A newly reserved identity is deliberately not observable here: until commit succeeds,
+     * a concurrent newer empty build can rely on completion validity to discard the older work.
+     * Once committed, even an in-flight G8 lease requires an explicit removal result.</p>
+     */
+    synchronized boolean hasPublishedIdentity(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        validateOwner(levelEpoch, recordGeneration);
+        int slot = find(sectionKey, levelEpoch, recordGeneration);
+        return slot >= 0 && assetGenerations[slot] > 0L;
+    }
+
     int capacity() {
         return maximumEntries;
     }

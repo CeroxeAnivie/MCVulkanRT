@@ -250,6 +250,7 @@ tasks.register('rtAssetCompilerSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSelfTest'
     minHeapSize = '512m'
     maxHeapSize = '1g'
+    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
 }
 
 tasks.register('rtSceneTransactionSelfTest', JavaExec) {
@@ -260,6 +261,7 @@ tasks.register('rtSceneTransactionSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtSceneTransactionSelfTest'
     minHeapSize = '512m'
     maxHeapSize = '1g'
+    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
 }
 
 tasks.register('rtFrameCoordinatorSelfTest', JavaExec) {

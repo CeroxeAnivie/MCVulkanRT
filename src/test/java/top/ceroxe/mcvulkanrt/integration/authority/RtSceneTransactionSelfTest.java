@@ -16,6 +16,7 @@ import top.ceroxe.mcvulkanrt.integration.lifecycle.RtProviderStatus;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneLatencyHistogramSelfTestCases;
+import top.ceroxe.mcvulkanrt.integration.scene.RtScenePipelineJfrSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
@@ -137,6 +138,7 @@ public final class RtSceneTransactionSelfTest {
                                 && accepted.takeoverState() == RtSceneTakeoverState.SCENE_ACCEPTED
                                 && accepted.openResultLeases() == 0 && !accepted.gateFailed(),
                         "exact apply acceptance did not commit and release the batch");
+                RtScenePipelineJfrSelfTestCases.assertRecorded(accepted);
             } finally {
                 scene.close();
             }
@@ -241,14 +243,30 @@ public final class RtSceneTransactionSelfTest {
                     new IllegalStateException("injected-provider-backpressure")
             );
             scene.tick(false);
+            RtSceneGateSnapshot deferred = scene.snapshot();
             check(gateway.lastTransaction() == original
+                            && gateway.attempts.size() == 1
                             && scene.snapshot().transactionsBuilt() == 1L
+                            && deferred.retryDeferredTicks() > 0L
+                            && deferred.currentRetryBackoffNanos() == 1_000_000L
+                            && deferred.maximumRetryBackoffNanos() == 1_000_000L
                             && scene.snapshot().acceptedSceneRevision() == -1L
                             && !scene.snapshot().gateFailed(),
-                    "Provider backpressure rebuilt, committed, or failed the retained transaction");
+                    "Provider backpressure rebuilt, hot-retried, committed, or failed the batch");
+            long retryDeadline = System.nanoTime() + 1_000_000_000L;
+            while (gateway.attempts.size() == 1) {
+                scene.tick(false);
+                if (System.nanoTime() >= retryDeadline) {
+                    throw new AssertionError("Provider retry backoff did not expire");
+                }
+                Thread.onSpinWait();
+            }
+            check(gateway.lastTransaction() == original && gateway.attempts.size() == 2,
+                    "Provider retry changed the immutable transaction identity");
             gateway.lastTicket().acceptExact();
             scene.tick(false);
             check(scene.snapshot().acceptedSceneRevision() == original.revision()
+                            && scene.snapshot().currentRetryBackoffNanos() == 0L
                             && scene.snapshot().openResultLeases() == 0,
                     "Provider backpressure retry did not converge without debt");
         } finally {

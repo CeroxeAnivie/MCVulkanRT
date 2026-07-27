@@ -4,9 +4,9 @@
 审计仓库：`<local-root>\code\MCVulkanRT`
 基线提交：`04a7052583431c3da799a6c195f79b590c690b51`
 
-> 当前累计实现已完成 G8；G8 原子 transaction、HUD、最终 Minecraft/JFR/NMT 与
-> Provider apply 性能阻塞证据见 `G8_SCENE_TRANSACTION_GATE.md`。下文 G8 交接描述保留 G7
-> 交付时的历史边界。
+> 当前累计实现已完成 G10；本文保留 G7 的原始交付证据，并在末尾追加 G0-G10 收口时对
+> G7 热路径的复审结果。G8 原子 transaction、HUD 与 Provider apply 性能阻塞证据见
+> `G8_SCENE_TRANSACTION_GATE.md`；presentation 累计证据见 `G10_VULKAN_PRESENTATION_GATE.md`。
 
 ## 结论与边界
 
@@ -36,7 +36,8 @@ G4 ready + exact dependency stamp
 - `RtAssetResourceCatalog` 在 reload apply 边界原子发布完整 generation；模型、quad、纹理像素、
   材质、tint 索引和引用闭包在发布前冻结。
 - `RtAssetCompilationPipeline` 在 client thread 先处理 G4 authority debt 和 G6 blocker，再允许
-  G5 capture；BLOCKED、awaiting-authority 和 retryable backpressure 使用不同的有界 owner。
+  G5 capture；全局 G3/G4 ordered debt 存在时不消费 ready queue，避免把必败 preflight 搬入
+  第二个等待队列。BLOCKED 与 retryable backpressure 仍使用各自有界 owner。
 - `RtAssetCompiler` 使用 128 个固定 task slots、2 个 platform workers、64 MiB 全局结果预算和
   32 MiB 单结果预算。提交不等待 worker/GPU；同 key pending task 原位合并。
 - worker 不读取 mutable authority registry。completion 回到创建 compiler 的 owner thread 后，
@@ -44,6 +45,9 @@ G4 ready + exact dependency stamp
 - 非空结果只有通过 completion validation 才 commit 稳定 mesh/instance ID 和 asset generation；
   stale/失败结果精确 rollback 新 ID reservation 与 result bytes。EMPTY 仅在已有资产需要 removal
   identity 时复用 ID，不为空 Section 预分配永久 ID。
+- live owner 明确判定为全空气且 exact generation 从未发布 identity 时，在 preflight 本地 no-op；
+  不占约 215 KiB snapshot slot、不进入 worker、不分配 ID。已发布非空资产变空仍走完整
+  capture/compiler 路径，产生精确 mesh/instance removal，不能被该快路吞掉。
 - result 是显式 lease；关闭前可读，关闭后 fail-fast。snapshot、task、completion、result bytes、
   ID reservation 和 worker shutdown 均有独立债务。
 
@@ -62,6 +66,15 @@ G4 ready + exact dependency stamp
    discard/rollback，并进入既有 bounded deferred queue；独立计数避免与 submit backpressure 混淆。
 6. resource preflight、authority drain、semantic blocked、capture backpressure、submit
    backpressure 和 completion backpressure 均分项记录；任何一类不能用总债务掩盖另一类。
+7. G0-G10 累计 smoke 暴露出 ready queue 在全局 authority debt 存在时仍被消费，导致大量确定会
+   失败的 live preflight。现 `snapshotAdmissionBlocked()` 直接暂停 admission，原 coalescing ready
+   owner 保留所有 key；同 tick 罕见竞态仍通过 `requeueReadySection` 无损回到原 owner。
+8. 独立 `RtAwaitingAuthoritySectionQueue` 只是在相同 owner 之间搬运稳定 key，增加约 4 MiB
+   primitive 常驻内存且扩大状态空间。现已删除；兼容 snapshot 字段固定为零，便于历史工具继续
+   解析，同时明确证明该债务不再存在。
+9. 原 EMPTY 虽不提交 G8 change，仍会先占 snapshot/worker/编译预算。现新增
+   `EMPTY_SECTION` admission 与 exact `hasPublishedIdentity` 判定；never-published 空 Section 本地
+   结束，非空→空 removal 仍有确定性回归，避免性能优化破坏场景删除语义。
 
 ## 机械与故障门
 
@@ -145,6 +158,36 @@ completion status/ID generation/result bytes。G7 能区分 authority drain、se
 submit 和 completion backpressure；stale completion 保存 section key、level/record generation、
 capture ticket、resource generation、duration 和 rollback 后债务。无需从 shader、画面或 Provider
 内部 BLAS/TLAS 倒推宿主问题。
+
+G0-G10 最终收口新增低频 JFR aggregate `top.ceroxe.mcvulkanrt.G7AssetPipeline`。它只在
+`mcvulkanrt.takeoverFlightRecorder.enabled=true` 时由 10/30 秒 reporter 发出，不在每个 Section
+热路径创建事件；字段直接覆盖 preflight/EMPTY、submission/completion backpressure、三类队列、
+compiler task、result lease/bytes、trace overwrite 与 gate failure。
+
+## G0-G10 累计复审追加证据（2026-07-28）
+
+最终同源码机械门中 G7 为 `1,968 builds/s`、P95 `1.048576 ms`；`clean check remapJar` 与
+全部故障注入通过。80 秒真实世界负载记录：
+
+```text
+preflight attempts       89,408
+empty local no-op        55,053
+worker started           66
+compiler EMPTY           0
+preflight awaiting       0
+task/result debt         0 / 0
+awaiting primitive bytes 0
+```
+
+这与旧候选 `preflight=247,725 / worker started=23,404 / compiler EMPTY=23,383` 形成同类路径的
+明确收敛证据。JFR 为
+`<user-home>\AppData\Local\Temp\mcvulkanrt-smoke-1785174815.jfr`
+（SHA-256 `20A015AC27ECA9E0FE81461199C465BDD9D60BABE87BBD7830C65522C9DFF7C9`），NMT 为
+`mcvulkanrt-memory-audit-35788.txt`（SHA-256
+`0D4B091277919FA92F95C2549EA7D44812A06F50175BE7BFEE91967BDEC0D00E`）；peak working set
+`3,291 MiB`、NMT committed `2,596,845 KiB`。该轮 renderer 无 failure；harness 唯一失败是
+当时 motion 参数隐式要求不存在的 screenshot producer，工具契约已修复，不能把工具假门写成
+renderer 失败。
 
 ## G8 交接边界
 
