@@ -56,7 +56,7 @@ replacement 性能；这些能力仍被 G2-G12 阻塞。
   Provider close、worker termination、bounded trace。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0/G1 工作树；RTRenderer
-  当时发布能力固定为 Maven `0.2.0`，只读源码状态见上。当前累计 G0-G5 候选已升级并
+  当时发布能力固定为 Maven `0.2.0`，只读源码状态见上。当前累计 G0-G6 候选已升级并
   重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：`compileJava`、`testClasses`、完整 `build`、host lifecycle self-test、
   发布 Provider lifecycle self-test、Gradle 三组 dependency report、最终 JAR
