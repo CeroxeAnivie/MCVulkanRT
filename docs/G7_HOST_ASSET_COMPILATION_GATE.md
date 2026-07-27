@@ -4,6 +4,10 @@
 审计仓库：`<local-root>\code\MCVulkanRT`
 基线提交：`04a7052583431c3da799a6c195f79b590c690b51`
 
+> 当前累计实现已完成 G8；G8 原子 transaction、HUD、最终 Minecraft/JFR/NMT 与
+> Provider apply 性能阻塞证据见 `G8_SCENE_TRANSACTION_GATE.md`。下文 G8 交接描述保留 G7
+> 交付时的历史边界。
+
 ## 结论与边界
 
 `G7 - host asset compilation` 在宿主 CPU 资产编译、稳定 ID、内存租约、队列和

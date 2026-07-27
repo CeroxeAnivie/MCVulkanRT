@@ -252,6 +252,16 @@ tasks.register('rtAssetCompilerSelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('rtSceneTransactionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G8 atomic transaction, acceptance, reset/removal, fault, ownership, and performance gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtSceneTransactionSelfTest'
+    minHeapSize = '512m'
+    maxHeapSize = '1g'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
@@ -260,4 +270,5 @@ tasks.named('check') {
     dependsOn tasks.named('rtSnapshotFactorySelfTest')
     dependsOn tasks.named('rtSemanticGateSelfTest')
     dependsOn tasks.named('rtAssetCompilerSelfTest')
+    dependsOn tasks.named('rtSceneTransactionSelfTest')
 }

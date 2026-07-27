@@ -126,6 +126,6 @@ ticket/status/first vector mismatch；无需从 shader 或 Provider 内部倒推
 
 - G5 没有定义完整 entity pose、animated BE 或 material/resource semantic closure；这是 G6 输入分类。
 - G5 没有测量 API apply、GPUScene upload、BLAS/TLAS 或 presentation。
-- 最终 replacement cutover 仍为 `BLOCKED`；本阶段当时严格停在 G5，当前累计 G6 分类和
-  G7 host asset 结果分别见 `G6_SEMANTIC_EXPRESSIBILITY_GATE.md` 与
-  `G7_HOST_ASSET_COMPILATION_GATE.md`。
+- 最终 replacement cutover 仍为 `BLOCKED`；本阶段当时严格停在 G5，当前累计 G6 分类、
+  G7 host asset 与 G8 transaction 结果分别见 `G6_SEMANTIC_EXPRESSIBILITY_GATE.md`、
+  `G7_HOST_ASSET_COMPILATION_GATE.md` 与 `G8_SCENE_TRANSACTION_GATE.md`。

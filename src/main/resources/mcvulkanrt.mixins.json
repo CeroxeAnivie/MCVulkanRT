@@ -12,6 +12,7 @@
     "ClientPacketListenerMixin",
     "EntityRenderDispatcherMixin",
     "GameRendererMixin",
+    "HudMixin",
     "LevelChunkMixin",
     "LevelExtractorMixin",
     "ModelManagerMixin",

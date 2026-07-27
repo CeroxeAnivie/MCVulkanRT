@@ -156,7 +156,7 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   client-thread audit、fault counters、bounded drain、controlled diagnostics。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0-G2 工作树；Minecraft 与
-  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G7 候选已升级并
+  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G8 候选已升级并
   重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：clean `build`、G1/G2 host gates、发布 Provider lifecycle、4-producer MPMC、
   zero-allocation/throughput、真实 Minecraft 80 秒、JFR、Mixin/log、dependency、artifact、
@@ -179,6 +179,6 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
 
 ## 历史阶段边界与当前状态
 
-本报告形成时下一门严格是 G3，且当时停止在 G2。当前 registry、snapshot、semantic classifier
-和 host asset compiler 已累计闭合到 G7；最新状态见 `G7_HOST_ASSET_COMPILATION_GATE.md`。
-G8 transaction assembler、frame coordinator 和 presenter 仍未实现。
+本报告形成时下一门严格是 G3，且当时停止在 G2。当前 registry、snapshot、semantic classifier、
+host asset compiler 与 atomic transaction 已累计闭合到 G8；最新状态见
+`G8_SCENE_TRANSACTION_GATE.md`。G9 frame coordinator 和 presenter 仍未实现。

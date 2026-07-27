@@ -3,6 +3,9 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -23,8 +26,8 @@ public final class McAuthorityObservers {
     private McAuthorityObservers() {
     }
 
-    public static McAuthorityObserverHub activateProduction() {
-        McAuthorityObserverHub hub = new McAuthorityObserverHub();
+    public static McAuthorityObserverHub activateProduction(RtSceneApplyGateway sceneGateway) {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(sceneGateway);
         if (!ACTIVE.compareAndSet(null, hub)) {
             throw new IllegalStateException("Minecraft authority observers were initialized twice");
         }
@@ -42,8 +45,12 @@ public final class McAuthorityObservers {
         }
         RtAuthorityRegistryReporter.reportAfterDrain(hub.registry());
         RtContentDependencyReporter.reportAfterDrain(hub.registry());
-        RtAssetCompilerReporter.reportAfterTick(hub.assetPipelineSnapshot());
+        RtAssetCompilationPipelineSnapshot pipeline = hub.assetPipelineSnapshot();
+        RtAssetCompilerReporter.reportAfterTick(pipeline);
         RtSnapshotReporter.reportAfterTick(hub.snapshotFactorySnapshot());
+        // The G7 and G8 reporters observe the same immutable point in this client tick. Reusing
+        // it avoids constructing a second full pipeline/compiler/scene snapshot on every frame.
+        RtSceneReporter.reportAfterTick(pipeline == null ? null : pipeline.scene());
         return drained;
     }
 
@@ -76,6 +83,11 @@ public final class McAuthorityObservers {
     public static RtAssetCompilationPipelineSnapshot assetPipelineSnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.assetPipelineSnapshot();
+    }
+
+    public static RtSceneGateSnapshot sceneSnapshot() {
+        RtAssetCompilationPipelineSnapshot pipeline = assetPipelineSnapshot();
+        return pipeline == null ? null : pipeline.scene();
     }
 
     public static void markInstallationFailure() {

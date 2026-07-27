@@ -6,6 +6,10 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompiler;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSnapshot;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetSubmissionStatus;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetRetirementLookup;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionSnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureResult;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus;
@@ -33,6 +37,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private final RtDeferredSectionQueue deferredSections;
     private final RtAwaitingAuthoritySectionQueue awaitingAuthoritySections;
     private final RtBlockedSectionLedger blockedSections;
+    private final RtSceneTransactionAssembler scene;
     private final RtSectionCapturePreflight preflight = new RtSectionCapturePreflight();
     private final RtAssetAdmissionTrace admissionTrace =
             new RtAssetAdmissionTrace(RtAssetAdmissionTrace.DEFAULT_CAPACITY);
@@ -56,6 +61,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private long completions;
     private long resultsClosed;
     private long tickSequence;
+    private long observedLevelEpoch = -1L;
+    private long observedAssetResourceGeneration = -1L;
+    private long observedAcceptedSceneResets;
     private long deferredDiscardedOnClose;
     private long lastFailureSectionKey = RtReadySectionQueue.EMPTY;
     private long lastFailureDependencyFingerprint;
@@ -67,7 +75,15 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private boolean gateFailed;
 
     RtAssetCompilationPipeline(RtAuthorityRegistry registry, RtSnapshotFactory snapshots) {
-        this(registry, snapshots, RtAssetResourceCatalog::current);
+        this(registry, snapshots, RtAssetResourceCatalog::current, null, null);
+    }
+
+    RtAssetCompilationPipeline(
+            RtAuthorityRegistry registry,
+            RtSnapshotFactory snapshots,
+            RtSceneApplyGateway sceneGateway
+    ) {
+        this(registry, snapshots, RtAssetResourceCatalog::current, null, sceneGateway);
     }
 
     RtAssetCompilationPipeline(
@@ -75,7 +91,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             RtSnapshotFactory snapshots,
             RtAssetResourceSource assetResources
     ) {
-        this(registry, snapshots, assetResources, null);
+        this(registry, snapshots, assetResources, null, null);
     }
 
     /** Test seam for deterministic worker-capacity fault injection; production supplies null. */
@@ -84,6 +100,16 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             RtSnapshotFactory snapshots,
             RtAssetResourceSource assetResources,
             RtAssetCompiler injectedCompiler
+    ) {
+        this(registry, snapshots, assetResources, injectedCompiler, null);
+    }
+
+    RtAssetCompilationPipeline(
+            RtAuthorityRegistry registry,
+            RtSnapshotFactory snapshots,
+            RtAssetResourceSource assetResources,
+            RtAssetCompiler injectedCompiler,
+            RtSceneApplyGateway sceneGateway
     ) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots");
@@ -94,6 +120,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         deferredSections = new RtDeferredSectionQueue(registry.readySectionCapacity());
         awaitingAuthoritySections = new RtAwaitingAuthoritySectionQueue(registry.readySectionCapacity());
         blockedSections = new RtBlockedSectionLedger(registry.readySectionCapacity());
+        scene = sceneGateway == null ? null
+                : new RtSceneTransactionAssembler(sceneGateway, this::isCurrent);
+        if (scene != null) registry.installSectionRetirementGate(this::releaseSectionRetirement);
     }
 
     void tick() {
@@ -103,9 +132,11 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             return;
         }
         tickSequence++;
+        synchronizeSceneEpochs();
         blockedSections.retireInvalidGenerations(registry, BLOCKED_RETIREMENT_SCANS_PER_TICK);
         drainCompletions(MAX_COMPLETIONS_PER_TICK);
         long started = System.nanoTime();
+        admissions:
         for (int admitted = 0; admitted < MAX_ADMISSIONS_PER_TICK; admitted++) {
             if (System.nanoTime() - started >= MAX_ADMISSION_NANOS_PER_TICK) break;
             long sectionKey = pollNextSection(((tickSequence + admitted) & 1L) == 0L);
@@ -141,7 +172,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                     submissionBackpressure++;
                     snapshot.close();
                     defer(sectionKey, priorDeferrals);
-                    return;
+                    // Stop producing more G7 work this tick, but never skip the downstream G8
+                    // maintenance that releases result leases and breaks the pressure cycle.
+                    break admissions;
                 }
                 case INVALID_INPUT, CLOSED -> {
                     snapshot.close();
@@ -156,10 +189,15 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             }
         }
         drainCompletions(MAX_COMPLETIONS_PER_TICK);
+        if (scene != null) {
+            scene.tick(blockedSections.size() != 0);
+            retireOldWorldIdentitiesAfterAcceptedReset();
+        }
     }
 
     RtAssetCompilationPipelineSnapshot snapshot() {
         RtAssetCompilerSnapshot compilerSnapshot = compiler.snapshot();
+        RtSceneGateSnapshot sceneSnapshot = scene == null ? null : scene.snapshot();
         return new RtAssetCompilationPipelineSnapshot(
                 preflightAttempts, preflightCaptureRequired, preflightNotReady,
                 preflightAwaitingAuthority,
@@ -171,7 +209,8 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 preflightAdmissionCounts[RtSectionCaptureAdmission.BLOCKED_ORIGIN_PRECISION.ordinal()],
                 captureAttempts, captured, captureNotReady, captureBackpressure,
                 captureFailures, submitted, coalesced, submissionBackpressure,
-                compilerCompletionBackpressure, completions, resultsClosed,
+                compilerCompletionBackpressure, completions,
+                resultsClosed + (sceneSnapshot == null ? 0L : sceneSnapshot.resultsReleased()),
                 registry.readySectionDebt(),
                 registry.maximumReadySectionDebt(), registry.readySectionBackpressure(),
                 deferredSections.size(), deferredSections.maximumSize(),
@@ -192,7 +231,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 lastFailureStage, lastFailureDependencyFingerprint,
                 admissionTrace.capacity(), admissionTrace.boundedPayloadBytes(),
                 admissionTrace.nextSequence(), admissionTrace.overwritten(),
-                closed, gateFailed || compilerSnapshot.gateFailed(), compilerSnapshot
+                closed, gateFailed || compilerSnapshot.gateFailed()
+                        || sceneSnapshot != null && sceneSnapshot.gateFailed(),
+                compilerSnapshot, sceneSnapshot
         );
     }
 
@@ -205,6 +246,10 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         awaitingAuthoritySections.clear();
         blockedSections.clear();
         drainCompletions(Integer.MAX_VALUE);
+        // G8 owns every result already removed from the compiler completion queue. Return those
+        // leases before G7 performs its terminal zero-debt audit; reversing this order reports a
+        // false compiler failure whenever shutdown catches a scene transaction in flight.
+        if (scene != null) scene.close();
         compiler.close();
         drainCompletions(Integer.MAX_VALUE);
         RtAssetCompilerSnapshot finalCompiler = compiler.snapshot();
@@ -227,6 +272,58 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
 
     RtAssetAdmissionTraceEntry admissionTraceEntry(long sequence) {
         return admissionTrace.entry(sequence);
+    }
+
+    void requestSceneReset() {
+        if (scene == null || closed) return;
+        scene.requestReset();
+    }
+
+    private void retireOldWorldIdentitiesAfterAcceptedReset() {
+        long acceptedResets = scene.acceptedResetCount();
+        if (acceptedResets == observedAcceptedSceneResets) return;
+        observedAcceptedSceneResets = acceptedResets;
+        compiler.retireOtherLevelEpochs(registry.levelEpoch());
+    }
+
+    private void synchronizeSceneEpochs() {
+        if (scene == null) return;
+        long levelEpoch = registry.levelEpoch();
+        long resourceGeneration = assetResources.current().generation();
+        if (observedLevelEpoch == levelEpoch
+                && observedAssetResourceGeneration == resourceGeneration) return;
+        observedLevelEpoch = levelEpoch;
+        observedAssetResourceGeneration = resourceGeneration;
+        requestSceneReset();
+    }
+
+    boolean releaseSectionRetirement(
+            long sectionKey,
+            long levelEpoch,
+            long retiredGeneration
+    ) {
+        RtAssetRetirementLookup lookup = compiler.retirement(
+                sectionKey, levelEpoch, retiredGeneration
+        );
+        if (lookup.status() == RtAssetRetirementLookup.Status.ABSENT) return true;
+        if (lookup.status() == RtAssetRetirementLookup.Status.BUSY || scene == null) {
+            return scene == null && lookup.status() == RtAssetRetirementLookup.Status.READY
+                    && compiler.retire(sectionKey, levelEpoch, retiredGeneration);
+        }
+        if (scene.retirementAccepted(sectionKey, levelEpoch, retiredGeneration)) {
+            if (!compiler.retire(sectionKey, levelEpoch, retiredGeneration)
+                    || !scene.consumeAcceptedRetirement(
+                    sectionKey, levelEpoch, retiredGeneration)) {
+                gateFailed = true;
+                return false;
+            }
+            return true;
+        }
+        if (!scene.offerRetirement(
+                sectionKey, levelEpoch, retiredGeneration, lookup.ids())) {
+            gateFailed = true;
+        }
+        return false;
     }
 
     private void handleCaptureRefusal(
@@ -358,6 +455,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
 
     private void drainCompletions(int limit) {
         for (int index = 0; index < limit; index++) {
+            if (scene != null && !closed && !scene.canAcceptResult()) return;
             RtAssetBuildCompletion completion = compiler.pollCompletion();
             if (completion == null) return;
             completions++;
@@ -368,8 +466,14 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 if (!closed) defer(completion.stamp().key(), 0);
             }
             if (completion.result() != null) {
-                completion.result().close();
-                resultsClosed++;
+                if (scene == null || closed) {
+                    completion.result().close();
+                    resultsClosed++;
+                } else if (!scene.offer(completion.result())) {
+                    completion.result().close();
+                    resultsClosed++;
+                    gateFailed = true;
+                }
             }
         }
     }

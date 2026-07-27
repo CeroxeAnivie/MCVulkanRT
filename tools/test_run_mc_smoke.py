@@ -21,6 +21,10 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.G7_ASSET_COMPLETION_MARKER,
             run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
         )
+        self.assertIn(
+            run_mc_smoke.G8_SCENE_TRANSACTION_MARKER,
+            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
+        )
 
 
 class _FakeProcess:
