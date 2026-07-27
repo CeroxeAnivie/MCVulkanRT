@@ -96,6 +96,13 @@ public final class RtSemanticGate {
                         RtSemanticBlockReason.INPUT_BLOCK_ENTITY_RENDER_STATE;
                 case TRANSIENT_RENDER_STATE -> RtSemanticBlockReason.INPUT_TRANSIENT_RENDER_STATE;
                 case FRAME_ENVIRONMENT -> RtSemanticBlockReason.INPUT_FRAME_ENVIRONMENT;
+                case IMMUTABLE_RESOLVED_BLOCK_ASSETS ->
+                        RtSemanticBlockReason.INPUT_RESOLVED_BLOCK_ASSETS;
+                case EXACT_MODEL_TINTS -> RtSemanticBlockReason.INPUT_EXACT_MODEL_TINTS;
+                case IMMUTABLE_RESOLVED_FLUID_ASSETS ->
+                        RtSemanticBlockReason.INPUT_RESOLVED_FLUID_ASSETS;
+                case SECTION_AMBIENT_OCCLUSION ->
+                        RtSemanticBlockReason.INPUT_SECTION_AMBIENT_OCCLUSION;
                 case ENTITY_IDENTITY_TRANSFORM_BOUNDS, ENTITY_PACKED_LIGHT ->
                         RtSemanticBlockReason.INPUT_ENTITY_COMMON_SNAPSHOT;
                 case BLOCK_ENTITY_COMMON_STATE, BLOCK_ENTITY_PACKED_LIGHT ->

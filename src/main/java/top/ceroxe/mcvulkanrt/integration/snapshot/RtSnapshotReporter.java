@@ -7,12 +7,19 @@ import org.slf4j.LoggerFactory;
 public final class RtSnapshotReporter {
     public static final String RUNTIME_MARKER = "MCVulkanRT G5 immutable snapshot factory";
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G5");
+    private static final long PERIODIC_NANOS = 30_000_000_000L;
+    private static long lastReportNanos;
+    private static long lastReportedCaptured;
+    private static boolean failureReported;
 
     private RtSnapshotReporter() {
     }
 
     public static void reportInstalled(RtSnapshotFactorySnapshot snapshot) {
         if (snapshot == null) return;
+        lastReportNanos = System.nanoTime();
+        lastReportedCaptured = 0L;
+        failureReported = false;
         LOGGER.info(
                 "{} installed: owner=single-client-thread, liveReads=synchronous-only, poolCapacity={}, bytesPerSlot={}, boundedPoolBytes={}, traceCapacity={}, boundedTraceBytes={}, boundedTotalPayloadBytes={}, backpressure=non-blocking, workerLiveMinecraftRefs=false",
                 RUNTIME_MARKER,
@@ -22,14 +29,32 @@ public final class RtSnapshotReporter {
         );
     }
 
+    /** Bounded-rate export for forced smoke termination, which may never run client stopping. */
+    public static void reportAfterTick(RtSnapshotFactorySnapshot snapshot) {
+        if (snapshot == null || snapshot.attempts() == 0L) return;
+        long now = System.nanoTime();
+        boolean firstCapture = lastReportedCaptured == 0L && snapshot.captured() != 0L;
+        if (snapshot.gateFailed() && !failureReported) {
+            failureReported = true;
+            report("failure", snapshot);
+        } else if (firstCapture || now - lastReportNanos >= PERIODIC_NANOS) {
+            report(firstCapture ? "first-capture" : "periodic", snapshot);
+        }
+    }
+
     public static void reportFinal(RtSnapshotFactorySnapshot snapshot) {
-        if (snapshot == null) return;
+        if (snapshot != null) report("client-stopping", snapshot);
+    }
+
+    private static void report(String phase, RtSnapshotFactorySnapshot snapshot) {
+        lastReportNanos = System.nanoTime();
+        lastReportedCaptured = snapshot.captured();
         String verdict = snapshot.gateFailed() ? "FAIL"
                 : snapshot.activeLeases() == 0 ? "PASS" : "DRAINING";
         LOGGER.info(
-                "{} client-stopping: verdict={}, closed={}, attempts={}, captured={}, notReady={}, backpressure={}, stale={}, invalidSource={}, sourceFailures={}, wrongThread={}, closedAttempts={}, releases={}, releaseFailures={}, leases={}/peak:{}, latencySamples={}, p95UpperBoundNanos={}, maxNanos={}, secondMaxNanos={}, poolBytes={}, traceBytes={}, totalPayloadBytes={}, trace={}/capacity:{}/overwritten:{}",
+                "{} {}: verdict={}, closed={}, attempts={}, captured={}, notReady={}, backpressure={}, stale={}, invalidSource={}, sourceFailures={}, wrongThread={}, closedAttempts={}, releases={}, releaseFailures={}, leases={}/peak:{}, latencySamples={}, p95UpperBoundNanos={}, maxNanos={}, secondMaxNanos={}, poolBytes={}, traceBytes={}, totalPayloadBytes={}, trace={}/capacity:{}/overwritten:{}",
                 RUNTIME_MARKER,
-                verdict, snapshot.closed(), snapshot.attempts(), snapshot.captured(),
+                phase, verdict, snapshot.closed(), snapshot.attempts(), snapshot.captured(),
                 snapshot.notReady(), snapshot.backpressure(), snapshot.stale(), snapshot.invalidSource(),
                 snapshot.sourceFailures(), snapshot.wrongThread(), snapshot.closedAttempts(),
                 snapshot.released(), snapshot.duplicateOrStaleReleases(),

@@ -277,6 +277,14 @@ final class RtChunkMembershipIndex {
         return sections.activeRecord(sectionKey, levelEpoch);
     }
 
+    RtSectionRecord firstActiveSection() {
+        return sections.firstActiveRecord();
+    }
+
+    long activeSectionMutationSerial() {
+        return sections.activeMutationSerial();
+    }
+
     private int activate(
             RtChunkRecord record,
             long chunkKey,

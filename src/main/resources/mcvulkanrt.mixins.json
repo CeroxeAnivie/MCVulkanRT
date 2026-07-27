@@ -15,7 +15,11 @@
     "LevelChunkMixin",
     "LevelExtractorMixin",
     "ModelManagerMixin",
-    "ParticleEngineMixin"
+    "MultiPartModelAccessor",
+    "ParticleEngineMixin",
+    "SingleVariantAccessor",
+    "SpriteContentsAccessor",
+    "WeightedVariantsAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

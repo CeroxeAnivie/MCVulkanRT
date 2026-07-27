@@ -20,7 +20,7 @@ active map 复制和 MeshAsset write 无条件提交 BLAS build；0.3.0 的实�
 MC-like 基准，因此这些结论标记为 `OBSERVED_PROVIDER` / `INFERRED_RISK`，
 不得标记为 `MEASURED`。
 
-当前 G0 已与 G1-G5 在同一解析依赖和候选源码上累计复验；它仍不授权 G6 之后的
+当前 G0 已与 G1-G7 在同一解析依赖和候选源码上累计复验；它仍不授权 G8 之后的
 asset/transaction/GPU/presentation 结论。
 
 ## 2. 证据标签
@@ -46,13 +46,13 @@ asset/transaction/GPU/presentation 结论。
 | CFR 根目录 | `<local-root>\scratch\mcvulkanrt-mc-26.2-RT-TEST-cfr` |
 | CFR Java 文件数 | `7055` |
 | 权威文档原始审计 SHA-256 | `6FA1B5D33FE0459C7543006525BBD206A8CEDCA9EA26FE8E96FF9962DF0487EF` |
-| 权威文档 G0-G6 累计修订后 SHA-256 | `8ED491ED51382339C0D87B88B1A502BAF3CBB7826DF11F6DF9F4F49D5E298E66` |
+| 权威文档 G0-G7 累计修订后 SHA-256 | `30FFEFBAD1E783BAB2B712E3C1BE227BFD5CEC2FADCF6465D86DD24B469BA572` |
 
 2026-07-27 的累计修订把 G0-G4 的原子准入、generation-safe 回收、尾延迟归因，G5 的
 immutable copy、固定池/trace 内存、lease/ABA、异常释放和 runtime variant，以及 G6 的双能力
 矩阵、结构化阻塞、correctness/performance-debt 正交和 capability 剥离门写回实施方法；
 Minecraft/CFR 事实与 runtime JAR 未改变，RTRenderer 发布基线已明确升级为 0.3.0。原始哈希
-保留用于复现最初审计输入，上表 G0-G6 哈希是本次交付的当前指南身份。
+保留用于复现最初审计输入，上表 G0-G7 哈希是本次交付的当前指南身份。
 
 关键 CFR 事实抽查均与权威文档一致：
 
@@ -222,11 +222,11 @@ light/tint/vertex-color-only write 可跳过 BLAS；SceneInstance packed-light �
 - fault injections：发布/dirty `SceneInstance` 差异作为版本混淆负例；未知能力被禁止
 - performance sample：未运行，不存在 `MEASURED` 结论
 - resource debt before/after：renderer/lease/direct allocation 均为 0；临时审计文件清理后为 0
-- known gaps：G7-G12 未开始；G6 已分类但 Provider 资产/apply/GPU 性能债务仍未实测
+- known gaps：G8-G12 未开始；G7 只关闭 host asset compilation，Provider apply/GPU 性能债务仍未实测
 - verdict：`PASS (G0 correctness scope)`；
   `BLOCKED (final performance/replacement cutover)`
 
 ## 8. 当前累计边界
 
-G0-G6 已在当前工作树累计执行；下一门只能是 G7 host asset compilation，但本轮严格停在
-G6。最终 Provider/画面性能、BLAS/TLAS、transaction、frame、lease 和 presentation 仍未闭环。
+G0-G7 已在当前工作树累计执行；下一门只能是 G8 atomic SceneTransaction acceptance，但本轮
+严格停在 G7。最终 Provider/画面性能、BLAS/TLAS、frame、lease 和 presentation 仍未闭环。

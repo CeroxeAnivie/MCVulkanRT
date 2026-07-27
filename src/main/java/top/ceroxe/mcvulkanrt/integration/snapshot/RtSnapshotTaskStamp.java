@@ -34,6 +34,8 @@ public record RtSnapshotTaskStamp(
                     || dependencyStamp.centerSectionKey() != key
                     || dependencyStamp.geometryResourceEpoch() != resources.geometryResourceEpoch()
                     || dependencyStamp.materialResourceEpoch() != resources.materialResourceEpoch()
+                    || dependencyStamp.assetResourceGeneration()
+                    != resources.assetResources().generation()
                     || dependencyStamp.renderConfigEpoch() != resources.renderConfigEpoch()) {
                 throw new IllegalArgumentException("Section task stamp diverges from its dependency vector");
             }

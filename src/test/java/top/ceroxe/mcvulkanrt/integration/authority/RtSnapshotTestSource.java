@@ -14,13 +14,18 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
     boolean omitLastVoxel;
     boolean duplicateFirstVoxel;
     boolean maximumBlockEntities;
+    boolean invalidModelTint;
     RuntimeException sectionFailure;
     Runnable afterSectionCopy;
     RtEntitySnapshotData entityData;
     RtBlockEntitySnapshotData blockEntityData;
 
     @Override
-    public void captureSection(long sectionKey, RtSectionCaptureTarget target) {
+    public void captureSection(
+            long sectionKey,
+            top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration assetResources,
+            RtSectionCaptureTarget target
+    ) {
         sectionCaptures++;
         if (sectionFailure != null) throw sectionFailure;
         for (int z = -1; z <= 16; z++) {
@@ -34,14 +39,10 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
                     target.voxel(x, y, z, state, fluid, blockLight << 4 | skyLight << 20);
                     if (x >= 0 && x < 16 && y >= 0 && y < 16 && z >= 0 && z < 16) {
                         long seed = mix(sectionKey, x, y, z, revision);
-                        int rgb = Math.floorMod(x * 65537 + y * 257 + z + revision, 0x0100_0000);
-                        target.centerVoxel(
-                                x, y, z, seed,
-                                rgb,
-                                rgb ^ 0x0022_4400,
-                                rgb ^ 0x0044_2200,
-                                rgb ^ 0x0000_2244
-                        );
+                        target.centerVoxel(x, y, z, seed);
+                        int tintCount = invalidModelTint ? 1 : 0;
+                        int tint = invalidModelTint ? 0xff12_3456 : 0;
+                        target.modelTints(x, y, z, tintCount, tint, 0, 0, 0);
                     }
                 }
             }

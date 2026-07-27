@@ -6,11 +6,12 @@ import java.util.Objects;
 public record RtSnapshotCapabilityMatrix(long capabilityMask) {
     private static final long G5_CAPABILITIES = RtSnapshotCapability.mask(
             RtSnapshotCapability.RESOURCE_EPOCHS,
+            RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS,
+            RtSnapshotCapability.EXACT_MODEL_TINTS,
             RtSnapshotCapability.SECTION_BLOCK_FLUID_STATE,
             RtSnapshotCapability.SECTION_NEIGHBOR_HALO,
             RtSnapshotCapability.SECTION_PACKED_LIGHT,
             RtSnapshotCapability.SECTION_MODEL_SEED,
-            RtSnapshotCapability.SECTION_BIOME_TINT,
             RtSnapshotCapability.SECTION_BLOCK_ENTITY_POSITIONS,
             RtSnapshotCapability.ENTITY_IDENTITY_TRANSFORM_BOUNDS,
             RtSnapshotCapability.ENTITY_PACKED_LIGHT,

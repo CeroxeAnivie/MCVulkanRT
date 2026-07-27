@@ -1,0 +1,272 @@
+package top.ceroxe.mcvulkanrt.integration.authority;
+
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetTestResources;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompiler;
+
+/** Direct G4-ready -> G5 capture -> G7 completion integration evidence. */
+public final class RtAssetPipelineSelfTestCases {
+    private RtAssetPipelineSelfTestCases() {
+    }
+
+    public static void runAll() {
+        deferredQueueIsBoundedAndDeterministic();
+        blockedLedgerIsBoundedAndEventWoken();
+        authorityDebtDoesNotHotRetry();
+        knownSemanticBlockerNeverReachesCapture();
+        compilerCompletionBackpressureIsRetried();
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                RtAssetCompilationPipelineSnapshot snapshot;
+                do {
+                    pipeline.tick();
+                    snapshot = pipeline.snapshot();
+                    if (snapshot.completions() != 0L && snapshot.readySectionDebt() == 0
+                            && snapshot.compiler().pending() == 0
+                            && snapshot.compiler().building() == 0
+                            && snapshot.compiler().completed() == 0) break;
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("G4-G7 runtime pipeline did not drain in ten seconds");
+                    }
+                    Thread.onSpinWait();
+                } while (true);
+                snapshot = pipeline.snapshot();
+                check(snapshot.captureAttempts() > 0L && snapshot.captured() > 0L,
+                        "ready Section never reached G5 capture");
+                check(fixture.registry().contentSnapshot().assetResourceGeneration()
+                                == resources.generation(),
+                        "pre-level process-global resource generation was discarded");
+                check(snapshot.submitted() > 0L && snapshot.completions() > 0L,
+                        "captured Section never reached G7 completion");
+                check(snapshot.resultsClosed() == snapshot.compiler().built()
+                                + snapshot.compiler().empty(),
+                        "G7 result ownership did not close at the pre-G8 boundary");
+                check(snapshot.admissionTraceSequence() == snapshot.preflightAttempts()
+                                && snapshot.admissionTraceOverwritten() == 0L,
+                        "G4-G7 admission trace did not retain every host-test admission");
+                RtAssetAdmissionTraceEntry trace = pipeline.admissionTraceEntry(0L);
+                check(trace != null && trace.preflightAdmission()
+                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.CAPTURE_REQUIRED
+                                && trace.captureStatus()
+                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus.CAPTURED
+                                && trace.sectionKey() != RtReadySectionQueue.EMPTY
+                                && trace.dependencyFingerprint() != 0L,
+                        "pipeline trace lost capture identity or dependency evidence");
+                check(snapshot.compiler().activeResultLeases() == 0
+                                && snapshot.compiler().reservedResultBytes() == 0L,
+                        "runtime pipeline retained result debt");
+                check(!snapshot.gateFailed(), "valid runtime pipeline failed closed");
+            } finally {
+                pipeline.close();
+            }
+            RtAssetCompilationPipelineSnapshot closed = pipeline.snapshot();
+            check(closed.closed() && closed.compiler().closed()
+                            && closed.compiler().activeResultLeases() == 0
+                            && closed.compiler().reservedResultBytes() == 0L,
+                    "pipeline shutdown retained compiler ownership");
+        }
+    }
+
+    private static void compilerCompletionBackpressureIsRetried() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(4L, false, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
+            RtAssetCompiler constrained = new RtAssetCompiler(
+                    stamp -> true, 2, 1, 8, 1L, 1L
+            );
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources, constrained
+            );
+            try {
+                RtAssetCompilationPipelineSnapshot snapshot = pipeline.snapshot();
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                while (snapshot.compilerCompletionBackpressure() == 0L) {
+                    pipeline.tick();
+                    snapshot = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("compiler result-byte backpressure was not observed");
+                    }
+                    Thread.onSpinWait();
+                }
+                check(snapshot.deferredOffers() > 0L
+                                && snapshot.compiler().reservedResultBytes() == 0L
+                                && snapshot.compiler().activeResultLeases() == 0
+                                && !snapshot.gateFailed(),
+                        "compiler completion backpressure lost retry ownership or leaked bytes");
+            } finally {
+                pipeline.close();
+            }
+            RtAssetCompilationPipelineSnapshot closed = pipeline.snapshot();
+            check(closed.closed() && closed.deferredSectionDebt() == 0
+                            && closed.compiler().pending() == 0
+                            && closed.compiler().building() == 0
+                            && closed.compiler().completed() == 0,
+                    "compiler completion backpressure retained shutdown debt");
+        }
+    }
+
+    private static void deferredQueueIsBoundedAndDeterministic() {
+        RtDeferredSectionQueue queue = new RtDeferredSectionQueue(3);
+        check(queue.defer(5L, 10L, 0), "first deferred admission was rejected");
+        check(queue.defer(3L, 10L, 0), "second deferred admission was rejected");
+        check(queue.defer(5L, 10L, 1) && queue.size() == 2 && queue.coalesced() == 1L,
+                "same-key deferred admission did not coalesce");
+        check(queue.pollDue(10L) == RtDeferredSectionQueue.EMPTY,
+                "deferred Section became eligible before its due tick");
+        check(queue.pollDue(11L) == 3L && queue.lastPolledDeferrals() == 1,
+                "equal-deadline ordering or deferral provenance was nondeterministic");
+        check(queue.cancel(5L) == 2 && queue.size() == 0,
+                "revision promotion did not cancel the exact delayed key");
+        check(queue.defer(7L, 20L, 0) && queue.defer(8L, 20L, 0)
+                        && queue.defer(9L, 20L, 0),
+                "fixed queue rejected admitted capacity");
+        check(!queue.defer(10L, 20L, 0) && queue.backpressure() == 1L,
+                "fixed queue did not report capacity backpressure");
+        queue.clear();
+        check(queue.size() == 0 && queue.maximumSize() == 3,
+                "deferred queue cleanup lost peak evidence or retained debt");
+    }
+
+    private static void blockedLedgerIsBoundedAndEventWoken() {
+        RtBlockedSectionLedger ledger = new RtBlockedSectionLedger(2);
+        check(ledger.block(3L, top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION,
+                        1L, 1L, 1L, 0L, 0L),
+                "first blocked Section was rejected");
+        check(ledger.block(3L, top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_ANIMATION_CLOCK,
+                        1L, 1L, 1L, 1L, 0L)
+                        && ledger.size() == 1 && ledger.coalesced() == 1L,
+                "same blocked key did not coalesce and replace its reason");
+        check(ledger.block(5L, top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS,
+                        1L, 1L, 1L, 1L, 0L),
+                "second blocked Section was rejected");
+        check(!ledger.block(7L, top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS,
+                        1L, 1L, 1L, 1L, 0L)
+                        && ledger.backpressure() == 1L,
+                "blocked ledger did not expose capacity pressure");
+        ledger.clear();
+        check(ledger.size() == 0 && ledger.maximumSize() == 2,
+                "blocked ledger cleanup lost peak evidence or retained debt");
+    }
+
+    private static void knownSemanticBlockerNeverReachesCapture() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(2L, true, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, true, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                for (int index = 0; index < 64; index++) pipeline.tick();
+                RtAssetCompilationPipelineSnapshot blocked = pipeline.snapshot();
+                check(blocked.preflightAttempts() > 0L
+                                && blocked.preflightBlockedAmbientOcclusion() == blocked.preflightAttempts(),
+                        "known AO blocker was not classified before capture");
+                check(blocked.captureAttempts() == 0L && blocked.captured() == 0L
+                                && blocked.compiler().started() == 0L,
+                        "known AO blocker escaped into G5 capture or the G7 worker");
+                check(blocked.readySectionDebt() == 0 && blocked.deferredSectionDebt() == 0
+                                && blocked.blockedSectionDebt() > 0,
+                        "semantic blocker was modeled as retryable queue debt");
+                long stableAttempts = blocked.preflightAttempts();
+                for (int index = 0; index < 256; index++) pipeline.tick();
+                check(pipeline.snapshot().preflightAttempts() == stableAttempts,
+                        "blocked Section entered a timed hot-retry loop");
+
+                RtAssetAdmissionTraceEntry blockedTrace = pipeline.admissionTraceEntry(
+                        blocked.admissionTraceSequence() - 1L
+                );
+                check(blockedTrace != null && blockedTrace.preflightAdmission()
+                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION,
+                        "blocked trace did not retain a wakeable Section key");
+                long sectionKey = blockedTrace.sectionKey();
+                check(fixture.registry().requeueReadySection(sectionKey),
+                        "same-revision ready hint could not be queued");
+                pipeline.tick();
+                RtAssetCompilationPipelineSnapshot suppressed = pipeline.snapshot();
+                check(suppressed.preflightAttempts() == stableAttempts
+                                && suppressed.blockedSuppressedWakeups() == 1L
+                                && suppressed.blockedWakeups() == 0L,
+                        "unrelated ready hint repeated blocked semantic preflight");
+
+                fixture.changeBlockInsideSection(sectionKey);
+                RtAssetCompilationPipelineSnapshot woken = pipeline.snapshot();
+                for (int attempt = 0; attempt < 64 && woken.blockedWakeups() == 0L; attempt++) {
+                    pipeline.tick();
+                    woken = pipeline.snapshot();
+                }
+                check(woken.preflightAttempts() == stableAttempts + 1L
+                                && woken.blockedWakeups() == 1L
+                                && woken.captureAttempts() == 0L,
+                        "event wake did not re-evaluate exactly once before re-blocking");
+                RtAssetAdmissionTraceEntry trace = pipeline.admissionTraceEntry(
+                        woken.admissionTraceSequence() - 1L
+                );
+                check(trace != null && trace.preflightAdmission()
+                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION
+                                && trace.captureStatus() == null,
+                        "blocked admission trace fabricated a G5 capture result");
+                check(!woken.gateFailed(), "declared semantic blocker failed the G7 scope gate");
+                check(RtAssetCompilerReporter.verdict(woken).equals("PASS"),
+                        "declared semantic blocked debt was mislabeled as operational draining");
+
+                int blockedBeforeUnload = woken.blockedSectionDebt();
+                fixture.unloadOriginChunk();
+                for (int scan = 0; scan < 16; scan++) pipeline.tick();
+                RtAssetCompilationPipelineSnapshot retired = pipeline.snapshot();
+                check(retired.blockedSectionDebt() == 0
+                                && retired.blockedRetiredGenerations() >= blockedBeforeUnload,
+                        "unloaded blocked generations were not retired within one table scan");
+            } finally {
+                pipeline.close();
+            }
+        }
+    }
+
+    private static void authorityDebtDoesNotHotRetry() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(3L, false, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                fixture.queueOriginBlockChange();
+                long rejectedStampsBefore = fixture.registry().contentSnapshot().rejectedStampCaptures();
+                for (int tick = 0; tick < 64; tick++) pipeline.tick();
+                RtAssetCompilationPipelineSnapshot waiting = pipeline.snapshot();
+                check(waiting.preflightAwaitingAuthority() > 0L
+                                && waiting.awaitingAuthorityDebt() > 0
+                                && waiting.deferredSectionDebt() == 0
+                                && fixture.registry().contentSnapshot().rejectedStampCaptures()
+                                == rejectedStampsBefore,
+                        "ordered G4 debt was converted into timed capture backpressure");
+                long stableAttempts = waiting.preflightAttempts();
+                for (int tick = 0; tick < 256; tick++) pipeline.tick();
+                check(pipeline.snapshot().preflightAttempts() == stableAttempts,
+                        "ordered G4 debt entered a preflight hot-retry loop");
+
+                fixture.flushAuthority();
+                RtAssetCompilationPipelineSnapshot drained = pipeline.snapshot();
+                for (int tick = 0; tick < 256
+                        && (drained.awaitingAuthorityDebt() != 0 || drained.completions() == 0L);
+                     tick++) {
+                    pipeline.tick();
+                    drained = pipeline.snapshot();
+                }
+                check(drained.awaitingAuthorityDebt() == 0
+                                && drained.awaitingAuthorityPolled() > 0L
+                                && drained.completions() > 0L
+                                && !drained.gateFailed(),
+                        "authority-drain wake did not resume the preserved ready hint");
+            } finally {
+                pipeline.close();
+            }
+        }
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

@@ -14,8 +14,9 @@ RTRendererAPI 0.3.0 correctness capability 而阻塞。
 
 这不等于 67 个 feature 已实现，更不等于 replacement ready。G6 不生成 texture/material/
 mesh/instance/light，不调用 `SceneTransaction`，不访问 Provider 实现包、shader 或 presentation，
-也不推进 G7。当前 `replacementReady=false`，所有 BLOCKED 与性能债务必须由后续 Gate 消费，
-不能静默 fallback 或绕过。
+本门自身不推进 G7。当前累计实现已完成 G7 host asset compilation，但
+`replacementReady=false`；所有 BLOCKED 与性能债务必须由后续 Gate 消费，不能静默 fallback
+或绕过。
 
 ## 根因与架构
 
@@ -150,12 +151,13 @@ execution 栈没有 MCVulkanRT G0-G6 热点。JFR SHA-256 为
 `F52C1F692EAEBDDE06303D26E6147B44514BFA16D04A2D53B27736D9B37D1558`，NMT SHA-256 为
 `28AACB674AEBDE775A5F0CDE59D514214780025146326A722F379FB508FC33BE`。
 
-生产级 replacement harness 最终返回非零：旧 RT takeover 已删除且 G7-G12 尚未实现，
+生产级 replacement harness 最终返回非零：该次 G6 候选中旧 RT takeover 已删除且 G7-G12 尚未实现，
 因此 hook/runtime dispatch/world TLAS/shared presentation/replacement/FPS markers 缺失。
 这不是 G6 scope 的分类或 owner 回退，也绝不能标成最终渲染性能 PASS。G6 专属 smoke
 只关闭到当前 Gate；1000+/500 FPS、GPUScene/BLAS/TLAS/presentation 仍明确 `BLOCKED`。
 
-## 下一门
+## 历史阶段边界与当前状态
 
-下一门严格是 G7 host asset compilation，但本轮停在 G6。G7 只能消费 `SUPPORTED`，且必须
-把 G6 的 granularity/cost/debt 原样带入资产 owner、queue、benchmark 和后续 G12 verdict。
+本报告形成时下一门严格是 G7，且当时停在 G6。当前 G7 已按 `SUPPORTED` fail-closed 消费并
+把 granularity/cost/debt 带入资产 owner、queue、benchmark；结果见
+`G7_HOST_ASSET_COMPILATION_GATE.md`。当前下一门是 G8，本轮不推进。

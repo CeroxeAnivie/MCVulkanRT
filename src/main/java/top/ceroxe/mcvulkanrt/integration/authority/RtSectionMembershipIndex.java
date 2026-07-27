@@ -24,6 +24,8 @@ final class RtSectionMembershipIndex {
     private int tombstoneRecords;
     private RtSectionRecord retiringHead;
     private RtSectionRecord tombstoneHead;
+    private RtSectionRecord activeHead;
+    private long activeMutationSerial;
 
     RtSectionMembershipIndex(
             RtAuthorityGenerationClock generations,
@@ -178,6 +180,8 @@ final class RtSectionMembershipIndex {
         tombstoneRecords = 0;
         retiringHead = null;
         tombstoneHead = null;
+        activeHead = null;
+        activeMutationSerial++;
     }
 
     int confirmRetirements(int limit) {
@@ -242,6 +246,14 @@ final class RtSectionMembershipIndex {
                 && record.levelEpoch == levelEpoch ? record : null;
     }
 
+    RtSectionRecord firstActiveRecord() {
+        return activeHead;
+    }
+
+    long activeMutationSerial() {
+        return activeMutationSerial;
+    }
+
     private void activate(
             long sectionKey,
             long levelEpoch,
@@ -285,19 +297,44 @@ final class RtSectionMembershipIndex {
 
     private void setState(RtSectionRecord record, RtAuthorityRecordState state) {
         if (record.state == state) return;
-        if (record.state == RtAuthorityRecordState.ACTIVE) activeRecords--;
+        if (record.state == RtAuthorityRecordState.ACTIVE) {
+            activeRecords--;
+            unlinkActive(record);
+        }
         if (record.state == RtAuthorityRecordState.TOMBSTONE) {
             tombstoneRecords--;
             unlinkTombstone(record);
         }
         if (record.state == RtAuthorityRecordState.RETIRING) unlinkRetiring(record);
         record.state = state;
-        if (state == RtAuthorityRecordState.ACTIVE) activeRecords++;
+        if (state == RtAuthorityRecordState.ACTIVE) {
+            activeRecords++;
+            linkActive(record);
+        }
         if (state == RtAuthorityRecordState.TOMBSTONE) {
             tombstoneRecords++;
             linkTombstone(record);
         }
         if (state == RtAuthorityRecordState.RETIRING) linkRetiring(record);
+    }
+
+    private void linkActive(RtSectionRecord record) {
+        record.previousActive = null;
+        record.nextActive = activeHead;
+        if (activeHead != null) activeHead.previousActive = record;
+        activeHead = record;
+        activeMutationSerial++;
+    }
+
+    private void unlinkActive(RtSectionRecord record) {
+        RtSectionRecord previous = record.previousActive;
+        RtSectionRecord next = record.nextActive;
+        if (previous == null) activeHead = next;
+        else previous.nextActive = next;
+        if (next != null) next.previousActive = previous;
+        record.previousActive = null;
+        record.nextActive = null;
+        activeMutationSerial++;
     }
 
     private void linkRetiring(RtSectionRecord record) {

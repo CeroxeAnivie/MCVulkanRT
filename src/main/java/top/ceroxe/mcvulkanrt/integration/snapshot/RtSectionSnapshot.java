@@ -29,35 +29,56 @@ public final class RtSectionSnapshot implements AutoCloseable {
         return stamp;
     }
 
+    /** True when G5 proved that the center Section is all air and omitted unused halo payload. */
+    public boolean emptyCenter() {
+        requireOpen();
+        return slot.emptyCenter;
+    }
+
     public int blockStateId(int localX, int localY, int localZ) {
         int index = RtSectionSnapshotPool.haloIndex(localX, localY, localZ);
         requireOpen();
+        requirePayload();
         return slot.voxels[index * 3];
     }
 
     public int fluidStateId(int localX, int localY, int localZ) {
         int index = RtSectionSnapshotPool.haloIndex(localX, localY, localZ);
         requireOpen();
+        requirePayload();
         return slot.voxels[index * 3 + 1];
     }
 
     public int packedLight(int localX, int localY, int localZ) {
         int index = RtSectionSnapshotPool.haloIndex(localX, localY, localZ);
         requireOpen();
+        requirePayload();
         return slot.voxels[index * 3 + 2];
     }
 
     public long modelSeed(int localX, int localY, int localZ) {
         int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
         requireOpen();
+        requirePayload();
         return slot.modelSeeds[index];
     }
 
-    public int tintRgb(RtTintChannel channel, int localX, int localY, int localZ) {
-        Objects.requireNonNull(channel, "channel");
+    public int modelTintRgb(int localX, int localY, int localZ, int tintIndex) {
+        if (tintIndex < 0) throw new IllegalArgumentException("tintIndex must be non-negative");
         int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
         requireOpen();
-        return slot.tints[index * RtSectionSnapshotPool.TINT_CHANNELS + channel.ordinal()];
+        requirePayload();
+        int blockStateId = slot.voxels[RtSectionSnapshotPool.haloIndex(localX, localY, localZ) * 3];
+        int count = Byte.toUnsignedInt(slot.modelTintCounts[index]);
+        if (stamp.resources().assetResources().tintIndexCount(blockStateId) != count) {
+            throw new IllegalStateException("snapshot tint shape does not match its resource generation");
+        }
+        for (int offset = 0; offset < count; offset++) {
+            if (stamp.resources().assetResources().tintIndex(blockStateId, offset) == tintIndex) {
+                return slot.modelTints[index * RtSectionSnapshotPool.MODEL_TINTS + offset];
+            }
+        }
+        throw new IllegalArgumentException("model did not declare the requested tint index");
     }
 
     public int blockEntityCount() {
@@ -84,5 +105,11 @@ public final class RtSectionSnapshot implements AutoCloseable {
 
     private void requireOpen() {
         if (!isOpen()) throw new IllegalStateException("Section snapshot lease is closed or superseded");
+    }
+
+    private void requirePayload() {
+        if (slot.emptyCenter) {
+            throw new IllegalStateException("all-air Section snapshot has no voxel payload");
+        }
     }
 }

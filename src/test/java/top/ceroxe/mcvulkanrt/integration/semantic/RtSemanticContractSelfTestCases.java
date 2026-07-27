@@ -75,7 +75,9 @@ final class RtSemanticContractSelfTestCases {
     private static void expectedMappingsAndInputBlockersAreHonest() {
         RtSemanticGateReport report = RtSemanticGate.audited030();
         supported(report, RtSemanticFeature.BLOCK_STATE_IDENTITY, RtGenericMapping.CPU_SECTION_MESH);
-        supported(report, RtSemanticFeature.FLUID_FLOW_VECTOR_UV, RtGenericMapping.CPU_SECTION_MESH);
+        blocked(report, RtSemanticFeature.FLUID_FLOW_VECTOR_UV,
+                RtSemanticBlockReason.INPUT_RESOLVED_FLUID_ASSETS,
+                RtGenericMapping.CPU_SECTION_MESH);
         supported(report, RtSemanticFeature.MATERIAL_CUTOUT_ALPHA, RtGenericMapping.MATERIAL_ONLY);
         supported(report, RtSemanticFeature.LIGHT_SECTION_BLOCK_SKY,
                 RtGenericMapping.MESH_VERTEX_SHADING);
@@ -86,6 +88,9 @@ final class RtSemanticContractSelfTestCases {
 
         blocked(report, RtSemanticFeature.FLUID_CAMERA_MEDIUM,
                 RtSemanticBlockReason.INPUT_FRAME_ENVIRONMENT, RtGenericMapping.CAMERA_MEDIUM);
+        blocked(report, RtSemanticFeature.BLOCK_AMBIENT_OCCLUSION,
+                RtSemanticBlockReason.INPUT_SECTION_AMBIENT_OCCLUSION,
+                RtGenericMapping.MESH_VERTEX_SHADING);
         blocked(report, RtSemanticFeature.ANIMATION_BLOCK_SPRITE,
                 RtSemanticBlockReason.INPUT_ANIMATION_CLOCK, RtGenericMapping.TEXTURE_MATERIAL);
         blocked(report, RtSemanticFeature.ANIMATION_ENTITY_POSE,

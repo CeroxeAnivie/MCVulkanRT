@@ -31,6 +31,7 @@ public final class RtAuthorityRegistry
     private final RtEntityMembershipIndex entities;
     private final RtAuthorityReconciliationQueue reconciliation;
     private final RtContentEventBuffer contentEvents = new RtContentEventBuffer();
+    private final RtReadySectionQueue readySections;
     private final RtContentDependencyTracker content;
     private long ownerThreadId = UNBOUND_THREAD;
     private long lastEventSequence = NO_SEQUENCE;
@@ -57,7 +58,8 @@ public final class RtAuthorityRegistry
         this.chunks = new RtChunkMembershipIndex(generations, health, worldView, this, limits);
         this.entities = new RtEntityMembershipIndex(generations, health, this, limits.entities());
         this.reconciliation = new RtAuthorityReconciliationQueue(health, limits);
-        this.content = new RtContentDependencyTracker(chunks, health);
+        this.readySections = new RtReadySectionQueue(limits.sections());
+        this.content = new RtContentDependencyTracker(chunks, health, readySections);
     }
 
     @Override
@@ -106,7 +108,9 @@ public final class RtAuthorityRegistry
             ignoredNonMembershipEvents++;
             return;
         }
-        if (!levelActive) {
+        boolean processGlobalEvent = type == McAuthorityEventType.MODEL_RESOURCES_RELOADED
+                || type == McAuthorityEventType.RENDER_CONFIG_INVALIDATED;
+        if (!levelActive && !processGlobalEvent) {
             // Correctly ordered callbacks from the retired world are stale, not malformed.
             health.stale();
             return;
@@ -214,6 +218,7 @@ public final class RtAuthorityRegistry
                     ? 0
                     : contentEvents.drain(content::accept, workLimit, started, timeLimitNanos);
             if (contentEvents.depth() == 0 && content.flushCommittedSectionLights()) work++;
+            if (work < workLimit) work += content.processResourceInvalidations(workLimit - work);
             return work;
         } catch (RuntimeException contentFailure) {
             health.failReconciliation();
@@ -222,7 +227,70 @@ public final class RtAuthorityRegistry
     }
 
     int pendingContentEvents() {
-        return contentEvents.depth() + content.pendingSectionLights();
+        return contentEvents.depth() + content.pendingSectionLights()
+                + (content.resourceInvalidationPending() ? 1 : 0);
+    }
+
+    long pollReadySection() {
+        return readySections.poll();
+    }
+
+    boolean requeueReadySection(long sectionKey) {
+        return readySections.offer(sectionKey);
+    }
+
+    int readySectionDebt() {
+        return readySections.size();
+    }
+
+    int maximumReadySectionDebt() {
+        return readySections.maximumSize();
+    }
+
+    long readySectionBackpressure() {
+        return readySections.backpressure();
+    }
+
+    int readySectionCapacity() {
+        return readySections.capacity();
+    }
+
+    boolean matchesActiveSectionGeneration(
+            long sectionKey,
+            long expectedLevelEpoch,
+            long expectedGeneration
+    ) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, expectedLevelEpoch);
+        return section != null && section.generation == expectedGeneration;
+    }
+
+    boolean matchesBlockedSectionRevision(
+            long sectionKey,
+            long expectedLevelEpoch,
+            long expectedRecordGeneration,
+            long expectedGeometryInputRevision,
+            long expectedAssetResourceGeneration,
+            long expectedRenderConfigEpoch
+    ) {
+        return content.matchesBlockedSectionRevision(
+                sectionKey, expectedLevelEpoch, expectedRecordGeneration,
+                expectedGeometryInputRevision, expectedAssetResourceGeneration,
+                expectedRenderConfigEpoch
+        );
+    }
+
+    boolean matchesAssetBuild(
+            long sectionKey,
+            long expectedLevelEpoch,
+            long expectedRecordGeneration,
+            long expectedOwnerGeneration,
+            long expectedLastMutationSequence,
+            RtDependencyStamp dependencyStamp
+    ) {
+        return !snapshotAdmissionBlocked() && content.matchesAssetBuild(
+                sectionKey, expectedLevelEpoch, expectedRecordGeneration,
+                expectedOwnerGeneration, expectedLastMutationSequence, dependencyStamp
+        );
     }
 
     int confirmPendingRetirements(int limit) {
@@ -432,13 +500,28 @@ public final class RtAuthorityRegistry
         return content.sectionView(sectionKey);
     }
 
+    @Override
+    public void preflightSectionAuthority(
+            long sectionKey,
+            top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCapturePreflight result
+    ) {
+        Objects.requireNonNull(result, "result");
+        result.reset(sectionKey);
+        content.preflightSection(sectionKey, snapshotAdmissionBlocked(), result);
+    }
+
     public RtDependencyStamp captureDependencyStamp(long centerSectionKey) {
-        if (reconciliation.totalDebt() != 0 || pendingContentEvents() != 0
-                || content.pendingPacketFrontiers() != 0) {
+        if (snapshotAdmissionBlocked()) {
             content.rejectStampCapture();
             return null;
         }
         return content.captureStamp(centerSectionKey);
+    }
+
+    @Override
+    public boolean snapshotAdmissionBlocked() {
+        return reconciliation.totalDebt() != 0 || pendingContentEvents() != 0
+                || content.pendingPacketFrontiers() != 0;
     }
 
     public boolean validateDependencyStamp(RtDependencyStamp stamp) {

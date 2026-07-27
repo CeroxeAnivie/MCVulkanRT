@@ -60,7 +60,7 @@ final class RtContentDependencyReporter {
         boolean debt = hasDebt(snapshot);
         String verdict = snapshot.gateFailed() ? "FAIL" : debt ? "DRAINING" : "PASS";
         LOGGER.info(
-                "{} {}: verdict={}, lastRevision={}, resourceEpochs={}/{}/{}, events={}, packets={}/superseded:{}, fullTickets=staged:{}/committed:{}, incrementalTickets=queued:{}/committed:{}, staleTickets={}, invalid={}/missingFrontier:{}/invalidPacketTicket:{}, mutations=block:{}/be:{}/biome:{}, lightBoundaries={}, fanout=geometry:{}/shading:{}/light:{}/max:{}, stamps=captured:{}/rejected:{}/validated:{}/stale:{}, membershipRelease=checks:{}/frontiers:{}/tickets:{}/sectionLights:{}/failures:{}, pendingTotal={}/peak:{}, contentQueue={}/peak:{}, stagedSectionLights={}/peak:{}, frontiers={}/peak:{}/perChunkPeak:{}, tickets={}/peak:{}",
+                "{} {}: verdict={}, lastRevision={}, resourceEpochs={}/{}/{}, assetResourceGeneration={}, events={}, packets={}/superseded:{}, fullTickets=staged:{}/committed:{}, incrementalTickets=queued:{}/committed:{}, staleTickets={}, invalid={}/missingFrontier:{}/invalidPacketTicket:{}, mutations=block:{}/be:{}/biome:{}, lightBoundaries={}, fanout=geometry:{}/shading:{}/light:{}/max:{}, readyAdmission=offered:{}/notReadyFiltered:{}, stamps=captured:{}/rejected:{}/validated:{}/stale:{}, membershipRelease=checks:{}/frontiers:{}/tickets:{}/sectionLights:{}/failures:{}, pendingTotal={}/peak:{}, contentQueue={}/peak:{}, stagedSectionLights={}/peak:{}, frontiers={}/peak:{}/perChunkPeak:{}, tickets={}/peak:{}",
                 RUNTIME_MARKER,
                 phase,
                 verdict,
@@ -68,6 +68,7 @@ final class RtContentDependencyReporter {
                 snapshot.geometryResourceEpoch(),
                 snapshot.materialResourceEpoch(),
                 snapshot.renderConfigEpoch(),
+                snapshot.assetResourceGeneration(),
                 snapshot.processedEvents(),
                 snapshot.fullPackets(),
                 snapshot.supersededFullPackets(),
@@ -87,6 +88,8 @@ final class RtContentDependencyReporter {
                 snapshot.shadingFanoutSections(),
                 snapshot.lightFanoutSections(),
                 snapshot.maximumFanoutSections(),
+                snapshot.readyAdmissions(),
+                snapshot.notReadyAdmissionsFiltered(),
                 snapshot.readyStampCaptures(),
                 snapshot.rejectedStampCaptures(),
                 snapshot.stampValidations(),

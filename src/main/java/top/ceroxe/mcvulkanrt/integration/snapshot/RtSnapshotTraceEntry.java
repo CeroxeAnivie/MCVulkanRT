@@ -13,6 +13,7 @@ public record RtSnapshotTraceEntry(
         long levelEpoch,
         long recordGeneration,
         long dependencyFingerprint,
+        RtSnapshotFailureStage failureStage,
         long durationNanos
 ) {
 }

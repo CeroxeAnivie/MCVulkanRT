@@ -156,7 +156,7 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   client-thread audit、fault counters、bounded drain、controlled diagnostics。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0-G2 工作树；Minecraft 与
-  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G6 候选已升级并
+  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G7 候选已升级并
   重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：clean `build`、G1/G2 host gates、发布 Provider lifecycle、4-producer MPMC、
   zero-allocation/throughput、真实 Minecraft 80 秒、JFR、Mixin/log、dependency、artifact、
@@ -169,7 +169,7 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
 - resource debt before/after：生产 queue 固定 primitive reservation
   `25,165,824 bytes`；启动 peak debt `93,221 -> 0`；shutdown `800,782/800,782`；
   Provider cleanup complete；smoke-owned client graceful exit。
-- known gaps：G3-G12 未开始；raw hint 尚未按 Storage/owner callback 收敛为 generation
+- known gaps（本报告形成时）：G3-G12 未开始；raw hint 尚未按 Storage/owner callback 收敛为 generation
   record；本次真实负载未触发 Chunk remove、Section emptiness、biome replace、standalone
   light packet、BE remove、block-breaking、level event、particle factory 八类事件；未证明
   SceneTransaction、BLAS/TLAS、GPU lease、视觉 replacement 或 1000/500 FPS。
@@ -177,8 +177,8 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   `PASS (G0+G1 jointly revalidated)`；
   `BLOCKED (G3-G12 and final performance/replacement cutover)`。
 
-## 下一门
+## 历史阶段边界与当前状态
 
-下一步严格是 G3 authority registry/ABA gate。本次工作停止在 G2，不创建 registry、
-record generation、snapshot、asset compiler、transaction assembler、frame coordinator 或
-presenter。
+本报告形成时下一门严格是 G3，且当时停止在 G2。当前 registry、snapshot、semantic classifier
+和 host asset compiler 已累计闭合到 G7；最新状态见 `G7_HOST_ASSET_COMPILATION_GATE.md`。
+G8 transaction assembler、frame coordinator 和 presenter 仍未实现。
