@@ -11,6 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_mc_smoke
 
 
+class SmokeGateMarkerContractTest(unittest.TestCase):
+    def test_default_smoke_requires_the_g6_candidate_marker(self) -> None:
+        self.assertIn(
+            run_mc_smoke.G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
+        )
+
+
 class _FakeProcess:
     def __init__(self, returncode: int | None = None) -> None:
         self.returncode = returncode

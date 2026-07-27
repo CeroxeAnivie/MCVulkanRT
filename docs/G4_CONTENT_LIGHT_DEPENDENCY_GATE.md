@@ -172,4 +172,5 @@ shader、最终画面或 Provider 内部 BLAS/TLAS 倒推根因。
 G5 已消费本门 ready record 与 exact dependency stamp，并在复制后重新精确校验。worker 只读
 primitive-only immutable snapshot，不持有 live `LevelChunk`、BlockEntity、atlas、renderer 或
 mutable collection。G4 的 ticket/fanout/stamp 测试仍在同一 `check` 图中累计执行；细节见
-`G5_IMMUTABLE_SNAPSHOT_GATE.md`。当前严格停止在 G5，不推进 G6。
+`G5_IMMUTABLE_SNAPSHOT_GATE.md`。该阶段当时严格停止在 G5；当前累计 G6 分类结果见
+`G6_SEMANTIC_EXPRESSIBILITY_GATE.md`。

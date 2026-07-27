@@ -61,6 +61,7 @@ RT_RENDER_REPLACEMENT_VANILLA_FALLBACK_MARKER = "rt render replacement vanilla f
 RT_PRESENTATION_GATED_MARKER = "rt presentation gated"
 RUNTIME_IDENTITY_MARKER = "mcvulkanrt runtime identity:"
 RT_TAKEOVER_TELEMETRY_MARKER = "rt takeover telemetry:"
+G6_SEMANTIC_EXPRESSIBILITY_MARKER = "MCVulkanRT G6 semantic expressibility"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -97,6 +98,7 @@ SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
 )
 DEFAULT_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
+    G6_SEMANTIC_EXPRESSIBILITY_MARKER,
     MINECRAFT_VULKAN_BACKEND_MARKER,
     CAPABILITY_MARKER,
     NATIVE_BACKEND_MARKER,

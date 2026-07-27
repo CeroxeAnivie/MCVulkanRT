@@ -156,7 +156,7 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   client-thread audit、fault counters、bounded drain、controlled diagnostics。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0-G2 工作树；Minecraft 与
-  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G5 候选已升级并
+  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G6 候选已升级并
   重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：clean `build`、G1/G2 host gates、发布 Provider lifecycle、4-producer MPMC、
   zero-allocation/throughput、真实 Minecraft 80 秒、JFR、Mixin/log、dependency、artifact、

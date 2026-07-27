@@ -21,6 +21,7 @@ def resourceExpansionProperties = [
         minecraft         : project.minecraft_version,
         loader_version    : project.loader_version,
         lifecycle_version : project.fabric_lifecycle_events_version,
+        renderer_api_version: project.rt_renderer_version,
         java_version      : project.java_version,
         build_revision    : buildRevision,
         build_epoch_millis: buildEpochMillis
@@ -233,10 +234,19 @@ tasks.register('rtSnapshotFactorySelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('rtSemanticGateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G6 exhaustive classification, fault, public-API boundary, and cold-path performance gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGateSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
     dependsOn tasks.named('rtAuthorityRegistrySelfTest')
     dependsOn tasks.named('rtContentDependencySelfTest')
     dependsOn tasks.named('rtSnapshotFactorySelfTest')
+    dependsOn tasks.named('rtSemanticGateSelfTest')
 }
