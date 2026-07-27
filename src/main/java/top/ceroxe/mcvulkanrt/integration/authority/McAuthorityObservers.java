@@ -1,5 +1,8 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -54,6 +57,17 @@ public final class McAuthorityObservers {
     public static RtContentTrackerSnapshot contentSnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.contentSnapshot();
+    }
+
+    /** Client-thread G5 entry for the later G6 adapter; callers must honor non-blocking results. */
+    public static RtSnapshotFactory snapshotFactory() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.snapshotFactory();
+    }
+
+    public static RtSnapshotFactorySnapshot snapshotFactorySnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.snapshotFactorySnapshot();
     }
 
     public static void markInstallationFailure() {

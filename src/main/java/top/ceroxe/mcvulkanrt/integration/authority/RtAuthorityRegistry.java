@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotAuthority;
+
 import java.util.Objects;
 
 /**
@@ -12,7 +14,7 @@ import java.util.Objects;
  */
 public final class RtAuthorityRegistry
         implements McAuthorityEventConsumer, RtAuthorityReconciliationQueue.Handler,
-        RtMembershipLifecycle {
+        RtMembershipLifecycle, RtSnapshotAuthority {
     static final int MAX_RECONCILIATION_WORK_PER_TICK = 1 << 12;
     static final long MAX_RECONCILIATION_NANOS_PER_TICK = 500_000L;
     static final int MAX_CONTENT_WORK_PER_TICK = 1 << 12;

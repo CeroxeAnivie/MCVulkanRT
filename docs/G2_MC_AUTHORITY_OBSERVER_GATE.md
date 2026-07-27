@@ -144,8 +144,8 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   `40896EE9F1E2BEC3C934DAAC7E93D41E9E3D9C2F8AE0CA366D52FFBFD1AFA290`。
 - 最终 JAR：94 entries、30 nested JARs、0 duplicate entries；Fabric metadata、required
   Mixin config、G1/G2 classes 和 build identity 均存在。
-- runtime dependency graph 将完整 LWJGL family 统一解析到 `3.4.2`；Renderer 固定为
-  Maven `renderer-api/core:0.2.0`，Fabric lifecycle events 为
+- 本节原始 G2 候选的 runtime dependency graph 将完整 LWJGL family 统一解析到 `3.4.2`；
+  当时 Renderer 固定为 Maven `renderer-api/core:0.2.0`，Fabric lifecycle events 为
   `4.1.3+4575b05f9e`。
 - G2 最大生产类为 202 行 queue，最大 Mixin 为 160 行；职责按 queue/hub/audit/
   reporter/binding 和 owner-specific Mixins 拆分，没有新增巨类。
@@ -156,7 +156,8 @@ producerThreadViolations=0 consumerThreadViolations=0 externalFailures=0
   client-thread audit、fault counters、bounded drain、controlled diagnostics。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0-G2 工作树；Minecraft 与
-  RTRenderer 来源仍以 G0 固定哈希/Maven `0.2.0` 为准。
+  RTRenderer 来源当时以 G0 固定哈希/Maven `0.2.0` 为准。当前累计 G0-G5 候选已升级并
+  重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：clean `build`、G1/G2 host gates、发布 Provider lifecycle、4-producer MPMC、
   zero-allocation/throughput、真实 Minecraft 80 秒、JFR、Mixin/log、dependency、artifact、
   hash、Python `43/43`、`git diff --check`。

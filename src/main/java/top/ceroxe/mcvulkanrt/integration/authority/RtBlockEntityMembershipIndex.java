@@ -174,6 +174,8 @@ final class RtBlockEntityMembershipIndex {
                 record.chunkGeneration,
                 record.blockPos,
                 record.typeId,
+                0L,
+                0L,
                 false,
                 record.lastMutationSequence
         );

@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.snapshot.MinecraftSnapshotSource;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+
 /** Owns the bounded G2 transport and its audit consumer. */
 public final class McAuthorityObserverHub {
     static final int MAX_DRAIN_PER_TICK = 1 << 12;
@@ -8,23 +12,36 @@ public final class McAuthorityObserverHub {
     private final McAuthorityEventQueue queue;
     private final McAuthorityObserverAudit audit;
     private final RtAuthorityRegistry registry;
+    private final RtSnapshotFactory snapshotFactory;
     private final McAuthorityEventConsumer consumer = this::accept;
 
     public McAuthorityObserverHub() {
         this(
                 McAuthorityEventQueue.DEFAULT_CAPACITY,
-                new RtAuthorityRegistry(new MinecraftAuthorityWorldView())
+                new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
+                true
         );
     }
 
     public McAuthorityObserverHub(int capacity) {
-        this(capacity, null);
+        this(capacity, null, false);
     }
 
     McAuthorityObserverHub(int capacity, RtAuthorityRegistry registry) {
+        this(capacity, registry, false);
+    }
+
+    private McAuthorityObserverHub(
+            int capacity,
+            RtAuthorityRegistry registry,
+            boolean installProductionSnapshots
+    ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
+        this.snapshotFactory = installProductionSnapshots
+                ? new RtSnapshotFactory(registry, new MinecraftSnapshotSource())
+                : null;
     }
 
     public boolean observe(
@@ -117,6 +134,14 @@ public final class McAuthorityObserverHub {
         return registry == null ? null : registry.contentSnapshot();
     }
 
+    RtSnapshotFactory snapshotFactory() {
+        return snapshotFactory;
+    }
+
+    RtSnapshotFactorySnapshot snapshotFactorySnapshot() {
+        return snapshotFactory == null ? null : snapshotFactory.snapshot();
+    }
+
     void drainAndResetForShutdown() {
         int passes = 0;
         while (queue.depth() != 0L && passes < MAX_SHUTDOWN_DRAIN_PASSES) {
@@ -125,6 +150,7 @@ public final class McAuthorityObserverHub {
             passes++;
         }
         if (queue.depth() != 0L) markExternalFailure();
+        if (snapshotFactory != null) snapshotFactory.close();
         if (registry != null) registry.shutdown();
     }
 

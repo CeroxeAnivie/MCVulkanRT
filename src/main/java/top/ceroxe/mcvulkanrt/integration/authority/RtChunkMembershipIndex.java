@@ -380,6 +380,8 @@ final class RtChunkMembershipIndex {
                 0L,
                 record.chunkKey,
                 -1,
+                0L,
+                0L,
                 false,
                 record.lastMutationSequence
         );
