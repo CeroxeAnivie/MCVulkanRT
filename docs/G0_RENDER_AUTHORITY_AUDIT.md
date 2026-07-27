@@ -1,6 +1,6 @@
 # G0 引用完整性与 RTRenderer 能力门
 
-审计日期：2026-07-26
+审计日期：2026-07-27（RTRenderer 0.3.0 累计复验更新）
 审计仓库：`<local-root>\code\MCVulkanRT`
 审计基线提交：`917c04242cf54a3b017272934d48c134a085fa16`
 
@@ -9,26 +9,27 @@
 `G0 correctness scope = PASS`。
 
 运行时 JAR、完整 CFR、渲染权威文档、MCVulkanRT Maven 解析结果、RTRenderer
-已发布 `0.2.0` 制品与只读源码状态均已机械核对。目标语义域全部被分类为
+已发布 `0.3.0` 制品、发布 tag 与只读源码状态均已机械核对。目标语义域全部被分类为
 `SUPPORTED` 或 `BLOCKED`，不存在 `UNKNOWN`。
 
 `final performance/replacement cutover = BLOCKED`。
 
 该阻塞不是正确性接口缺失，而是发布版 Provider 已确认存在全驻留场景引用遍历、
-active map 复制和 MeshAsset write 无条件提交 BLAS build。尚未运行规定规模的
+active map 复制和 MeshAsset write 无条件提交 BLAS build；0.3.0 的实例 packed-light
+是已确认避开 mesh/BLAS/TLAS generation 的窄路径，不代表其他 shading 更新已解决。尚未运行规定规模的
 MC-like 基准，因此这些结论标记为 `OBSERVED_PROVIDER` / `INFERRED_RISK`，
 不得标记为 `MEASURED`。
 
-G0 完成后唯一合法的实现入口是 G1。不得越过 Renderer 生命周期和单写提交门直接
-开始 Chunk observer、Section 编译或 presentation 接入。
+当前 G0 已与 G1-G5 在同一解析依赖和候选源码上累计复验；它仍不授权 G6 之后的
+asset/transaction/GPU/presentation 结论。
 
 ## 2. 证据标签
 
 | 标签 | 本报告中的用途 |
 |---|---|
 | `VERIFIED_MC` | 由指定 JAR、CFR 文件和对应源码位置直接核对 |
-| `VERIFIED_API` | 由 Gradle 实际解析的 `0.2.0` binary/source artifact 核对 |
-| `OBSERVED_PROVIDER` | 由发布版 `renderer-core-0.2.0-sources.jar` 核对 |
+| `VERIFIED_API` | 由 Gradle 实际解析的 `0.3.0` binary/module/POM 与 ABI baseline 核对 |
+| `OBSERVED_PROVIDER` | 由 `v0.3.0` 发布 tag 和发布版 `renderer-core-0.3.0.jar` 核对 |
 | `MEASURED` | 本轮没有性能测量 |
 | `INFERRED_RISK` | 由已观察到的复杂度和更新行为推导的性能风险 |
 | `BLOCKED` | 缺少性能能力、基准或后续 Gate 证据，禁止 cutover |
@@ -45,12 +46,12 @@ G0 完成后唯一合法的实现入口是 G1。不得越过 Renderer 生命周�
 | CFR 根目录 | `<local-root>\scratch\mcvulkanrt-mc-26.2-RT-TEST-cfr` |
 | CFR Java 文件数 | `7055` |
 | 权威文档原始审计 SHA-256 | `6FA1B5D33FE0459C7543006525BBD206A8CEDCA9EA26FE8E96FF9962DF0487EF` |
-| 权威文档 G0-G4 方法学修订后 SHA-256 | `1E7EB3C2E44E7145175CFC76CEB6045BF62CD9ADD3081C5EC3FC51ED3698B856` |
+| 权威文档 G0-G5 累计修订后 SHA-256 | `9D3D273D025DCAAE4DCAB750FF01A4FD1C191BD08DA25DF650EC77419A6D3F50` |
 
-2026-07-27 的修订只把 G0-G3 已机械验证的两阶段原子准入、confirmation 与
-replacement 区分、generation-safe tombstone 回收、尾延迟归因和累计 Gate 复验写回
-实施方法；Minecraft/CFR 事实、运行时 JAR 与 RTRenderer 发布制品基线未改变。原始哈希
-保留用于复现本报告当时读取的输入，修订后哈希作为后续 Gate 的当前指南身份。
+2026-07-27 的累计修订把 G0-G4 的原子准入、generation-safe 回收、尾延迟归因与 G5 的
+immutable copy、固定池/trace 内存、lease/ABA、异常释放和 runtime variant 教训写回实施方法；
+Minecraft/CFR 事实与 runtime JAR 未改变，RTRenderer 发布基线已明确升级为 0.3.0。原始哈希
+保留用于复现最初审计输入，上表 G0-G5 哈希是本次交付的当前指南身份。
 
 关键 CFR 事实抽查均与权威文档一致：
 
@@ -76,17 +77,18 @@ replacement 区分、generation-safe tombstone 回收、尾延迟归因和累计
 
 ### 3.2 MCVulkanRT 依赖解析
 
-`gradlew dependencies --configuration rtRendererRuntime` 实际解析：
+`gradlew dependencies --configuration rtRendererRuntime --refresh-dependencies` 实际解析：
 
 ```text
-top.ceroxe.rt:renderer-api:0.2.0
-\--- top.ceroxe.rt:renderer-core:0.2.0
+top.ceroxe.rt:renderer-api:0.3.0
+\--- top.ceroxe.rt:renderer-core:0.3.0
      +--- it.unimi.dsi:fastutil:8.5.19
      +--- org.joml:joml:1.10.8
      \--- org.lwjgl:*:3.4.2
 ```
 
-因此 Maven coordinate 结论为 `VERIFIED_API`。该解析只证明依赖存在，不证明
+自定义嵌入配置现显式声明 Java runtime/category/library-elements attributes，防止 Gradle
+选择 `apiElements` 而漏掉传递 `renderer-core`。该解析仍只证明依赖闭包存在，不证明
 Minecraft observer、renderer lifecycle、scene transaction、frame submission 或
 presentation owner 已实现。
 
@@ -100,23 +102,22 @@ namespace 适配器，不是 Minecraft 26.1 行为来源。后续若引入依赖
 
 | 制品 | SHA-256 |
 |---|---|
-| `renderer-api-0.2.0.jar` | `F39C2C6884F2A396D049E9DC0C5C694AAB41C3E2B281004C4346CBE571BB47D9` |
-| `renderer-api-0.2.0-sources.jar` | `C45DA898688BC3345776AE1BC3B4531347CF948FE698EB45BD37115B3BDEBC6E` |
-| `renderer-core-0.2.0.jar` | `51C8E3F1C2B7542E0092E477948F5909F5CD082E2E21EC784D8C0FB8DAA17FC6` |
-| `renderer-core-0.2.0-sources.jar` | `2A185DE6AE59D16CDC6DBFF107F597A8788F8C206DC9667083268FC41BD023E0` |
+| `renderer-api-0.3.0.jar` | `24D4AC8B1EA5871ABEE8F97141A278BE0E09CB435DF086ED43BD2EE8B79FEFBF` |
+| `renderer-api-0.3.0.module` | `E6D26AEDCEA3F3A369540E7FA6E562900C3A4B845F2A24D58B7EAF91C3484EB0` |
+| `renderer-core-0.3.0.jar` | `521B778C2CDB6921DE64E9F2122137F6DF28DEB1FE5500A0372A46C80232D6C6` |
+| `renderer-core-0.3.0.module` | `21CD1BAF79163441B3EF9D68E059D710E62C39837ABF9EE712E97C299351B490` |
+| `renderer-api-0.3.0.abi` | `03F7F0E3B2EE4C220EE44CB8AA7FE4471FD6243EBC0575F33D6972CF80BFA97A` |
 
 只读源码仓库：
 
-- HEAD：`bc2e76f820adf87f7b9a244ddb07ec2210a6a9c0`
-- 工作树：dirty
-- dirty 范围包含 API `SceneInstance` 和多项 Provider/Vulkan 文件
-- 发布版 `SceneInstance.java` SHA-256：
-  `2BF88A92C9DC3D9E0CBC51C27286A406A1E78B9AB0A1E7BFBC8A6504D4C3592D`
-- 本地 dirty `SceneInstance.java` SHA-256：
-  `3051A5AFC638F565E5B08FF739FBD71A05B15E3B66A04FD0B45E0C98A4D3E082`
+- main：`e41231dd1019e2b16f9818a0dc1ded70c729a584`
+- 发布 tag `v0.3.0`：`de076802c6bfae860c80935144fede705689e4e1`
+- 工作树：clean
+- Java 发布基线：classfile major 65（Java 21）
 
-`packedLight` 与 `overlayCoords` 只存在于本地 dirty 源码，不属于已发布
-`0.2.0`。MCVulkanRT 不得编译或设计成依赖这些未发布字段。
+`packedLight`、`lightmapCoordinates`、`MAX_LIGHT_COORDINATE` 与
+`FULL_BRIGHT_PACKED_LIGHT` 已进入 0.3.0 正式 ABI；`overlayCoords` 和任意通用
+per-instance payload 没有进入该版本，禁止虚构。
 
 ## 4. API 能力矩阵
 
@@ -137,7 +138,8 @@ namespace 适配器，不是 Minecraft 26.1 行为来源。后续若引入依赖
 | Texture subresource/atlas region patch | `BLOCKED(API_CAPABILITY_TEXTURE_SUBRESOURCE)` | 发布版没有公开局部纹理事务 |
 | Sprite animation | `SUPPORTED_COARSE` | 可重提 texture generation 或切换通用资产；无低成本专用 indirection |
 | Instance transform/mask/membership | `SUPPORTED` | SceneInstance 可表达 transform、mobility、visibility mask、shadow、surface visibility |
-| 通用 per-instance custom payload | `BLOCKED(API_CAPABILITY_INSTANCE_PAYLOAD)` | 发布版无任意 payload；正确性可烘焙到 mesh/material/texture |
+| Instance packed light | `SUPPORTED_FINE` | 0.3.0 SceneInstance/GPUScene instance record 独立更新；appearance-only revision 保留 BLAS/TLAS |
+| 通用 per-instance custom payload | `BLOCKED(API_CAPABILITY_INSTANCE_PAYLOAD)` | 除 packed light 外仍无任意 payload；其他字段可烘焙到 mesh/material/texture |
 | Entity/BE CPU-expanded geometry | `SUPPORTED_COARSE` | 可生成通用 MeshAsset；CPU deform/upload/BLAS 成本未认证 |
 | Skinning/pose buffer | `BLOCKED(API_CAPABILITY_SKINNING)` | 无公开骨骼/pose buffer；不阻塞 CPU 展开正确性 |
 | Transient mesh/instance | `SUPPORTED_COARSE` | 可用短生命周期通用事务表达 |
@@ -170,8 +172,8 @@ namespace 适配器，不是 Minecraft 26.1 行为来源。后续若引入依赖
 
 `OBSERVED_PROVIDER`：
 `changes.meshes().writes()` 中的每个 MeshAsset write 都进入
-`RtDeviceTriangleBlasBuilder.submit`。发布版没有 geometry identity 比较来证明
-light/tint/vertex-color-only write 可跳过 BLAS。
+`RtDeviceTriangleBlasBuilder.submit`。发布版没有 geometry identity 比较来证明 MeshAsset 的
+light/tint/vertex-color-only write 可跳过 BLAS；SceneInstance packed-light 是单独的非 mesh 路径。
 
 由上述事实只能推出 `INFERRED_RISK`：
 
@@ -195,7 +197,7 @@ light/tint/vertex-color-only write 可跳过 BLAS。
 - 使用 `visibleSections`、`RenderSection`、单帧 RenderState 或 dirty set 作为持久 owner。
 - 把 `apply()` acceptance 当 rendered/presented。
 - 访问、反射或保存 Provider 内部 BLAS/TLAS/descriptor/fence/submission handle。
-- 依赖本地 dirty API 字段。
+- 把 tag 后源码或不存在的 overlay/custom payload 当作 0.3.0 制品能力。
 - 取消 vanilla compile。
 - 运行 smoke 后用最终画面或 FPS 反推上游 Gate 通过。
 
@@ -213,24 +215,17 @@ light/tint/vertex-color-only write 可跳过 BLAS。
 固定 Gate 报告：
 
 - scope：引用完整性、已发布 API 能力、Provider 结构行为、允许/阻塞列表
-- source revision：MCVulkanRT `917c04242cf...`，RTRenderer HEAD
-  `bc2e76f820ad...`，但发布能力以 Maven `0.2.0` 制品为准
+- source revision：RTRenderer `v0.3.0=de076802c6bf...`，发布能力以 Maven
+  `0.3.0` resolved artifacts 与 ABI baseline 为准
 - tests：SHA-256、CFR 关键源码检索、Gradle dependency resolution、发布/dirty source diff
 - fault injections：发布/dirty `SceneInstance` 差异作为版本混淆负例；未知能力被禁止
 - performance sample：未运行，不存在 `MEASURED` 结论
 - resource debt before/after：renderer/lease/direct allocation 均为 0；临时审计文件清理后为 0
-- known gaps：G1-G12 均未开始；Provider 性能债务未实测
+- known gaps：G6-G12 未开始；除 instance packed-light 外的 Provider 性能债务未实测
 - verdict：`PASS (G0 correctness scope)`；
   `BLOCKED (final performance/replacement cutover)`
 
-## 8. 下一步
+## 8. 当前累计边界
 
-下一步严格是 G1：
-
-1. 定义 renderer owner 与 renderer epoch。
-2. 定义 READY/FAILED/CLOSED 状态机和 typed failure。
-3. 建立 apply/frame submit 的单写串行 lane。
-4. 将 close 与所有 submission 串行化。
-5. 验证 open 失败、重复 close、outstanding lease 和 terminal failure 路径。
-
-在 G1 PASS 前，不开始 G2 observer。
+G0-G5 已在当前工作树累计执行；下一门只能是 G6 semantic expressibility，但本轮严格停在
+G5。最终 Provider/画面性能、BLAS/TLAS、transaction、frame、lease 和 presentation 仍未闭环。

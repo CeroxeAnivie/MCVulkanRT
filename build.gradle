@@ -42,11 +42,42 @@ def rtRendererRuntime = configurations.create('rtRendererRuntime') {
     canBeConsumed = false
     canBeResolved = true
     transitive = true
+    attributes {
+        // A resolvable configuration without a Usage attribute may select apiElements. That
+        // silently drops renderer-core from the artifact set even though normal runtimeClasspath
+        // still sees it, producing a mod that tests successfully but cannot load its Provider.
+        attribute(
+                org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_RUNTIME)
+        )
+        attribute(
+                org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
+        )
+        attribute(
+                org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR)
+        )
+    }
 }
 def fabricLifecycleRuntime = configurations.create('fabricLifecycleRuntime') {
     canBeConsumed = false
     canBeResolved = true
     transitive = true
+    attributes {
+        attribute(
+                org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_RUNTIME)
+        )
+        attribute(
+                org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
+        )
+        attribute(
+                org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR)
+        )
+    }
 }
 
 configurations.configureEach {
@@ -192,9 +223,20 @@ tasks.register('rtContentDependencySelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('rtSnapshotFactorySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G5 immutable snapshot, fault, bounded-memory, and cumulative G4-G5 performance gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtSnapshotFactorySelfTest'
+    minHeapSize = '512m'
+    maxHeapSize = '1g'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
     dependsOn tasks.named('rtAuthorityRegistrySelfTest')
     dependsOn tasks.named('rtContentDependencySelfTest')
+    dependsOn tasks.named('rtSnapshotFactorySelfTest')
 }

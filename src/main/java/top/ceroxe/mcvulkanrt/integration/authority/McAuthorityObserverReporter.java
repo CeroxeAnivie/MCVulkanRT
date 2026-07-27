@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -92,6 +93,7 @@ public final class McAuthorityObserverReporter {
         if (snapshot != null) report("client-stopping", snapshot);
         RtAuthorityRegistryReporter.reportFinal(McAuthorityObservers.registrySnapshot());
         RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
+        RtSnapshotReporter.reportFinal(McAuthorityObservers.snapshotFactorySnapshot());
     }
 
     private static void report(String phase, McAuthorityObserverSnapshot snapshot) {

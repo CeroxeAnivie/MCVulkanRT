@@ -133,6 +133,8 @@ final class RtEntityMembershipIndex {
                 0L,
                 record.sectionKey,
                 record.typeId,
+                record.uuidMost,
+                record.uuidLeast,
                 false,
                 record.lastMutationSequence
         );

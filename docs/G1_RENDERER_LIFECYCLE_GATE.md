@@ -44,7 +44,7 @@ replacement 性能；这些能力仍被 G2-G12 阻塞。
 - 保留 CFR Java 文件：`7055`
 - RTRenderer 只读源码 HEAD：
   `bc2e76f820adf87f7b9a244ddb07ec2210a6a9c0`；工作树仍 dirty，未作为构建输入。
-- Maven 原制品仍为 `renderer-api/core:0.2.0`，原始 SHA-256 与 G0 报告一致：
+- 本节原始 G1 候选使用 `renderer-api/core:0.2.0`，原始 SHA-256 与当时 G0 报告一致：
   `F39C2C...47D9` / `51C8E3...7FC6`。
 - 最终模组 JAR 中 Loom 处理后的两个嵌套制品只各新增一个 `fabric.mod.json`；API 的
   133 个、core 的 933 个原始 entry 均逐字节一致，无 dirty source 混入。
@@ -56,7 +56,8 @@ replacement 性能；这些能力仍被 G2-G12 阻塞。
   Provider close、worker termination、bounded trace。
 - source revision：MCVulkanRT base
   `917c04242cf54a3b017272934d48c134a085fa16` 加当前 G0/G1 工作树；RTRenderer
-  发布能力固定为 Maven `0.2.0`，只读源码状态见上。
+  当时发布能力固定为 Maven `0.2.0`，只读源码状态见上。当前累计 G0-G5 候选已升级并
+  重新验证 Maven `renderer-api/core:0.3.0`；当前版本/制品身份以 G0 报告为准。
 - tests：`compileJava`、`testClasses`、完整 `build`、host lifecycle self-test、
   发布 Provider lifecycle self-test、Gradle 三组 dependency report、最终 JAR
   metadata/entry/嵌套制品逐 entry 审计、smoke/JFR Python `43/43` 回归测试、

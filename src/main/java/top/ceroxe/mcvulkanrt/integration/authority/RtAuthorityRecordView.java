@@ -6,6 +6,8 @@ package top.ceroxe.mcvulkanrt.integration.authority;
  * @param ownerGeneration Chunk generation for Section/BE records, otherwise zero
  * @param spatialKey current entity Section key, otherwise the record key
  * @param typeId entity/BE registry type, otherwise {@code -1}
+ * @param uuidMost entity UUID high bits, otherwise zero
+ * @param uuidLeast entity UUID low bits, otherwise zero
  */
 public record RtAuthorityRecordView(
         RtAuthorityRecordKind kind,
@@ -16,6 +18,8 @@ public record RtAuthorityRecordView(
         long ownerGeneration,
         long spatialKey,
         int typeId,
+        long uuidMost,
+        long uuidLeast,
         boolean empty,
         long lastMutationSequence
 ) {

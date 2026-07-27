@@ -71,8 +71,9 @@ G2 sequence-preserving primitive queue
   再对 3×3×3 active Section 去重 fanout，light+shading 各推进一次。
 
 纯 light 和纯 biome 反例测试都断言 geometry revision 不变。这个分类描述 MC 输入语义；后续
-G6/G7 若受 0.2.0 通用 MeshAsset 粒度限制产生 mesh write/BLAS，必须另记 performance debt，
-不能篡改 G4 语义或谎称已经消除 BLAS。
+G6/G7 若受 0.3.0 通用 MeshAsset 粒度限制产生 mesh write/BLAS，必须另记 performance debt；
+0.3.0 instance packed-light 的窄路径不得被错误升级为 overlay/tint 的通用结论，不能篡改
+G4 语义或谎称已经消除 BLAS。
 
 `RtDependencyStamp` 捕获 level/resource/config epochs，以及中心 27 邻域每个 Section 的 record
 generation 和四域 revision。缺失邻居以固定零 sentinel 表达。64-bit fingerprint 只用于诊断；
@@ -166,8 +167,9 @@ tick/light 和 Vulkan raster 路径。JFR 与 NMT：
 因此 ticket 错配、commit 边界、邻域变化、reload 与 world ABA 可在进入 G5 前被定域；无需从
 shader、最终画面或 Provider 内部 BLAS/TLAS 倒推根因。
 
-## 下一门
+## G5 累计复验状态
 
-下一步只能是 G5 immutable snapshot gate。G5 worker 不得读取 live `LevelChunk`、BlockEntity、
-atlas、renderer 或 mutable collection；必须消费本门 ready record 与 exact dependency stamp，
-并在完成时重新精确校验。当前严格停止在 G4。
+G5 已消费本门 ready record 与 exact dependency stamp，并在复制后重新精确校验。worker 只读
+primitive-only immutable snapshot，不持有 live `LevelChunk`、BlockEntity、atlas、renderer 或
+mutable collection。G4 的 ticket/fanout/stamp 测试仍在同一 `check` 图中累计执行；细节见
+`G5_IMMUTABLE_SNAPSHOT_GATE.md`。当前严格停止在 G5，不推进 G6。

@@ -165,6 +165,8 @@ final class RtSectionMembershipIndex {
                 record.chunkGeneration,
                 record.sectionKey,
                 -1,
+                0L,
+                0L,
                 record.empty,
                 record.lastMutationSequence
         );

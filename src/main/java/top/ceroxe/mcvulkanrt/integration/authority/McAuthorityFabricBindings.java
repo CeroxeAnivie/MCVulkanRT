@@ -10,6 +10,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -62,6 +63,7 @@ public final class McAuthorityFabricBindings {
             McAuthorityObserverReporter.reportInstalled();
             RtAuthorityRegistryReporter.reportInstalled();
             RtContentDependencyReporter.reportInstalled();
+            RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;
