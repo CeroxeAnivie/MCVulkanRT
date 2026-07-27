@@ -13,6 +13,8 @@ public final class RtAssetPipelineSelfTestCases {
         deferredQueueIsBoundedAndDeterministic();
         blockedLedgerIsBoundedAndEventWoken();
         authorityDebtDoesNotHotRetry();
+        neverPublishedEmptySectionBypassesSnapshotAndWorker();
+        publishedSectionBecomingEmptyStillEmitsRemoval();
         knownSemanticBlockerNeverReachesCapture();
         compilerCompletionBackpressureIsRetried();
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
@@ -236,30 +238,118 @@ public final class RtAssetPipelineSelfTestCases {
                 long rejectedStampsBefore = fixture.registry().contentSnapshot().rejectedStampCaptures();
                 for (int tick = 0; tick < 64; tick++) pipeline.tick();
                 RtAssetCompilationPipelineSnapshot waiting = pipeline.snapshot();
-                check(waiting.preflightAwaitingAuthority() > 0L
-                                && waiting.awaitingAuthorityDebt() > 0
+                check(waiting.preflightAttempts() == 0L
+                                && waiting.preflightAwaitingAuthority() == 0L
+                                && waiting.awaitingAuthorityDebt() == 0
+                                && waiting.readySectionDebt() > 0
                                 && waiting.deferredSectionDebt() == 0
                                 && fixture.registry().contentSnapshot().rejectedStampCaptures()
                                 == rejectedStampsBefore,
                         "ordered G4 debt was converted into timed capture backpressure");
-                long stableAttempts = waiting.preflightAttempts();
                 for (int tick = 0; tick < 256; tick++) pipeline.tick();
-                check(pipeline.snapshot().preflightAttempts() == stableAttempts,
+                check(pipeline.snapshot().preflightAttempts() == 0L,
                         "ordered G4 debt entered a preflight hot-retry loop");
 
                 fixture.flushAuthority();
                 RtAssetCompilationPipelineSnapshot drained = pipeline.snapshot();
                 for (int tick = 0; tick < 256
-                        && (drained.awaitingAuthorityDebt() != 0 || drained.completions() == 0L);
+                        && (drained.readySectionDebt() != 0 || drained.completions() == 0L);
                      tick++) {
                     pipeline.tick();
                     drained = pipeline.snapshot();
                 }
-                check(drained.awaitingAuthorityDebt() == 0
-                                && drained.awaitingAuthorityPolled() > 0L
+                check(drained.readySectionDebt() == 0
+                                && drained.preflightAwaitingAuthority() == 0L
                                 && drained.completions() > 0L
                                 && !drained.gateFailed(),
                         "authority-drain wake did not resume the preserved ready hint");
+            } finally {
+                pipeline.close();
+            }
+        }
+    }
+
+    private static void neverPublishedEmptySectionBypassesSnapshotAndWorker() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(5L, false, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, false, false, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                for (int tick = 0; tick < 256 && pipeline.snapshot().readySectionDebt() != 0;
+                     tick++) {
+                    pipeline.tick();
+                }
+                RtAssetCompilationPipelineSnapshot snapshot = pipeline.snapshot();
+                check(snapshot.preflightEmptySections() > 0L
+                                && snapshot.preflightEmptyLocalNoOps()
+                                == snapshot.preflightEmptySections()
+                                && snapshot.preflightEmptyRemovalCaptures() == 0L,
+                        "never-published empty Section was not classified as an owner-local no-op");
+                check(snapshot.captureAttempts() == 0L && snapshot.captured() == 0L
+                                && snapshot.compiler().started() == 0L
+                                && snapshot.compiler().empty() == 0L
+                                && snapshot.compiler().stableIdEntries() == 0,
+                        "empty no-op consumed a snapshot, worker slot, completion, or stable ID");
+                check(!snapshot.gateFailed(), "empty no-op failed the G7 scope gate");
+                RtAssetPipelineJfrSelfTestCases.assertRecorded(snapshot);
+            } finally {
+                pipeline.close();
+            }
+        }
+    }
+
+    private static void publishedSectionBecomingEmptyStillEmitsRemoval() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(6L, false, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, true, false, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                RtAssetCompilationPipelineSnapshot initial = pipeline.snapshot();
+                while (initial.readySectionDebt() != 0
+                        || initial.compiler().pending() != 0
+                        || initial.compiler().building() != 0
+                        || initial.compiler().completed() != 0) {
+                    pipeline.tick();
+                    initial = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("initial non-empty Section did not publish");
+                    }
+                    Thread.onSpinWait();
+                }
+                RtAssetCompilationPipelineSnapshot published = initial;
+                check(published.compiler().built() > 0L
+                                && published.compiler().stableIdEntries() > 0,
+                        "published Section did not retain its exact removal identity");
+
+                RtAssetAdmissionTraceEntry publishedTrace = pipeline.admissionTraceEntry(0L);
+                check(publishedTrace != null
+                                && publishedTrace.captureStatus()
+                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotCaptureStatus.CAPTURED,
+                        "published build lost its exact Section trace");
+                long sectionKey = publishedTrace.sectionKey();
+                fixture.makeOriginSectionEmpty();
+                fixture.changeBlockInsideSection(sectionKey);
+                deadline = System.nanoTime() + 10_000_000_000L;
+                while (pipeline.snapshot().compiler().empty() == 0L) {
+                    pipeline.tick();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("non-empty to empty transition did not complete: "
+                                + pipeline.snapshot());
+                    }
+                    Thread.onSpinWait();
+                }
+                RtAssetCompilationPipelineSnapshot emptied = pipeline.snapshot();
+                check(emptied.preflightEmptyRemovalCaptures() > 0L
+                                && emptied.compiler().empty() > 0L
+                                && emptied.compiler().stableIdEntries()
+                                == published.compiler().stableIdEntries(),
+                        "empty optimization swallowed a required mesh/instance removal identity");
+                check(!emptied.gateFailed(), "empty removal transition failed the G7 gate");
             } finally {
                 pipeline.close();
             }

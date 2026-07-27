@@ -6,6 +6,14 @@ package top.ceroxe.mcvulkanrt.integration.snapshot;
  */
 public enum RtSectionCaptureAdmission {
     CAPTURE_REQUIRED(false, false),
+    /**
+     * The live owner proved that the Section contains only air.
+     *
+     * <p>G7 may close this as a local no-op only when no asset identity has ever been
+     * published for the exact Section generation. A previously published identity must still
+     * take the normal capture/compiler path so G8 receives an exact mesh/instance removal.</p>
+     */
+    EMPTY_SECTION(false, false),
     NOT_READY(false, true),
     AWAITING_AUTHORITY_DRAIN(false, true),
     BLOCKED_RESOURCE_GENERATION(true, false),

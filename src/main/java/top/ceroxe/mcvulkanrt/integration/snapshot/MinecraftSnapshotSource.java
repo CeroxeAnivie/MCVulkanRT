@@ -60,7 +60,7 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
                 return RtSectionCaptureAdmission.INVALID_SOURCE;
             }
             LevelChunkSection section = sections[sectionIndex];
-            if (section.hasOnlyAir()) return RtSectionCaptureAdmission.CAPTURE_REQUIRED;
+            if (section.hasOnlyAir()) return RtSectionCaptureAdmission.EMPTY_SECTION;
             if (section.hasFluid()) return RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS;
 
             if (section.maybeHas(state -> {

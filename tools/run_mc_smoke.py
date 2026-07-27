@@ -644,10 +644,10 @@ def validate_smoke_max_heap(max_heap: str) -> None:
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
-    # Camera motion is always explicit. Ordinary/manual smoke must never take
-    # creative-flight ownership away from the person performing acceptance.
-    if args.smoke_dynamic_view or args.smoke_residency_traverse:
-        args.require_smoke_screenshot = True
+    # Camera motion is always explicit. It is a workload generator, not visual evidence by
+    # itself, and therefore must not silently add a screenshot contract. Screenshot capture has
+    # its own explicit flag and may be implemented by a separate diagnostic mod; coupling the two
+    # made every moving-camera smoke wait until timeout when no capture producer was installed.
     apply_production_smoke_contract(args)
     validate_smoke_timeout(args.timeout, args.observation_only, args.manual_acceptance)
     validate_smoke_max_heap(args.max_heap)
@@ -674,8 +674,6 @@ def main() -> int:
     if args.smoke_dynamic_view:
         if args.smoke_fullscreen:
             fail("--smoke-dynamic-view is a windowed-only diagnostic; --smoke-fullscreen is forbidden")
-        if not args.require_smoke_screenshot:
-            fail("--smoke-dynamic-view requires --require-smoke-screenshot")
         if not math.isfinite(args.smoke_flight_altitude):
             fail("--smoke-flight-altitude must be finite")
         if (
@@ -691,8 +689,6 @@ def main() -> int:
     if args.smoke_residency_traverse:
         if args.smoke_fullscreen:
             fail("--smoke-residency-traverse is a windowed-only diagnostic; --smoke-fullscreen is forbidden")
-        if not args.require_smoke_screenshot:
-            fail("--smoke-residency-traverse requires --require-smoke-screenshot")
         if not math.isfinite(args.smoke_residency_traverse_direction_degrees):
             fail("--smoke-residency-traverse-direction-degrees must be finite")
         if (

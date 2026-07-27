@@ -53,6 +53,7 @@ final class RtAssetCompilerReporter {
     private static void report(String phase, RtAssetCompilationPipelineSnapshot pipeline) {
         lastReportNanos = System.nanoTime();
         lastReportedCompletions = pipeline.completions();
+        RtAssetPipelineJfrEvent.emit(phase, pipeline);
         RtAssetCompilerSnapshot compiler = pipeline.compiler();
         String verdict = verdict(pipeline);
         logReport(phase, pipeline, compiler, verdict);
@@ -77,9 +78,11 @@ final class RtAssetCompilerReporter {
             String verdict
     ) {
         LOGGER.info(
-                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/notReady:{}/awaitingAuthority:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
+                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/empty:{}/emptyLocalNoOp:{}/emptyRemovalCapture:{}/notReady:{}/awaitingAuthority:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
                 RUNTIME_MARKER, phase, verdict,
                 pipeline.preflightAttempts(), pipeline.preflightCaptureRequired(),
+                pipeline.preflightEmptySections(), pipeline.preflightEmptyLocalNoOps(),
+                pipeline.preflightEmptyRemovalCaptures(),
                 pipeline.preflightNotReady(), pipeline.preflightAwaitingAuthority(),
                 pipeline.preflightBlocked(),
                 pipeline.preflightFailures(), pipeline.preflightBlockedResourceGeneration(),

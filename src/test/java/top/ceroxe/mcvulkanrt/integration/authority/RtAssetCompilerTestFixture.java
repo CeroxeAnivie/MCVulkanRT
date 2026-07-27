@@ -23,6 +23,7 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
     private final RtContentDependencySelfTest.Fixture authorityFixture;
     private final RtAuthorityRegistry registry;
     private final RtSnapshotFactory factory;
+    private final Source source;
 
     public RtAssetCompilerTestFixture(
             RtAssetResourceGeneration resources,
@@ -56,9 +57,10 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
         fixture.lightApplied(chunkKey, ticket, true);
         fixture.commitBoundary();
         fixture.flush();
+        source = new Source(resources, includeOriginBlock, fillSection, fluidAtOrigin);
         factory = new RtSnapshotFactory(
                 registry,
-                new Source(resources, includeOriginBlock, fillSection, fluidAtOrigin),
+                source,
                 () -> 0L,
                 () -> resources,
                 4,
@@ -101,6 +103,10 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
         authorityFixture.flush();
     }
 
+    void makeOriginSectionEmpty() {
+        source.includeOriginBlock = false;
+    }
+
     void unloadOriginChunk() {
         long chunkKey = net.minecraft.world.level.ChunkPos.pack(0, 0);
         authorityFixture.world.removeChunk(chunkKey);
@@ -126,7 +132,7 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
 
     private static final class Source implements RtSnapshotSource {
         private final RtAssetResourceGeneration resources;
-        private final boolean includeOriginBlock;
+        private boolean includeOriginBlock;
         private final boolean fillSection;
         private final boolean fluidAtOrigin;
         private final int airId = Block.getId(Blocks.AIR.defaultBlockState());
@@ -152,7 +158,7 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
                 RtAssetResourceGeneration ignored
         ) {
             if (fluidAtOrigin) return RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS;
-            if (!includeOriginBlock && !fillSection) return RtSectionCaptureAdmission.CAPTURE_REQUIRED;
+            if (!includeOriginBlock && !fillSection) return RtSectionCaptureAdmission.EMPTY_SECTION;
             int requirements = resources.possibleRequirements(stoneId);
             if (RtSectionAssetRequirements.requiresAmbientOcclusion(requirements)) {
                 return RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION;

@@ -17,6 +17,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     public static final int DEFAULT_RETIREMENT_CAPACITY = 1 << 12;
     public static final int DEFAULT_MAX_RESULTS_PER_TRANSACTION = 256;
     private static final int IDLE_LIFECYCLE_SAMPLE_INTERVAL_TICKS = 32;
+    private static final long INITIAL_PROVIDER_RETRY_BACKOFF_NANOS = 1_000_000L;
+    private static final long MAXIMUM_PROVIDER_RETRY_BACKOFF_NANOS = 50_000_000L;
 
     private final RtSceneApplyGateway gateway;
     private final Predicate<RtSnapshotTaskStamp> validity;
@@ -46,6 +48,10 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private long transactionsAdmitted;
     private long transactionsAccepted;
     private long admissionBackpressure;
+    private long retryDeferredTicks;
+    private long retryNotBeforeNanos;
+    private long currentRetryBackoffNanos;
+    private long maximumRetryBackoffNanos;
     private long applyFailures;
     private long staleResults;
     private long resultsAccepted;
@@ -191,7 +197,14 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         completeInFlight();
         if (!gateFailed && inFlight == null) {
             if (prepared == null) prepared = buildNext();
-            if (prepared != null) admitPrepared();
+            if (prepared != null) {
+                if (retryNotBeforeNanos == 0L
+                        || deadlineReached(System.nanoTime(), retryNotBeforeNanos)) {
+                    admitPrepared();
+                } else {
+                    retryDeferredTicks++;
+                }
+            }
         }
         if (gateFailed) releaseTerminalResultDebt();
         if (++ticksUntilLifecycleSample >= IDLE_LIFECYCLE_SAMPLE_INTERVAL_TICKS
@@ -207,7 +220,9 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                 acceptedResourceGeneration, pendingResults.size(), pendingResults.maximumSize(),
                 openResultLeases(), retirements.size(), retirements.acceptedCount(), prepared != null,
                 inFlight != null, resetPending, transactionsBuilt, transactionsAdmitted,
-                transactionsAccepted, admissionBackpressure, applyFailures, staleResults,
+                transactionsAccepted, admissionBackpressure, retryDeferredTicks,
+                currentRetryBackoffNanos, maximumRetryBackoffNanos,
+                applyFailures, staleResults,
                 resultsAccepted, resultsReleased, retirementsAccepted, resetsRequested,
                 resetsAccepted, upsertedTextures, upsertedMaterials, upsertedMeshes,
                 upsertedInstances, removedMeshes, removedInstances,
@@ -234,6 +249,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             releaseBatch(inFlight);
             inFlight = null;
         }
+        clearProviderRetry();
         retirements.clear();
         RtTakeoverHud.publishScene(gateFailed ? RtSceneTakeoverState.FAILED
                 : RtSceneTakeoverState.HOST_ONLY);
@@ -284,6 +300,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                 completed.admittedNanos = 0L;
                 prepared = completed;
                 admissionBackpressure++;
+                scheduleProviderRetry();
                 return;
             }
             failCompletedBatch(completed, failureCode,
@@ -299,6 +316,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         if (completed.reset) resetsAccepted++;
         retirementsAccepted += retirements.accepted(completed.transaction.revision());
         transactionsAccepted++;
+        clearProviderRetry();
         resultsAccepted += completed.results.length;
         releaseBatch(completed);
     }
@@ -426,6 +444,33 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         retirements.rollback(prepared.transaction.revision());
         releaseBatch(prepared);
         prepared = null;
+        clearProviderRetry();
+    }
+
+    /**
+     * Backpressure means the Provider has already paid enough work to classify the transaction.
+     * Retrying it in the same client tick re-enters full-scene validation/upload planning before
+     * native capacity can change. Retain the exact immutable batch and apply a bounded exponential
+     * delay; G7/G8 maintenance continues while this deadline is pending.
+     */
+    private void scheduleProviderRetry() {
+        long next = currentRetryBackoffNanos == 0L
+                ? INITIAL_PROVIDER_RETRY_BACKOFF_NANOS
+                : Math.min(MAXIMUM_PROVIDER_RETRY_BACKOFF_NANOS,
+                currentRetryBackoffNanos << 1);
+        currentRetryBackoffNanos = next;
+        maximumRetryBackoffNanos = Math.max(maximumRetryBackoffNanos, next);
+        long now = System.nanoTime();
+        retryNotBeforeNanos = now > Long.MAX_VALUE - next ? Long.MAX_VALUE : now + next;
+    }
+
+    private void clearProviderRetry() {
+        retryNotBeforeNanos = 0L;
+        currentRetryBackoffNanos = 0L;
+    }
+
+    private static boolean deadlineReached(long now, long deadline) {
+        return now - deadline >= 0L;
     }
 
     private void releaseBatch(RtSceneTransactionBatch batch) {
@@ -510,6 +555,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     }
 
     private void fail(RtLifecycleFailureCode code, Throwable failure) {
+        clearProviderRetry();
         gateFailed = true;
         lastFailureCode = code == null || code == RtLifecycleFailureCode.NONE
                 ? RtLifecycleFailureCode.COMMAND_FAILED : code;

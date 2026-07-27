@@ -55,18 +55,19 @@ shader、HUD 或 smoke 脚本补偿坏 ownership。
 
 ## 累计机械性能
 
-同一源码执行 `clean check remapJar` 成功：
+最终 G0-G10 收口源码执行 `clean check remapJar` 成功：
 
 ```text
-G2  13.42M events/s, hot allocation 0
-G3  15.11M events/s, hot allocation 80 B
-G4  12.23M events/s
-G5  6,466 captures/s
+G1  1,736,334 commands/s
+G2  29,758,229 events/s, hot allocation 0 B
+G3  18,650,557 events/s, hot allocation 80 B
+G4  17,083,679 events/s, P95 0.2572 ms
+G5  11,453 captures/s, 2,064 B/capture
 G6  67 fields / 22 supported / 45 blocked / 0 unknown
-G7  1,224 builds/s
-G8  737,022 batch results/s
-G9  409,815 frames/s
-G10 17,884,448 leases/s
+G7  1,968 builds/s, P95 1.048576 ms
+G8  1,031,816 batch results/s
+G9  1,364,582 frames/s
+G10 23,936,902 leases/s
 ```
 
 Python smoke/JFR 契约测试 `51/51 PASS`。G10 smoke contract 与 G12 production contract 已分离：
@@ -76,7 +77,7 @@ replacement 边界；G10 尚未 cutover 时使用第一条 G10 accounting sample
 
 ## 80 秒 Minecraft / JFR / NMT
 
-当前 remapped/deployed JAR 完整哈希一致：
+下列是最初 G10 presentation gate 的实机基线；后续累计收口候选保留在下一节，二者不互相覆盖：
 
 ```text
 SHA-256 7FC40013ED63AD446BDF6BF92810BA4EFB2A8CADCA7448A69D16236A8B2A2F02
@@ -104,6 +105,45 @@ accounting `PASS`、forbidden `PASS`、takeover/NVIDIA requirement 均为 `false
 - G10 presentation 不在 allocation/execution top。主要项目 allocation 是一次完整 resource
   generation 的 Provider upload/validation；`1,228 textures / 1,290 materials` 只上传一次，
   仍保留为 G6/G12 performance debt，未伪装成已消失。
+
+## G0-G10 最终累计收口证据（2026-07-28）
+
+最终 deployed JAR 为 `45,399,222 bytes`，SHA-256
+`DE103F8C365767CC512BB7DE98E23E08DF595CDCD9D9153B62EF60D9155481`。正式 80 秒、`-Xmx5G`
+smoke 返回成功：
+
+- JFR：`<user-home>\AppData\Local\Temp\mcvulkanrt-smoke-1785175267.jfr`，SHA-256
+  `D714015FA27910E230D7B10DF6737F878128C8504EF8315A59FE0735B8761F80`。
+- NMT：`<user-home>\AppData\Local\Temp\mcvulkanrt-memory-audit-10872.txt`，SHA-256
+  `49BAA4AEFDB480496D94BE8BD13CF4B031214335DD8E298B9340D85B6D20003B`。
+- peak working set `3,598 MiB`；heap committed `2,387,968 KiB`；NMT committed
+  `2,844,375 KiB`。
+- active GC pause 合计 `523.844 ms`、最大 `28.454 ms`；无 visible stall、slow-frame、JFR data
+  loss、OOM，G10 failure 为 `NONE`。
+
+另一个 80 秒真实世界负载候选证明 G7 never-published EMPTY 快路：55,053 个本地 no-op、66 个
+worker build、0 个 compiler EMPTY、最终 task/result debt 为零；peak working set `3,291 MiB`、
+NMT committed `2,596,845 KiB`。该轮 harness 只因已修复的 motion→screenshot 隐式耦合返回 1，
+renderer 无 failure。运动负载与 `--require-smoke-screenshot` 现完全解耦；只有显式要求截图时才等待
+截图 producer。
+
+最后的 120 秒扩展 smoke 没有进入世界，因此只作为主菜单/资源加载与静止 fail-closed 证据：
+
+- JFR：`<user-home>\AppData\Local\Temp\mcvulkanrt-smoke-1785175405.jfr`，SHA-256
+  `111C9ACF76B85190385575ACD6C70A36C6D4B8C0B8D74394E64812298821CD50`。
+- NMT：`<user-home>\AppData\Local\Temp\mcvulkanrt-memory-audit-25608.txt`，SHA-256
+  `5D6B11ED2BA9234FB0634D90DDE015EDAE85AE57D93C2EB6E17A6720AA2EF4DA`。
+- `levelActive=false`，G7 preflight/worker 均为 0，G10 只有 6,527 次 readiness skip；不得冒充动态
+  G7/G8 或 presented-frame 证据。
+- peak working set `1,992 MiB`；heap committed `905,216 KiB`、采样 used 最大 `571,718 KiB`；
+  NMT committed `1,268,085 KiB`；MCVulkanRT 命名对象 `4.554 MiB`。
+- active GC pause 合计 `44.714 ms`、最大 `13.124 ms`；0 humongous、0 visible stall、0 slow-frame、
+  0 JFR data loss、0 renderer failure。日志 ERROR 仅为账号/Realms 401，与 renderer 无关。
+- 新 JFR aggregate 有 11 个 G7、5 个 G8 事件；最终 G7/G8 owner debt 与 failure 均为零。
+
+三轮证据分别承担“动态世界热路径”“正式 G10 fail-closed/内存门”“静止资源加载稳定性”，不把
+不同 workload 的低占用或零任务互相冒充。最终 host correctness/ownership/observability scope
+为 PASS；45 个 G6 semantic blocker 与 Provider 0.3.0 scene apply/upload 性能仍明确 BLOCKED。
 
 ## 排障顺序与 G11 交接
 
