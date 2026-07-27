@@ -5,6 +5,7 @@ import top.ceroxe.rt.renderer.api.RayTracingRendererConfig;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
 import top.ceroxe.rt.renderer.api.RendererBootstrap;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
+import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -134,6 +135,19 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 request,
                 request.sequence()
         );
+    }
+
+    /** Enqueues one non-blocking completed-frame poll on the renderer's owning thread. */
+    public RtCommandAdmission<VulkanFrameInterop.FramePollResult> pollLatestGpuFrame() {
+        return submissionLane.enqueue(
+                RtSubmissionCommand.Kind.POLL_FRAME,
+                RtFramePollMarker.INSTANCE,
+                -1L
+        );
+    }
+
+    private enum RtFramePollMarker {
+        INSTANCE
     }
 
     /** Stops admission and drains every command accepted before this call. */

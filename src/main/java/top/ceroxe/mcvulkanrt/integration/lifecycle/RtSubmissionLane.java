@@ -11,6 +11,7 @@ import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.SceneValidationException;
 import top.ceroxe.rt.renderer.api.SubmissionOrderException;
 import top.ceroxe.rt.renderer.api.SubmissionRejectedException;
+import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -173,7 +174,7 @@ final class RtSubmissionLane {
                 RayTracingRenderer.SceneUpdateResult result = session.apply(transaction);
                 resultRevision = result.acceptedSceneRevision();
                 completionResult = result;
-            } else {
+            } else if (command.kind() == RtSubmissionCommand.Kind.FRAME) {
                 RenderFrameRequest request = (RenderFrameRequest) command.payload();
                 RayTracingRenderer.FrameSubmissionAttempt attempt = session.trySubmit(request);
                 if (attempt instanceof RayTracingRenderer.FrameSubmitted submitted) {
@@ -183,6 +184,12 @@ final class RtSubmissionLane {
                     resultCode = RtLifecycleTrace.ResultCode.DEFERRED;
                 }
                 completionResult = attempt;
+            } else {
+                VulkanFrameInterop.FramePollResult poll = session.pollLatestFrame();
+                if (poll instanceof VulkanFrameInterop.FrameAvailable available) {
+                    resultRevision = available.lease().descriptor().renderedSceneRevision();
+                }
+                completionResult = poll;
             }
             owner.commandSucceeded();
         } catch (Throwable failure) {

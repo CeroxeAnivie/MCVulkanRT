@@ -16,6 +16,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     public static final int DEFAULT_PENDING_RESULT_CAPACITY = 1 << 10;
     public static final int DEFAULT_RETIREMENT_CAPACITY = 1 << 12;
     public static final int DEFAULT_MAX_RESULTS_PER_TRANSACTION = 256;
+    private static final int IDLE_LIFECYCLE_SAMPLE_INTERVAL_TICKS = 32;
 
     private final RtSceneApplyGateway gateway;
     private final Predicate<RtSnapshotTaskStamp> validity;
@@ -57,6 +58,9 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private long removedInstances;
     private RtLifecycleFailureCode lastFailureCode = RtLifecycleFailureCode.NONE;
     private String lastFailureType = "none";
+    private RtLifecycleState observedLifecycleState = RtLifecycleState.NEW;
+    private RtLifecycleFailureCode observedLifecycleFailure = RtLifecycleFailureCode.NONE;
+    private int ticksUntilLifecycleSample;
 
     public RtSceneTransactionAssembler(
             RtSceneApplyGateway gateway,
@@ -89,7 +93,22 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     }
 
     public boolean offer(RtAssetBuildResult result) {
-        return canAcceptResult() && pendingResults.offer(result);
+        Objects.requireNonNull(result, "result");
+        if (closed || gateFailed) return false;
+        try {
+            if (!validity.test(result.stamp())) {
+                result.close();
+                staleResults++;
+                resultsReleased++;
+                return true;
+            }
+        } catch (Throwable failure) {
+            result.close();
+            resultsReleased++;
+            fail(RtLifecycleFailureCode.COMMAND_FAILED, failure);
+            return true;
+        }
+        return pendingResults.offer(result);
     }
 
     public boolean offerRetirement(
@@ -127,6 +146,24 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         return resetsAccepted;
     }
 
+    /** Allocation-free G9 handoff; only exact apply completion advances this value. */
+    public long acceptedSceneRevision() {
+        return acceptedSceneRevision;
+    }
+
+    public boolean gateFailed() {
+        return gateFailed;
+    }
+
+    /** Primitive hot-test/readiness counters avoid constructing a forty-field audit snapshot. */
+    public long acceptedTransactionCount() {
+        return transactionsAccepted;
+    }
+
+    public int openResultLeaseCount() {
+        return openResultLeases();
+    }
+
     /** Serializes reset after admitted work and discards only not-yet-admitted obsolete results. */
     public void requestReset() {
         if (closed || gateFailed) return;
@@ -152,7 +189,11 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             if (prepared != null) admitPrepared();
         }
         if (gateFailed) releaseTerminalResultDebt();
-        RtTakeoverHud.publish(takeoverState());
+        if (++ticksUntilLifecycleSample >= IDLE_LIFECYCLE_SAMPLE_INTERVAL_TICKS
+                && prepared == null && inFlight == null) {
+            observeLifecycle();
+        }
+        RtTakeoverHud.publishScene(takeoverState());
     }
 
     public RtSceneGateSnapshot snapshot() {
@@ -183,7 +224,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             inFlight = null;
         }
         retirements.clear();
-        RtTakeoverHud.publish(gateFailed ? RtSceneTakeoverState.FAILED
+        RtTakeoverHud.publishScene(gateFailed ? RtSceneTakeoverState.FAILED
                 : RtSceneTakeoverState.HOST_ONLY);
     }
 
@@ -246,19 +287,11 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     }
 
     private void admitPrepared() {
-        RtLifecycleSnapshot lifecycle;
-        try {
-            lifecycle = Objects.requireNonNull(
-                    gateway.lifecycleSnapshot(), "scene gateway lifecycle snapshot"
-            );
-        } catch (Throwable failure) {
-            failAndDiscardPrepared(RtLifecycleFailureCode.COMMAND_FAILED, failure);
-            return;
-        }
-        if (lifecycle.state() == RtLifecycleState.NEW
-                || lifecycle.state() == RtLifecycleState.STARTING) return;
-        if (lifecycle.state() != RtLifecycleState.READY) {
-            failAndDiscardPrepared(lifecycle.activeFailure().code(),
+        if (observedLifecycleState != RtLifecycleState.READY && !observeLifecycle()) return;
+        if (observedLifecycleState == RtLifecycleState.NEW
+                || observedLifecycleState == RtLifecycleState.STARTING) return;
+        if (observedLifecycleState != RtLifecycleState.READY) {
+            failAndDiscardPrepared(observedLifecycleFailure,
                     new IllegalStateException("renderer lifecycle cannot accept scene work"));
             return;
         }
@@ -385,7 +418,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
 
     private void releaseResults(RtAssetBuildResult[] results) {
         for (RtAssetBuildResult result : results) {
-            if (result != null && result.isOpen()) {
+            if (result != null) {
                 result.close();
                 resultsReleased++;
             }
@@ -434,18 +467,24 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
 
     private RtSceneTakeoverState takeoverState() {
         if (gateFailed) return RtSceneTakeoverState.FAILED;
-        RtLifecycleSnapshot lifecycle;
-        try {
-            lifecycle = Objects.requireNonNull(
-                    gateway.lifecycleSnapshot(), "scene gateway lifecycle snapshot"
-            );
-        } catch (Throwable failure) {
-            fail(RtLifecycleFailureCode.COMMAND_FAILED, failure);
-            return RtSceneTakeoverState.FAILED;
-        }
-        if (lifecycle.state() == RtLifecycleState.FAILED) return RtSceneTakeoverState.FAILED;
+        if (observedLifecycleState == RtLifecycleState.FAILED) return RtSceneTakeoverState.FAILED;
         if (semanticBlocked) return RtSceneTakeoverState.BLOCKED;
         return acceptedSceneRevision >= 0L
                 ? RtSceneTakeoverState.SCENE_ACCEPTED : RtSceneTakeoverState.HOST_ONLY;
+    }
+
+    private boolean observeLifecycle() {
+        try {
+            RtLifecycleSnapshot lifecycle = Objects.requireNonNull(
+                    gateway.lifecycleSnapshot(), "scene gateway lifecycle snapshot"
+            );
+            observedLifecycleState = lifecycle.state();
+            observedLifecycleFailure = lifecycle.activeFailure().code();
+            ticksUntilLifecycleSample = 0;
+            return true;
+        } catch (Throwable failure) {
+            fail(RtLifecycleFailureCode.COMMAND_FAILED, failure);
+            return false;
+        }
     }
 }

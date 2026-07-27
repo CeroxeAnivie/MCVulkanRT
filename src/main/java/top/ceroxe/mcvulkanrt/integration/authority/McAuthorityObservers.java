@@ -90,6 +90,26 @@ public final class McAuthorityObservers {
         return pipeline == null ? null : pipeline.scene();
     }
 
+    public static long acceptedSceneRevision() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? -1L : hub.acceptedSceneRevision();
+    }
+
+    public static long acceptedSceneResetCount() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? 0L : hub.acceptedSceneResetCount();
+    }
+
+    public static boolean frameSemanticBlocked() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null || hub.frameSemanticBlocked();
+    }
+
+    public static boolean frameGateFailed() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null || hub.frameGateFailed();
+    }
+
     public static void markInstallationFailure() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub == null) {

@@ -47,12 +47,14 @@ public final class RtSceneTransactionSelfTest {
         long started = System.nanoTime();
         RtSceneLatencyHistogramSelfTestCases.runAll();
         takeoverHudReusesImmutableStateSnapshots();
+        frameOwnerSuppressesSceneHudWrites();
         acceptanceIsTheOnlyCommitPoint();
         admissionBackpressureReusesPreparedTransaction();
         providerBackpressureRetainsTheExactTransaction();
         mismatchAndFailureNeverAdvanceAcceptedState();
         staleResultAndCloseReleaseEveryLease();
         identitylessEmptyResultsDoNotFragmentSceneBatches();
+        latestSectionResultCoalescesBeforeDrain();
         resetAndRetirementAreAtomic();
         pipelineUnloadClosesG3ToG8Retirement();
         pipelineCloseReturnsInFlightSceneLeasesBeforeCompilerAudit();
@@ -75,9 +77,9 @@ public final class RtSceneTransactionSelfTest {
 
     private static void takeoverHudReusesImmutableStateSnapshots() {
         for (RtSceneTakeoverState state : RtSceneTakeoverState.values()) {
-            RtTakeoverHud.publish(state);
+            RtTakeoverHud.publishScene(state);
             RtTakeoverHudSnapshot first = RtTakeoverHud.current();
-            RtTakeoverHud.publish(state);
+            RtTakeoverHud.publishScene(state);
             check(RtTakeoverHud.current() == first,
                     "unchanged takeover state allocated a new HUD snapshot: " + state);
             check(first.stateLine().getString().equals("RT: " + switch (state) {
@@ -91,7 +93,21 @@ public final class RtSceneTransactionSelfTest {
                             && first.fpsLine().getString().equals("RT FPS: N/A"),
                     "HUD state or pre-G9 FPS claim diverged from the takeover ledger: " + state);
         }
-        RtTakeoverHud.publish(RtSceneTakeoverState.HOST_ONLY);
+        RtTakeoverHud.publishScene(RtSceneTakeoverState.HOST_ONLY);
+    }
+
+    private static void frameOwnerSuppressesSceneHudWrites() {
+        RtTakeoverHud.activateFrameOwner();
+        try {
+            RtTakeoverHud.publishFrame(RtSceneTakeoverState.FRAME_SCHEDULED);
+            RtTakeoverHudSnapshot frameState = RtTakeoverHud.current();
+            RtTakeoverHud.publishScene(RtSceneTakeoverState.SCENE_ACCEPTED);
+            check(RtTakeoverHud.current() == frameState,
+                    "G8 overwrote the active G9 HUD owner and reintroduced state flicker");
+        } finally {
+            RtTakeoverHud.deactivateFrameOwner();
+        }
+        RtTakeoverHud.publishScene(RtSceneTakeoverState.HOST_ONLY);
     }
 
     private static void acceptanceIsTheOnlyCommitPoint() {
@@ -313,6 +329,35 @@ public final class RtSceneTransactionSelfTest {
         }
     }
 
+    private static void latestSectionResultCoalescesBeforeDrain() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(11L, false, false);
+        try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+            ControlledGateway gateway = new ControlledGateway();
+            gateway.autoComplete = true;
+            RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(
+                    gateway, stamp -> true, 8, 8, 1
+            );
+            RtAssetBuildResult older = RtAssetBuildResultTestFactory.built(
+                    owner, stamp(resources, 55L, 1L), resources, ids(55L)
+            );
+            RtAssetBuildResult newer = RtAssetBuildResultTestFactory.built(
+                    owner, stamp(resources, 55L, 2L), resources, ids(55L)
+            );
+            check(scene.offer(older) && scene.offer(newer) && !older.isOpen() && newer.isOpen(),
+                    "latest-key coalescing did not immediately retire the superseded lease");
+            scene.tick(false);
+            scene.tick(false);
+            RtSceneGateSnapshot snapshot = scene.snapshot();
+            check(snapshot.transactionsAccepted() == 1L && snapshot.staleResults() == 1L
+                            && snapshot.resultsAccepted() == 1L
+                            && snapshot.resultsReleased() == 2L
+                            && snapshot.openResultLeases() == 0 && !snapshot.gateFailed(),
+                    "latest-key coalescing lost causality or lease accounting: " + snapshot);
+            scene.close();
+            assertCompilerClean(owner, "latest-key coalescing");
+        }
+    }
+
     private static void resetAndRetirementAreAtomic() {
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(3L, false, false);
         try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
@@ -531,7 +576,9 @@ public final class RtSceneTransactionSelfTest {
     }
 
     private static PerformanceSample smallPerformance() {
-        performance(2_048, 1, 0L, Long.MAX_VALUE);
+        // One-result transactions exercise a different branch and allocation shape from batches.
+        // Warm through the tiered-compilation threshold before the sole scored 8,192-result run.
+        performance(8_192, 1, 0L, Long.MAX_VALUE);
         return performance(SMALL_RESULTS, 1, 20_000L, 8_192L);
     }
 
@@ -563,8 +610,8 @@ public final class RtSceneTransactionSelfTest {
             for (RtAssetBuildResult result : results) {
                 check(scene.offer(result), "performance result queue rejected admitted capacity");
             }
-            while (scene.snapshot().transactionsAccepted() * batchSize < resultCount
-                    || scene.snapshot().openResultLeases() != 0) {
+            while (scene.acceptedTransactionCount() * batchSize < resultCount
+                    || scene.openResultLeaseCount() != 0) {
                 scene.tick(false);
             }
             long elapsed = System.nanoTime() - started;
@@ -574,7 +621,8 @@ public final class RtSceneTransactionSelfTest {
             long resultsPerSecond = Math.multiplyExact((long) resultCount, 1_000_000_000L) / elapsed;
             long bytesPerResult = allocated / resultCount;
             check(resultsPerSecond >= minimumResultsPerSecond,
-                    "G8 transaction throughput below gate: " + resultsPerSecond);
+                    "G8 transaction throughput below gate: " + resultsPerSecond
+                            + ", elapsed=" + elapsed + ", snapshot=" + snapshot);
             check(allocationBean == null || bytesPerResult <= maximumAllocatedBytesPerResult,
                     "G8 transaction allocation above gate: " + bytesPerResult);
             check(snapshot.assemblyP95Nanos() <= 5_000_000L

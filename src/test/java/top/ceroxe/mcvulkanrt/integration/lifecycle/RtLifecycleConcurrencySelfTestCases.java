@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.integration.lifecycle;
 
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
+import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -25,9 +26,30 @@ final class RtLifecycleConcurrencySelfTestCases {
 
     static PerformanceSample runAll() throws Exception {
         boundedQueueRejectsWithoutBlocking();
+        gpuFramePollRemainsOnSingleWriter();
         concurrentProducersRemainSingleWriter();
         wrappedTraceNeverPublishesTornEntries();
         return measureHostLaneThroughput();
+    }
+
+    private static void gpuFramePollRemainsOnSingleWriter() throws Exception {
+        FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
+        RtRendererLifecycle lifecycle = RtLifecycleTestSupport.lifecycle(renderer, 16, 128, true);
+        RtLifecycleTestSupport.start(lifecycle);
+        RtCommandAdmission<VulkanFrameInterop.FramePollResult> admission =
+                lifecycle.pollLatestGpuFrame();
+        RtLifecycleTestSupport.require(admission.accepted(), "GPU frame poll was not admitted");
+        RtLifecycleTestSupport.require(
+                admission.completion().await(RtLifecycleTestSupport.TIMEOUT)
+                        == VulkanFrameInterop.FrameNotReady.INSTANCE,
+                "GPU frame poll did not preserve typed not-ready evidence"
+        );
+        RtLifecycleTestSupport.require(lifecycle.closeAndAwait(RtLifecycleTestSupport.TIMEOUT),
+                "GPU frame poll lifecycle did not close cleanly");
+        RtLifecycleTestSupport.require(renderer.gpuPollCount() == 1
+                        && renderer.maxConcurrentMutations() == 1
+                        && renderer.mutationThreadIds().size() == 1,
+                "GPU frame poll escaped or overlapped the Provider single-writer lane");
     }
 
     private static void wrappedTraceNeverPublishesTornEntries() throws Exception {

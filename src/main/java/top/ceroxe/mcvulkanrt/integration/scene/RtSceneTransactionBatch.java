@@ -32,7 +32,10 @@ final class RtSceneTransactionBatch {
 
     void closeResults() {
         for (RtAssetBuildResult result : results) {
-            if (result != null && result.isOpen()) result.close();
+            // Ownership is exact: every batch element must still be open here. Let close()'s
+            // atomic token detect a duplicate instead of adding a redundant volatile pre-read
+            // that could also turn an ownership bug into a silent skip.
+            if (result != null) result.close();
         }
     }
 }

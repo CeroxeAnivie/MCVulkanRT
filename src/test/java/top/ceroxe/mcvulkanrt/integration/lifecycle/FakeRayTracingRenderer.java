@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Controllable public-API fake; it intentionally exposes no Provider implementation details. */
 final class FakeRayTracingRenderer implements RayTracingRenderer {
-    private static final VulkanFrameInterop INTEROP = () -> VulkanFrameInterop.FrameNotReady.INSTANCE;
     private static final RendererHealth.Failure TERMINAL_FAILURE = new RendererHealth.Failure(
             RendererHealth.Kind.BACKEND_FAILURE,
             RendererDeviceException.RecoveryAction.RECREATE_RENDERER,
@@ -33,9 +32,11 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     private final AtomicInteger applyCount = new AtomicInteger();
     private final AtomicInteger submitCount = new AtomicInteger();
     private final AtomicInteger closeCount = new AtomicInteger();
+    private final AtomicInteger gpuPollCount = new AtomicInteger();
     private final AtomicLong latestRevision = new AtomicLong();
     private final AtomicLong latestSequence = new AtomicLong(-1L);
     private final Set<Long> mutationThreadIds = ConcurrentHashMap.newKeySet();
+    private final VulkanFrameInterop interop = this::pollLatestGpuFrame;
 
     private volatile Status status = Status.READY;
     private volatile Status healthStatus = Status.READY;
@@ -90,6 +91,10 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
 
     int closeCount() {
         return closeCount.get();
+    }
+
+    int gpuPollCount() {
+        return gpuPollCount.get();
     }
 
     int maxConcurrentMutations() {
@@ -169,7 +174,7 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     @Override
     public <T> Optional<T> extension(Class<T> extensionType) {
         if (exposeInterop && extensionType == VulkanFrameInterop.class) {
-            return Optional.of(extensionType.cast(INTEROP));
+            return Optional.of(extensionType.cast(interop));
         }
         return RayTracingRenderer.super.extension(extensionType);
     }
@@ -203,6 +208,16 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     private SceneUpdateResult accepted(long revision) {
         latestRevision.set(revision);
         return new SceneUpdateResult(revision);
+    }
+
+    private VulkanFrameInterop.FramePollResult pollLatestGpuFrame() {
+        enterMutation();
+        try {
+            gpuPollCount.incrementAndGet();
+            return VulkanFrameInterop.FrameNotReady.INSTANCE;
+        } finally {
+            exitMutation();
+        }
     }
 
     private void enterMutation() {

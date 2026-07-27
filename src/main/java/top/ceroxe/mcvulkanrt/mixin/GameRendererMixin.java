@@ -5,6 +5,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.state.GameRenderState;
 import net.minecraft.client.renderer.state.LightmapRenderState;
+import net.minecraft.client.Camera;
+import net.minecraft.client.renderer.fog.FogData;
+import net.minecraft.client.renderer.state.WindowRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.SkyRenderState;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3fc;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -14,6 +20,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
+import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
 
 /** Captures the extracted lightmap primitives without retaining mutable render-state objects. */
 @Mixin(GameRenderer.class)
@@ -61,6 +68,38 @@ abstract class GameRendererMixin {
                 McAuthorityObservers.UNUSED,
                 McAuthorityObservers.UNUSED
         );
+
+        WindowRenderState window = game.windowRenderState;
+        if (!window.isMinimized && window.width > 0 && window.height > 0) {
+            Camera camera = ((GameRenderer) (Object) this).mainCamera();
+            Vec3 position = camera.position();
+            Vector3fc forward = camera.forwardVector();
+            Vector3fc up = camera.upVector();
+            Vector3fc left = camera.leftVector();
+            CameraRenderState cameraState = game.levelRenderState.cameraRenderState;
+            // A level can become visible to extract one frame before Camera.update() has produced
+            // a projection. Camera#getFov is zero in that state; admitting it would poison the G9
+            // gate with an invalid request instead of waiting for the first authoritative camera.
+            if (!cameraState.initialized) return;
+            float verticalFovDegrees = camera.getFov();
+            // Camera.update() marks the camera initialized before the first tick has necessarily
+            // advanced its FOV modifier from the JVM zero value. This zero-degree projection is a
+            // vanilla transition sentinel, not a renderable frame and not permission to invent a
+            // fallback FOV. Admission starts once vanilla publishes a finite perspective.
+            if (!Float.isFinite(verticalFovDegrees)
+                    || verticalFovDegrees <= 0.0F || verticalFovDegrees >= 180.0F) return;
+            FogData fog = cameraState.fogData;
+            SkyRenderState sky = game.levelRenderState.skyRenderState;
+            RtFrameRuntime.capture(
+                    window.width, window.height, position.x(), position.y(), position.z(),
+                    forward.x(), forward.y(), forward.z(),
+                    -left.x(), -left.y(), -left.z(), up.x(), up.y(), up.z(), verticalFovDegrees,
+                    fog.color.x(), fog.color.y(), fog.color.z(), fog.color.w(),
+                    fog.environmentalStart, fog.environmentalEnd,
+                    fog.renderDistanceStart, fog.renderDistanceEnd,
+                    sky.skyColor, sky.sunAngle, sky.rainBrightness
+            );
+        }
     }
 
     private static void emit(
