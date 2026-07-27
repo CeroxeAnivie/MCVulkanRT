@@ -31,6 +31,7 @@ public final class RtFrameCoordinatorSelfTest {
         matchingLeaseClosesAndCommitsCausality();
         mismatchedRenderedRevisionFailsClosed();
         closeDrainsCompletedPollLease();
+        semanticBlockPreventsWastefulFrameAdmission();
         PerformanceSample performance = performance();
         System.out.printf(
                 "G9_SELF_TEST_PASS frames=%d framesPerSecond=%d allocatedBytesPerFrame=%d elapsedNanos=%d%n",
@@ -110,6 +111,25 @@ public final class RtFrameCoordinatorSelfTest {
                 "G9 close abandoned a completed poll lease");
     }
 
+    private static void semanticBlockPreventsWastefulFrameAdmission() {
+        ControlledGateway gateway = new ControlledGateway();
+        RtFrameCoordinator coordinator = new RtFrameCoordinator(gateway, 8);
+        for (int index = 0; index < 4; index++) capture(coordinator, 40L, true);
+        RtFrameGateSnapshot blocked = coordinator.snapshot();
+        check(blocked.requestsBuilt() == 0L && blocked.submissionsAdmitted() == 0L
+                        && blocked.framesScheduled() == 0L && blocked.semanticBlockedSkips() == 4L
+                        && gateway.firstRequest == null,
+                "semantic blocker still admitted disposable RT frames: " + blocked);
+
+        capture(coordinator, 40L, false);
+        capture(coordinator, 40L, false);
+        RtFrameGateSnapshot resumed = coordinator.snapshot();
+        check(resumed.requestsBuilt() >= 1L && resumed.framesScheduled() == 1L
+                        && resumed.lastScheduledSequence() == 0L && !resumed.gateFailed(),
+                "frame admission did not resume cleanly after semantic readiness: " + resumed);
+        coordinator.close();
+    }
+
     private static PerformanceSample performance() {
         performance(2_048, 0L, Long.MAX_VALUE);
         return performance(8_192, 40_000L, 4_096L);
@@ -148,9 +168,17 @@ public final class RtFrameCoordinatorSelfTest {
     }
 
     private static void capture(RtFrameCoordinator coordinator, long acceptedRevision) {
+        capture(coordinator, acceptedRevision, false);
+    }
+
+    private static void capture(
+            RtFrameCoordinator coordinator,
+            long acceptedRevision,
+            boolean semanticBlocked
+    ) {
         coordinator.capture(
                 1920, 1080, CAMERA, EnvironmentState.neutral(), DistanceFogState.disabled(),
-                acceptedRevision, 1L, false, false
+                acceptedRevision, 1L, semanticBlocked, false
         );
     }
 

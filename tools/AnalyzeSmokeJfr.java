@@ -38,6 +38,7 @@ import java.util.regex.Pattern;
  */
 public final class AnalyzeSmokeJfr {
     private static final String ACCEPTED_MARKER = "rt render replacement frame accepted:";
+    private static final String G10_SAMPLE_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION sample ";
     private static final String PROJECT_EVENT_PREFIX = "top.ceroxe.mcvulkanrt.";
     private static final String SCENE_INGRESS_EVENT = PROJECT_EVENT_PREFIX + "SceneIngress";
     private static final String SECTION_MESHER_EVENT = PROJECT_EVENT_PREFIX + "SectionMesherPhase";
@@ -98,29 +99,39 @@ public final class AnalyzeSmokeJfr {
 
     private static Instant activeStartFromLog(Path log, RecordingBounds bounds, ZoneId zone) throws IOException {
         LocalTime acceptedTime = null;
+        LocalTime g10SampleTime = null;
         try (var lines = Files.lines(log)) {
             for (var iterator = lines.iterator(); iterator.hasNext(); ) {
                 String line = iterator.next();
-                if (!line.contains(ACCEPTED_MARKER)) {
+                boolean accepted = line.contains(ACCEPTED_MARKER);
+                boolean g10Sample = g10SampleTime == null && line.contains(G10_SAMPLE_MARKER);
+                if (!accepted && !g10Sample) {
                     continue;
                 }
                 Matcher matcher = LOG_TIME.matcher(line);
                 if (!matcher.find()) {
-                    throw new IllegalArgumentException("accepted marker has no [HH:mm:ss] prefix: " + line);
+                    throw new IllegalArgumentException("analysis boundary has no [HH:mm:ss] prefix: " + line);
                 }
-                acceptedTime = LocalTime.parse(matcher.group(1), LOG_TIME_FORMAT);
-                break;
+                LocalTime markerTime = LocalTime.parse(matcher.group(1), LOG_TIME_FORMAT);
+                if (accepted) {
+                    acceptedTime = markerTime;
+                    break;
+                }
+                g10SampleTime = markerTime;
             }
         }
-        if (acceptedTime == null) {
-            throw new IllegalArgumentException("accepted RT replacement marker is absent from log: " + log);
+        LocalTime boundaryTime = acceptedTime != null ? acceptedTime : g10SampleTime;
+        if (boundaryTime == null) {
+            throw new IllegalArgumentException(
+                    "neither accepted RT replacement nor G10 presentation sample is present in log: " + log
+            );
         }
 
         LocalDate recordingDate = LocalDateTime.ofInstant(bounds.start(), zone).toLocalDate();
         Instant best = null;
         long bestDistanceNanos = Long.MAX_VALUE;
         for (long dayOffset = -1L; dayOffset <= 1L; dayOffset++) {
-            Instant candidate = recordingDate.plusDays(dayOffset).atTime(acceptedTime).atZone(zone).toInstant();
+            Instant candidate = recordingDate.plusDays(dayOffset).atTime(boundaryTime).atZone(zone).toInstant();
             if (candidate.isBefore(bounds.start().minusSeconds(1L))
                     || candidate.isAfter(bounds.end().plusSeconds(1L))) {
                 continue;
@@ -133,7 +144,7 @@ public final class AnalyzeSmokeJfr {
         }
         if (best == null) {
             throw new IllegalArgumentException(
-                    "accepted marker time does not fall inside recording: time=" + acceptedTime
+                    "analysis boundary does not fall inside recording: time=" + boundaryTime
                             + ", recording=" + bounds
                             + ", zone=" + zone
             );

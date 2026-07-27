@@ -12,23 +12,107 @@ import run_mc_smoke
 
 
 class SmokeGateMarkerContractTest(unittest.TestCase):
-    def test_default_smoke_requires_the_g6_candidate_marker(self) -> None:
-        self.assertIn(
+    def test_default_smoke_requires_every_current_g2_through_g10_marker(self) -> None:
+        self.assertEqual(run_mc_smoke.DEFAULT_GATE_STAGE, "g10")
+        self.assertEqual(run_mc_smoke.DEFAULT_EXPECTED_MARKERS, run_mc_smoke.G10_EXPECTED_MARKERS)
+        for marker in (
+            run_mc_smoke.G2_AUTHORITY_MARKER,
+            run_mc_smoke.G3_REGISTRY_MARKER,
+            run_mc_smoke.G4_DEPENDENCY_MARKER,
+            run_mc_smoke.G5_SNAPSHOT_MARKER,
             run_mc_smoke.G6_SEMANTIC_EXPRESSIBILITY_MARKER,
-            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
-        )
-        self.assertIn(
-            run_mc_smoke.G7_ASSET_COMPLETION_MARKER,
-            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
-        )
-        self.assertIn(
+            run_mc_smoke.G7_HOST_ASSET_COMPILATION_MARKER,
             run_mc_smoke.G8_SCENE_TRANSACTION_MARKER,
-            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
-        )
-        self.assertIn(
             run_mc_smoke.G9_FRAME_ADMISSION_MARKER,
-            run_mc_smoke.DEFAULT_EXPECTED_MARKERS,
+            run_mc_smoke.G10_VULKAN_PRESENTATION_MARKER,
+            run_mc_smoke.G10_VULKAN_PRESENTATION_SAMPLE_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.DEFAULT_EXPECTED_MARKERS)
+
+    def test_g10_stage_excludes_g12_native_and_replacement_markers(self) -> None:
+        markers = run_mc_smoke.expected_markers_for_stage("g10")
+        for marker in (
+            run_mc_smoke.HOOK_AUDIT_MARKER,
+            run_mc_smoke.BOOTSTRAP_BLAS_MARKER,
+            run_mc_smoke.BOOTSTRAP_TLAS_MARKER,
+            run_mc_smoke.WORLD_TLAS_CACHE_MARKER,
+            run_mc_smoke.RAY_TRACING_RUNTIME_DISPATCH_MARKER,
+            run_mc_smoke.RT_RENDER_REPLACEMENT_MARKER,
+        ):
+            self.assertNotIn(marker, markers)
+
+    def test_production_stage_preserves_the_native_runtime_contract(self) -> None:
+        markers = run_mc_smoke.expected_markers_for_stage("production")
+        self.assertIn(run_mc_smoke.HOOK_AUDIT_MARKER, markers)
+        self.assertIn(run_mc_smoke.BOOTSTRAP_BLAS_MARKER, markers)
+        self.assertIn(run_mc_smoke.WORLD_TLAS_CACHE_MARKER, markers)
+
+    def test_g10_stage_accepts_fail_closed_without_g12_takeover_telemetry(self) -> None:
+        self.assertNotIn(
+            run_mc_smoke.G7_ASSET_COMPLETION_MARKER,
+            run_mc_smoke.expected_markers_for_stage("g10"),
         )
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g10"))
+        self.assertTrue(run_mc_smoke.requires_takeover_evidence("production"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g10", None))
+        self.assertTrue(run_mc_smoke.requires_nvidia_device_evidence("production", None))
+        self.assertTrue(run_mc_smoke.requires_nvidia_device_evidence("g10", True))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("production", False))
+
+    def test_g10_accounting_accepts_semantic_fail_closed_and_real_presentation(self) -> None:
+        blocked = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=0 readinessRejected=7924 superseded=0 queuedRetired=0 "
+            "imports=0/0 submitted=0 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 "
+            "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=0 gpuShared=false readback=false blitMisses=0 "
+            "readinessSkips=8056 waitCount=0 waitMaxNs=0 failure=NONE"
+        )
+        presented = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=13129 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "imports=1/1 submitted=13129 releaseExternal=0 releaseCpu=13128 closed=13128 presented=13128 "
+            "retired=0 queued=false awaitingSurface=true inFlight=1 pendingCpu=1 fps=1100 gpuShared=true readback=false blitMisses=0 "
+            "readinessSkips=1 waitCount=13128 waitMaxNs=33900000 failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(blocked), "")
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(presented), "")
+
+    def test_g10_accounting_rejects_readback_and_lost_lease_ownership(self) -> None:
+        readback = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=1 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "submitted=1 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 queued=false "
+            "awaitingSurface=true inFlight=1 pendingCpu=1 "
+            "readback=true readinessSkips=1 failure=NONE"
+        )
+        lost = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=2 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "submitted=2 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 queued=false "
+            "awaitingSurface=true inFlight=1 pendingCpu=1 "
+            "readback=false readinessSkips=1 failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(readback), "cpuReadbackEnabled:true")
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(lost), "submittedCompletionDebtMismatch")
+
+    def test_g10_accounting_handles_external_completion_supersession_and_present_retire(self) -> None:
+        external = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=4 readinessRejected=0 superseded=1 queuedRetired=1 "
+            "imports=1/3 submitted=3 releaseExternal=3 releaseCpu=0 closed=4 presented=2 retired=0 "
+            "queued=false awaitingSurface=true inFlight=3 pendingCpu=0 fps=1200 gpuShared=true readback=false "
+            "blitMisses=0 readinessSkips=1 waitCount=0 waitMaxNs=0 failure=NONE"
+        )
+        retired = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=2 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "imports=1/1 submitted=2 releaseExternal=2 releaseCpu=0 closed=2 presented=1 retired=1 "
+            "queued=false awaitingSurface=false inFlight=2 pendingCpu=0 fps=900 gpuShared=true readback=false "
+            "blitMisses=0 readinessSkips=1 waitCount=0 waitMaxNs=0 failure=NONE"
+        )
+        readiness_only = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=0 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "imports=0/0 submitted=0 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 "
+            "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=0 gpuShared=false readback=false "
+            "blitMisses=0 readinessSkips=100 waitCount=0 waitMaxNs=0 failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(external), "")
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(retired), "")
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(readiness_only), "")
 
 
 class _FakeProcess:

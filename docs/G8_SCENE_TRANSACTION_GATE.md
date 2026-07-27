@@ -11,8 +11,10 @@ result/retirement owner 和有界诊断 scope 内为 `PASS`。G0-G8 已在同一
 RTRenderer API 0.3.0 解析依赖和同一最终候选上累计构建与故障验证；最终 Minecraft smoke
 证明 G7 completion、G8 result lease 和 pending transaction debt 均可收敛到零。
 
-该结论**不等于全链性能通过，也不等于 RT 画面接管**。最终 smoke 实测 Provider
-`apply()` P95 为 `100 ms`，启动/世界 epoch reset 极值 `2.1049631 s`；JFR 直接采到
+该结论**不等于全链性能通过，也不等于 RT 画面接管**。G10 累计复验已把 apply 分成
+Provider execution、submission queue、owner observation 与 wall latency：最新重压中 execution
+P95 为 `3 ms`、最大 `306.6509 ms`，早期 `2.1049631 s` 极值属于 owner observation/wall，
+不得再错误归因成 Provider 单次执行；JFR 仍直接采到
 `VulkanGpuSceneUploadPlanner` 的大块分配。0.3.0 已知的全场景引用扫描、active-map copy 和
 GPUScene upload 放大仍为 `BLOCKED(PROVIDER_*)`。G9-G12 的 frame、rendered revision、
 GPU-shared presentation、RT FPS 与 replacement 也全部保持 `BLOCKED`。
@@ -190,4 +192,9 @@ mismatch、reset 和 open result debt；异常不需要从 shader 或 Provider �
 
 下一门只能是 G9 frame admission/rendered revision。进入 G9 前必须接受一个事实：G8 correctness
 基础已闭合，但 Provider 0.3.0 scene apply 性能尚未闭合。G9 不得用 frame queue、HUD 或
-presentation 掩盖该债务；最终 1000+/500 FPS 仍只能由后续 Provider 优化与 G12 动态压力门解除。
+  presentation 掩盖该债务；最终 1000+/500 FPS 仍只能由后续 Provider 优化与 G12 动态压力门解除。
+
+G10 累计记录还证明 resource generation 的 texture/material catalog 只在 generation 首次接纳时
+上传一次，并未按每个 Section/transaction 重传；本轮 `1,228 textures / 1,290 materials` 对应
+一次完整 catalog 发布。当前热点根因是完整 generation 上传叠加 Provider 0.3.0 全场景
+validation/upload，而不是 G8 transaction 去重失效。

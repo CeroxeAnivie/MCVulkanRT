@@ -47,7 +47,7 @@ public final class RtSceneReporter {
         }
         lastReportNanos = System.nanoTime();
         LOGGER.info(
-                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, assembly=P95:{}/max:{}/secondMax:{}, apply=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}, closed={}",
+                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, assembly=P95:{}/max:{}/secondMax:{}, applyExecution=P95:{}/max:{}/secondMax:{}, applyTiming=timed:{}/untimed:{}, applyQueue=P95:{}/max:{}/secondMax:{}, applyObservation=P95:{}/max:{}/secondMax:{}, applyWall=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}, closed={}",
                 RUNTIME_MARKER, phase, verdict(snapshot), snapshot.takeoverState(),
                 snapshot.acceptedSceneRevision(), snapshot.nextSceneRevision(),
                 snapshot.acceptedResourceGeneration(), snapshot.pendingResults(),
@@ -63,7 +63,12 @@ public final class RtSceneReporter {
                 snapshot.assemblyP95Nanos(), snapshot.assemblyMaximumNanos(),
                 snapshot.assemblySecondMaximumNanos(), snapshot.applyP95Nanos(),
                 snapshot.applyMaximumNanos(), snapshot.applySecondMaximumNanos(),
-                snapshot.lastFailureCode(),
+                snapshot.timedApplyCompletions(), snapshot.untimedApplyCompletions(),
+                snapshot.applyQueueP95Nanos(), snapshot.applyQueueMaximumNanos(),
+                snapshot.applyQueueSecondMaximumNanos(), snapshot.applyObservationP95Nanos(),
+                snapshot.applyObservationMaximumNanos(), snapshot.applyObservationSecondMaximumNanos(),
+                snapshot.applyWallP95Nanos(), snapshot.applyWallMaximumNanos(),
+                snapshot.applyWallSecondMaximumNanos(), snapshot.lastFailureCode(),
                 snapshot.lastFailureType(), snapshot.closed()
         );
     }

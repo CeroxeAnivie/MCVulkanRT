@@ -15,6 +15,8 @@ final class RtSubmissionCommand<T> {
     private final long subjectRevision;
     private final long enqueuedNanos;
     private final RtCompletion<T> completion;
+    private long startedNanos;
+    private boolean started;
 
     RtSubmissionCommand(
             Kind kind,
@@ -45,13 +47,44 @@ final class RtSubmissionCommand<T> {
         return enqueuedNanos;
     }
 
-    @SuppressWarnings("unchecked")
-    void succeed(Object result) {
-        completion.succeed((T) result);
+    void markStarted(long nowNanos) {
+        if (started) throw new IllegalStateException("renderer command started more than once");
+        started = true;
+        startedNanos = nowNanos;
     }
 
-    void fail(Throwable failure) {
+    @SuppressWarnings("unchecked")
+    void succeed(Object result, long completedNanos) {
+        requireStarted();
+        completion.succeedCommand(
+                (T) result,
+                elapsed(enqueuedNanos, startedNanos),
+                elapsed(startedNanos, completedNanos),
+                completedNanos
+        );
+    }
+
+    void fail(Throwable failure, long completedNanos) {
+        requireStarted();
+        completion.failCommand(
+                failure,
+                elapsed(enqueuedNanos, startedNanos),
+                elapsed(startedNanos, completedNanos),
+                completedNanos
+        );
+    }
+
+    void failUnstarted(Throwable failure) {
         completion.fail(failure);
+    }
+
+    private void requireStarted() {
+        if (!started) throw new IllegalStateException("renderer command completed before start");
+    }
+
+    private static long elapsed(long start, long end) {
+        long value = end - start;
+        return value < 0L ? Long.MAX_VALUE : value;
     }
 
     enum Kind {

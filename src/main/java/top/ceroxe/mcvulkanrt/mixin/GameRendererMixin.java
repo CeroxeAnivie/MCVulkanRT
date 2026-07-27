@@ -21,6 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
+import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
 
 /** Captures the extracted lightmap primitives without retaining mutable render-state objects. */
 @Mixin(GameRenderer.class)
@@ -35,6 +36,9 @@ abstract class GameRendererMixin {
             boolean advanceGameTime,
             CallbackInfo callback
     ) {
+        // Fence retirement must continue while the surface is minimized or temporarily invalid;
+        // otherwise CPU-completion-only leases could pin Provider frame slots indefinitely.
+        RtPresentationRuntime.maintenance();
         if (!advanceGameTime || minecraft.level == null || !minecraft.isGameLoadFinished()) return;
 
         GameRenderState game = ((GameRenderer) (Object) this).gameRenderState();

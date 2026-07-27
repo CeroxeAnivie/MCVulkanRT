@@ -31,6 +31,7 @@ import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 /** G8 atomicity, fault, reset/removal, ownership, allocation and throughput gate. */
 public final class RtSceneTransactionSelfTest {
@@ -49,6 +50,7 @@ public final class RtSceneTransactionSelfTest {
         takeoverHudReusesImmutableStateSnapshots();
         frameOwnerSuppressesSceneHudWrites();
         acceptanceIsTheOnlyCommitPoint();
+        applyTimingSeparatesProviderExecutionFromOwnerObservation();
         admissionBackpressureReusesPreparedTransaction();
         providerBackpressureRetainsTheExactTransaction();
         mismatchAndFailureNeverAdvanceAcceptedState();
@@ -139,6 +141,30 @@ public final class RtSceneTransactionSelfTest {
                 scene.close();
             }
             assertCompilerClean(owner, "acceptance commit");
+        }
+    }
+
+    private static void applyTimingSeparatesProviderExecutionFromOwnerObservation() {
+        ControlledGateway gateway = new ControlledGateway();
+        RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(gateway, stamp -> true);
+        try {
+            scene.requestReset();
+            scene.tick(false);
+            gateway.lastTicket().acceptExactWithTiming(1_000L, 2_000L);
+            LockSupport.parkNanos(20_000_000L);
+            scene.tick(false);
+            RtSceneGateSnapshot snapshot = scene.snapshot();
+            check(snapshot.timedApplyCompletions() == 1L
+                            && snapshot.untimedApplyCompletions() == 0L,
+                    "production command timing was not distinguished from test fallback timing");
+            check(snapshot.applyMaximumNanos() == 2_000L
+                            && snapshot.applyQueueMaximumNanos() == 1_000L,
+                    "Provider execution or queue timing was polluted by owner observation delay");
+            check(snapshot.applyObservationMaximumNanos() >= 10_000_000L
+                            && snapshot.applyWallMaximumNanos() >= 10_000_000L,
+                    "end-to-end observation delay was hidden instead of retained separately");
+        } finally {
+            scene.close();
         }
     }
 
@@ -778,6 +804,10 @@ public final class RtSceneTransactionSelfTest {
         private RayTracingRenderer.SceneUpdateResult result;
         private Throwable failure;
         private RtLifecycleFailureCode failureCode = RtLifecycleFailureCode.NONE;
+        private boolean timingAvailable;
+        private long queueNanos;
+        private long executionNanos;
+        private long completedNanos;
 
         private ControlledTicket(long transactionRevision) {
             this.transactionRevision = transactionRevision;
@@ -785,6 +815,14 @@ public final class RtSceneTransactionSelfTest {
 
         void acceptExact() {
             acceptRevision(transactionRevision);
+        }
+
+        void acceptExactWithTiming(long queueNanos, long executionNanos) {
+            this.queueNanos = queueNanos;
+            this.executionNanos = executionNanos;
+            completedNanos = System.nanoTime();
+            timingAvailable = true;
+            acceptExact();
         }
 
         void acceptRevision(long revision) {
@@ -826,6 +864,26 @@ public final class RtSceneTransactionSelfTest {
         @Override
         public RtLifecycleFailureCode completionFailureCode() {
             return failureCode;
+        }
+
+        @Override
+        public boolean commandTimingAvailable() {
+            return timingAvailable;
+        }
+
+        @Override
+        public long commandQueueNanos() {
+            return queueNanos;
+        }
+
+        @Override
+        public long commandExecutionNanos() {
+            return executionNanos;
+        }
+
+        @Override
+        public long commandCompletedNanos() {
+            return completedNanos;
         }
     }
 

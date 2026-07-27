@@ -25,6 +25,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private static final long CLOSE_POLL_TIMEOUT_NANOS = 5_000_000_000L;
 
     private final RtFrameGateway gateway;
+    private final RtFrameLeaseSink leaseSink;
     private final RtFrameAdmissionLedger ledger;
     private final RtFrameLatencyHistogram submitLatency = new RtFrameLatencyHistogram();
     private final RtFrameLatencyHistogram pollLatency = new RtFrameLatencyHistogram();
@@ -44,10 +45,13 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private long providerDeferred;
     private long admissionBackpressure;
     private long ledgerBackpressure;
+    private long semanticBlockedSkips;
+    private long preparedRequestsCancelledForSemanticBlock;
     private long pollCommands;
     private long pollNotReady;
     private long completedLeases;
     private long leasesClosed;
+    private long leasesTransferred;
     private long supersededFrames;
     private long shutdownTransferredScheduledFrames;
     private long shutdownTransferredCommands;
@@ -64,11 +68,24 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private boolean gateFailed;
 
     public RtFrameCoordinator(RtFrameGateway gateway) {
-        this(gateway, DEFAULT_LEDGER_CAPACITY);
+        this(gateway, RtFrameLeaseSink.unavailable(), DEFAULT_LEDGER_CAPACITY);
     }
 
     public RtFrameCoordinator(RtFrameGateway gateway, int ledgerCapacity) {
+        this(gateway, RtFrameLeaseSink.unavailable(), ledgerCapacity);
+    }
+
+    public RtFrameCoordinator(RtFrameGateway gateway, RtFrameLeaseSink leaseSink) {
+        this(gateway, leaseSink, DEFAULT_LEDGER_CAPACITY);
+    }
+
+    public RtFrameCoordinator(
+            RtFrameGateway gateway,
+            RtFrameLeaseSink leaseSink,
+            int ledgerCapacity
+    ) {
         this.gateway = Objects.requireNonNull(gateway, "gateway");
+        this.leaseSink = Objects.requireNonNull(leaseSink, "leaseSink");
         ledger = new RtFrameAdmissionLedger(ledgerCapacity);
     }
 
@@ -90,7 +107,16 @@ public final class RtFrameCoordinator implements AutoCloseable {
             fail(RtLifecycleFailureCode.COMMAND_FAILED,
                     new IllegalStateException("upstream scene gate failed"));
         }
-        if (!gateFailed && acceptedSceneRevision >= 0L && width > 0 && height > 0) {
+        if (!gateFailed && semanticBlocked) {
+            semanticBlockedSkips++;
+            if (preparedRequest != null && submitTicket == null) {
+                preparedRequest = null;
+                preparedRequestsCancelledForSemanticBlock++;
+            }
+            invalidateTemporalHistory();
+        }
+        if (!gateFailed && !semanticBlocked
+                && acceptedSceneRevision >= 0L && width > 0 && height > 0) {
             prepareRequest(width, height, camera, environment, fog,
                     acceptedSceneRevision, acceptedSceneResetCount);
             admitPrepared();
@@ -102,8 +128,9 @@ public final class RtFrameCoordinator implements AutoCloseable {
     public synchronized RtFrameGateSnapshot snapshot() {
         return new RtFrameGateSnapshot(
                 nextFrameSequence, requestsBuilt, submissionsAdmitted, framesScheduled,
-                providerDeferred, admissionBackpressure, ledgerBackpressure, pollCommands,
-                pollNotReady, completedLeases, leasesClosed, supersededFrames,
+                providerDeferred, admissionBackpressure, ledgerBackpressure,
+                semanticBlockedSkips, preparedRequestsCancelledForSemanticBlock, pollCommands,
+                pollNotReady, completedLeases, leasesClosed, leasesTransferred, supersededFrames,
                 shutdownTransferredScheduledFrames, shutdownTransferredCommands,
                 ledger.size(), maximumScheduledDebt, preparedRequest != null, submitTicket != null,
                 pollTicket != null, lastScheduledSequence, lastScheduledSceneRevision,
@@ -220,6 +247,13 @@ public final class RtFrameCoordinator implements AutoCloseable {
         previousHeight = height;
         previousSceneResetCount = acceptedSceneResetCount;
         requestsBuilt++;
+    }
+
+    private void invalidateTemporalHistory() {
+        previousCamera = null;
+        previousWidth = 0;
+        previousHeight = 0;
+        previousSceneResetCount = -1L;
     }
 
     private void admitPrepared() {
@@ -381,10 +415,11 @@ public final class RtFrameCoordinator implements AutoCloseable {
                     new IllegalStateException("frame poll returned unknown evidence"));
             return;
         }
-        validateAndClose(available.lease());
+        validateAndTransfer(available.lease());
     }
 
-    private void validateAndClose(GpuFrameLease lease) {
+    private void validateAndTransfer(GpuFrameLease lease) {
+        boolean transferred = false;
         try {
             GpuFrameLease.FrameDescriptor descriptor = Objects.requireNonNull(
                     lease.descriptor(), "GPU frame descriptor");
@@ -402,9 +437,12 @@ public final class RtFrameCoordinator implements AutoCloseable {
             lastCompletedSequence = descriptor.frameSequence();
             lastRenderedSceneRevision = descriptor.renderedSceneRevision();
             lastResourceId = descriptor.resourceId();
+            transferred = leaseSink.accept(lease);
+            if (transferred) leasesTransferred++;
         } catch (Throwable failure) {
             fail(RtLifecycleFailureCode.PROVIDER_CONTRACT_VIOLATION, failure);
         } finally {
+            if (transferred) return;
             try {
                 lease.close();
                 leasesClosed++;

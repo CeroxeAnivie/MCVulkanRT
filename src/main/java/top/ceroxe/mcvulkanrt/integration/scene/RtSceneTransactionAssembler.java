@@ -24,7 +24,10 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private final RtSceneRetirementLedger retirements;
     private final RtSceneTransactionFactory transactionFactory = new RtSceneTransactionFactory();
     private final RtSceneLatencyHistogram assemblyLatency = new RtSceneLatencyHistogram();
+    private final RtSceneLatencyHistogram applyQueueLatency = new RtSceneLatencyHistogram();
     private final RtSceneLatencyHistogram applyLatency = new RtSceneLatencyHistogram();
+    private final RtSceneLatencyHistogram applyObservationLatency = new RtSceneLatencyHistogram();
+    private final RtSceneLatencyHistogram applyWallLatency = new RtSceneLatencyHistogram();
     private final int maximumResultsPerTransaction;
 
     private RtSceneTransactionBatch prepared;
@@ -56,6 +59,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private long upsertedInstances;
     private long removedMeshes;
     private long removedInstances;
+    private long timedApplyCompletions;
+    private long untimedApplyCompletions;
     private RtLifecycleFailureCode lastFailureCode = RtLifecycleFailureCode.NONE;
     private String lastFailureType = "none";
     private RtLifecycleState observedLifecycleState = RtLifecycleState.NEW;
@@ -208,7 +213,13 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                 upsertedInstances, removedMeshes, removedInstances,
                 assemblyLatency.p95UpperBound(), assemblyLatency.maximum(),
                 assemblyLatency.secondMaximum(), applyLatency.p95UpperBound(),
-                applyLatency.maximum(), applyLatency.secondMaximum(), lastFailureCode,
+                applyLatency.maximum(), applyLatency.secondMaximum(),
+                timedApplyCompletions, untimedApplyCompletions,
+                applyQueueLatency.p95UpperBound(), applyQueueLatency.maximum(),
+                applyQueueLatency.secondMaximum(), applyObservationLatency.p95UpperBound(),
+                applyObservationLatency.maximum(), applyObservationLatency.secondMaximum(),
+                applyWallLatency.p95UpperBound(), applyWallLatency.maximum(),
+                applyWallLatency.secondMaximum(), lastFailureCode,
                 lastFailureType, closed, gateFailed
         );
     }
@@ -238,7 +249,13 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         }
         RtSceneTransactionBatch completed = inFlight;
         inFlight = null;
-        applyLatency.record(System.nanoTime() - completed.admittedNanos);
+        try {
+            recordApplyCompletion(completed, System.nanoTime());
+        } catch (Throwable timingFailure) {
+            recordUntimedApplyCompletion(completed, System.nanoTime());
+            failCompletedBatch(completed, RtLifecycleFailureCode.COMMAND_FAILED, timingFailure);
+            return;
+        }
         Throwable failure;
         RayTracingRenderer.SceneUpdateResult result;
         try {
@@ -443,8 +460,42 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             Throwable failure
     ) {
         inFlight = null;
-        applyLatency.record(System.nanoTime() - batch.admittedNanos);
+        recordUntimedApplyCompletion(batch, System.nanoTime());
         failCompletedBatch(batch, code, failure);
+    }
+
+    private void recordApplyCompletion(RtSceneTransactionBatch batch, long observedNanos) {
+        long wallNanos = elapsed(batch.admittedNanos, observedNanos);
+        if (!batch.ticket.commandTimingAvailable()) {
+            applyLatency.record(wallNanos);
+            applyWallLatency.record(wallNanos);
+            untimedApplyCompletions++;
+            return;
+        }
+
+        long queueNanos = batch.ticket.commandQueueNanos();
+        long executionNanos = batch.ticket.commandExecutionNanos();
+        long completedNanos = batch.ticket.commandCompletedNanos();
+        if (queueNanos < 0L || executionNanos < 0L) {
+            throw new IllegalStateException("negative renderer command timing");
+        }
+        applyQueueLatency.record(queueNanos);
+        applyLatency.record(executionNanos);
+        applyObservationLatency.record(elapsed(completedNanos, observedNanos));
+        applyWallLatency.record(wallNanos);
+        timedApplyCompletions++;
+    }
+
+    private void recordUntimedApplyCompletion(RtSceneTransactionBatch batch, long observedNanos) {
+        long wallNanos = elapsed(batch.admittedNanos, observedNanos);
+        applyLatency.record(wallNanos);
+        applyWallLatency.record(wallNanos);
+        untimedApplyCompletions++;
+    }
+
+    private static long elapsed(long startNanos, long endNanos) {
+        long value = endNanos - startNanos;
+        return value < 0L ? Long.MAX_VALUE : value;
     }
 
     private void failCompletedBatch(

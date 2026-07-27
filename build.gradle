@@ -270,6 +270,14 @@ tasks.register('rtFrameCoordinatorSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.frame.RtFrameCoordinatorSelfTest'
 }
 
+tasks.register('rtVulkanLeasePresenterSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G10 lease mailbox, supersession, failure and ownership gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.presentation.RtVulkanLeasePresenterSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
@@ -280,4 +288,5 @@ tasks.named('check') {
     dependsOn tasks.named('rtAssetCompilerSelfTest')
     dependsOn tasks.named('rtSceneTransactionSelfTest')
     dependsOn tasks.named('rtFrameCoordinatorSelfTest')
+    dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
 }

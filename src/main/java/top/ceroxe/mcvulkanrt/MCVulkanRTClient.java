@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverReporter;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateway;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
+import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,10 +28,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 .unstarted(MCVulkanRTClient::shutdownRenderer);
         try {
             McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
-            RtFrameRuntime.install(RtFrameGateway.lifecycle(lifecycle));
+            RtFrameRuntime.install(RtFrameGateway.lifecycle(lifecycle), RtPresentationRuntime::accept);
+            RtPresentationRuntime.install();
             Runtime.getRuntime().addShutdownHook(shutdownHook);
             ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-                RtFrameRuntime.close();
                 McAuthorityObserverReporter.reportFinal();
                 shutdownRenderer();
             });
@@ -43,8 +44,18 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     }
 
     private static void shutdownRenderer() {
-        // G9 may own a completed external-image lease. Retire it before G8/G7 and the Provider.
-        RtFrameRuntime.close();
+        RuntimeException failure = null;
+        // G10 owns leases transferred by G9, so teardown follows the ownership chain backwards.
+        try {
+            RtPresentationRuntime.close();
+        } catch (RuntimeException closeFailure) {
+            failure = closeFailure;
+        }
+        try {
+            RtFrameRuntime.close();
+        } catch (RuntimeException closeFailure) {
+            failure = accumulate(failure, closeFailure);
+        }
         RtRendererLifecycle lifecycle = ACTIVE.get();
         if (lifecycle != null
                 && lifecycle.closeAndAwait(RtRendererLifecycle.DEFAULT_CLOSE_TIMEOUT)) {
@@ -52,6 +63,13 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             // wait again. Only mechanically proven cleanup may release the process reference.
             ACTIVE.compareAndSet(lifecycle, null);
         }
+        if (failure != null) throw failure;
+    }
+
+    private static RuntimeException accumulate(RuntimeException current, RuntimeException next) {
+        if (current == null) return next;
+        current.addSuppressed(next);
+        return current;
     }
 
     private static void removeShutdownHook(Thread shutdownHook) {

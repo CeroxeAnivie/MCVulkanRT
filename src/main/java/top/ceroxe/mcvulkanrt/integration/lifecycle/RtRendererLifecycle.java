@@ -370,7 +370,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 submissionLane.queueDepth(),
                 0
         );
-        command.fail(new RtLifecycleException(code, "renderer submission lane is frozen"));
+        command.failUnstarted(new RtLifecycleException(code, "renderer submission lane is frozen"));
     }
 
     boolean refreshProviderEvidence(RtProviderSession session) {
