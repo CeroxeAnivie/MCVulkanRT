@@ -235,6 +235,23 @@ public final class RtAssetCompiler implements AutoCloseable {
         return ids.retirement(sectionKey, levelEpoch, recordGeneration);
     }
 
+    /** Exact owner-thread eviction guard; published results are tracked by the G8 owner. */
+    public boolean hasWorkFor(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        synchronized (lock) {
+            for (Slot slot : slots) {
+                RtSnapshotTaskStamp stamp = slot.stamp;
+                if (slot.state != FREE && stamp != null && stamp.key() == sectionKey
+                        && stamp.levelEpoch() == levelEpoch
+                        && stamp.recordGeneration() == recordGeneration) return true;
+            }
+            return false;
+        }
+    }
+
     /** Retires only identities from worlds older than the accepted reset's retained epoch. */
     public int retireOtherLevelEpochs(long retainedLevelEpoch) {
         return ids.retireOtherLevelEpochs(retainedLevelEpoch);

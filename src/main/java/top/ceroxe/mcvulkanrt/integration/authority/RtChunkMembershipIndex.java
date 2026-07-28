@@ -176,6 +176,10 @@ final class RtChunkMembershipIndex {
         };
     }
 
+    long activeBlockEntityGeneration(long blockPos, int typeId) {
+        return blockEntities.activeGeneration(blockPos, typeId);
+    }
+
     void reset() {
         records.clear();
         sections.reset();

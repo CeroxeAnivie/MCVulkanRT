@@ -72,6 +72,7 @@ public record RtAssetCompilationPipelineSnapshot(
         long admissionTraceOverwritten,
         boolean closed,
         boolean gateFailed,
+        RtSectionResidencySnapshot residency,
         RtAssetCompilerSnapshot compiler,
         RtSceneGateSnapshot scene
 ) {

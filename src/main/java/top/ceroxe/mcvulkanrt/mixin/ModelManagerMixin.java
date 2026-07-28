@@ -1,35 +1,54 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.resources.model.ModelManager;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
+import net.minecraft.server.packs.resources.ResourceManager;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 
 /** Emits only after the private model reload apply transaction returns successfully. */
 @Mixin(ModelManager.class)
 abstract class ModelManagerMixin {
-    @Inject(method = "apply", at = @At("RETURN"))
-    private void mcvulkanrt$afterModelReload(CallbackInfo callback) {
-        long resourceGeneration;
-        try {
-            resourceGeneration = RtAssetResourceCatalog.publish((ModelManager) (Object) this);
-        } catch (Throwable catalogFailure) {
-            McAuthorityObservers.markInstallationFailure();
-            resourceGeneration = 0L;
-        }
-        emit(McAuthorityEventType.MODEL_RESOURCES_RELOADED, resourceGeneration);
+    @Unique
+    private long mcvulkanrt$reloadToken;
+    @Unique
+    private ResourceManager mcvulkanrt$reloadResources;
+
+    @Inject(method = "reload", at = @At("HEAD"))
+    private void mcvulkanrt$beforeModelReload(
+            PreparableReloadListener.SharedState currentReload,
+            Executor taskExecutor,
+            PreparableReloadListener.PreparationBarrier preparationBarrier,
+            Executor reloadExecutor,
+            CallbackInfoReturnable<CompletableFuture<Void>> callback
+    ) {
+        mcvulkanrt$reloadToken = RtAssetResourceCatalog.beginReload();
+        mcvulkanrt$reloadResources = currentReload.resourceManager();
     }
 
-    private static void emit(McAuthorityEventType type, long resourceGeneration) {
-        McAuthorityObservers.emit(
-                type, 0, 0L, 0L,
-                resourceGeneration, McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED, McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED, McAuthorityObservers.UNUSED
-        );
+    @Inject(method = "apply", at = @At("RETURN"))
+    private void mcvulkanrt$afterModelReload(CallbackInfo callback) {
+        try {
+            RtAssetResourceCatalog.prepare(
+                    (ModelManager) (Object) this,
+                    mcvulkanrt$reloadResources,
+                    mcvulkanrt$reloadToken
+            );
+            mcvulkanrt$reloadResources = null;
+        } catch (Throwable catalogFailure) {
+            mcvulkanrt$reloadResources = null;
+            RtAssetResourceCatalog.abortReload();
+            McAuthorityObservers.markInstallationFailure();
+            throw catalogFailure;
+        }
     }
 }

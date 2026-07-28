@@ -32,7 +32,9 @@ public enum RtLifecycleFailureCode {
     CLOSE_OBSERVATION_FAILED(24),
     CLOSE_TIMEOUT(25),
     CLOSE_INTERRUPTED(26),
-    WORKER_INTERRUPTED(27);
+    WORKER_INTERRUPTED(27),
+    /** Host-side accepted Section-mesh residency would exceed its fixed owner bound. */
+    SCENE_RESIDENCY_CAPACITY_EXHAUSTED(28);
 
     private static final RtLifecycleFailureCode[] VALUES = values();
     private final int id;

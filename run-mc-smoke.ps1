@@ -40,12 +40,13 @@ Write-Output "deployedRemappedJarSha256=$deployedHash"
 
 $smokeArguments = @(
     (Join-Path $repositoryRoot 'tools\run_mc_smoke.py')
-    '--gate-stage', 'g10'
+    '--gate-stage', 'g11-environment'
     '--version-dir', $versionDirectory
     '--timeout', '80'
     '--width', '2560'
     '--height', '1440'
     '--max-heap', '5G'
+    '--auto-create-smoke-world'
     '--enable-smoke-causality'
     '--memory-audit'
     '--smoke-block-mutation'

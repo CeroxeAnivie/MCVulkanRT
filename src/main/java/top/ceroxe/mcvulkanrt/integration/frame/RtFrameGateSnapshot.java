@@ -5,6 +5,9 @@ import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
 /** Immutable G9 causality, backpressure, completion and ownership evidence. */
 public record RtFrameGateSnapshot(
         long nextFrameSequence,
+        long capturesStaged,
+        long capturesCommitted,
+        long capturesAborted,
         long requestsBuilt,
         long submissionsAdmitted,
         long framesScheduled,
@@ -47,5 +50,15 @@ public record RtFrameGateSnapshot(
         java.util.Objects.requireNonNull(lastFailureCode, "lastFailureCode");
         java.util.Objects.requireNonNull(lastFailureType, "lastFailureType");
         java.util.Objects.requireNonNull(lastFailureMessage, "lastFailureMessage");
+    }
+
+    /** A healthy runtime owns at most one open camera half-frame while the client is running. */
+    public long stagedCaptureDebt() {
+        return capturesStaged - capturesCommitted - capturesAborted;
+    }
+
+    public boolean stagedCapturesConserved() {
+        long debt = stagedCaptureDebt();
+        return debt >= 0L && debt <= (closed ? 0L : 1L);
     }
 }

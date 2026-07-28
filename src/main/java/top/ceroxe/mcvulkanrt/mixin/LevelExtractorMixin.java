@@ -9,6 +9,8 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.client.renderer.state.level.WeatherRenderState;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
@@ -16,8 +18,11 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import top.ceroxe.mcvulkanrt.integration.actor.MinecraftActorRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
+import top.ceroxe.mcvulkanrt.integration.transientstate.MinecraftTransientRenderStateAdapter;
 
 /** Records render-config invalidation and immutable per-frame camera/environment primitives. */
 @Mixin(LevelExtractor.class)
@@ -38,18 +43,7 @@ abstract class LevelExtractorMixin {
             )
     )
     private void mcvulkanrt$afterLevelAssignment(ClientLevel newLevel, CallbackInfo callback) {
-        emit(
-                McAuthorityEventType.LEVEL_CHANGED,
-                newLevel == null ? 0 : 1,
-                0L,
-                0L,
-                McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED,
-                McAuthorityObservers.UNUSED
-        );
+        McAuthorityObservers.emitLevelChanged(newLevel == null ? 0 : 1);
     }
 
     @Inject(method = "allChanged", at = @At("RETURN"))
@@ -62,6 +56,30 @@ abstract class LevelExtractorMixin {
                 McAuthorityObservers.UNUSED, McAuthorityObservers.UNUSED,
                 McAuthorityObservers.UNUSED, McAuthorityObservers.UNUSED
         );
+    }
+
+    @Inject(method = "extract", at = @At("HEAD"))
+    private void mcvulkanrt$beforeActorFrame(
+            DeltaTracker deltaTracker,
+            Camera camera,
+            float deltaPartialTick,
+            CallbackInfo callback
+    ) {
+        MinecraftActorRenderStateAdapter.beginFrame();
+        Vec3 cameraPosition = camera.position();
+        MinecraftTransientRenderStateAdapter.beginFrame(
+                cameraPosition.x(), cameraPosition.y(), cameraPosition.z()
+        );
+    }
+
+    @Inject(method = "extractEntity", at = @At("RETURN"))
+    private void mcvulkanrt$afterVisibleEntity(
+            Entity entity,
+            float partialTick,
+            CallbackInfoReturnable<EntityRenderState> callback
+    ) {
+        EntityRenderState state = callback.getReturnValue();
+        if (state != null) MinecraftActorRenderStateAdapter.captureVisible(entity, state);
     }
 
     @Inject(method = "extract", at = @At("RETURN"))
@@ -130,6 +148,7 @@ abstract class LevelExtractorMixin {
                 McAuthorityObservers.UNUSED,
                 McAuthorityObservers.UNUSED
         );
+        MinecraftTransientRenderStateAdapter.captureExtraction(levelRenderState);
     }
 
     private static void emit(

@@ -10,7 +10,7 @@ public final class RtSemanticGateSelfTest {
         RtSemanticContractSelfTestCases.runAll();
         RtSemanticPerformanceSelfTestCases.PerformanceSample performance =
                 RtSemanticPerformanceSelfTestCases.runAll();
-        RtSemanticGateReport report = RtSemanticGate.audited030();
+        RtSemanticGateReport report = RtSemanticGate.audited031();
         System.out.printf(
                 "G6_HOST_PASS features=%d supported=%d blocked=%d blockedByApi=%d "
                         + "blockedByInput=%d unknown=%d missing=%d duplicate=%d "

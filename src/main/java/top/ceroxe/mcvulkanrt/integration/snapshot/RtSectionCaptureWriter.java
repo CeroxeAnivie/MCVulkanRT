@@ -13,6 +13,9 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
     private int voxelCount;
     private int centerCount;
     private int modelTintCount;
+    private int fluidSurfaceCount;
+    private int aoOcclusionCount;
+    private boolean cardinalLightingWritten;
     private boolean emptySection;
 
     void begin(RtSectionSnapshotPool.Slot target, long targetSectionKey, long targetLeaseToken) {
@@ -23,12 +26,17 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         voxelCount = 0;
         centerCount = 0;
         modelTintCount = 0;
+        fluidSurfaceCount = 0;
+        aoOcclusionCount = 0;
+        cardinalLightingWritten = false;
         emptySection = false;
         target.emptyCenter = false;
         target.blockEntityCount = 0;
         Arrays.fill(target.voxelCoverage, (byte) 0);
         Arrays.fill(target.centerCoverage, (byte) 0);
         Arrays.fill(target.modelTintCoverage, (byte) 0);
+        Arrays.fill(target.fluidSurfaceCoverage, (byte) 0);
+        Arrays.fill(target.aoCoverage, 0L);
     }
 
     @Override
@@ -47,7 +55,9 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
             int localZ,
             int blockStateId,
             int fluidStateId,
-            int packedLight
+            int packedLight,
+            float shadeBrightness,
+            boolean collisionShapeFullBlock
     ) {
         RtSectionSnapshotPool.Slot target = activeSlot();
         requireNonEmpty();
@@ -63,7 +73,49 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         target.voxels[base] = blockStateId;
         target.voxels[base + 1] = fluidStateId;
         target.voxels[base + 2] = RtPackedLight.requireVanilla(packedLight);
+        if (!Float.isFinite(shadeBrightness) || shadeBrightness < 0.0f || shadeBrightness > 1.0f) {
+            throw new IllegalArgumentException("shade brightness must be finite and within [0, 1]");
+        }
+        target.shadeBrightness[index] = shadeBrightness;
+        target.shadingFlags[index] = (byte) (collisionShapeFullBlock ? 1 : 0);
         voxelCount++;
+    }
+
+    @Override
+    public void aoOcclusion(int localX, int localY, int localZ, boolean translucent) {
+        RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
+        int index = RtSectionSnapshotPool.aoIndex(localX, localY, localZ);
+        int word = index >>> 6;
+        long mask = 1L << (index & 63);
+        if ((target.aoCoverage[word] & mask) != 0L) {
+            throw new IllegalArgumentException("snapshot source wrote an AO cell twice");
+        }
+        target.aoCoverage[word] |= mask;
+        target.aoTranslucency[index] = translucent ? (byte) 1 : 0;
+        aoOcclusionCount++;
+    }
+
+    @Override
+    public void sectionShading(
+            boolean ambientOcclusionEnabled,
+            float down, float up, float north, float south, float west, float east
+    ) {
+        RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
+        if (cardinalLightingWritten) {
+            throw new IllegalArgumentException("snapshot source wrote cardinal lighting twice");
+        }
+        float[] values = {down, up, north, south, west, east};
+        for (int index = 0; index < values.length; index++) {
+            float value = values[index];
+            if (!Float.isFinite(value) || value < 0.0f || value > 1.0f) {
+                throw new IllegalArgumentException("cardinal lighting must be finite and within [0, 1]");
+            }
+            target.cardinalLighting[index] = value;
+        }
+        target.ambientOcclusionEnabled = ambientOcclusionEnabled;
+        cardinalLightingWritten = true;
     }
 
     @Override
@@ -138,6 +190,28 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         target.blockEntityPositions[target.blockEntityCount++] = blockPos;
     }
 
+    @Override
+    public void fluidSurface(
+            int localX, int localY, int localZ,
+            int tintRgb, float flowX, float flowZ
+    ) {
+        RtSectionSnapshotPool.Slot target = activeSlot();
+        requireNonEmpty();
+        int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
+        if (target.fluidSurfaceCoverage[index] != 0) {
+            throw new IllegalArgumentException("snapshot source wrote fluid surface inputs twice");
+        }
+        if (!Float.isFinite(flowX) || !Float.isFinite(flowZ)) {
+            throw new IllegalArgumentException("fluid flow must be finite");
+        }
+        target.fluidSurfaceCoverage[index] = 1;
+        int base = index * 3;
+        target.fluidSurface[base] = requireRgb(tintRgb);
+        target.fluidSurface[base + 1] = Float.floatToRawIntBits(flowX);
+        target.fluidSurface[base + 2] = Float.floatToRawIntBits(flowZ);
+        fluidSurfaceCount++;
+    }
+
     void finish() {
         RtSectionSnapshotPool.Slot target = activeSlot();
         try {
@@ -155,8 +229,17 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
                                 + voxelCount + ", centers=" + centerCount
                 );
             }
+            if (!cardinalLightingWritten) {
+                throw new IllegalArgumentException("snapshot source did not write cardinal lighting");
+            }
+            if (aoOcclusionCount != RtSectionSnapshotPool.AO_VOLUME) {
+                throw new IllegalArgumentException("snapshot source did not fill the complete AO halo");
+            }
             if (modelTintCount != RtSectionSnapshotPool.SECTION_VOLUME) {
                 throw new IllegalArgumentException("snapshot source did not fill model tint slots");
+            }
+            if (fluidSurfaceCount != RtSectionSnapshotPool.SECTION_VOLUME) {
+                throw new IllegalArgumentException("snapshot source did not fill fluid surface inputs");
             }
             Arrays.sort(target.blockEntityPositions, 0, target.blockEntityCount);
             for (int index = 1; index < target.blockEntityCount; index++) {
@@ -186,6 +269,8 @@ final class RtSectionCaptureWriter implements RtSectionCaptureTarget {
         sectionKey = 0L;
         leaseToken = 0L;
         emptySection = false;
+        cardinalLightingWritten = false;
+        aoOcclusionCount = 0;
     }
 
     private void requireNonEmpty() {

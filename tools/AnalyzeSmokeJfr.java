@@ -47,6 +47,12 @@ public final class AnalyzeSmokeJfr {
     private static final String SCENE_PUBLICATION_EVENT = PROJECT_EVENT_PREFIX + "ScenePublication";
     private static final String G7_ASSET_PIPELINE_EVENT = PROJECT_EVENT_PREFIX + "G7AssetPipeline";
     private static final String G8_SCENE_PIPELINE_EVENT = PROJECT_EVENT_PREFIX + "G8ScenePipeline";
+    private static final String G11_FRAME_ENVIRONMENT_EVENT =
+            PROJECT_EVENT_PREFIX + "G11FrameEnvironment";
+    private static final String G11_ACTOR_STATE_EVENT =
+            PROJECT_EVENT_PREFIX + "G11ActorState";
+    private static final String G11_TRANSIENT_STATE_EVENT =
+            PROJECT_EVENT_PREFIX + "G11TransientState";
     private static final Pattern LOG_TIME = Pattern.compile("^\\[(\\d{2}:\\d{2}:\\d{2})]");
     private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Duration HUMONGOUS_LOOKBACK = Duration.ofMillis(50L);
@@ -724,6 +730,9 @@ public final class AnalyzeSmokeJfr {
         private long jfrDataLossBytes;
         private String latestG7;
         private String latestG8;
+        private String latestG11Environment;
+        private String latestG11ActorState;
+        private String latestG11TransientState;
 
         private void record(RecordedEvent event, boolean active) {
             eventCounts.computeIfAbsent(event.getEventType().getName(), ignored -> new EventCount()).record(active);
@@ -757,6 +766,12 @@ public final class AnalyzeSmokeJfr {
                 latestG7 = formatG7(event, active);
             } else if (G8_SCENE_PIPELINE_EVENT.equals(eventName)) {
                 latestG8 = formatG8(event, active);
+            } else if (G11_FRAME_ENVIRONMENT_EVENT.equals(eventName)) {
+                latestG11Environment = formatG11Environment(event, active);
+            } else if (G11_ACTOR_STATE_EVENT.equals(eventName)) {
+                latestG11ActorState = formatG11ActorState(event, active);
+            } else if (G11_TRANSIENT_STATE_EVENT.equals(eventName)) {
+                latestG11TransientState = formatG11TransientState(event, active);
             }
         }
 
@@ -785,6 +800,15 @@ public final class AnalyzeSmokeJfr {
             System.out.println(latestG8 == null
                     ? "g8ScenePipeline{present=false}"
                     : latestG8);
+            System.out.println(latestG11Environment == null
+                    ? "g11FrameEnvironment{present=false}"
+                    : latestG11Environment);
+            System.out.println(latestG11ActorState == null
+                    ? "g11ActorState{present=false}"
+                    : latestG11ActorState);
+            System.out.println(latestG11TransientState == null
+                    ? "g11TransientState{present=false}"
+                    : latestG11TransientState);
         }
 
         private long ingressSequenceGaps() {
@@ -818,6 +842,29 @@ public final class AnalyzeSmokeJfr {
                     + event.getLong("compilerBuilding") + "/" + event.getLong("compilerCompleted")
                     + ", resultDebt=" + event.getLong("activeResultLeases") + "/"
                     + event.getLong("reservedResultBytes")
+                    + ", residency=" + event.getInt("residentMeshes") + "/"
+                    + event.getInt("maximumResidentMeshes") + "/"
+                    + event.getLong("retainedMeshBytes") + "/"
+                    + event.getLong("maximumRetainedMeshBytes")
+                    + ", residencyEvictions=" + event.getLong("evictionRequests") + "/"
+                    + event.getLong("evictionCompletions") + "/"
+                    + event.getLong("distanceSwaps")
+                    + ", residencyCancelled="
+                    + event.getLong("evictionsCancelledByReset") + "/"
+                    + event.getLong("heldCandidatesCancelledByReset") + "/"
+                    + event.getLong("evictionsDiscardedOnClose") + "/"
+                    + event.getLong("heldCandidatesDiscardedOnClose")
+                    + ", residencyAdmission=" + event.getLong("deferredCandidates") + "/"
+                    + event.getLong("heldCandidateAdmissions") + "/"
+                    + event.getInt("generalVacancyPermits") + "/"
+                    + event.getInt("heldVacancyPermits") + "/"
+                    + event.getInt("pendingEvictions") + "/"
+                    + event.getInt("heldCandidateDebt")
+                    + ", residencyState=" + event.getBoolean("cameraReady") + "/"
+                    + event.getBoolean("saturated") + "/"
+                    + event.getBoolean("evictionPending") + "/"
+                    + event.getBoolean("candidateHeld") + "/"
+                    + event.getBoolean("residencyGateFailed")
                     + ", traceOverwritten=" + event.getLong("admissionTraceOverwritten") + "/"
                     + event.getLong("buildTraceOverwritten")
                     + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
@@ -827,6 +874,8 @@ public final class AnalyzeSmokeJfr {
             return "g8ScenePipeline{present=true, active=" + active
                     + ", phase=" + event.getString("phase")
                     + ", acceptedRevision=" + event.getLong("acceptedRevision")
+                    + ", sectionClosureGeneration="
+                    + event.getLong("acceptedSectionResourceClosureGeneration")
                     + ", transactions=" + event.getLong("transactionsBuilt") + "/"
                     + event.getLong("transactionsAdmitted") + "/"
                     + event.getLong("transactionsAccepted")
@@ -844,6 +893,15 @@ public final class AnalyzeSmokeJfr {
                     + "/" + event.getLong("upsertedInstances")
                     + ", removals=" + event.getLong("removedMeshes") + "/"
                     + event.getLong("removedInstances")
+                    + ", sectionMeshResidency=" + event.getInt("residentSectionMeshes") + "/"
+                    + event.getInt("maximumResidentSectionMeshes") + "/"
+                    + event.getLong("retainedSectionMeshBytes") + "/"
+                    + event.getLong("maximumRetainedSectionMeshBytes")
+                    + ", residencyLifecycle=" + event.getLong("residentMeshUpserts") + "/"
+                    + event.getLong("residentMeshReplacements") + "/"
+                    + event.getLong("residentMeshRemovals") + "/"
+                    + event.getLong("residentMeshRemovalMisses") + "/"
+                    + event.getLong("residentMeshResets")
                     + ", apply=" + event.getLong("applyP95Nanos") + "/"
                     + event.getLong("applyMaximumNanos") + "/"
                     + event.getLong("applySecondMaximumNanos")
@@ -851,8 +909,92 @@ public final class AnalyzeSmokeJfr {
                     + event.getLong("applyObservationMaximumNanos") + "/"
                     + event.getLong("applyWallMaximumNanos")
                     + ", lastFailure=" + event.getString("lastFailureCode") + "/"
-                    + event.getString("lastFailureType")
+                    + event.getString("lastFailureType") + "/"
+                    + event.getString("lastFailureDetail")
                     + ", inFlight=" + event.getBoolean("inFlight")
+                    + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
+        }
+
+        private static String formatG11Environment(RecordedEvent event, boolean active) {
+            return "g11FrameEnvironment{present=true, active=" + active
+                    + ", phase=" + event.getString("phase")
+                    + ", captures=" + event.getLong("captureAttempts")
+                    + ", published=" + event.getLong("framesPublished")
+                    + ", skips=" + event.getLong("transitionPendingSkips") + "/"
+                    + event.getLong("inactiveLevelSkips") + "/"
+                    + event.getLong("staleCommitSkips")
+                    + ", rejected=" + event.getLong("invalidCaptures") + "/"
+                    + event.getLong("incompleteCaptures") + "/"
+                    + event.getLong("duplicateComponents") + "/"
+                    + event.getLong("wrongThreadCaptures") + "/"
+                    + event.getLong("reentrantCaptures") + "/"
+                    + event.getLong("abortedCaptures")
+                    + ", snapshotRetries=" + event.getLong("snapshotRetries")
+                    + ", transition=" + event.getLong("observedTransitionToken") + "/"
+                    + event.getLong("appliedTransitionToken")
+                    + ", levelEpoch=" + event.getLong("levelEpoch")
+                    + ", levelActive=" + event.getBoolean("levelActive")
+                    + ", revision=" + event.getLong("publishedRevision")
+                    + ", componentMask=0x"
+                    + Integer.toUnsignedString(event.getInt("latestComponentMask"), 16)
+                    + ", captureOpen=" + event.getBoolean("captureOpen")
+                    + ", closed=" + event.getBoolean("closed")
+                    + ", failure=" + event.getString("firstFailureCode") + "/"
+                    + event.getString("firstFailureType")
+                    + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
+        }
+
+        private static String formatG11ActorState(RecordedEvent event, boolean active) {
+            return "g11ActorState{present=true, active=" + active
+                    + ", phase=" + event.getString("phase")
+                    + ", frames=" + event.getLong("framesStarted") + "/"
+                    + event.getLong("framesPublished")
+                    + ", updates=" + event.getLong("entityTickUpdates") + "/"
+                    + event.getLong("entityVisibleUpdates") + "/"
+                    + event.getLong("blockEntityVisibleUpdates")
+                    + ", membership=" + event.getLong("membershipActivations") + "/"
+                    + event.getLong("membershipRetirements") + "/"
+                    + event.getLong("membershipPendingSkips") + "/"
+                    + event.getLong("staleGenerationSkips")
+                    + ", records=" + event.getInt("activeEntityRecords") + "/"
+                    + event.getInt("activeBlockEntityRecords")
+                    + ", visible=" + event.getInt("visibleEntitiesThisFrame") + "/"
+                    + event.getInt("visibleBlockEntitiesThisFrame")
+                    + ", rejected=" + event.getLong("invalidInputs") + "/"
+                    + event.getLong("wrongThreadAccesses") + "/"
+                    + event.getLong("reentrantFrames") + "/"
+                    + event.getLong("abortedFrames")
+                    + ", transition=" + event.getLong("observedTransitionToken") + "/"
+                    + event.getLong("appliedTransitionToken")
+                    + ", levelEpoch=" + event.getLong("levelEpoch")
+                    + ", frameSequence=" + event.getLong("frameSequence")
+                    + ", stateRevision=" + event.getLong("stateRevision")
+                    + ", frameOpen=" + event.getBoolean("frameOpen")
+                    + ", closed=" + event.getBoolean("closed")
+                    + ", failure=" + event.getString("firstFailureCode") + "/"
+                    + event.getString("firstFailureType")
+                    + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
+        }
+
+        private static String formatG11TransientState(RecordedEvent event, boolean active) {
+            return "g11TransientState{present=true, active=" + active
+                    + ", phase=" + event.getString("phase")
+                    + ", frames=" + event.getLong("framesStarted") + "/"
+                    + event.getLong("framesPublished") + "/"
+                    + event.getLong("framesAborted")
+                    + ", skips=" + event.getLong("transitionPendingSkips") + "/"
+                    + event.getLong("inactiveLevelSkips")
+                    + ", recorded=" + event.getLong("totalRecorded")
+                    + ", overflow=" + event.getLong("totalOverflow")
+                    + ", observedKindMask=0x"
+                    + Long.toUnsignedString(event.getLong("observedKindMask"), 16)
+                    + ", wrongThread=" + event.getLong("wrongThreadAccesses")
+                    + ", levelEpoch=" + event.getLong("levelEpoch")
+                    + ", frameSequence=" + event.getLong("frameSequence")
+                    + ", frameOpen=" + event.getBoolean("frameOpen")
+                    + ", closed=" + event.getBoolean("closed")
+                    + ", failure=" + event.getString("firstFailureCode") + "/"
+                    + event.getString("firstFailureSite")
                     + ", gateFailed=" + event.getBoolean("gateFailed") + "}";
         }
     }

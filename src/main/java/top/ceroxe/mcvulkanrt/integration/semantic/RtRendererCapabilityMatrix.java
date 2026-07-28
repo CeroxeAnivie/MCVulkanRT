@@ -8,8 +8,8 @@ public record RtRendererCapabilityMatrix(
         long capabilityMask,
         ProbeStatus probeStatus
 ) {
-    public static final String AUDITED_API_VERSION = "0.3.0";
-    private static final long AUDITED_030_CAPABILITIES = RtRendererCapability.mask(
+    public static final String AUDITED_API_VERSION = "0.3.1";
+    private static final long AUDITED_031_CAPABILITIES = RtRendererCapability.mask(
             RtRendererCapability.TEXTURE_ASSET,
             RtRendererCapability.MATERIAL_ASSET,
             RtRendererCapability.MATERIAL_BLEND_MODES,
@@ -24,7 +24,10 @@ public record RtRendererCapabilityMatrix(
             RtRendererCapability.FRAME_LIGHTMAP,
             RtRendererCapability.FRAME_FOG,
             RtRendererCapability.FRAME_ENVIRONMENT,
-            RtRendererCapability.CAMERA_MEDIUM
+            RtRendererCapability.CAMERA_MEDIUM,
+            RtRendererCapability.MESH_ATTRIBUTE_PATCH_WITHOUT_BLAS,
+            RtRendererCapability.DELTA_REFERENCE_VALIDATION,
+            RtRendererCapability.DELTA_ACCELERATION_ACTIVE_MAP
     );
 
     public RtRendererCapabilityMatrix {
@@ -38,10 +41,10 @@ public record RtRendererCapabilityMatrix(
         }
     }
 
-    public static RtRendererCapabilityMatrix audited030() {
+    public static RtRendererCapabilityMatrix audited031() {
         return new RtRendererCapabilityMatrix(
                 AUDITED_API_VERSION,
-                AUDITED_030_CAPABILITIES,
+                AUDITED_031_CAPABILITIES,
                 ProbeStatus.PASSED
         );
     }

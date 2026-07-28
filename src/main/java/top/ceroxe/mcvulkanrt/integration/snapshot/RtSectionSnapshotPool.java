@@ -8,6 +8,8 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
 final class RtSectionSnapshotPool {
     static final int HALO_EDGE = 18;
     static final int HALO_VOLUME = HALO_EDGE * HALO_EDGE * HALO_EDGE;
+    static final int AO_EDGE = 20;
+    static final int AO_VOLUME = AO_EDGE * AO_EDGE * AO_EDGE;
     static final int SECTION_EDGE = 16;
     static final int SECTION_VOLUME = SECTION_EDGE * SECTION_EDGE * SECTION_EDGE;
     static final int MODEL_TINTS = RtAssetResourceGeneration.MAX_TINTS_PER_BLOCK;
@@ -82,8 +84,12 @@ final class RtSectionSnapshotPool {
 
     long bytesPerSlot() {
         return (long) Integer.BYTES * HALO_VOLUME * 3L
+                + (long) Float.BYTES * HALO_VOLUME + HALO_VOLUME
+                + AO_VOLUME + (long) Long.BYTES * ((AO_VOLUME + 63) / 64)
+                + 6L * Float.BYTES
                 + (long) Long.BYTES * SECTION_VOLUME
                 + (long) Integer.BYTES * SECTION_VOLUME * MODEL_TINTS
+                + (long) Integer.BYTES * SECTION_VOLUME * 3L
                 + (long) Long.BYTES * MAX_BLOCK_ENTITIES
                 + HALO_VOLUME + SECTION_VOLUME * 2L;
     }
@@ -102,6 +108,14 @@ final class RtSectionSnapshotPool {
             throw new IndexOutOfBoundsException("Section coordinate must be within [0, 15]");
         }
         return localX + localY * SECTION_EDGE + localZ * SECTION_EDGE * SECTION_EDGE;
+    }
+
+    static int aoIndex(int localX, int localY, int localZ) {
+        if (localX < -2 || localX > 17 || localY < -2 || localY > 17
+                || localZ < -2 || localZ > 17) {
+            throw new IndexOutOfBoundsException("AO coordinate must be within [-2, 17]");
+        }
+        return localX + 2 + (localY + 2) * AO_EDGE + (localZ + 2) * AO_EDGE * AO_EDGE;
     }
 
     private static long packHead(long version, int encodedIndex) {
@@ -123,13 +137,21 @@ final class RtSectionSnapshotPool {
         final int index;
         final AtomicLong leaseToken = new AtomicLong();
         final int[] voxels = new int[HALO_VOLUME * 3];
+        final float[] shadeBrightness = new float[HALO_VOLUME];
+        final byte[] shadingFlags = new byte[HALO_VOLUME];
+        final byte[] aoTranslucency = new byte[AO_VOLUME];
+        final long[] aoCoverage = new long[(AO_VOLUME + 63) / 64];
+        final float[] cardinalLighting = new float[6];
+        boolean ambientOcclusionEnabled;
         final long[] modelSeeds = new long[SECTION_VOLUME];
         final int[] modelTints = new int[SECTION_VOLUME * MODEL_TINTS];
+        final int[] fluidSurface = new int[SECTION_VOLUME * 3];
         final byte[] modelTintCounts = new byte[SECTION_VOLUME];
         final long[] blockEntityPositions = new long[MAX_BLOCK_ENTITIES];
         final byte[] voxelCoverage = new byte[HALO_VOLUME];
         final byte[] centerCoverage = new byte[SECTION_VOLUME];
         final byte[] modelTintCoverage = new byte[SECTION_VOLUME];
+        final byte[] fluidSurfaceCoverage = new byte[SECTION_VOLUME];
         int blockEntityCount;
         boolean emptyCenter;
         int nextFree;

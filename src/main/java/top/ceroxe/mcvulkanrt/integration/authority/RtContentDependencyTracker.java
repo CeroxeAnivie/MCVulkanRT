@@ -232,6 +232,8 @@ final class RtContentDependencyTracker {
         result.set(
                 admissionBlocked
                         ? RtSectionCaptureAdmission.AWAITING_AUTHORITY_DRAIN
+                        : section.empty
+                        ? RtSectionCaptureAdmission.EMPTY_SECTION
                         : RtSectionCaptureAdmission.CAPTURE_REQUIRED,
                 sectionKey, section.levelEpoch, section.generation,
                 section.geometryInputRevision, assetResourceGeneration, renderConfigEpoch
@@ -396,6 +398,7 @@ final class RtContentDependencyTracker {
                 fanout.geometryFanoutSections(), fanout.shadingFanoutSections(),
                 fanout.lightFanoutSections(), fanout.maximumFanoutSections(),
                 fanout.readyAdmissions(), fanout.notReadyAdmissionsFiltered(),
+                fanout.neverNonEmptyAdmissionsFiltered(),
                 stamps.readyCaptures(), stamps.rejectedCaptures(),
                 stamps.validations(), stamps.staleRejections(),
                 membershipReleaseChecks, releasedPacketFrontiers,

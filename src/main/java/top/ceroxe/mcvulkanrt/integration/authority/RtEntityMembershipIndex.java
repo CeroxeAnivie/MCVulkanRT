@@ -140,6 +140,14 @@ final class RtEntityMembershipIndex {
         );
     }
 
+    long activeGeneration(int entityId, int typeId, long uuidMost, long uuidLeast) {
+        RtEntityRecord record = records.get(entityId);
+        return record != null && record.state == RtAuthorityRecordState.ACTIVE
+                && record.typeId == typeId
+                && record.uuidMost == uuidMost && record.uuidLeast == uuidLeast
+                ? record.generation : 0L;
+    }
+
     void reset() {
         records.clear();
         activeRecords = 0;

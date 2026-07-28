@@ -6,6 +6,7 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetBuildResultTestFactory;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompiler;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerTestFactory;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetTestResources;
 import top.ceroxe.mcvulkanrt.integration.asset.RtSectionAssetIds;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
@@ -17,6 +18,8 @@ import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneLatencyHistogramSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtScenePipelineJfrSelfTestCases;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneResidencyLimits;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTextureUpdateQueueSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
@@ -25,6 +28,7 @@ import top.ceroxe.mcvulkanrt.integration.snapshot.RtResourceSnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotTaskStamp;
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
+import top.ceroxe.rt.renderer.api.TextureAsset;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
 
@@ -48,9 +52,17 @@ public final class RtSceneTransactionSelfTest {
         Bootstrap.bootStrap();
         long started = System.nanoTime();
         RtSceneLatencyHistogramSelfTestCases.runAll();
+        RtSceneTextureUpdateQueueSelfTestCases.runAll();
+        RtSectionResidencyPolicySelfTestCases.runAll();
         takeoverHudReusesImmutableStateSnapshots();
         frameOwnerSuppressesSceneHudWrites();
         acceptanceIsTheOnlyCommitPoint();
+        acceptedSectionMeshResidencyIsExact();
+        sectionMeshResidencyHardLimitIsAtomic();
+        retirementAndEmptyUseNetResidencyDelta();
+        currentAnimationPhaseJoinsInitialResourceClosure();
+        resetDoesNotAuthorizeAnimationBeforeSectionResourceClosure();
+        animationTicksAreTextureOnlyAcrossG4G8();
         applyTimingSeparatesProviderExecutionFromOwnerObservation();
         admissionBackpressureReusesPreparedTransaction();
         providerBackpressureRetainsTheExactTransaction();
@@ -143,6 +155,387 @@ public final class RtSceneTransactionSelfTest {
                 scene.close();
             }
             assertCompilerClean(owner, "acceptance commit");
+        }
+    }
+
+    private static void acceptedSectionMeshResidencyIsExact() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(41L, false, false);
+        try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+            ControlledGateway gateway = new ControlledGateway();
+            RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(
+                    gateway, stamp -> true, 8, 8, 2
+            );
+            RtSectionAssetIds firstIds = ids(410L);
+            RtSectionAssetIds secondIds = ids(411L);
+            try {
+                gateway.rejectNext = RtLifecycleFailureCode.COMMAND_QUEUE_FULL;
+                check(scene.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 410L, 1L), resources, firstIds, 216L)),
+                        "resident mesh setup was not admitted");
+                scene.tick(false);
+                check(scene.snapshot().residentSectionMeshes() == 0
+                                && scene.snapshot().retainedSectionMeshBytes() == 0L,
+                        "admission rejection changed accepted mesh residency");
+                scene.tick(false);
+                check(scene.snapshot().inFlight()
+                                && scene.snapshot().residentSectionMeshes() == 0,
+                        "apply admission changed accepted mesh residency");
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot initial = scene.snapshot();
+                check(initial.residentSectionMeshes() == 1
+                                && initial.retainedSectionMeshBytes() == 216L
+                                && initial.residentMeshUpserts() == 1L
+                                && initial.residentMeshReplacements() == 0L,
+                        "exact acceptance did not establish initial direct residency");
+
+                check(scene.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 410L, 2L), resources, firstIds, 432L)),
+                        "resident mesh replacement was not admitted");
+                scene.tick(false);
+                check(scene.snapshot().retainedSectionMeshBytes() == 216L,
+                        "in-flight replacement changed accepted direct bytes");
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot replaced = scene.snapshot();
+                check(replaced.residentSectionMeshes() == 1
+                                && replaced.retainedSectionMeshBytes() == 432L
+                                && replaced.residentMeshReplacements() == 1L,
+                        "same-ID replacement did not replace retained direct bytes exactly");
+
+                check(scene.offer(RtAssetBuildResultTestFactory.empty(
+                                owner, stamp(resources, 410L, 3L), resources, firstIds)),
+                        "EMPTY resident mesh removal was not admitted");
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot emptyRemoved = scene.snapshot();
+                check(emptyRemoved.residentSectionMeshes() == 0
+                                && emptyRemoved.retainedSectionMeshBytes() == 0L
+                                && emptyRemoved.residentMeshRemovals() == 1L
+                                && emptyRemoved.residentMeshRemovalMisses() == 0L,
+                        "EMPTY acceptance did not release exact direct residency");
+
+                check(scene.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 411L, 1L), resources, secondIds, 648L)),
+                        "retirement residency setup was not admitted");
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                check(scene.offerRetirement(411L, 1L, 1L, secondIds),
+                        "resident mesh retirement was not admitted");
+                scene.tick(false);
+                check(scene.snapshot().retainedSectionMeshBytes() == 648L,
+                        "in-flight retirement released residency before acceptance");
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot retired = scene.snapshot();
+                check(retired.residentSectionMeshes() == 0
+                                && retired.retainedSectionMeshBytes() == 0L
+                                && retired.residentMeshRemovals() == 2L,
+                        "accepted retirement did not release exact direct residency");
+
+                check(scene.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 412L, 1L), resources, ids(412L), 864L)),
+                        "reset residency setup was not admitted");
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                scene.requestReset(resources.generation());
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot reset = scene.snapshot();
+                check(reset.residentSectionMeshes() == 0
+                                && reset.retainedSectionMeshBytes() == 0L
+                                && reset.residentMeshResets() == 1L
+                                && reset.residentMeshRemovalMisses() == 0L
+                                && reset.maximumResidentSectionMeshes() == 1
+                                && reset.maximumRetainedSectionMeshBytes() == 864L,
+                        "accepted reset did not clear residency while preserving peak evidence");
+            } finally {
+                scene.close();
+            }
+            check(scene.snapshot().residentSectionMeshes() == 0
+                            && scene.snapshot().openResultLeases() == 0,
+                    "scene close retained result ownership or fabricated residency");
+            assertCompilerClean(owner, "accepted Section mesh residency");
+        }
+    }
+
+    private static void sectionMeshResidencyHardLimitIsAtomic() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(42L, false, false);
+        try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+            ControlledGateway rejectedGateway = new ControlledGateway();
+            RtSceneTransactionAssembler rejected = new RtSceneTransactionAssembler(
+                    rejectedGateway, stamp -> true, 4, 4, 2
+            );
+            try {
+                check(rejected.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 420L, 1L), resources, ids(420L),
+                                RtSceneResidencyLimits.HARD_RETAINED_MESH_BYTES + 1L)),
+                        "oversized residency result was not admitted into the host preflight");
+                rejected.tick(false);
+                RtSceneGateSnapshot failed = rejected.snapshot();
+                check(failed.gateFailed()
+                                && failed.lastFailureCode()
+                                == RtLifecycleFailureCode.SCENE_RESIDENCY_CAPACITY_EXHAUSTED
+                                && rejectedGateway.attempts.isEmpty()
+                                && failed.openResultLeases() == 0
+                                && failed.residentSectionMeshes() == 0,
+                        "HARD+1 residency crossed the atomic pre-Provider acceptance gate: "
+                                + failed);
+            } finally {
+                rejected.close();
+            }
+
+            ControlledGateway replacementGateway = new ControlledGateway();
+            RtSceneTransactionAssembler replacement = new RtSceneTransactionAssembler(
+                    replacementGateway, stamp -> true, 4, 4, 2
+            );
+            RtSectionAssetIds oldIds = ids(421L);
+            RtSectionAssetIds newIds = ids(422L);
+            try {
+                check(replacement.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 421L, 1L), resources, oldIds,
+                                RtSceneResidencyLimits.HARD_RETAINED_MESH_BYTES)),
+                        "hard-sized initial residency was rejected");
+                replacement.tick(false);
+                replacementGateway.lastTicket().acceptExact();
+                replacement.tick(false);
+
+                check(replacement.offerRetirement(421L, 1L, 1L, oldIds)
+                                && replacement.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 422L, 1L), resources, newIds,
+                                RtSceneResidencyLimits.HARD_RETAINED_MESH_BYTES)),
+                        "net-zero hard-sized replacement was not admitted");
+                replacement.tick(false);
+                check(replacement.snapshot().inFlight()
+                                && !replacement.snapshot().gateFailed(),
+                        "net residency preflight counted retirement and replacement independently");
+                replacementGateway.lastTicket().acceptExact();
+                replacement.tick(false);
+                RtSceneGateSnapshot accepted = replacement.snapshot();
+                check(accepted.residentSectionMeshes() == 1
+                                && accepted.retainedSectionMeshBytes()
+                                == RtSceneResidencyLimits.HARD_RETAINED_MESH_BYTES
+                                && accepted.residentMeshRemovalMisses() == 0L
+                                && !accepted.gateFailed(),
+                        "hard-sized retirement/replacement net delta diverged: " + accepted);
+                check(replacement.consumeAcceptedRetirement(421L, 1L, 1L),
+                        "accepted net replacement retirement was not consumable");
+            } finally {
+                replacement.close();
+            }
+            assertCompilerClean(owner, "Section residency hard limit");
+        }
+    }
+
+    private static void retirementAndEmptyUseNetResidencyDelta() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(43L, false, false);
+        try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+            ControlledGateway gateway = new ControlledGateway();
+            RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(
+                    gateway, stamp -> true, 4, 4, 2
+            );
+            RtSectionAssetIds sharedIds = ids(430L);
+            try {
+                check(scene.offer(RtAssetBuildResultTestFactory.built(
+                                owner, stamp(resources, 430L, 1L), resources, sharedIds, 512L)),
+                        "EMPTY/retirement setup was not admitted");
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+
+                check(scene.offerRetirement(430L, 1L, 1L, sharedIds)
+                                && scene.offer(RtAssetBuildResultTestFactory.empty(
+                                owner, stamp(resources, 430L, 2L), resources, sharedIds)),
+                        "same-mesh EMPTY/retirement transaction was not admitted");
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                RtSceneGateSnapshot accepted = scene.snapshot();
+                check(accepted.residentSectionMeshes() == 0
+                                && accepted.retainedSectionMeshBytes() == 0L
+                                && accepted.residentMeshRemovals() == 1L
+                                && accepted.residentMeshRemovalMisses() == 0L
+                                && accepted.removedMeshes() == 1L
+                                && accepted.removedInstances() == 1L
+                                && !accepted.gateFailed(),
+                        "EMPTY plus retirement double-counted the same accepted identity: "
+                                + accepted);
+                check(scene.consumeAcceptedRetirement(430L, 1L, 1L),
+                        "same-mesh accepted retirement was not consumable");
+            } finally {
+                scene.close();
+            }
+            assertCompilerClean(owner, "EMPTY/retirement net residency");
+        }
+    }
+
+    private static void currentAnimationPhaseJoinsInitialResourceClosure() {
+        for (boolean reset : new boolean[]{false, true}) {
+            long generation = reset ? 32L : 31L;
+            RtAssetResourceGeneration resources = RtAssetTestResources.cube(generation, false, false);
+            try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+                ControlledGateway gateway = new ControlledGateway();
+                RtSceneTransactionAssembler scene =
+                        new RtSceneTransactionAssembler(gateway, stamp -> true);
+                try {
+                    if (reset) scene.requestReset();
+                    TextureAsset currentPhase = texturePhase(resources.texture(0).id(), 0x5a);
+                    check(scene.offerAnimatedTexture(generation, currentPhase),
+                            "current animation phase was not admitted");
+                    check(scene.offer(built(owner, resources, generation)),
+                            "initial resource closure result was not admitted");
+                    scene.tick(false);
+                    SceneTransaction transaction = gateway.lastTransaction();
+                    check(transaction.reset() == reset
+                                    && transaction.upserts().textures().size() == 1
+                                    && transaction.upserts().textures().getFirst() == currentPhase,
+                            "initial resource closure did not atomically substitute the current animation phase");
+                    gateway.lastTicket().acceptExact();
+                    scene.tick(false);
+                    check(scene.snapshot().acceptedResourceGeneration() == generation
+                                    && scene.snapshot().upsertedTextures() == 1L
+                                    && !scene.snapshot().gateFailed(),
+                            "current animation phase closure did not converge at exact acceptance");
+                } finally {
+                    scene.close();
+                }
+                check(scene.snapshot().pendingTextureUpdates() == 0,
+                        "scene close retained animation update debt");
+                assertCompilerClean(owner, "initial animation phase closure");
+            }
+        }
+    }
+
+    private static void resetDoesNotAuthorizeAnimationBeforeSectionResourceClosure() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(33L, false, false);
+        try (RtAssetCompiler owner = new RtAssetCompiler(stamp -> true)) {
+            ControlledGateway gateway = new ControlledGateway();
+            RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(gateway, stamp -> true);
+            try {
+                scene.requestReset(resources.generation());
+                scene.tick(false);
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                check(scene.snapshot().acceptedResourceGeneration() == 0L
+                                && scene.snapshot().acceptedSectionResourceClosureGeneration() == 0L,
+                        "empty reset falsely authorized a Section resource closure");
+
+                TextureAsset currentPhase = texturePhase(resources.texture(0).id(), 0x6b);
+                check(scene.offerAnimatedTexture(resources.generation(), currentPhase),
+                        "animation phase was not accepted into bounded pre-closure debt");
+                long acceptedBeforeClosure = scene.snapshot().transactionsAccepted();
+                scene.tick(false);
+                check(scene.snapshot().transactionsAccepted() == acceptedBeforeClosure
+                                && scene.snapshot().pendingTextureUpdates() == 1,
+                        "animation texture escaped before its Section material closure existed");
+
+                check(scene.offer(built(owner, resources, resources.generation())),
+                        "first Section result after reset was not admitted");
+                scene.tick(false);
+                SceneTransaction transaction = gateway.lastTransaction();
+                check(transaction.upserts().textures().size() == 1
+                                && transaction.upserts().textures().getFirst() == currentPhase
+                                && transaction.upserts().materials().size() == 1
+                                && transaction.upserts().meshes().size() == 1
+                                && transaction.upserts().instances().size() == 1,
+                        "first post-reset Section closure omitted a material or current animation phase");
+                gateway.lastTicket().acceptExact();
+                scene.tick(false);
+                check(scene.snapshot().acceptedResourceGeneration() == resources.generation()
+                                && scene.snapshot().acceptedSectionResourceClosureGeneration()
+                                == resources.generation()
+                                && scene.snapshot().pendingTextureUpdates() == 0
+                                && !scene.snapshot().gateFailed(),
+                        "post-reset Section closure did not atomically authorize texture-only updates");
+            } finally {
+                scene.close();
+            }
+            assertCompilerClean(owner, "post-reset resource closure");
+        }
+    }
+
+    private static TextureAsset texturePhase(long textureId, int channel) {
+        return TextureAsset.builder(textureId, 1, 1)
+                .pixelsRgba8(new byte[]{(byte) channel, 0, 0, (byte) 255})
+                .build();
+    }
+
+    private static void animationTicksAreTextureOnlyAcrossG4G8() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(41L, false, true);
+        RtAssetTestResources.activateForTest(resources);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, false, false)) {
+            ControlledGateway gateway = new ControlledGateway();
+            gateway.autoComplete = true;
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), RtAssetResourceCatalog::current,
+                    null, gateway
+            );
+            try {
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                RtAssetCompilationPipelineSnapshot initial = pipeline.snapshot();
+                while (initial.completions() == 0L || initial.scene() == null
+                        || initial.scene().acceptedResourceGeneration() != resources.generation()
+                        || initial.scene().upsertedMeshes() == 0L
+                        || initial.scene().inFlight()) {
+                    pipeline.tick();
+                    initial = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("animated G4-G8 initial publication did not converge");
+                    }
+                    Thread.onSpinWait();
+                }
+                long captures = initial.captureAttempts();
+                long submissions = initial.submitted();
+                long completions = initial.completions();
+                long built = initial.compiler().built();
+                long textures = initial.scene().upsertedTextures();
+                long materials = initial.scene().upsertedMaterials();
+                long meshes = initial.scene().upsertedMeshes();
+                long instances = initial.scene().upsertedInstances();
+                long transactions = initial.scene().transactionsAccepted();
+
+                RtAssetResourceCatalog.tickAnimations();
+                RtAssetCompilationPipelineSnapshot updated = initial;
+                while (updated.scene().transactionsAccepted() == transactions
+                        || updated.scene().inFlight()) {
+                    pipeline.tick();
+                    updated = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("animation texture-only transaction did not converge");
+                    }
+                    Thread.onSpinWait();
+                }
+                SceneTransaction textureOnly = gateway.lastTransaction();
+                check(textureOnly.upserts().textures().size() == 1
+                                && textureOnly.upserts().materials().isEmpty()
+                                && textureOnly.upserts().meshes().isEmpty()
+                                && textureOnly.upserts().instances().isEmpty()
+                                && textureOnly.removals().meshIds().remaining() == 0
+                                && textureOnly.removals().instanceIds().remaining() == 0,
+                        "animation phase transaction polluted persistent geometry or material ownership");
+                check(updated.captureAttempts() == captures
+                                && updated.submitted() == submissions
+                                && updated.completions() == completions
+                                && updated.compiler().built() == built,
+                        "animation phase recaptured a Section or rebuilt its mesh");
+                check(updated.scene().upsertedTextures() == textures + 1L
+                                && updated.scene().upsertedMaterials() == materials
+                                && updated.scene().upsertedMeshes() == meshes
+                                && updated.scene().upsertedInstances() == instances
+                                && updated.scene().pendingTextureUpdates() == 0
+                                && !updated.gateFailed(),
+                        "animation texture-only ledger did not converge without geometry debt");
+            } finally {
+                pipeline.close();
+            }
+            check(pipeline.snapshot().compiler().activeResultLeases() == 0
+                            && pipeline.snapshot().scene().pendingTextureUpdates() == 0,
+                    "animation chain retained compiler or texture ownership at close");
         }
     }
 

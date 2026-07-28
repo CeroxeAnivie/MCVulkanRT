@@ -289,6 +289,11 @@ final class RtSectionMembershipIndex {
             record.shadingInputRevision = 0L;
             record.lightRevision = 0L;
             record.biomeTintRevision = 0L;
+            record.everNonEmpty = !empty;
+        } else if (!empty) {
+            // Once this generation could have published geometry, later empty observations must
+            // continue through G7/G8 so the stable mesh and instance identities are removed.
+            record.everNonEmpty = true;
         }
         record.chunkGeneration = chunkGeneration;
         record.lastMutationSequence = sequence;

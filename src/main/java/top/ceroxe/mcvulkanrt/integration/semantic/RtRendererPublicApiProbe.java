@@ -52,8 +52,8 @@ final class RtRendererPublicApiProbe {
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.BASELINE_MISMATCH);
         }
         try {
-            verifyPublished030Contract();
-            return RtRendererCapabilityMatrix.audited030();
+            verifyPublished031Contract();
+            return RtRendererCapabilityMatrix.audited031();
         } catch (LinkageError linkageFailure) {
             return RtRendererCapabilityMatrix.unavailable(
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.LINKAGE_FAILURE);
@@ -63,7 +63,7 @@ final class RtRendererPublicApiProbe {
         }
     }
 
-    private static void verifyPublished030Contract() {
+    private static void verifyPublished031Contract() {
         TextureAsset texture = TextureAsset.color(1L, 1, 1,
                 new byte[]{(byte) 0xff, (byte) 0x80, 0x40, (byte) 0xff});
         MaterialAsset masked = MaterialAsset.builder(2L)

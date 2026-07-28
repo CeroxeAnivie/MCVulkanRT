@@ -68,6 +68,7 @@ G8_SCENE_TRANSACTION_MARKER = "MCVulkanRT G8 scene transaction audit"
 G9_FRAME_ADMISSION_MARKER = "MCVulkanRT G9 frame admission audit"
 G10_VULKAN_PRESENTATION_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION"
 G10_VULKAN_PRESENTATION_SAMPLE_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION sample "
+G11_FRAME_ENVIRONMENT_MARKER = "MCVulkanRT G11 frame environment audit first-published:"
 G2_AUTHORITY_MARKER = "MCVulkanRT G2 authority audit installed:"
 G3_REGISTRY_MARKER = "MCVulkanRT G3 authority registry installed:"
 G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
@@ -117,6 +118,10 @@ G10_EXPECTED_MARKERS = (
     G9_FRAME_ADMISSION_MARKER,
     G10_VULKAN_PRESENTATION_MARKER,
     G10_VULKAN_PRESENTATION_SAMPLE_MARKER,
+)
+G11_ENVIRONMENT_EXPECTED_MARKERS = (
+    *G10_EXPECTED_MARKERS,
+    G11_FRAME_ENVIRONMENT_MARKER,
 )
 PRODUCTION_EXPECTED_MARKERS = (
     HOOK_AUDIT_MARKER,
@@ -576,6 +581,8 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
     """
     if stage == "g10":
         return G10_EXPECTED_MARKERS
+    if stage == "g11-environment":
+        return G11_ENVIRONMENT_EXPECTED_MARKERS
     if stage == "production":
         return PRODUCTION_EXPECTED_MARKERS
     raise ValueError(f"unsupported smoke gate stage: {stage}")
@@ -583,14 +590,14 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
 
 def requires_takeover_evidence(stage: str) -> bool:
     """Keep final visual cutover evidence owned by the G12 production gate."""
-    if stage not in {"g10", "production"}:
+    if stage not in {"g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production"
 
 
 def requires_nvidia_device_evidence(stage: str, override: bool | None) -> bool:
     """Default the Provider device identity gate to production, while preserving explicit overrides."""
-    if stage not in {"g10", "production"}:
+    if stage not in {"g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production" if override is None else override
 
@@ -1096,10 +1103,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument(
         "--gate-stage",
-        choices=("g10", "production"),
+        choices=("g10", "g11-environment", "production"),
         default=DEFAULT_GATE_STAGE,
         help=(
-            "Select the cumulative evidence contract. g10 requires only G2-G10 host/presentation evidence; "
+            "Select the cumulative evidence contract. g10 requires G2-G10 host/presentation evidence; "
+            "g11-environment additionally requires an in-world atomic environment publication; "
             "production additionally requires the native runtime/BLAS/TLAS identity markers reserved for G12."
         ),
     )
@@ -1828,7 +1836,11 @@ def should_auto_create_smoke_world(args: argparse.Namespace) -> bool:
     if args.quick_play_singleplayer.strip():
         return False
     return (
-        args.require_world_tlas_dispatch
+        args.gate_stage == "g11-environment"
+        or args.smoke_dynamic_view
+        or args.smoke_residency_traverse
+        or args.smoke_block_mutation
+        or args.require_world_tlas_dispatch
         or args.require_presentation
         or args.require_gated_presentation
         or args.enable_gpu_shared_presentation
@@ -2181,9 +2193,17 @@ def watch_process(
         forbidden_reason = forbidden_smoke_reason(log_text)
         if forbidden_reason:
             reasons.append(("forbidden_smoke_log", forbidden_reason))
-        g10_reason = g10_stage_smoke_reason(log_text) if gate_stage == "g10" else ""
+        g10_reason = (
+            g10_stage_smoke_reason(log_text)
+            if gate_stage in {"g10", "g11-environment"}
+            else ""
+        )
         if g10_reason:
             reasons.append(("g10_stage_smoke_log", g10_reason))
+        if gate_stage == "g11-environment":
+            residency_reason = g11_section_residency_smoke_reason(log_text)
+            if residency_reason:
+                reasons.append(("g11_residency_smoke_log", residency_reason))
         warmup_reason = fast_rt_warmup_smoke_reason(
             log_text,
             warmup_max_seconds,
@@ -2531,6 +2551,120 @@ def g10_stage_smoke_reason(log_text: str) -> str:
         return "submittedSurfaceOutcomeMismatch"
     if values["readinessSkips"] <= 0:
         return "missingReadinessEvaluation"
+    return ""
+
+
+def g11_section_residency_smoke_reason(log_text: str) -> str:
+    """Validate the declared and observed G7/G8 direct-memory working-set contract."""
+    installed = ""
+    latest_g7 = ""
+    latest_g8 = ""
+    for line in log_text.splitlines():
+        if G7_HOST_ASSET_COMPILATION_MARKER in line:
+            if " installed:" in line:
+                installed = line
+            if " residency=count:" in line:
+                latest_g7 = line
+        if G8_SCENE_TRANSACTION_MARKER in line and " sectionMeshResidency=count:" in line:
+            latest_g8 = line
+    if not installed:
+        return "missingResidencyLimitDeclaration"
+    limits = re.search(
+        r"residencySoftMeshes=([0-9]+), residencyHardMeshes=([0-9]+), "
+        r"residencySoftBytes=([0-9]+), residencyHardBytes=([0-9]+), "
+        r"residencyConcurrentEvictions=([0-9]+), "
+        r"residencyRetirementPollsPerMaintenance=([0-9]+)",
+        installed,
+    )
+    if limits is None:
+        return "malformedResidencyLimitDeclaration"
+    soft_meshes, hard_meshes, soft_bytes, hard_bytes, concurrent, polls = (
+        int(value) for value in limits.groups()
+    )
+    if not (0 < soft_meshes < hard_meshes and 0 < soft_bytes < hard_bytes):
+        return "invalidResidencySoftHardOrdering"
+    if concurrent <= 0 or concurrent > hard_meshes or polls <= 0 or polls > concurrent:
+        return "invalidResidencyEvictionBounds"
+    if not latest_g7:
+        return "missingG7ResidencySample"
+
+    ownership = re.search(
+        r"residency=count:([0-9]+)/peak:([0-9]+)/bytes:([0-9]+)/peakBytes:([0-9]+)",
+        latest_g7,
+    )
+    lifecycle = re.search(
+        r"/evictions:([0-9]+)/completed:([0-9]+)/capacity:([0-9]+)/distance:([0-9]+)",
+        latest_g7,
+    )
+    cancellations = re.search(
+        r"/held:([0-9]+)/staleHeld:([0-9]+)/resetCancelled:([0-9]+)/([0-9]+)"
+        r"/closeDiscarded:([0-9]+)/([0-9]+)",
+        latest_g7,
+    )
+    debt = re.search(
+        r"/permits:general:([0-9]+)/held:([0-9]+)/pendingDebt:([0-9]+)/heldDebt:([0-9]+)"
+        r"/cameraReady:(true|false)/saturated:(true|false)/pending:(true|false)"
+        r"/candidateHeld:(true|false)/gateFailed:(true|false)",
+        latest_g7,
+    )
+    if ownership is None or lifecycle is None or cancellations is None or debt is None:
+        return "malformedG7ResidencySample"
+    resident, peak_resident, retained, peak_retained = (
+        int(value) for value in ownership.groups()
+    )
+    requests, completions, capacity_evictions, distance_swaps = (
+        int(value) for value in lifecycle.groups()
+    )
+    held_total, stale_held, reset_evictions, reset_held, close_evictions, close_held = (
+        int(value) for value in cancellations.groups()
+    )
+    general_permits, held_permits, pending, held_debt = (
+        int(value) for value in debt.groups()[:4]
+    )
+    camera_ready, _, pending_flag, held_flag, gate_failed = debt.groups()[4:]
+    if resident > hard_meshes or peak_resident > hard_meshes:
+        return f"residentMeshBoundExceeded={resident}/{peak_resident}>{hard_meshes}"
+    if retained > hard_bytes or peak_retained > hard_bytes:
+        return f"residentByteBoundExceeded={retained}/{peak_retained}>{hard_bytes}"
+    if completions > requests or capacity_evictions + distance_swaps != requests:
+        return "residencyEvictionLifecycleMismatch"
+    if requests != completions + reset_evictions + close_evictions + pending:
+        return "residencyEvictionDebtMismatch"
+    held_admissions = re.search(r"/heldAdmitted:([0-9]+)", latest_g7)
+    if held_admissions is None or held_total != (
+            stale_held + reset_held + close_held + held_debt
+            + int(held_admissions.group(1))
+    ):
+        return "residencyHeldCandidateDebtMismatch"
+    if (pending > concurrent or held_debt > concurrent
+            or general_permits + held_permits > hard_meshes):
+        return "residencyBoundedDebtExceeded"
+    if held_debt > pending + held_permits:
+        return "residencyHeldCandidateHasNoRetirementOrVacancy"
+    if (pending != 0) != (pending_flag == "true"):
+        return "residencyPendingFlagMismatch"
+    if (held_debt != 0) != (held_flag == "true"):
+        return "residencyHeldFlagMismatch"
+    if camera_ready != "true":
+        return "residencyCameraAuthorityMissing"
+    if gate_failed == "true":
+        return "residencyGateFailed"
+
+    if not latest_g8:
+        return "missingG8ResidencySample"
+    accepted = re.search(
+        r"sectionMeshResidency=count:([0-9]+)/peak:([0-9]+)/bytes:([0-9]+)/peakBytes:([0-9]+)",
+        latest_g8,
+    )
+    if accepted is None:
+        return "malformedG8ResidencySample"
+    g8_resident, g8_peak, g8_retained, g8_peak_retained = (
+        int(value) for value in accepted.groups()
+    )
+    if g8_resident > hard_meshes or g8_peak > hard_meshes:
+        return f"g8ResidentMeshBoundExceeded={g8_resident}/{g8_peak}>{hard_meshes}"
+    if g8_retained > hard_bytes or g8_peak_retained > hard_bytes:
+        return f"g8ResidentByteBoundExceeded={g8_retained}/{g8_peak_retained}>{hard_bytes}"
     return ""
 
 

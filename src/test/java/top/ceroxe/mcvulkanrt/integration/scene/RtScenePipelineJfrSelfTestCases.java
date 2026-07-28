@@ -44,18 +44,43 @@ public final class RtScenePipelineJfrSelfTestCases {
                             == expected.maximumRetryBackoffNanos(),
                     "G8 event retry backoff");
             check(event.getLong("openResultLeases") == expected.openResultLeases()
+                            && event.getLong("pendingTextureUpdates")
+                            == expected.pendingTextureUpdates()
+                            && event.getLong("textureUpdateBackpressure")
+                            == expected.textureUpdateBackpressure()
+                            && event.getLong("staleTextureGenerations")
+                            == expected.staleTextureGenerations()
                             && event.getLong("pendingResults") == expected.pendingResults()
                             && event.getLong("pendingRetirements") == expected.pendingRetirements(),
                     "G8 event ownership debt");
             check(event.getLong("upsertedMeshes") == expected.upsertedMeshes()
                             && event.getLong("upsertedInstances") == expected.upsertedInstances(),
                     "G8 event upsert counts");
+            check(event.getInt("residentSectionMeshes") == expected.residentSectionMeshes()
+                            && event.getInt("maximumResidentSectionMeshes")
+                            == expected.maximumResidentSectionMeshes()
+                            && event.getLong("retainedSectionMeshBytes")
+                            == expected.retainedSectionMeshBytes()
+                            && event.getLong("maximumRetainedSectionMeshBytes")
+                            == expected.maximumRetainedSectionMeshBytes()
+                            && event.getLong("residentMeshUpserts")
+                            == expected.residentMeshUpserts()
+                            && event.getLong("residentMeshReplacements")
+                            == expected.residentMeshReplacements()
+                            && event.getLong("residentMeshRemovals")
+                            == expected.residentMeshRemovals()
+                            && event.getLong("residentMeshRemovalMisses")
+                            == expected.residentMeshRemovalMisses()
+                            && event.getLong("residentMeshResets")
+                            == expected.residentMeshResets(),
+                    "G8 event Section mesh direct residency");
             check(event.getLong("applyMaximumNanos") == expected.applyMaximumNanos()
                             && event.getLong("applyWallMaximumNanos")
                             == expected.applyWallMaximumNanos(),
                     "G8 event apply latency");
             check(event.getString("lastFailureCode").equals(expected.lastFailureCode().name())
-                            && event.getString("lastFailureType").equals(expected.lastFailureType()),
+                            && event.getString("lastFailureType").equals(expected.lastFailureType())
+                            && event.getString("lastFailureDetail").equals(expected.lastFailureDetail()),
                     "G8 event failure identity");
             check(event.getBoolean("gateFailed") == expected.gateFailed(),
                     "G8 event gate verdict");

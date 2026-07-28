@@ -253,6 +253,14 @@ tasks.register('rtAssetCompilerSelfTest', JavaExec) {
     systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
 }
 
+tasks.register('rtAssetCompilerPerformanceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the isolated host asset compiler performance and memory gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerPerformanceSelfTest'
+}
+
 tasks.register('rtSceneTransactionSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G8 atomic transaction, acceptance, reset/removal, fault, ownership, and performance gate.'
@@ -280,6 +288,48 @@ tasks.register('rtVulkanLeasePresenterSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.presentation.RtVulkanLeasePresenterSelfTest'
 }
 
+tasks.register('rtFrameEnvironmentSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G11 host frame-environment atomicity, lifetime, observability, and hot-path performance gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSelfTest'
+    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
+}
+
+tasks.register('rtActorRenderStateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G11 actor generation, offscreen, atomicity and hot-path performance gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderStateSelfTest'
+    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
+}
+
+tasks.register('rtActorSceneCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G11 actor scene CPU oracle, removal/ABA and instance-only performance gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSelfTest'
+}
+
+tasks.register('rtAssetResourceReloadSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G11 two-phase resource reload, rollback and activation gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceReloadSelfTest'
+}
+
+tasks.register('rtTransientFrameOwnerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G11 transient lifetime, transition, ownership and bounded-budget gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientFrameOwnerSelfTest'
+}
+
 tasks.named('check') {
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
@@ -291,4 +341,9 @@ tasks.named('check') {
     dependsOn tasks.named('rtSceneTransactionSelfTest')
     dependsOn tasks.named('rtFrameCoordinatorSelfTest')
     dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
+    dependsOn tasks.named('rtFrameEnvironmentSelfTest')
+    dependsOn tasks.named('rtActorRenderStateSelfTest')
+    dependsOn tasks.named('rtActorSceneCompilerSelfTest')
+    dependsOn tasks.named('rtAssetResourceReloadSelfTest')
+    dependsOn tasks.named('rtTransientFrameOwnerSelfTest')
 }

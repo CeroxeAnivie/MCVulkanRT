@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
 import top.ceroxe.rt.renderer.api.CameraState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
+import top.ceroxe.rt.renderer.api.LightmapState;
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
 import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
@@ -27,6 +28,7 @@ public final class RtFrameCoordinatorSelfTest {
     public static void main(String[] arguments) {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        stagedHalfFrameConservation();
         backpressureRetainsExactRequest();
         matchingLeaseClosesAndCommitsCausality();
         mismatchedRenderedRevisionFailsClosed();
@@ -37,6 +39,84 @@ public final class RtFrameCoordinatorSelfTest {
                 "G9_SELF_TEST_PASS frames=%d framesPerSecond=%d allocatedBytesPerFrame=%d elapsedNanos=%d%n",
                 performance.frames(), performance.framesPerSecond(),
                 performance.allocatedBytesPerFrame(), performance.elapsedNanos()
+        );
+    }
+
+    private static void stagedHalfFrameConservation() {
+        RtFrameRuntime.install(new ControlledGateway());
+        try {
+            stageRuntimeFrame();
+            RtFrameGateSnapshot open = RtFrameRuntime.snapshot();
+            check(open.capturesStaged() == 1L && open.stagedCaptureDebt() == 1L
+                            && open.stagedCapturesConserved(),
+                    "staged half-frame was not observable as exactly one owned debt: " + open);
+            RtFrameRuntime.abortStaged();
+            RtFrameGateSnapshot aborted = RtFrameRuntime.snapshot();
+            check(aborted.capturesAborted() == 1L && aborted.stagedCaptureDebt() == 0L
+                            && aborted.stagedCapturesConserved(),
+                    "explicit abort did not close staged ownership: " + aborted);
+            RtFrameRuntime.abortStaged();
+            check(RtFrameRuntime.snapshot().capturesAborted() == 1L,
+                    "idempotent fallback abort changed closed-frame accounting");
+        } finally {
+            RtFrameRuntime.close();
+        }
+
+        RtFrameRuntime.install(new ControlledGateway());
+        try {
+            stageRuntimeFrame();
+            Thread wrongWriter = new Thread(RtFrameRuntime::commitStaged, "wrong-frame-committer");
+            wrongWriter.start();
+            try {
+                wrongWriter.join();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("wrong-writer check was interrupted", exception);
+            }
+            RtFrameGateSnapshot rejected = RtFrameRuntime.snapshot();
+            check(rejected.gateFailed() && rejected.capturesStaged() == 1L
+                            && rejected.capturesCommitted() == 0L
+                            && rejected.capturesAborted() == 1L
+                            && rejected.stagedCaptureDebt() == 0L,
+                    "wrong-thread commit leaked or misclassified the half-frame: " + rejected);
+        } finally {
+            RtFrameRuntime.close();
+        }
+
+        RtFrameRuntime.install(new ControlledGateway());
+        try {
+            stageRuntimeFrame();
+            stageRuntimeFrame();
+            RtFrameGateSnapshot duplicate = RtFrameRuntime.snapshot();
+            check(duplicate.gateFailed() && duplicate.capturesStaged() == 1L
+                            && duplicate.stagedCaptureDebt() == 1L,
+                    "double stage replaced the predecessor or hid the causality failure: " + duplicate);
+            RtFrameRuntime.abortStaged();
+            check(RtFrameRuntime.snapshot().stagedCaptureDebt() == 0L,
+                    "double-stage recovery did not close the original half-frame");
+        } finally {
+            RtFrameRuntime.close();
+        }
+
+        // Close must convert a still-open half-frame to an abort and leave no static state that
+        // can poison the next client lifecycle. A clean re-install is the externally visible proof.
+        RtFrameRuntime.install(new ControlledGateway());
+        stageRuntimeFrame();
+        RtFrameRuntime.close();
+        RtFrameRuntime.install(new ControlledGateway());
+        RtFrameRuntime.close();
+    }
+
+    private static void stageRuntimeFrame() {
+        RtFrameRuntime.stage(
+                1L, 1920, 1080, 0.0D, 64.0D, 0.0D,
+                0.0F, 0.0F, -1.0F,
+                1.0F, 0.0F, 0.0F,
+                0.0F, 1.0F, 0.0F,
+                70.0F,
+                0.5F, 0.6F, 0.7F, 1.0F,
+                0.0F, 128.0F, 0.0F, 128.0F,
+                0xff80a0c0, 0.5F, 1.0F
         );
     }
 
@@ -177,7 +257,8 @@ public final class RtFrameCoordinatorSelfTest {
             boolean semanticBlocked
     ) {
         coordinator.capture(
-                1920, 1080, CAMERA, EnvironmentState.neutral(), DistanceFogState.disabled(),
+                1920, 1080, CAMERA, EnvironmentState.neutral(), LightmapState.fullIntensity(),
+                DistanceFogState.disabled(),
                 acceptedRevision, 1L, semanticBlocked, false
         );
     }

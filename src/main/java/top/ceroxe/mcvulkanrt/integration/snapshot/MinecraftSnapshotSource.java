@@ -10,6 +10,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -20,9 +21,9 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
-import top.ceroxe.mcvulkanrt.integration.asset.RtSectionAssetRequirementEvaluator;
-import top.ceroxe.mcvulkanrt.integration.asset.RtSectionAssetRequirements;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 
 import java.util.Iterator;
 
@@ -31,8 +32,10 @@ import java.util.Iterator;
  * method boundary; only registry IDs, coordinates, colors, seeds and transforms reach G5.
  */
 public final class MinecraftSnapshotSource implements RtSnapshotSource {
-    private final RtSectionAssetRequirementEvaluator requirementEvaluator =
-            new RtSectionAssetRequirementEvaluator();
+    private final MinecraftSectionHalo sectionHalo = new MinecraftSectionHalo();
+    private final int emptyFluidStateId = requireFluidStateId(
+            net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState()
+    );
 
     @Override
     public RtSectionCaptureAdmission preflightSection(
@@ -40,6 +43,9 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
             RtAssetResourceGeneration assetResources
     ) {
         try {
+            if (RtAssetResourceCatalog.reloadPending()) {
+                return RtSectionCaptureAdmission.BLOCKED_RESOURCE_GENERATION;
+            }
             if (assetResources == null || !assetResources.available()) {
                 return RtSectionCaptureAdmission.BLOCKED_RESOURCE_GENERATION;
             }
@@ -61,47 +67,12 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
             }
             LevelChunkSection section = sections[sectionIndex];
             if (section.hasOnlyAir()) return RtSectionCaptureAdmission.EMPTY_SECTION;
-            if (section.hasFluid()) return RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS;
-
-            if (section.maybeHas(state -> {
-                if (state.isAir() || state.getRenderShape() != RenderShape.MODEL) return false;
-                int required = assetResources.requiredRequirements(Block.getId(state));
-                return RtSectionAssetRequirements.requiresAmbientOcclusion(required);
+            if (section.hasFluid() && section.maybeHas(state -> {
+                FluidState fluid = state.getFluidState();
+                if (fluid.isEmpty()) return false;
+                return assetResources.fluidModel(Fluid.FLUID_STATE_REGISTRY.getId(fluid)) == null;
             })) {
-                return RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION;
-            }
-            if (section.maybeHas(state -> {
-                if (state.isAir() || state.getRenderShape() != RenderShape.MODEL) return false;
-                int required = assetResources.requiredRequirements(Block.getId(state));
-                return RtSectionAssetRequirements.requiresAnimationClock(required);
-            })) {
-                return RtSectionCaptureAdmission.BLOCKED_ANIMATION_CLOCK;
-            }
-
-            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-            int originX = SectionPos.sectionToBlockCoord(SectionPos.x(sectionKey));
-            int originY = SectionPos.sectionToBlockCoord(SectionPos.y(sectionKey));
-            int originZ = SectionPos.sectionToBlockCoord(SectionPos.z(sectionKey));
-            for (int z = 0; z < 16; z++) {
-                for (int y = 0; y < 16; y++) {
-                    for (int x = 0; x < 16; x++) {
-                        BlockState state = section.getBlockState(x, y, z);
-                        if (state.isAir() || state.getRenderShape() != RenderShape.MODEL) continue;
-                        int stateId = Block.getId(state);
-                        int possible = assetResources.possibleRequirements(stateId);
-                        if (possible == 0) continue;
-                        pos.set(originX + x, originY + y, originZ + z);
-                        int selected = requirementEvaluator.selectedRequirements(
-                                assetResources, stateId, modelSeed(state, pos)
-                        );
-                        if (RtSectionAssetRequirements.requiresAmbientOcclusion(selected)) {
-                            return RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION;
-                        }
-                        if (RtSectionAssetRequirements.requiresAnimationClock(selected)) {
-                            return RtSectionCaptureAdmission.BLOCKED_ANIMATION_CLOCK;
-                        }
-                    }
-                }
+                return RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS;
             }
             return RtSectionCaptureAdmission.CAPTURE_REQUIRED;
         } catch (RtSnapshotSourceException classified) {
@@ -150,40 +121,60 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
             return;
         }
 
-        for (int localZ = -1; localZ <= 16; localZ++) {
-            for (int localY = -1; localY <= 16; localY++) {
-                for (int localX = -1; localX <= 16; localX++) {
-                    pos.set(originX + localX, originY + localY, originZ + localZ);
-                    BlockState state = blockState(level, pos);
-                    FluidState fluid = fluidState(state);
-                    int packedLight = packedLight(level, pos);
-                    int stateId = Block.getId(state);
-                    target.voxel(
-                            localX, localY, localZ,
-                            stateId,
-                            requireFluidStateId(fluid),
-                            packedLight
-                    );
-                    if (localX >= 0 && localX < 16 && localY >= 0 && localY < 16
-                            && localZ >= 0 && localZ < 16) {
-                        long modelSeed = modelSeed(state, pos);
-                        target.centerVoxel(localX, localY, localZ, modelSeed);
-                        int tintCount = assetResources.tintIndexCount(stateId);
-                        int modelTint0 = tintCount > 0
-                                ? modelTint(assetResources, blockColors, state, stateId, level, pos, 0) : 0;
-                        int modelTint1 = tintCount > 1
-                                ? modelTint(assetResources, blockColors, state, stateId, level, pos, 1) : 0;
-                        int modelTint2 = tintCount > 2
-                                ? modelTint(assetResources, blockColors, state, stateId, level, pos, 2) : 0;
-                        int modelTint3 = tintCount > 3
-                                ? modelTint(assetResources, blockColors, state, stateId, level, pos, 3) : 0;
-                        target.modelTints(
-                                localX, localY, localZ, tintCount,
-                                modelTint0, modelTint1, modelTint2, modelTint3
+        CardinalLighting cardinal = level.cardinalLighting();
+        target.sectionShading(Minecraft.getInstance().options.ambientOcclusion().get(),
+                cardinal.down(), cardinal.up(), cardinal.north(), cardinal.south(),
+                cardinal.west(), cardinal.east());
+
+        try {
+            sectionHalo.open(level, sectionX, sectionY, sectionZ);
+            for (int localZ = -2; localZ <= 17; localZ++) {
+                for (int localY = -2; localY <= 17; localY++) {
+                    for (int localX = -2; localX <= 17; localX++) {
+                        pos.set(originX + localX, originY + localY, originZ + localZ);
+                        BlockState state = sectionHalo.blockState(localX, localY, localZ, pos);
+                        target.aoOcclusion(localX, localY, localZ, aoTranslucent(state, level, pos));
+                        if (localX < -1 || localX > 16 || localY < -1 || localY > 16
+                                || localZ < -1 || localZ > 16) continue;
+                        FluidState fluid = fluidState(state);
+                        int packedLight = packedLight(level, pos);
+                        int stateId = Block.getId(state);
+                        target.voxel(
+                                localX, localY, localZ,
+                                stateId,
+                                fluid.isEmpty() ? emptyFluidStateId : requireFluidStateId(fluid),
+                                packedLight,
+                                shadeBrightness(state, level, pos),
+                                collisionShapeFullBlock(state, level, pos)
                         );
+                        if (localX >= 0 && localX < 16 && localY >= 0 && localY < 16
+                                && localZ >= 0 && localZ < 16) {
+                            long modelSeed = state.isAir() ? 0L : modelSeed(state, pos);
+                            target.centerVoxel(localX, localY, localZ, modelSeed);
+                            int tintCount = assetResources.tintIndexCount(stateId);
+                            int modelTint0 = tintCount > 0
+                                    ? modelTint(assetResources, blockColors, state, stateId, level, pos, 0) : 0;
+                            int modelTint1 = tintCount > 1
+                                    ? modelTint(assetResources, blockColors, state, stateId, level, pos, 1) : 0;
+                            int modelTint2 = tintCount > 2
+                                    ? modelTint(assetResources, blockColors, state, stateId, level, pos, 2) : 0;
+                            int modelTint3 = tintCount > 3
+                                    ? modelTint(assetResources, blockColors, state, stateId, level, pos, 3) : 0;
+                            target.modelTints(
+                                    localX, localY, localZ, tintCount,
+                                    modelTint0, modelTint1, modelTint2, modelTint3
+                            );
+                            writeFluidSurface(target, assetResources, state, fluid, level, pos,
+                                    localX, localY, localZ);
+                        }
                     }
                 }
             }
+        } catch (RuntimeException failure) {
+            if (failure instanceof RtSnapshotSourceException classified) throw classified;
+            throw sourceFailure(RtSnapshotFailureStage.VOXEL_STATE, failure);
+        } finally {
+            sectionHalo.close();
         }
 
         Iterator<BlockEntity> blockEntities = blockEntities(chunk);
@@ -248,6 +239,41 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
         }
     }
 
+    private static void writeFluidSurface(
+            RtSectionCaptureTarget target,
+            RtAssetResourceGeneration resources,
+            BlockState blockState,
+            FluidState fluidState,
+            ClientLevel level,
+            BlockPos pos,
+            int localX,
+            int localY,
+            int localZ
+    ) {
+        try {
+            int tint = 0x00ff_ffff;
+            Vec3 flow = Vec3.ZERO;
+            if (!fluidState.isEmpty()) {
+                int fluidStateId = requireFluidStateId(fluidState);
+                var resolved = resources.fluidModel(fluidStateId);
+                if (resolved == null) throw new IllegalStateException("missing resolved fluid state");
+                var liveModel = Minecraft.getInstance().getModelManager()
+                        .getFluidStateModelSet().get(fluidState);
+                if (resolved.tinted() != (liveModel.tintSource() != null)) {
+                    throw new IllegalStateException("active fluid tint contract diverged from resource generation");
+                }
+                if (liveModel.tintSource() != null) {
+                    tint = rgb24(liveModel.tintSource().colorInWorld(blockState, level, pos));
+                }
+                flow = fluidState.getFlow(level, pos);
+            }
+            target.fluidSurface(localX, localY, localZ, tint,
+                    (float) flow.x(), (float) flow.z());
+        } catch (RuntimeException failure) {
+            throw sourceFailure(RtSnapshotFailureStage.FLUID_SURFACE, failure);
+        }
+    }
+
     private static int modelTint(
             RtAssetResourceGeneration assetResources,
             BlockColors blockColors,
@@ -275,14 +301,6 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
         }
     }
 
-    private static BlockState blockState(ClientLevel level, BlockPos pos) {
-        try {
-            return level.getBlockState(pos);
-        } catch (RuntimeException failure) {
-            throw sourceFailure(RtSnapshotFailureStage.VOXEL_STATE, failure);
-        }
-    }
-
     private static FluidState fluidState(BlockState state) {
         try {
             return state.getFluidState();
@@ -304,6 +322,30 @@ public final class MinecraftSnapshotSource implements RtSnapshotSource {
             return LightCoordsUtil.getLightCoords(level, pos);
         } catch (RuntimeException failure) {
             throw sourceFailure(RtSnapshotFailureStage.LIGHT, failure);
+        }
+    }
+
+    private static float shadeBrightness(BlockState state, ClientLevel level, BlockPos pos) {
+        try {
+            return state.getShadeBrightness(level, pos);
+        } catch (RuntimeException failure) {
+            throw sourceFailure(RtSnapshotFailureStage.VOXEL_STATE, failure);
+        }
+    }
+
+    private static boolean aoTranslucent(BlockState state, ClientLevel level, BlockPos pos) {
+        try {
+            return !state.isViewBlocking(level, pos) || state.getLightDampening() == 0;
+        } catch (RuntimeException failure) {
+            throw sourceFailure(RtSnapshotFailureStage.VOXEL_STATE, failure);
+        }
+    }
+
+    private static boolean collisionShapeFullBlock(BlockState state, ClientLevel level, BlockPos pos) {
+        try {
+            return state.isCollisionShapeFullBlock(level, pos);
+        } catch (RuntimeException failure) {
+            throw sourceFailure(RtSnapshotFailureStage.VOXEL_STATE, failure);
         }
     }
 

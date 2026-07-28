@@ -1,11 +1,25 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import org.joml.Matrix4fc;
+import org.joml.Quaternionfc;
+
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorGateSnapshot;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelAssetDefinition;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelOwnerKind;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderTypeDefinition;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSpriteDefinition;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentCapture;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentGateSnapshot;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,6 +36,7 @@ public final class McAuthorityObservers {
 
     private static final AtomicReference<McAuthorityObserverHub> ACTIVE = new AtomicReference<>();
     private static final AtomicLong EARLY_EVENTS = new AtomicLong();
+    private static final AtomicLong LEVEL_TRANSITION_CLOCK = new AtomicLong();
 
     private McAuthorityObservers() {
     }
@@ -52,6 +67,12 @@ public final class McAuthorityObservers {
         // it avoids constructing a second full pipeline/compiler/scene snapshot on every frame.
         RtSceneReporter.reportAfterTick(pipeline == null ? null : pipeline.scene());
         return drained;
+    }
+
+    /** Reporter-free bounded maintenance at the render extraction owner boundary. */
+    public static void maintainAtRenderFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.maintainAtRenderFrame();
     }
 
     public static McAuthorityObserverSnapshot snapshot() {
@@ -90,9 +111,434 @@ public final class McAuthorityObservers {
         return pipeline == null ? null : pipeline.scene();
     }
 
+    public static RtFrameEnvironmentCapture beginFrameEnvironmentCapture() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.beginFrameEnvironmentCapture();
+    }
+
+    public static RtFrameEnvironmentGateSnapshot frameEnvironmentSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.frameEnvironmentSnapshot();
+    }
+
+    public static RtFrameEnvironmentSnapshot latestFrameEnvironmentSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.latestFrameEnvironmentSnapshot();
+    }
+
+    public static void reportFrameEnvironmentAfterCapture() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.reportFrameEnvironmentAfterCapture();
+    }
+
+    public static void markFrameEnvironmentFailure(Throwable failure) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub == null) {
+            EARLY_EVENTS.incrementAndGet();
+        } else {
+            hub.markFrameEnvironmentFailure(failure);
+        }
+    }
+
+    public static boolean beginActorFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.beginActorFrame();
+    }
+
+    public static void endActorFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.endActorFrame();
+    }
+
+    public static void abortActorFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.abortActorFrame();
+    }
+
+    public static boolean bindActorFrameResourceGeneration(long resourceGeneration) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.bindActorFrameResourceGeneration(resourceGeneration);
+    }
+
+    public static void bindDynamicFrameEnvironment(
+            long environmentRevision,
+            long levelEpoch,
+            double cameraX,
+            double cameraY,
+            double cameraZ
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) {
+            hub.bindDynamicFrameEnvironment(
+                    environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
+            );
+        }
+    }
+
+    public static RtActorGateSnapshot actorStateSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.actorStateSnapshot();
+    }
+
+    public static void captureEntityCommon(
+            int entityId,
+            int typeId,
+            long uuidMost,
+            long uuidLeast,
+            long sectionKey,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            double minX,
+            double minY,
+            double minZ,
+            double maxX,
+            double maxY,
+            double maxZ,
+            int packedLight
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) {
+            hub.captureEntityCommon(
+                    entityId, typeId, uuidMost, uuidLeast, sectionKey,
+                    x, y, z, yaw, pitch, minX, minY, minZ, maxX, maxY, maxZ, packedLight
+            );
+        }
+    }
+
+    public static void captureVisibleEntity(
+            int entityId,
+            int typeId,
+            long uuidMost,
+            long uuidLeast,
+            long sectionKey,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            double minX,
+            double minY,
+            double minZ,
+            double maxX,
+            double maxY,
+            double maxZ,
+            float ageInTicks,
+            float width,
+            float height,
+            float eyeHeight,
+            double distanceToCameraSq,
+            int packedLight,
+            int outlineColor,
+            int renderFlags,
+            int leashCount,
+            int shadowPieceCount,
+            int renderStateClassId
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) {
+            hub.captureVisibleEntity(
+                    entityId, typeId, uuidMost, uuidLeast, sectionKey,
+                    x, y, z, yaw, pitch, minX, minY, minZ, maxX, maxY, maxZ,
+                    ageInTicks,
+                    width, height, eyeHeight, distanceToCameraSq, packedLight,
+                    outlineColor, renderFlags, leashCount, shadowPieceCount,
+                    renderStateClassId
+            );
+        }
+    }
+
+    public static void captureVisibleBlockEntity(
+            long blockPos,
+            int typeId,
+            int blockStateId,
+            int packedLight,
+            int breakingProgress,
+            int renderStateClassId,
+            boolean globallyRendered
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) {
+            hub.captureVisibleBlockEntity(
+                    blockPos, typeId, blockStateId, packedLight, breakingProgress,
+                    renderStateClassId, globallyRendered
+            );
+        }
+    }
+
+    public static boolean registerActorModelAsset(RtActorModelAssetDefinition definition) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.registerActorModelAsset(definition);
+    }
+
+    public static boolean registerActorRenderType(RtActorRenderTypeDefinition definition) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.registerActorRenderType(definition);
+    }
+
+    public static boolean registerActorSprite(RtActorSpriteDefinition definition) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.registerActorSprite(definition);
+    }
+
+    public static int beginActorModelSubmission(
+            RtActorModelOwnerKind kind,
+            long ownerKey,
+            long resourceGeneration,
+            int modelId,
+            int renderTypeId,
+            int spriteId,
+            int occurrence,
+            int packedLight,
+            int overlay,
+            int tint,
+            int flags,
+            Matrix4fc rootTransform,
+            Matrix4fc decalTransform
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? -1 : hub.beginActorModelSubmission(
+                kind, ownerKey, resourceGeneration, modelId, renderTypeId, spriteId,
+                occurrence, packedLight, overlay, tint, flags, rootTransform, decalTransform
+        );
+    }
+
+    public static void captureActorModelPart(
+            int submissionIndex,
+            long resourceGeneration,
+            int assetId,
+            Matrix4fc transform
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) {
+            hub.captureActorModelPart(
+                    submissionIndex, resourceGeneration, assetId, transform
+            );
+        }
+    }
+
+    public static void markActorStateFailure(Throwable failure) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub == null) {
+            EARLY_EVENTS.incrementAndGet();
+        } else {
+            hub.markActorStateFailure(failure);
+        }
+    }
+
+    public static boolean beginTransientFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.beginTransientFrame();
+    }
+
+    public static void beginTransientFramePayload(double cameraX, double cameraY, double cameraZ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.beginTransientFramePayload(cameraX, cameraY, cameraZ);
+    }
+
+    public static void recordTransient(RtTransientKind kind, int amount) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransient(kind, amount);
+    }
+
+    public static void recordTransientParticle(
+            boolean translucent, int atlasLocationHash,
+            float x, float y, float z,
+            float rotationX, float rotationY, float rotationZ, float rotationW,
+            float scale, float u0, float u1, float v0, float v1,
+            int argb, int packedLight
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientParticle(
+                translucent, atlasLocationHash, x, y, z,
+                rotationX, rotationY, rotationZ, rotationW,
+                scale, u0, u1, v0, v1, argb, packedLight
+        );
+    }
+
+    public static void recordTransientWeatherColumn(
+            boolean snow, int x, int z, int bottomY, int topY,
+            float uOffset, float vOffset, int packedLight, float intensity, int radius
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientWeatherColumn(
+                snow, x, z, bottomY, topY, uOffset, vOffset, packedLight, intensity, radius
+        );
+    }
+
+    public static void recordTransientWorldBorder(
+            double minX, double maxX, double minZ, double maxZ, int tint, double alpha
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientWorldBorder(minX, maxX, minZ, maxZ, tint, alpha);
+    }
+
+    public static void recordTransientFire(
+            Matrix4fc transform, Quaternionfc rotation, float width, float height, int packedLight
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientFire(transform, rotation, width, height, packedLight);
+    }
+
+    public static void recordTransientLeash(
+            Matrix4fc transform,
+            double offsetX, double offsetY, double offsetZ,
+            double startX, double startY, double startZ,
+            double endX, double endY, double endZ,
+            int startBlockLight, int endBlockLight, int startSkyLight, int endSkyLight,
+            boolean slack
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientLeash(
+                transform, offsetX, offsetY, offsetZ, startX, startY, startZ,
+                endX, endY, endZ, startBlockLight, endBlockLight,
+                startSkyLight, endSkyLight, slack
+        );
+    }
+
+    public static void recordTransientShadowPiece(
+            Matrix4fc transform, float radius,
+            float relativeX, float relativeY, float relativeZ,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ, float alpha
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientShadowPiece(
+                transform, radius, relativeX, relativeY, relativeZ,
+                minX, minY, minZ, maxX, maxY, maxZ, alpha
+        );
+    }
+
+    public static void recordTransientMovingBlock(
+            Matrix4fc transform, long blockPos, long seedPos, int blockStateId,
+            int packedLight, int outlineColor,
+            int grassTint, int foliageTint, int dryFoliageTint, int waterTint,
+            float down, float up, float north, float south, float west, float east
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientMovingBlock(
+                transform, blockPos, seedPos, blockStateId, packedLight, outlineColor,
+                grassTint, foliageTint, dryFoliageTint, waterTint,
+                down, up, north, south, west, east
+        );
+    }
+
+    public static void recordTransientBlockBreaking(long blockPos, int blockStateId, int progress) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientBlockBreaking(blockPos, blockStateId, progress);
+    }
+
+    public static void recordTransientBlockOutlineEdge(
+            Matrix4fc transform,
+            double x0, double y0, double z0,
+            double x1, double y1, double z1,
+            int color, float width, boolean afterTerrain
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientBlockOutlineEdge(
+                transform, x0, y0, z0, x1, y1, z1, color, width, afterTerrain
+        );
+    }
+
+    public static void recordTransientEntityOutline(int entityId, int color) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientEntityOutline(entityId, color);
+    }
+
+    public static boolean beginTransientNameTag(
+            Matrix4fc transform, Quaternionfc cameraOrientation,
+            int entityId, double attachmentX, double attachmentY, double attachmentZ,
+            int offset, boolean seeThrough, int packedLight, int backgroundColor
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.beginTransientNameTag(
+                transform, cameraOrientation, entityId,
+                attachmentX, attachmentY, attachmentZ,
+                offset, seeThrough, packedLight, backgroundColor
+        );
+    }
+
+    public static boolean recordTransientNameTagGlyph(
+            int codepoint, int textColor, int shadowColor, int fontHash, int styleFlags
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.recordTransientNameTagGlyph(
+                codepoint, textColor, shadowColor, fontHash, styleFlags
+        );
+    }
+
+    public static void endTransientNameTag(boolean commit) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.endTransientNameTag(commit);
+    }
+
+    public static boolean beginTransientDebugGizmo(
+            RtDebugGizmoPrimitiveKind kind,
+            boolean opaque,
+            boolean onTop,
+            int color,
+            float scalar,
+            boolean leftAdjustmentPresent,
+            double leftAdjustment,
+            int vertexCount,
+            int glyphCount
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.beginTransientDebugGizmo(
+                kind, opaque, onTop, color, scalar,
+                leftAdjustmentPresent, leftAdjustment, vertexCount, glyphCount
+        );
+    }
+
+    public static boolean recordTransientDebugGizmoVertex(double x, double y, double z) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.recordTransientDebugGizmoVertex(x, y, z);
+    }
+
+    public static boolean recordTransientDebugGizmoCodepoint(int codepoint) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.recordTransientDebugGizmoCodepoint(codepoint);
+    }
+
+    public static void endTransientDebugGizmo(boolean commit) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.endTransientDebugGizmo(commit);
+    }
+
+    public static void endTransientFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.endTransientFrame();
+    }
+
+    public static void abortTransientFrame() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.abortTransientFrame();
+    }
+
+    public static RtTransientGateSnapshot transientStateSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.transientStateSnapshot();
+    }
+
+    public static void markTransientStateFailure() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub == null) {
+            EARLY_EVENTS.incrementAndGet();
+        } else {
+            hub.markTransientStateFailure();
+        }
+    }
+
     public static long acceptedSceneRevision() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? -1L : hub.acceptedSceneRevision();
+    }
+
+    public static long acceptedDynamicEnvironmentRevision() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? 0L : hub.acceptedDynamicEnvironmentRevision();
     }
 
     public static long acceptedSceneResetCount() {
@@ -136,6 +582,10 @@ public final class McAuthorityObservers {
             long payload4,
             long payload5
     ) {
+        if (type == McAuthorityEventType.LEVEL_CHANGED) {
+            emitLevelChanged(flags);
+            return;
+        }
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub == null) {
             EARLY_EVENTS.incrementAndGet();
@@ -145,5 +595,19 @@ public final class McAuthorityObservers {
                 type, flags, subject, secondary,
                 payload0, payload1, payload2, payload3, payload4, payload5
         );
+    }
+
+    public static void emitLevelChanged(int flags) {
+        long transitionToken = LEVEL_TRANSITION_CLOCK.incrementAndGet();
+        if (transitionToken <= 0L) {
+            markInstallationFailure();
+            return;
+        }
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub == null) {
+            EARLY_EVENTS.incrementAndGet();
+            return;
+        }
+        hub.observeLevelChanged(flags, transitionToken);
     }
 }

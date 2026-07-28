@@ -11,7 +11,8 @@ public final class RtAssetResourceGeneration {
     public static final int MAX_TINTS_PER_BLOCK = 4;
     private static final RtAssetResourceGeneration UNAVAILABLE = new RtAssetResourceGeneration(
             0L, new RtResolvedModel[0], new BlockState[0], new RtResolvedPart[0],
-            new int[0][], new TextureAsset[0], new MaterialAsset[0], 0L, 0L
+            new int[0][], new RtResolvedFluidModel[0],
+            new TextureAsset[0], new MaterialAsset[0], 0L, 0L
     );
 
     private final long generation;
@@ -21,8 +22,10 @@ public final class RtAssetResourceGeneration {
     private final int[][] tintIndicesByBlockStateId;
     private final int[] requirementMasksByBlockStateId;
     private final int[] requiredRequirementMasksByBlockStateId;
+    private final RtResolvedFluidModel[] fluidModelsByStateId;
     private final TextureAsset[] textures;
     private final MaterialAsset[] materials;
+    private final RtAnimatedTextureTimeline[] animatedTextures;
     private final long retainedPixelBytes;
     private final long buildNanos;
     private final long referenceClosureFingerprint;
@@ -33,8 +36,27 @@ public final class RtAssetResourceGeneration {
             BlockState[] blockStatesById,
             RtResolvedPart[] parts,
             int[][] tintIndicesByBlockStateId,
+            RtResolvedFluidModel[] fluidModelsByStateId,
             TextureAsset[] textures,
             MaterialAsset[] materials,
+            long retainedPixelBytes,
+            long buildNanos
+    ) {
+        this(generation, modelsByBlockStateId, blockStatesById, parts,
+                tintIndicesByBlockStateId, fluidModelsByStateId, textures, materials,
+                new RtAnimatedTextureTimeline[0], retainedPixelBytes, buildNanos);
+    }
+
+    RtAssetResourceGeneration(
+            long generation,
+            RtResolvedModel[] modelsByBlockStateId,
+            BlockState[] blockStatesById,
+            RtResolvedPart[] parts,
+            int[][] tintIndicesByBlockStateId,
+            RtResolvedFluidModel[] fluidModelsByStateId,
+            TextureAsset[] textures,
+            MaterialAsset[] materials,
+            RtAnimatedTextureTimeline[] animatedTextures,
             long retainedPixelBytes,
             long buildNanos
     ) {
@@ -79,10 +101,12 @@ public final class RtAssetResourceGeneration {
                 previous = tintIndex;
             }
         }
+        this.fluidModelsByStateId = checkedCopy(fluidModelsByStateId, "fluidModelsByStateId");
         this.textures = checkedCopy(textures, "textures");
         this.materials = checkedCopy(materials, "materials");
+        this.animatedTextures = checkedCopy(animatedTextures, "animatedTextures");
         referenceClosureFingerprint = RtAssetReferenceClosure.validate(
-                this.parts, this.textures, this.materials
+                this.parts, this.fluidModelsByStateId, this.textures, this.materials
         );
         this.retainedPixelBytes = retainedPixelBytes;
         this.buildNanos = buildNanos;
@@ -114,6 +138,23 @@ public final class RtAssetResourceGeneration {
 
     public int materialCount() {
         return materials.length;
+    }
+
+    int animatedTextureCount() {
+        return animatedTextures.length;
+    }
+
+    RtAnimatedTextureTimeline animatedTexture(int index) {
+        return animatedTextures[index];
+    }
+
+    public int fluidStateCount() {
+        return fluidModelsByStateId.length;
+    }
+
+    public RtResolvedFluidModel fluidModel(int fluidStateId) {
+        if (fluidStateId < 0 || fluidStateId >= fluidModelsByStateId.length) return null;
+        return fluidModelsByStateId[fluidStateId];
     }
 
     public long retainedPixelBytes() {

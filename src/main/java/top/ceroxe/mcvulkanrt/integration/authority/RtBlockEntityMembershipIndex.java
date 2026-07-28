@@ -181,6 +181,12 @@ final class RtBlockEntityMembershipIndex {
         );
     }
 
+    long activeGeneration(long blockPos, int typeId) {
+        RtBlockEntityRecord record = records.get(blockPos);
+        return record != null && record.state == RtAuthorityRecordState.ACTIVE
+                && record.typeId == typeId ? record.generation : 0L;
+    }
+
     void reset() {
         records.clear();
         activeKeysByChunk.clear();

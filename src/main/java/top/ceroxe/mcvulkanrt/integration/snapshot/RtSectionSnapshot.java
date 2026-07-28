@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.snapshot;
 
+import net.minecraft.core.Direction;
+
 import java.util.Objects;
 
 /**
@@ -56,6 +58,39 @@ public final class RtSectionSnapshot implements AutoCloseable {
         return slot.voxels[index * 3 + 2];
     }
 
+    public float shadeBrightness(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.haloIndex(localX, localY, localZ);
+        requireOpen();
+        requirePayload();
+        return slot.shadeBrightness[index];
+    }
+
+    public boolean aoTranslucent(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.aoIndex(localX, localY, localZ);
+        requireOpen();
+        requirePayload();
+        return slot.aoTranslucency[index] != 0;
+    }
+
+    public boolean collisionShapeFullBlock(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.haloIndex(localX, localY, localZ);
+        requireOpen();
+        requirePayload();
+        return (slot.shadingFlags[index] & 1) != 0;
+    }
+
+    public float cardinalLighting(Direction direction) {
+        requireOpen();
+        requirePayload();
+        return slot.cardinalLighting[direction.ordinal()];
+    }
+
+    public boolean ambientOcclusionEnabled() {
+        requireOpen();
+        requirePayload();
+        return slot.ambientOcclusionEnabled;
+    }
+
     public long modelSeed(int localX, int localY, int localZ) {
         int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ);
         requireOpen();
@@ -84,6 +119,27 @@ public final class RtSectionSnapshot implements AutoCloseable {
     public int blockEntityCount() {
         requireOpen();
         return slot.blockEntityCount;
+    }
+
+    public int fluidTintRgb(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ) * 3;
+        requireOpen();
+        requirePayload();
+        return slot.fluidSurface[index];
+    }
+
+    public float fluidFlowX(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ) * 3 + 1;
+        requireOpen();
+        requirePayload();
+        return Float.intBitsToFloat(slot.fluidSurface[index]);
+    }
+
+    public float fluidFlowZ(int localX, int localY, int localZ) {
+        int index = RtSectionSnapshotPool.centerIndex(localX, localY, localZ) * 3 + 2;
+        requireOpen();
+        requirePayload();
+        return Float.intBitsToFloat(slot.fluidSurface[index]);
     }
 
     public long blockEntityPosition(int index) {

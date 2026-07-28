@@ -17,6 +17,17 @@ final class RtScenePipelineJfrEvent extends Event {
 
     String phase;
     long acceptedRevision;
+    long acceptedSectionResourceClosureGeneration;
+    long acceptedDynamicEnvironmentRevision;
+    long actorSatisfiedEnvironmentRevision;
+    long transientSatisfiedEnvironmentRevision;
+    long transientBlockerKindMask;
+    String actorBlockerStatus;
+    long actorMeshUpserts;
+    long actorInstanceUpserts;
+    long actorTransformOnlyUpdates;
+    long actorLightOnlyUpdates;
+    long actorPoseUpdates;
     long transactionsBuilt;
     long transactionsAdmitted;
     long transactionsAccepted;
@@ -25,6 +36,12 @@ final class RtScenePipelineJfrEvent extends Event {
     long currentRetryBackoffNanos;
     long maximumRetryBackoffNanos;
     long applyFailures;
+    long pendingTextureUpdates;
+    long maximumPendingTextureUpdates;
+    long coalescedTextureUpdates;
+    long textureUpdateBackpressure;
+    long staleTextureGenerations;
+    long textureUpdatesDiscardedOnClose;
     long openResultLeases;
     long pendingResults;
     long pendingRetirements;
@@ -36,6 +53,15 @@ final class RtScenePipelineJfrEvent extends Event {
     long upsertedInstances;
     long removedMeshes;
     long removedInstances;
+    int residentSectionMeshes;
+    int maximumResidentSectionMeshes;
+    long retainedSectionMeshBytes;
+    long maximumRetainedSectionMeshBytes;
+    long residentMeshUpserts;
+    long residentMeshReplacements;
+    long residentMeshRemovals;
+    long residentMeshRemovalMisses;
+    long residentMeshResets;
     long applyP95Nanos;
     long applyMaximumNanos;
     long applySecondMaximumNanos;
@@ -44,6 +70,7 @@ final class RtScenePipelineJfrEvent extends Event {
     long applyWallMaximumNanos;
     String lastFailureCode;
     String lastFailureType;
+    String lastFailureDetail;
     boolean inFlight;
     boolean gateFailed;
 
@@ -53,6 +80,19 @@ final class RtScenePipelineJfrEvent extends Event {
         if (!event.shouldCommit()) return;
         event.phase = phase;
         event.acceptedRevision = scene.acceptedSceneRevision();
+        event.acceptedSectionResourceClosureGeneration = scene.acceptedSectionResourceClosureGeneration();
+        event.acceptedDynamicEnvironmentRevision = scene.acceptedDynamicEnvironmentRevision();
+        event.actorSatisfiedEnvironmentRevision = scene.actorSatisfiedEnvironmentRevision();
+        event.transientSatisfiedEnvironmentRevision = scene.transientSatisfiedEnvironmentRevision();
+        event.transientBlockerKindMask = scene.transientBlockerKindMask();
+        event.actorBlockerStatus = scene.actorBlockerStatus();
+        if (scene.actorCompiler() != null) {
+            event.actorMeshUpserts = scene.actorCompiler().meshUpserts();
+            event.actorInstanceUpserts = scene.actorCompiler().instanceUpserts();
+            event.actorTransformOnlyUpdates = scene.actorCompiler().transformOnlyUpdates();
+            event.actorLightOnlyUpdates = scene.actorCompiler().lightOnlyUpdates();
+            event.actorPoseUpdates = scene.actorCompiler().poseUpdates();
+        }
         event.transactionsBuilt = scene.transactionsBuilt();
         event.transactionsAdmitted = scene.transactionsAdmitted();
         event.transactionsAccepted = scene.transactionsAccepted();
@@ -61,6 +101,12 @@ final class RtScenePipelineJfrEvent extends Event {
         event.currentRetryBackoffNanos = scene.currentRetryBackoffNanos();
         event.maximumRetryBackoffNanos = scene.maximumRetryBackoffNanos();
         event.applyFailures = scene.applyFailures();
+        event.pendingTextureUpdates = scene.pendingTextureUpdates();
+        event.maximumPendingTextureUpdates = scene.maximumPendingTextureUpdates();
+        event.coalescedTextureUpdates = scene.coalescedTextureUpdates();
+        event.textureUpdateBackpressure = scene.textureUpdateBackpressure();
+        event.staleTextureGenerations = scene.staleTextureGenerations();
+        event.textureUpdatesDiscardedOnClose = scene.textureUpdatesDiscardedOnClose();
         event.openResultLeases = scene.openResultLeases();
         event.pendingResults = scene.pendingResults();
         event.pendingRetirements = scene.pendingRetirements();
@@ -72,6 +118,15 @@ final class RtScenePipelineJfrEvent extends Event {
         event.upsertedInstances = scene.upsertedInstances();
         event.removedMeshes = scene.removedMeshes();
         event.removedInstances = scene.removedInstances();
+        event.residentSectionMeshes = scene.residentSectionMeshes();
+        event.maximumResidentSectionMeshes = scene.maximumResidentSectionMeshes();
+        event.retainedSectionMeshBytes = scene.retainedSectionMeshBytes();
+        event.maximumRetainedSectionMeshBytes = scene.maximumRetainedSectionMeshBytes();
+        event.residentMeshUpserts = scene.residentMeshUpserts();
+        event.residentMeshReplacements = scene.residentMeshReplacements();
+        event.residentMeshRemovals = scene.residentMeshRemovals();
+        event.residentMeshRemovalMisses = scene.residentMeshRemovalMisses();
+        event.residentMeshResets = scene.residentMeshResets();
         event.applyP95Nanos = scene.applyP95Nanos();
         event.applyMaximumNanos = scene.applyMaximumNanos();
         event.applySecondMaximumNanos = scene.applySecondMaximumNanos();
@@ -80,6 +135,7 @@ final class RtScenePipelineJfrEvent extends Event {
         event.applyWallMaximumNanos = scene.applyWallMaximumNanos();
         event.lastFailureCode = scene.lastFailureCode().name();
         event.lastFailureType = scene.lastFailureType();
+        event.lastFailureDetail = scene.lastFailureDetail();
         event.inFlight = scene.inFlight();
         event.gateFailed = scene.gateFailed();
         event.commit();

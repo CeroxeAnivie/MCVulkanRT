@@ -48,10 +48,19 @@ public final class RtSceneReporter {
         lastReportNanos = System.nanoTime();
         RtScenePipelineJfrEvent.emit(phase, snapshot);
         LOGGER.info(
-                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/retryDeferredTicks:{}/retryBackoffNanos:{}/maxRetryBackoffNanos:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, assembly=P95:{}/max:{}/secondMax:{}, applyExecution=P95:{}/max:{}/secondMax:{}, applyTiming=timed:{}/untimed:{}, applyQueue=P95:{}/max:{}/secondMax:{}, applyObservation=P95:{}/max:{}/secondMax:{}, applyWall=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}, closed={}",
+                "{} {}: verdict={}, takeover={}, acceptedRevision={}, nextRevision={}, resourceGeneration={}/sectionClosure:{}, dynamicEnvironment=accepted:{}/epoch:{}/actorSatisfied:{}/transientSatisfied:{}/actorBlocker:{}/transientBlockerMask:0x{}, actorCompiler={}, textureUpdates=pending:{}/peak:{}/coalesced:{}/backpressure:{}/staleGenerations:{}/discardedOnClose:{}, pendingResults={}/peak:{}, retirements={}/{}, prepared={}, inFlight={}, resetPending={}, transactions=built:{}/admitted:{}/accepted:{}/backpressure:{}/retryDeferredTicks:{}/retryBackoffNanos:{}/maxRetryBackoffNanos:{}/failures:{}, results=accepted:{}/released:{}/stale:{}/debt:{}, resets={}/{}, upserts=texture:{}/material:{}/mesh:{}/instance:{}, removals=mesh:{}/instance:{}, sectionMeshResidency=count:{}/peak:{}/bytes:{}/peakBytes:{}/upserts:{}/replacements:{}/removals:{}/misses:{}/resets:{}, assembly=P95:{}/max:{}/secondMax:{}, applyExecution=P95:{}/max:{}/secondMax:{}, applyTiming=timed:{}/untimed:{}, applyQueue=P95:{}/max:{}/secondMax:{}, applyObservation=P95:{}/max:{}/secondMax:{}, applyWall=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}/{}, closed={}",
                 RUNTIME_MARKER, phase, verdict(snapshot), snapshot.takeoverState(),
                 snapshot.acceptedSceneRevision(), snapshot.nextSceneRevision(),
-                snapshot.acceptedResourceGeneration(), snapshot.pendingResults(),
+                snapshot.acceptedResourceGeneration(), snapshot.acceptedSectionResourceClosureGeneration(),
+                snapshot.acceptedDynamicEnvironmentRevision(),
+                snapshot.acceptedDynamicEnvironmentLevelEpoch(),
+                snapshot.actorSatisfiedEnvironmentRevision(),
+                snapshot.transientSatisfiedEnvironmentRevision(), snapshot.actorBlockerStatus(),
+                Long.toUnsignedString(snapshot.transientBlockerKindMask(), 16),
+                actorSummary(snapshot), snapshot.pendingTextureUpdates(),
+                snapshot.maximumPendingTextureUpdates(), snapshot.coalescedTextureUpdates(),
+                snapshot.textureUpdateBackpressure(), snapshot.staleTextureGenerations(),
+                snapshot.textureUpdatesDiscardedOnClose(), snapshot.pendingResults(),
                 snapshot.maximumPendingResults(), snapshot.pendingRetirements(),
                 snapshot.acceptedRetirements(), snapshot.prepared(),
                 snapshot.inFlight(), snapshot.resetPending(), snapshot.transactionsBuilt(),
@@ -63,6 +72,11 @@ public final class RtSceneReporter {
                 snapshot.openResultLeases(), snapshot.resetsRequested(), snapshot.resetsAccepted(),
                 snapshot.upsertedTextures(), snapshot.upsertedMaterials(), snapshot.upsertedMeshes(),
                 snapshot.upsertedInstances(), snapshot.removedMeshes(), snapshot.removedInstances(),
+                snapshot.residentSectionMeshes(), snapshot.maximumResidentSectionMeshes(),
+                snapshot.retainedSectionMeshBytes(), snapshot.maximumRetainedSectionMeshBytes(),
+                snapshot.residentMeshUpserts(), snapshot.residentMeshReplacements(),
+                snapshot.residentMeshRemovals(), snapshot.residentMeshRemovalMisses(),
+                snapshot.residentMeshResets(),
                 snapshot.assemblyP95Nanos(), snapshot.assemblyMaximumNanos(),
                 snapshot.assemblySecondMaximumNanos(), snapshot.applyP95Nanos(),
                 snapshot.applyMaximumNanos(), snapshot.applySecondMaximumNanos(),
@@ -72,13 +86,27 @@ public final class RtSceneReporter {
                 snapshot.applyObservationMaximumNanos(), snapshot.applyObservationSecondMaximumNanos(),
                 snapshot.applyWallP95Nanos(), snapshot.applyWallMaximumNanos(),
                 snapshot.applyWallSecondMaximumNanos(), snapshot.lastFailureCode(),
-                snapshot.lastFailureType(), snapshot.closed()
+                snapshot.lastFailureType(), snapshot.lastFailureDetail(), snapshot.closed()
         );
+    }
+
+    private static String actorSummary(RtSceneGateSnapshot snapshot) {
+        if (snapshot.actorCompiler() == null) return "uninstalled";
+        var actor = snapshot.actorCompiler();
+        return "status:" + actor.lastStatus()
+                + "/prepared:" + actor.preparedBatch()
+                + "/mesh:" + actor.meshUpserts()
+                + "/instance:" + actor.instanceUpserts()
+                + "/transformOnly:" + actor.transformOnlyUpdates()
+                + "/lightOnly:" + actor.lightOnlyUpdates()
+                + "/pose:" + actor.poseUpdates()
+                + "/blocked:" + actor.framesBlocked();
     }
 
     static String verdict(RtSceneGateSnapshot snapshot) {
         if (snapshot.gateFailed()) return "FAIL";
-        if (snapshot.pendingResults() != 0 || snapshot.pendingRetirements() != 0
+        if (snapshot.pendingTextureUpdates() != 0 || snapshot.pendingResults() != 0
+                || snapshot.pendingRetirements() != 0
                 || snapshot.prepared() || snapshot.inFlight() || snapshot.resetPending()) {
             return "DRAINING";
         }

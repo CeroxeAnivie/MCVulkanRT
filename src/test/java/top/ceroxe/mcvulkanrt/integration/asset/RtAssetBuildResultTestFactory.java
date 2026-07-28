@@ -19,6 +19,16 @@ public final class RtAssetBuildResultTestFactory {
             RtAssetResourceGeneration resources,
             RtSectionAssetIds ids
     ) {
+        return built(owner, stamp, resources, ids, 1L);
+    }
+
+    public static RtAssetBuildResult built(
+            RtAssetCompiler owner,
+            RtSnapshotTaskStamp stamp,
+            RtAssetResourceGeneration resources,
+            RtSectionAssetIds ids,
+            long retainedMeshBytes
+    ) {
         MeshAsset mesh = MeshAsset.triangles(
                 ids.meshId(),
                 new float[]{0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f},
@@ -28,7 +38,7 @@ public final class RtAssetBuildResultTestFactory {
         SceneInstance instance = SceneInstance.builder(ids.instanceId(), ids.meshId()).build();
         return publish(new RtAssetBuildResult(
                 owner, NEXT_LEASE.getAndIncrement(), stamp, resources, ids, null,
-                new RtBuiltSectionAssets(mesh, instance, 1), 0L
+                new RtBuiltSectionAssets(mesh, instance, 1, retainedMeshBytes), 0L
         ));
     }
 
@@ -40,7 +50,7 @@ public final class RtAssetBuildResultTestFactory {
     ) {
         return publish(new RtAssetBuildResult(
                 owner, NEXT_LEASE.getAndIncrement(), stamp, resources, ids, null,
-                new RtBuiltSectionAssets(null, null, 0), 0L
+                new RtBuiltSectionAssets(null, null, 0, 0L), 0L
         ));
     }
 

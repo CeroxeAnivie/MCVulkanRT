@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
+import top.ceroxe.mcvulkanrt.integration.actor.MinecraftActorRenderStateAdapter;
 
 /** Commit-boundary and successful transient world-event observations. */
 @Mixin(ClientLevel.class)
@@ -18,6 +19,16 @@ abstract class ClientLevelMixin {
     @Inject(method = "update", at = @At("RETURN"))
     private void mcvulkanrt$afterLightCommitBoundary(CallbackInfo callback) {
         emit(McAuthorityEventType.LIGHT_COMMIT_BOUNDARY, 0, 0L, 0L, 0L);
+    }
+
+    @Inject(method = "tickNonPassenger", at = @At("RETURN"))
+    private void mcvulkanrt$afterEntityTick(Entity entity, CallbackInfo callback) {
+        MinecraftActorRenderStateAdapter.captureTick(entity);
+    }
+
+    @Inject(method = "tickPassenger", at = @At("RETURN"))
+    private void mcvulkanrt$afterPassengerTick(Entity vehicle, Entity entity, CallbackInfo callback) {
+        MinecraftActorRenderStateAdapter.captureTick(entity);
     }
 
     @Inject(method = "destroyBlockProgress", at = @At("RETURN"))

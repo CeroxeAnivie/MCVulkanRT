@@ -21,7 +21,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
+import top.ceroxe.mcvulkanrt.integration.environment.MinecraftFrameEnvironmentAdapter;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSnapshot;
 import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
+import top.ceroxe.mcvulkanrt.integration.transientstate.MinecraftTransientRenderStateAdapter;
+import top.ceroxe.mcvulkanrt.integration.actor.MinecraftActorRenderStateAdapter;
 
 /** Captures the extracted lightmap primitives without retaining mutable render-state objects. */
 @Mixin(GameRenderer.class)
@@ -29,6 +33,19 @@ abstract class GameRendererMixin {
     @Shadow
     @Final
     private Minecraft minecraft;
+
+    @Inject(method = "render", at = @At("RETURN"))
+    private void mcvulkanrt$afterRender(
+            DeltaTracker deltaTracker,
+            boolean advanceGameTime,
+            CallbackInfo callback
+    ) {
+        // A minimized/aborted world render may never enter LevelRenderer.submitFeatures.
+        // Never carry that half-frame into the next extraction cycle.
+        MinecraftActorRenderStateAdapter.abortFrame();
+        MinecraftTransientRenderStateAdapter.abortFrame();
+        RtFrameRuntime.abortStaged();
+    }
 
     @Inject(method = "extract", at = @At("RETURN"))
     private void mcvulkanrt$afterFrameExtraction(
@@ -39,6 +56,7 @@ abstract class GameRendererMixin {
         // Fence retirement must continue while the surface is minimized or temporarily invalid;
         // otherwise CPU-completion-only leases could pin Provider frame slots indefinitely.
         RtPresentationRuntime.maintenance();
+        McAuthorityObservers.maintainAtRenderFrame();
         if (!advanceGameTime || minecraft.level == null || !minecraft.isGameLoadFinished()) return;
 
         GameRenderState game = ((GameRenderer) (Object) this).gameRenderState();
@@ -92,17 +110,11 @@ abstract class GameRendererMixin {
             // fallback FOV. Admission starts once vanilla publishes a finite perspective.
             if (!Float.isFinite(verticalFovDegrees)
                     || verticalFovDegrees <= 0.0F || verticalFovDegrees >= 180.0F) return;
-            FogData fog = cameraState.fogData;
-            SkyRenderState sky = game.levelRenderState.skyRenderState;
-            RtFrameRuntime.capture(
-                    window.width, window.height, position.x(), position.y(), position.z(),
-                    forward.x(), forward.y(), forward.z(),
-                    -left.x(), -left.y(), -left.z(), up.x(), up.y(), up.z(), verticalFovDegrees,
-                    fog.color.x(), fog.color.y(), fog.color.z(), fog.color.w(),
-                    fog.environmentalStart, fog.environmentalEnd,
-                    fog.renderDistanceStart, fog.renderDistanceEnd,
-                    sky.skyColor, sky.sunAngle, sky.rainBrightness
+            RtFrameEnvironmentSnapshot environment = MinecraftFrameEnvironmentAdapter.capture(
+                    game, deltaTracker, camera, window.width, window.height
             );
+            if (environment == null) return;
+            RtFrameRuntime.stage(environment);
         }
     }
 
