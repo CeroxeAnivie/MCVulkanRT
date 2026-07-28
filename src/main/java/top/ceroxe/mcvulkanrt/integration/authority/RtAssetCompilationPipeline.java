@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSnapshot;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetSubmissionStatus;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetRetirementLookup;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAnimationTextureSink;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
@@ -17,17 +18,19 @@ import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFailureStage;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotTaskStamp;
 import top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGate;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtAssetResourceSource;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCapturePreflight;
 
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** Bounded client-thread admission owner between G4 readiness, G5 capture and G7 workers. */
 final class RtAssetCompilationPipeline implements AutoCloseable {
     private static final int MAX_ADMISSIONS_PER_TICK = 256;
     private static final int MAX_COMPLETIONS_PER_TICK = RtAssetCompiler.DEFAULT_TASK_CAPACITY;
-    private static final long MAX_ADMISSION_NANOS_PER_TICK = 1_000_000L;
+    static final long MAX_ADMISSION_NANOS_PER_TICK = 1_000_000L;
     private static final int MAX_READY_HINTS_PER_POLL = 64;
     private static final int BLOCKED_RETIREMENT_SCANS_PER_TICK = 1 << 10;
 
@@ -38,6 +41,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private final RtDeferredSectionQueue deferredSections;
     private final RtBlockedSectionLedger blockedSections;
     private final RtSceneTransactionAssembler scene;
+    private final RtAnimationTextureSink animationTextureSink;
+    private final RtSectionResidencyPolicy residency;
+    private final Supplier<RtFrameEnvironmentSnapshot> frameEnvironment;
     private final RtSectionCapturePreflight preflight = new RtSectionCapturePreflight();
     private final RtAssetAdmissionTrace admissionTrace =
             new RtAssetAdmissionTrace(RtAssetAdmissionTrace.DEFAULT_CAPACITY);
@@ -114,9 +120,26 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             RtAssetCompiler injectedCompiler,
             RtSceneApplyGateway sceneGateway
     ) {
+        this(
+                registry, snapshots, assetResources, injectedCompiler, sceneGateway,
+                RtSectionResidencyPolicy.disabled(registry), () -> null
+        );
+    }
+
+    RtAssetCompilationPipeline(
+            RtAuthorityRegistry registry,
+            RtSnapshotFactory snapshots,
+            RtAssetResourceSource assetResources,
+            RtAssetCompiler injectedCompiler,
+            RtSceneApplyGateway sceneGateway,
+            RtSectionResidencyPolicy residency,
+            Supplier<RtFrameEnvironmentSnapshot> frameEnvironment
+    ) {
         this.registry = Objects.requireNonNull(registry, "registry");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots");
         this.assetResources = Objects.requireNonNull(assetResources, "assetResources");
+        this.residency = Objects.requireNonNull(residency, "residency");
+        this.frameEnvironment = Objects.requireNonNull(frameEnvironment, "frameEnvironment");
         compiler = injectedCompiler == null
                 ? new RtAssetCompiler(this::isCurrent)
                 : injectedCompiler;
@@ -124,25 +147,46 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         blockedSections = new RtBlockedSectionLedger(registry.readySectionCapacity());
         scene = sceneGateway == null ? null
                 : new RtSceneTransactionAssembler(sceneGateway, this::isCurrent);
-        if (scene != null) registry.installSectionRetirementGate(this::releaseSectionRetirement);
+        animationTextureSink = scene == null ? null : scene::offerAnimatedTexture;
+        if (scene != null) {
+            registry.installSectionRetirementGate(this::releaseSectionRetirement);
+            scene.installSectionResidencyObserver(residency);
+            residency.installRetirementRelease(this::releaseSectionResidency);
+            residency.installEvictionSafety(this::safeToEvictSection);
+        }
     }
 
     void tick() {
+        tick(MAX_ADMISSION_NANOS_PER_TICK);
+    }
+
+    void tick(long admissionNanos) {
         if (closed) return;
+        if (admissionNanos <= 0L) {
+            throw new IllegalArgumentException("asset admission budget must be positive");
+        }
         if (tickSequence == Long.MAX_VALUE) {
             gateFailed = true;
             return;
         }
         tickSequence++;
         synchronizeSceneEpochs();
+        residency.observeCamera(frameEnvironment.get());
         blockedSections.retireInvalidGenerations(registry, BLOCKED_RETIREMENT_SCANS_PER_TICK);
         drainCompletions(MAX_COMPLETIONS_PER_TICK);
+        residency.maintain();
         long started = System.nanoTime();
         admissions:
         for (int admitted = 0; admitted < MAX_ADMISSIONS_PER_TICK; admitted++) {
-            if (System.nanoTime() - started >= MAX_ADMISSION_NANOS_PER_TICK) break;
+            if (System.nanoTime() - started >= admissionNanos) break;
             long sectionKey = pollNextSection(((tickSequence + admitted) & 1L) == 0L);
             if (sectionKey == RtReadySectionQueue.EMPTY) break;
+            RtSectionResidencyPolicy.Admission residencyAdmission = residency.admission(sectionKey);
+            if (residencyAdmission != RtSectionResidencyPolicy.Admission.ADMIT) {
+                if (residencyAdmission == RtSectionResidencyPolicy.Admission.DEFER
+                        && !registry.requeueReadySection(sectionKey)) gateFailed = true;
+                continue;
+            }
             int priorDeferrals = polledDeferrals;
             preflightAttempts++;
             snapshots.preflightSection(sectionKey, preflight);
@@ -209,7 +253,9 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         }
         drainCompletions(MAX_COMPLETIONS_PER_TICK);
         if (scene != null) {
+            RtAssetResourceCatalog.drainAnimationUpdates(animationTextureSink, 256);
             scene.tick(blockedSections.size() != 0);
+            residency.maintain();
             retireOldWorldIdentitiesAfterAcceptedReset();
         }
         if (compiler.gateFailed()) gateFailed = true;
@@ -218,6 +264,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     RtAssetCompilationPipelineSnapshot snapshot() {
         RtAssetCompilerSnapshot compilerSnapshot = compiler.snapshot();
         RtSceneGateSnapshot sceneSnapshot = scene == null ? null : scene.snapshot();
+        RtSectionResidencySnapshot residencySnapshot = residency.snapshot();
         return new RtAssetCompilationPipelineSnapshot(
                 preflightAttempts, preflightCaptureRequired,
                 preflightEmptySections, preflightEmptyLocalNoOps,
@@ -250,30 +297,41 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 lastFailureStage, lastFailureDependencyFingerprint,
                 admissionTrace.capacity(), admissionTrace.boundedPayloadBytes(),
                 admissionTrace.nextSequence(), admissionTrace.overwritten(),
-                closed, gateFailed || compilerSnapshot.gateFailed()
+                closed, gateFailed || compilerSnapshot.gateFailed() || residencySnapshot.gateFailed()
                         || sceneSnapshot != null && sceneSnapshot.gateFailed(),
-                compilerSnapshot, sceneSnapshot
+                residencySnapshot, compilerSnapshot, sceneSnapshot
         );
+    }
+
+    RtSectionResidencySnapshot residencySnapshot() {
+        return residency.snapshot();
     }
 
     long acceptedSceneRevision() {
         return scene == null ? -1L : scene.acceptedSceneRevision();
     }
 
+    long acceptedDynamicEnvironmentRevision() {
+        return scene == null ? 0L : scene.acceptedDynamicEnvironmentRevision();
+    }
+
     long acceptedSceneResetCount() {
         return scene == null ? 0L : scene.acceptedResetCount();
     }
+
+    RtSceneTransactionAssembler sceneAssembler() { return scene; }
 
     boolean frameSemanticBlocked() {
         // A scene-local blocked ledger is only the dynamic half of replacement readiness. G6 may
         // already prove that an entire semantic domain lacks a correctness input before the first
         // affected Section is discovered. Publishing during that window produced a real black/
         // vanilla flicker in G10, so both sources now participate in the same fail-closed gate.
-        return RtSemanticGate.production().blockedCount() != 0 || blockedSections.size() != 0;
+        return RtSemanticGate.production().blockedCount() != 0 || blockedSections.size() != 0
+                || scene != null && scene.dynamicSemanticBlocked();
     }
 
     boolean frameGateFailed() {
-        return gateFailed || scene != null && scene.gateFailed();
+        return gateFailed || residency.gateFailed() || scene != null && scene.gateFailed();
     }
 
     @Override
@@ -288,6 +346,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         // leases before G7 performs its terminal zero-debt audit; reversing this order reports a
         // false compiler failure whenever shutdown catches a scene transaction in flight.
         if (scene != null) scene.close();
+        residency.close();
         compiler.close();
         drainCompletions(Integer.MAX_VALUE);
         RtAssetCompilerSnapshot finalCompiler = compiler.snapshot();
@@ -314,7 +373,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
 
     void requestSceneReset() {
         if (scene == null || closed) return;
-        scene.requestReset();
+        scene.requestReset(assetResources.current().generation());
     }
 
     private void retireOldWorldIdentitiesAfterAcceptedReset() {
@@ -332,7 +391,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 && observedAssetResourceGeneration == resourceGeneration) return;
         observedLevelEpoch = levelEpoch;
         observedAssetResourceGeneration = resourceGeneration;
-        requestSceneReset();
+        scene.requestReset(resourceGeneration);
     }
 
     boolean releaseSectionRetirement(
@@ -362,6 +421,24 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             gateFailed = true;
         }
         return false;
+    }
+
+    private boolean releaseSectionResidency(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        return releaseSectionRetirement(sectionKey, levelEpoch, recordGeneration);
+    }
+
+    private boolean safeToEvictSection(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        return !compiler.hasWorkFor(sectionKey, levelEpoch, recordGeneration)
+                && (scene == null || !scene.hasOpenResultFor(
+                sectionKey, levelEpoch, recordGeneration));
     }
 
     private void handleCaptureRefusal(
@@ -450,6 +527,11 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             polledDeferrals = 0;
             return RtReadySectionQueue.EMPTY;
         }
+        long held = residency.pollHeldCandidate();
+        if (held != RtReadySectionQueue.EMPTY) {
+            polledDeferrals = deferredSections.cancel(held);
+            return held;
+        }
         long sectionKey;
         if (deferredFirst) {
             sectionKey = deferredSections.pollDue(tickSequence);
@@ -507,6 +589,11 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 if (!closed) defer(completion.stamp().key(), 0);
             }
             if (completion.result() != null) {
+                if (residency.discardsResultForPendingEviction(completion.result())) {
+                    completion.result().close();
+                    resultsClosed++;
+                    continue;
+                }
                 if (scene == null || closed) {
                     completion.result().close();
                     resultsClosed++;

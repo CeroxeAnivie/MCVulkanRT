@@ -124,6 +124,13 @@ final class RtSceneResultQueue {
         return maximumSize;
     }
 
+    boolean contains(long sectionKey, long levelEpoch, long recordGeneration) {
+        int index = indexBySection.get(sectionKey);
+        if (index < 0) return false;
+        RtSnapshotTaskStamp stamp = results[index].stamp();
+        return stamp.levelEpoch() == levelEpoch && stamp.recordGeneration() == recordGeneration;
+    }
+
     record Drain(
             RtAssetBuildResult[] results,
             long stale,

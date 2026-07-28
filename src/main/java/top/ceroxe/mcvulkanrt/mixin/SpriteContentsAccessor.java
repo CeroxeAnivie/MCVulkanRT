@@ -10,4 +10,9 @@ import org.spongepowered.asm.mixin.gen.Accessor;
 public interface SpriteContentsAccessor {
     @Accessor("originalImage")
     NativeImage mcvulkanrt$originalImage();
+
+    /** Read only for its length while freezing the resource-generation definition. */
+    @Accessor("byMipLevel")
+    NativeImage[] mcvulkanrt$byMipLevel();
+
 }

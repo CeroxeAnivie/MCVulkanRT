@@ -1,9 +1,14 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorStateReporter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentReporter;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceReloadReporter;
 
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -98,6 +103,10 @@ public final class McAuthorityObserverReporter {
         RtAssetCompilerReporter.reportFinal(pipeline);
         RtSnapshotReporter.reportFinal(McAuthorityObservers.snapshotFactorySnapshot());
         RtSceneReporter.reportFinal(pipeline == null ? null : pipeline.scene());
+        RtFrameEnvironmentReporter.reportFinal(McAuthorityObservers.frameEnvironmentSnapshot());
+        RtActorStateReporter.reportFinal(McAuthorityObservers.actorStateSnapshot());
+        RtTransientStateReporter.reportFinal(McAuthorityObservers.transientStateSnapshot());
+        RtAssetResourceReloadReporter.reportFinal(RtAssetResourceCatalog.snapshot());
     }
 
     private static void report(String phase, McAuthorityObserverSnapshot snapshot) {

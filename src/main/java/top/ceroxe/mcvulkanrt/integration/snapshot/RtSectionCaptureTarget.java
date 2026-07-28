@@ -14,7 +14,16 @@ public interface RtSectionCaptureTarget {
             int localZ,
             int blockStateId,
             int fluidStateId,
-            int packedLight
+            int packedLight,
+            float shadeBrightness,
+            boolean collisionShapeFullBlock
+    );
+
+    void aoOcclusion(int localX, int localY, int localZ, boolean translucent);
+
+    void sectionShading(
+            boolean ambientOcclusionEnabled,
+            float down, float up, float north, float south, float west, float east
     );
 
     void centerVoxel(
@@ -33,6 +42,11 @@ public interface RtSectionCaptureTarget {
             int color1,
             int color2,
             int color3
+    );
+
+    void fluidSurface(
+            int localX, int localY, int localZ,
+            int tintRgb, float flowX, float flowZ
     );
 
     void blockEntity(long blockPos);

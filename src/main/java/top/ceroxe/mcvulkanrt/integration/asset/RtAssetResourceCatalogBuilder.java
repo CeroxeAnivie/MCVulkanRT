@@ -1,8 +1,8 @@
 package top.ceroxe.mcvulkanrt.integration.asset;
 
-import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.FluidModel;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.block.dispatch.SingleVariant;
 import net.minecraft.client.renderer.block.dispatch.WeightedVariants;
@@ -18,10 +18,11 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.random.Weighted;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.FluidState;
 import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.mixin.MultiPartModelAccessor;
 import top.ceroxe.mcvulkanrt.mixin.SingleVariantAccessor;
-import top.ceroxe.mcvulkanrt.mixin.SpriteContentsAccessor;
 import top.ceroxe.mcvulkanrt.mixin.WeightedVariantsAccessor;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.TextureAsset;
@@ -35,6 +36,7 @@ import java.util.Objects;
 
 /** Reload-thread freezer. Every Minecraft-owned value is copied before this method returns. */
 final class RtAssetResourceCatalogBuilder {
+    private static final long MAXIMUM_ANIMATION_RETAINED_BYTES = 128L << 20;
     private final ModelManager modelManager;
     private final IdentityHashMap<BlockStateModel, RtResolvedModel> models = new IdentityHashMap<>();
     private final IdentityHashMap<BlockStateModel, Boolean> visiting = new IdentityHashMap<>();
@@ -45,8 +47,10 @@ final class RtAssetResourceCatalogBuilder {
     private final ArrayList<TextureAsset> textures = new ArrayList<>();
     private final Map<MaterialKey, MaterialAsset> materialsByKey = new HashMap<>();
     private final ArrayList<MaterialAsset> materials = new ArrayList<>();
+    private final ArrayList<RtAnimatedTextureTimeline> animatedTextures = new ArrayList<>();
     private final ArrayList<BlockStateModelPart> multipartScratch = new ArrayList<>();
     private long retainedPixelBytes;
+    private long animationRetainedPixelBytes;
 
     private RtAssetResourceCatalogBuilder(ModelManager modelManager) {
         this.modelManager = Objects.requireNonNull(modelManager, "modelManager");
@@ -88,14 +92,53 @@ final class RtAssetResourceCatalogBuilder {
                 throw new IllegalStateException("block state registry contains an ID hole at " + stateId);
             }
         }
+        int maximumFluidStateId = 0;
+        for (FluidState state : Fluid.FLUID_STATE_REGISTRY) {
+            maximumFluidStateId = Math.max(maximumFluidStateId, Fluid.FLUID_STATE_REGISTRY.getId(state));
+        }
+        RtResolvedFluidModel[] fluidModels =
+                new RtResolvedFluidModel[Math.addExact(maximumFluidStateId, 1)];
+        for (FluidState state : Fluid.FLUID_STATE_REGISTRY) {
+            int stateId = Fluid.FLUID_STATE_REGISTRY.getId(state);
+            if (stateId < 0 || stateId >= fluidModels.length || fluidModels[stateId] != null) {
+                throw new IllegalStateException("fluid state registry IDs are invalid or duplicated");
+            }
+            fluidModels[stateId] = freezeFluidModel(
+                    modelManager.getFluidStateModelSet().get(state)
+            );
+        }
+        for (int stateId = 0; stateId < fluidModels.length; stateId++) {
+            if (fluidModels[stateId] == null) {
+                throw new IllegalStateException("fluid state registry contains an ID hole at " + stateId);
+            }
+        }
         long elapsed = Math.max(0L, System.nanoTime() - started);
         return new RtAssetResourceGeneration(
                 generation, stateModels, blockStates,
                 parts.toArray(RtResolvedPart[]::new),
-                tintIndices,
+                tintIndices, fluidModels,
                 textures.toArray(TextureAsset[]::new),
                 materials.toArray(MaterialAsset[]::new),
+                animatedTextures.toArray(RtAnimatedTextureTimeline[]::new),
                 retainedPixelBytes, elapsed
+        );
+    }
+
+    private RtResolvedFluidModel freezeFluidModel(FluidModel model) {
+        FrozenTexture stillTexture = freezeTexture(model.stillMaterial().sprite());
+        FrozenTexture flowingTexture = freezeTexture(model.flowingMaterial().sprite());
+        MaterialAsset still = freezeMaterial(stillTexture, model.layer(), 0);
+        MaterialAsset flowing = freezeMaterial(flowingTexture, model.layer(), 0);
+        MaterialAsset overlay = null;
+        boolean animated = stillTexture.animated || flowingTexture.animated;
+        if (model.overlayMaterial() != null) {
+            FrozenTexture overlayTexture = freezeTexture(model.overlayMaterial().sprite());
+            overlay = freezeMaterial(overlayTexture, model.layer(), 0);
+            animated |= overlayTexture.animated;
+        }
+        return new RtResolvedFluidModel(
+                still.id(), flowing.id(), overlay == null ? -1L : overlay.id(),
+                model.tintSource() != null, animated
         );
     }
 
@@ -196,29 +239,34 @@ final class RtAssetResourceCatalogBuilder {
         FrozenTexture existing = texturesBySprite.get(sprite);
         if (existing != null) return existing;
         SpriteContents contents = sprite.contents();
-        NativeImage image = ((SpriteContentsAccessor) (Object) contents).mcvulkanrt$originalImage();
         int width = contents.width();
         int height = contents.height();
-        byte[] rgba8 = new byte[Math.multiplyExact(Math.multiplyExact(width, height), 4)];
-        int cursor = 0;
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                int argb = image.getPixel(x, y);
-                rgba8[cursor++] = (byte) (argb >>> 16);
-                rgba8[cursor++] = (byte) (argb >>> 8);
-                rgba8[cursor++] = (byte) argb;
-                rgba8[cursor++] = (byte) (argb >>> 24);
-            }
-        }
         String logicalKey = sprite.atlasLocation() + "\u0000" + contents.name();
         long textureId = RtStableAssetIdLedger.texture(logicalKey);
-        TextureAsset asset = TextureAsset.builder(textureId, width, height)
-                .addressModes(TextureAsset.AddressMode.CLAMP_TO_EDGE, TextureAsset.AddressMode.CLAMP_TO_EDGE)
-                .filter(TextureAsset.Filter.NEAREST)
-                .pixelsRgba8(rgba8)
-                .build();
-        retainedPixelBytes = Math.addExact(retainedPixelBytes, rgba8.length);
-        FrozenTexture frozen = new FrozenTexture(asset, logicalKey, contents.isAnimated());
+        RtAnimatedTextureTimeline animation = RtSpriteAnimationFreezer.freeze(
+                contents, logicalKey, textureId);
+        TextureAsset asset;
+        if (animation == null) {
+            byte[] rgba8 = RtSpriteAnimationFreezer.copyStaticFrame(contents);
+            asset = TextureAsset.builder(textureId, width, height)
+                    .addressModes(TextureAsset.AddressMode.CLAMP_TO_EDGE,
+                            TextureAsset.AddressMode.CLAMP_TO_EDGE)
+                    .filter(TextureAsset.Filter.NEAREST)
+                    .pixelsRgba8(rgba8)
+                    .build();
+            retainedPixelBytes = Math.addExact(retainedPixelBytes, rgba8.length);
+        } else {
+            asset = animation.initialTexture();
+            animatedTextures.add(animation);
+            animationRetainedPixelBytes = Math.addExact(
+                    animationRetainedPixelBytes, animation.retainedPixelBytes());
+            if (animationRetainedPixelBytes > MAXIMUM_ANIMATION_RETAINED_BYTES) {
+                throw new IllegalStateException("resource generation exceeds the animation memory bound");
+            }
+            retainedPixelBytes = Math.addExact(
+                    retainedPixelBytes, animation.retainedPixelBytes());
+        }
+        FrozenTexture frozen = new FrozenTexture(asset, logicalKey, animation != null);
         texturesBySprite.put(sprite, frozen);
         textures.add(asset);
         return frozen;

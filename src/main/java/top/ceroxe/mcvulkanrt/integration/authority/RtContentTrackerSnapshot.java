@@ -28,6 +28,7 @@ public record RtContentTrackerSnapshot(
         long maximumFanoutSections,
         long readyAdmissions,
         long notReadyAdmissionsFiltered,
+        long neverNonEmptyAdmissionsFiltered,
         long readyStampCaptures,
         long rejectedStampCaptures,
         long stampValidations,

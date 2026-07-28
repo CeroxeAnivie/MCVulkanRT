@@ -11,9 +11,27 @@ final class McAuthorityObserverAuditSelfTestCases {
     static void runAll() throws InterruptedException {
         cleanDrainProducesCompleteSnapshot();
         tickDrainBudgetRetainsAndThenClearsDebt();
+        frameDrainBudgetRetainsAndThenClearsDebt();
         overflowPermanentlyFailsGate();
         wrongThreadsPermanentlyFailGate();
         externalFailurePermanentlyFailsGate();
+    }
+
+    private static void frameDrainBudgetRetainsAndThenClearsDebt() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(1 << 10);
+        int events = McAuthorityObserverHub.MAX_DRAIN_PER_FRAME + 17;
+        for (int index = 0; index < events; index++) {
+            check(hub.observe(
+                    McAuthorityEventType.SECTION_LIGHT_DIRTY, 0, index, 0L,
+                    0L, 0L, 0L, 0L, 0L, 0L
+            ), "frame-budget setup rejected event");
+        }
+        check(hub.maintainAtRenderFrame() == McAuthorityObserverHub.MAX_DRAIN_PER_FRAME
+                        && hub.snapshot().queueDepth() == 17L,
+                "frame maintenance exceeded its fixed work boundary or lost debt");
+        check(hub.maintainAtRenderFrame() == 17 && hub.snapshot().queueDepth() == 0L
+                        && !hub.snapshot().gateFailed(),
+                "frame maintenance did not converge retained event ownership");
     }
 
     private static void tickDrainBudgetRetainsAndThenClearsDebt() {

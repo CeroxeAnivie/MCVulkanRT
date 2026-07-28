@@ -22,13 +22,9 @@ public final class RtResolvedPart {
             for (RtResolvedQuad quad : this.quads[bucket]) Objects.requireNonNull(quad, "quad");
         }
         this.ambientOcclusion = ambientOcclusion;
-        int requirements = ambientOcclusion ? RtSectionAssetRequirements.AMBIENT_OCCLUSION : 0;
-        for (RtResolvedQuad[] bucket : this.quads) {
-            for (RtResolvedQuad quad : bucket) {
-                if (quad.animated()) requirements |= RtSectionAssetRequirements.ANIMATION_CLOCK;
-            }
-        }
-        requirementMask = requirements;
+        // Animation is owned by the stable texture generation. It is deliberately absent from
+        // Section build requirements: a sprite phase change must never recapture geometry.
+        requirementMask = ambientOcclusion ? RtSectionAssetRequirements.AMBIENT_OCCLUSION : 0;
     }
 
     RtResolvedQuad[] rawQuads(int bucket) {

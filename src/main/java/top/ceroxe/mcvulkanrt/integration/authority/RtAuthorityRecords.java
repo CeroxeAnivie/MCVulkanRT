@@ -38,6 +38,8 @@ final class RtSectionRecord {
     RtSectionRecord previousActive;
     RtSectionRecord nextActive;
     boolean empty;
+    /** Sticky only within one membership generation; protects non-empty-to-empty removals. */
+    boolean everNonEmpty;
     RtAuthorityRecordState state;
 
     RtSectionRecord(long sectionKey) {

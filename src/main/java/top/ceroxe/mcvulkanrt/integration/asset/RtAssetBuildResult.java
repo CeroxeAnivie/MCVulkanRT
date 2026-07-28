@@ -21,6 +21,7 @@ public final class RtAssetBuildResult implements AutoCloseable {
     private final MeshAsset mesh;
     private final SceneInstance instance;
     private final int quadCount;
+    private final long retainedMeshBytes;
     private final long reservedBytes;
     private volatile boolean published;
 
@@ -50,6 +51,7 @@ public final class RtAssetBuildResult implements AutoCloseable {
         this.mesh = built.mesh();
         this.instance = built.instance();
         this.quadCount = built.quadCount();
+        this.retainedMeshBytes = built.retainedMeshBytes();
         this.reservedBytes = reservedBytes;
     }
 
@@ -113,6 +115,12 @@ public final class RtAssetBuildResult implements AutoCloseable {
     public long reservedBytes() {
         requireOpen();
         return reservedBytes;
+    }
+
+    /** Exact immutable direct payload retained by this Section mesh generation. */
+    public long retainedMeshBytes() {
+        requireOpen();
+        return retainedMeshBytes;
     }
 
     public boolean isOpen() {

@@ -16,6 +16,7 @@ final class RtRetirementLifecycleSelfTestCases {
 
     static void runRegistryCases() {
         everyRecordKindConfirmsAndReclaimsWithoutScanning();
+        frameMaintenanceRetainsAndThenClearsRetirementDebt();
         readdUnlinksOldRetirementDebt();
         batchedTraverseReturnsEveryRetirementResource();
         worldResetClearsUnconfirmedDebt();
@@ -104,6 +105,46 @@ final class RtRetirementLifecycleSelfTestCases {
         check(fixture.registry.reclaimAcknowledgedRetirements(32) == 7,
                 "bounded tombstone reclamation did not consume every token");
         assertNoDebt(fixture.registry, "all-kind retirement");
+    }
+
+    private static void frameMaintenanceRetainsAndThenClearsRetirementDebt() {
+        Fixture fixture = new Fixture();
+        final int chunks = 16;
+        final int sectionsPerChunk = RtChunkMembershipIndex.MAX_SECTIONS_PER_CHUNK;
+        final int records = chunks * (sectionsPerChunk + 1);
+        fixture.level(true);
+        for (int index = 0; index < chunks; index++) {
+            long key = ChunkPos.pack(index, 17);
+            fixture.world.putChunk(key, -4, sectionsPerChunk);
+            fixture.chunk(McAuthorityEventType.CHUNK_ADD_HINT, key, 0L);
+        }
+        for (int index = 0; index < chunks; index++) {
+            long key = ChunkPos.pack(index, 17);
+            fixture.world.removeChunk(key);
+            fixture.chunk(McAuthorityEventType.CHUNK_REMOVED, key, 0L);
+        }
+        check(fixture.registry.snapshot().retiringRecords() == records,
+                "frame retirement setup did not retain every legal Chunk/Section record");
+
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(64, fixture.registry);
+        hub.maintainAtRenderFrame();
+        RtAuthorityRegistrySnapshot bounded = fixture.registry.snapshot();
+        check(bounded.retirementReclaimedRecords()
+                        == McAuthorityObserverHub.MAX_RETIREMENT_MAINTENANCE_PER_FRAME
+                        && bounded.retiringRecords()
+                        == records - McAuthorityObserverHub.MAX_RETIREMENT_MAINTENANCE_PER_FRAME
+                        && bounded.tombstoneRecords() == 0,
+                "one render frame exceeded its retirement budget or lost lifecycle ownership");
+
+        for (int pass = 0; pass < 8 && fixture.registry.pendingLifecycleDebt() != 0; pass++) {
+            hub.maintainAtRenderFrame();
+        }
+        RtAuthorityRegistrySnapshot drained = fixture.registry.snapshot();
+        check(fixture.registry.pendingLifecycleDebt() == 0
+                        && drained.retiringRecords() == 0
+                        && drained.tombstoneRecords() == 0
+                        && drained.retirementReclaimedRecords() == records,
+                "bounded frame retirement maintenance did not converge to zero debt");
     }
 
     private static void readdUnlinksOldRetirementDebt() {

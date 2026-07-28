@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompiler;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSnapshot;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneResidencyLimits;
 
 /** Low-frequency G7 export; worker and capture hot paths never format text. */
 final class RtAssetCompilerReporter {
@@ -22,14 +23,20 @@ final class RtAssetCompilerReporter {
         lastReportNanos = System.nanoTime();
         RtAssetCompilerSnapshot compiler = pipeline.compiler();
         LOGGER.info(
-                "{} installed: taskCapacity={}, workers={}, resultByteCapacity={}, perResultByteCapacity={}, stableIdCapacity={}, stableIdPrimitiveBytes={}, admissionPerTick=256, admissionBudgetNanos=1000000, readyQueue=bounded-coalescing, deferredQueue=bounded-coalescing-min-heap, blockedLedger=adaptive-bounded-exact-revision-event-woken, blockedRetirementScansPerTick=1024, workerLiveMinecraftRefs=false",
+                "{} installed: taskCapacity={}, workers={}, resultByteCapacity={}, perResultByteCapacity={}, stableIdCapacity={}, stableIdPrimitiveBytes={}, residencySoftMeshes={}, residencyHardMeshes={}, residencySoftBytes={}, residencyHardBytes={}, residencyConcurrentEvictions={}, residencyRetirementPollsPerMaintenance={}, admissionPerTick=256, admissionBudgetNanos=1000000, readyQueue=bounded-coalescing, deferredQueue=bounded-coalescing-min-heap, blockedLedger=adaptive-bounded-exact-revision-event-woken, blockedRetirementScansPerTick=1024, workerLiveMinecraftRefs=false",
                 RUNTIME_MARKER,
                 RtAssetCompiler.DEFAULT_TASK_CAPACITY,
                 RtAssetCompiler.DEFAULT_WORKERS,
                 compiler.resultByteCapacity(),
                 RtAssetCompiler.DEFAULT_PER_RESULT_BYTE_CAPACITY,
                 compiler.stableIdCapacity(),
-                compiler.stableIdPrimitiveBytes()
+                compiler.stableIdPrimitiveBytes(),
+                RtSceneResidencyLimits.SOFT_RESIDENT_MESHES,
+                RtSceneResidencyLimits.HARD_RESIDENT_MESHES,
+                RtSceneResidencyLimits.SOFT_RETAINED_MESH_BYTES,
+                RtSceneResidencyLimits.HARD_RETAINED_MESH_BYTES,
+                RtSceneResidencyLimits.MAX_CONCURRENT_EVICTIONS,
+                RtSceneResidencyLimits.MAX_RETIREMENT_POLLS_PER_MAINTENANCE
         );
     }
 
@@ -77,8 +84,9 @@ final class RtAssetCompilerReporter {
             RtAssetCompilerSnapshot compiler,
             String verdict
     ) {
+        RtSectionResidencySnapshot residency = pipeline.residency();
         LOGGER.info(
-                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/empty:{}/emptyLocalNoOp:{}/emptyRemovalCapture:{}/notReady:{}/awaitingAuthority:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
+                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/empty:{}/emptyLocalNoOp:{}/emptyRemovalCapture:{}/notReady:{}/awaitingAuthority:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, residency=count:{}/peak:{}/bytes:{}/peakBytes:{}/evictions:{}/completed:{}/capacity:{}/distance:{}/admissions:{}/{}/{}/heldAdmitted:{}/deferred:{}/held:{}/staleHeld:{}/resetCancelled:{}/{}/closeDiscarded:{}/{}/cameraChanges:{}/readyRequeues:{}/permits:general:{}/held:{}/pendingDebt:{}/heldDebt:{}/cameraReady:{}/saturated:{}/pending:{}/candidateHeld:{}/gateFailed:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
                 RUNTIME_MARKER, phase, verdict,
                 pipeline.preflightAttempts(), pipeline.preflightCaptureRequired(),
                 pipeline.preflightEmptySections(), pipeline.preflightEmptyLocalNoOps(),
@@ -109,6 +117,23 @@ final class RtAssetCompilerReporter {
                 pipeline.blockedSuppressedWakeups(), pipeline.blockedRetiredGenerations(),
                 pipeline.blockedRetirementScans(),
                 pipeline.blockedBackpressure(), pipeline.boundedBlockedPrimitiveBytes(),
+                residency.residentMeshes(), residency.maximumResidentMeshes(),
+                residency.retainedMeshBytes(), residency.maximumRetainedMeshBytes(),
+                residency.evictionRequests(), residency.evictionCompletions(),
+                residency.capacityEvictions(), residency.distanceSwaps(),
+                residency.initialAdmissions(), residency.residentUpdateAdmissions(),
+                residency.replacementAdmissions(), residency.heldCandidateAdmissions(),
+                residency.deferredCandidates(),
+                residency.heldCandidates(), residency.staleHeldCandidates(),
+                residency.evictionsCancelledByReset(),
+                residency.heldCandidatesCancelledByReset(),
+                residency.evictionsDiscardedOnClose(),
+                residency.heldCandidatesDiscardedOnClose(),
+                residency.cameraSectionChanges(), residency.readyRequeues(),
+                residency.generalVacancyPermits(), residency.heldVacancyPermits(),
+                residency.pendingEvictions(),
+                residency.heldCandidateDebt(), residency.cameraReady(), residency.saturated(),
+                residency.evictionPending(), residency.candidateHeld(), residency.gateFailed(),
                 pipeline.lastFailureSectionKey(),
                 pipeline.lastFailureStatus(), pipeline.lastFailureStage(),
                 pipeline.lastFailureDependencyFingerprint(), pipeline.admissionTraceSequence(),

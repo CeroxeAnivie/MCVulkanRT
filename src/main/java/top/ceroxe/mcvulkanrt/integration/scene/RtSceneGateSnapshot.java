@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.scene;
 
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSnapshot;
 
 import java.util.Objects;
 
@@ -10,6 +11,19 @@ public record RtSceneGateSnapshot(
         long acceptedSceneRevision,
         long nextSceneRevision,
         long acceptedResourceGeneration,
+        long acceptedSectionResourceClosureGeneration,
+        long acceptedDynamicEnvironmentRevision,
+        long acceptedDynamicEnvironmentLevelEpoch,
+        long actorSatisfiedEnvironmentRevision,
+        long transientSatisfiedEnvironmentRevision,
+        long transientBlockerKindMask,
+        String actorBlockerStatus,
+        int pendingTextureUpdates,
+        int maximumPendingTextureUpdates,
+        long coalescedTextureUpdates,
+        long textureUpdateBackpressure,
+        long staleTextureGenerations,
+        long textureUpdatesDiscardedOnClose,
         int pendingResults,
         int maximumPendingResults,
         int openResultLeases,
@@ -38,6 +52,15 @@ public record RtSceneGateSnapshot(
         long upsertedInstances,
         long removedMeshes,
         long removedInstances,
+        int residentSectionMeshes,
+        int maximumResidentSectionMeshes,
+        long retainedSectionMeshBytes,
+        long maximumRetainedSectionMeshBytes,
+        long residentMeshUpserts,
+        long residentMeshReplacements,
+        long residentMeshRemovals,
+        long residentMeshRemovalMisses,
+        long residentMeshResets,
         long assemblyP95Nanos,
         long assemblyMaximumNanos,
         long assemblySecondMaximumNanos,
@@ -57,6 +80,8 @@ public record RtSceneGateSnapshot(
         long applyWallSecondMaximumNanos,
         RtLifecycleFailureCode lastFailureCode,
         String lastFailureType,
+        String lastFailureDetail,
+        RtActorSceneCompilerSnapshot actorCompiler,
         boolean closed,
         boolean gateFailed
 ) {
@@ -64,5 +89,7 @@ public record RtSceneGateSnapshot(
         Objects.requireNonNull(takeoverState, "takeoverState");
         Objects.requireNonNull(lastFailureCode, "lastFailureCode");
         lastFailureType = Objects.requireNonNull(lastFailureType, "lastFailureType");
+        lastFailureDetail = Objects.requireNonNull(lastFailureDetail, "lastFailureDetail");
+        actorBlockerStatus = Objects.requireNonNull(actorBlockerStatus, "actorBlockerStatus");
     }
 }

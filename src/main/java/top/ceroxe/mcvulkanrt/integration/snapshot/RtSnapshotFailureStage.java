@@ -15,5 +15,6 @@ public enum RtSnapshotFailureStage {
     MODEL_TINT,
     CHUNK_OWNER,
     BLOCK_ENTITY,
-    POST_VALIDATION
+    POST_VALIDATION,
+    FLUID_SURFACE
 }

@@ -40,6 +40,9 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private long previousSceneResetCount = -1L;
     private long nextFrameSequence;
     private long requestsBuilt;
+    private long capturesStaged;
+    private long capturesCommitted;
+    private long capturesAborted;
     private long submissionsAdmitted;
     private long framesScheduled;
     private long providerDeferred;
@@ -94,6 +97,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
             int height,
             CameraState camera,
             EnvironmentState environment,
+            LightmapState lightmap,
             DistanceFogState fog,
             long acceptedSceneRevision,
             long acceptedSceneResetCount,
@@ -117,7 +121,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
         }
         if (!gateFailed && !semanticBlocked
                 && acceptedSceneRevision >= 0L && width > 0 && height > 0) {
-            prepareRequest(width, height, camera, environment, fog,
+            prepareRequest(width, height, camera, environment, lightmap, fog,
                     acceptedSceneRevision, acceptedSceneResetCount);
             admitPrepared();
         }
@@ -127,7 +131,8 @@ public final class RtFrameCoordinator implements AutoCloseable {
 
     public synchronized RtFrameGateSnapshot snapshot() {
         return new RtFrameGateSnapshot(
-                nextFrameSequence, requestsBuilt, submissionsAdmitted, framesScheduled,
+                nextFrameSequence, capturesStaged, capturesCommitted, capturesAborted,
+                requestsBuilt, submissionsAdmitted, framesScheduled,
                 providerDeferred, admissionBackpressure, ledgerBackpressure,
                 semanticBlockedSkips, preparedRequestsCancelledForSemanticBlock, pollCommands,
                 pollNotReady, completedLeases, leasesClosed, leasesTransferred, supersededFrames,
@@ -157,6 +162,18 @@ public final class RtFrameCoordinator implements AutoCloseable {
     public synchronized void recordExternalFailure(Throwable failure) {
         if (!closed && !gateFailed) fail(RtLifecycleFailureCode.COMMAND_FAILED,
                 Objects.requireNonNull(failure, "failure"));
+    }
+
+    synchronized void recordCaptureStaged() {
+        capturesStaged = incrementMetric(capturesStaged);
+    }
+
+    synchronized void recordCaptureCommitted() {
+        capturesCommitted = incrementMetric(capturesCommitted);
+    }
+
+    synchronized void recordCaptureAborted() {
+        capturesAborted = incrementMetric(capturesAborted);
     }
 
     @Override
@@ -216,6 +233,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
             int height,
             CameraState camera,
             EnvironmentState environment,
+            LightmapState lightmap,
             DistanceFogState fog,
             long acceptedSceneRevision,
             long acceptedSceneResetCount
@@ -230,7 +248,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
                         nextFrameSequence, width, height, camera)
                 .minimumSceneRevision(acceptedSceneRevision)
                 .environment(Objects.requireNonNull(environment, "environment"))
-                .lightmap(LightmapState.fullIntensity())
+                .lightmap(Objects.requireNonNull(lightmap, "lightmap"))
                 .fog(Objects.requireNonNull(fog, "fog"));
         if (previousCamera == null || cameraCut(previousCamera, camera)) {
             builder.resetTemporalHistory(HistoryResetReason.CAMERA_CUT);
@@ -494,5 +512,9 @@ public final class RtFrameCoordinator implements AutoCloseable {
                 + previous.forwardY() * current.forwardY()
                 + previous.forwardZ() * current.forwardZ();
         return dx * dx + dy * dy + dz * dz > 256.0D || directionDot < 0.5F;
+    }
+
+    private static long incrementMetric(long value) {
+        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
     }
 }

@@ -2,12 +2,19 @@ package top.ceroxe.mcvulkanrt.integration.scene;
 
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetBuildResult;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
+import top.ceroxe.rt.renderer.api.TextureAsset;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
 
 /** One immutable transaction plus every G7 result lease retained through its acceptance. */
 final class RtSceneTransactionBatch {
     final SceneTransaction transaction;
     final RtAssetBuildResult[] results;
+    final TextureAsset[] textureUpdates;
+    final long textureUpdateGeneration;
     final long resourceGeneration;
+    /** True only when this batch carries the complete Section texture/material closure. */
+    final boolean publishesSectionResourceClosure;
+    final RtActorSceneDelta actorDelta;
     final boolean reset;
     final long resetSequence;
     final long assemblyNanos;
@@ -17,14 +24,22 @@ final class RtSceneTransactionBatch {
     RtSceneTransactionBatch(
             SceneTransaction transaction,
             RtAssetBuildResult[] results,
+            TextureAsset[] textureUpdates,
+            long textureUpdateGeneration,
             long resourceGeneration,
+            boolean publishesSectionResourceClosure,
+            RtActorSceneDelta actorDelta,
             boolean reset,
             long resetSequence,
             long assemblyNanos
     ) {
         this.transaction = transaction;
         this.results = results;
+        this.textureUpdates = textureUpdates;
+        this.textureUpdateGeneration = textureUpdateGeneration;
         this.resourceGeneration = resourceGeneration;
+        this.publishesSectionResourceClosure = publishesSectionResourceClosure;
+        this.actorDelta = actorDelta;
         this.reset = reset;
         this.resetSequence = resetSequence;
         this.assemblyNanos = assemblyNanos;

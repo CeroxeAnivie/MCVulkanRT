@@ -18,6 +18,7 @@ public final class RtContentDependencySelfTest {
         backloggedReconciliationFrontiersRemainOrdered();
         contentDebtDiagnosticsSeparateQueueAndStagedLights();
         readyAdmissionFiltersIncompleteActiveNeighbors();
+        neverNonEmptyFastPathPreservesRemovalAndGenerationBoundaries();
         unloadReplacementRejectsOldIncrementalTicket();
         boundaryAndExactDependencyInvalidation();
         RtPacketReconciliationFrontierSelfTestCases.run();
@@ -44,6 +45,7 @@ public final class RtContentDependencySelfTest {
         long centerSection = SectionPos.asLong(0, 0, 0);
         fixture.world.putChunk(centerChunk, -2, 5);
         fixture.world.putChunk(neighborChunk, -2, 5);
+        fixture.world.setSectionEmpty(centerSection, false);
         fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, centerChunk, 0L, 0L, 0L);
         fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, neighborChunk, 0L, 0L, 0L);
 
@@ -70,6 +72,49 @@ public final class RtContentDependencySelfTest {
                 "neighbor completion did not re-admit the previously filtered Section");
         check(fixture.registry.captureDependencyStamp(centerSection) != null,
                 "re-admitted center Section still lacked an exact dependency stamp");
+    }
+
+    private static void neverNonEmptyFastPathPreservesRemovalAndGenerationBoundaries() {
+        Fixture fixture = new Fixture();
+        fixture.activateLevel();
+        long chunkKey = ChunkPos.pack(0, 0);
+        long sectionKey = SectionPos.asLong(0, 0, 0);
+        fixture.world.putChunk(chunkKey, -2, 5);
+        fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, chunkKey, 0L, 0L, 0L);
+        long initialTicket = fixture.nextTicket();
+        fixture.fullPacket(chunkKey, initialTicket);
+        fixture.fullQueued(chunkKey, initialTicket, -3, 0b111_1111L);
+        fixture.lightApplied(chunkKey, initialTicket, true);
+        fixture.commitBoundary();
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() == 0
+                        && fixture.registry.contentSnapshot().neverNonEmptyAdmissionsFiltered() > 0L,
+                "initial all-air generation entered G7 ready debt");
+
+        fixture.world.setSectionEmpty(sectionKey, false);
+        fixture.event(McAuthorityEventType.SECTION_EMPTINESS_HINT, 0, sectionKey, 0L, 0L, 0L);
+        fixture.blockChanged(new BlockPos(1, 1, 1));
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() > 0,
+                "first non-empty observation did not admit the Section generation");
+        fixture.clearReadySections();
+
+        fixture.world.setSectionEmpty(sectionKey, true);
+        fixture.event(McAuthorityEventType.SECTION_EMPTINESS_HINT, 0, sectionKey, 0L, 0L, 0L);
+        fixture.blockChanged(new BlockPos(1, 1, 1));
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() > 0,
+                "non-empty-to-empty transition was filtered before G7/G8 removal");
+        fixture.clearReadySections();
+
+        long replacementTicket = fixture.nextTicket();
+        fixture.fullPacket(chunkKey, replacementTicket);
+        fixture.fullQueued(chunkKey, replacementTicket, -3, 0b111_1111L);
+        fixture.lightApplied(chunkKey, replacementTicket, true);
+        fixture.commitBoundary();
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() == 0,
+                "replacement all-air generation inherited prior generation publication history");
     }
 
     private static void fullTicketLifecycleAndClassification() {
@@ -454,6 +499,12 @@ public final class RtContentDependencySelfTest {
         void drainContentOnly() {
             while (registry.pendingContentEvents() != 0) {
                 registry.processPendingContentEvents(Integer.MAX_VALUE, Long.MAX_VALUE);
+            }
+        }
+
+        void clearReadySections() {
+            while (registry.pollReadySection() != RtReadySectionQueue.EMPTY) {
+                // Test-only acknowledgement of the coalescing queue; no downstream owner exists.
             }
         }
     }

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceGeneration;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetTestResources;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompiler;
@@ -14,8 +15,9 @@ public final class RtAssetPipelineSelfTestCases {
         blockedLedgerIsBoundedAndEventWoken();
         authorityDebtDoesNotHotRetry();
         neverPublishedEmptySectionBypassesSnapshotAndWorker();
+        emptySectionBecomingNonEmptyLeavesAuthorityFastPath();
         publishedSectionBecomingEmptyStillEmitsRemoval();
-        knownSemanticBlockerNeverReachesCapture();
+        animatedGeometryCompilesOnceWithoutTimedRecapture();
         compilerCompletionBackpressureIsRetried();
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
         try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
@@ -154,73 +156,45 @@ public final class RtAssetPipelineSelfTestCases {
                 "blocked ledger cleanup lost peak evidence or retained debt");
     }
 
-    private static void knownSemanticBlockerNeverReachesCapture() {
-        RtAssetResourceGeneration resources = RtAssetTestResources.cube(2L, true, false);
-        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, true, false)) {
+    private static void animatedGeometryCompilesOnceWithoutTimedRecapture() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(2L, false, true);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, false, false)) {
             RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
                     fixture.registry(), fixture.factory(), () -> resources
             );
             try {
-                for (int index = 0; index < 64; index++) pipeline.tick();
-                RtAssetCompilationPipelineSnapshot blocked = pipeline.snapshot();
-                check(blocked.preflightAttempts() > 0L
-                                && blocked.preflightBlockedAmbientOcclusion() == blocked.preflightAttempts(),
-                        "known AO blocker was not classified before capture");
-                check(blocked.captureAttempts() == 0L && blocked.captured() == 0L
-                                && blocked.compiler().started() == 0L,
-                        "known AO blocker escaped into G5 capture or the G7 worker");
-                check(blocked.readySectionDebt() == 0 && blocked.deferredSectionDebt() == 0
-                                && blocked.blockedSectionDebt() > 0,
-                        "semantic blocker was modeled as retryable queue debt");
-                long stableAttempts = blocked.preflightAttempts();
-                for (int index = 0; index < 256; index++) pipeline.tick();
-                check(pipeline.snapshot().preflightAttempts() == stableAttempts,
-                        "blocked Section entered a timed hot-retry loop");
-
-                RtAssetAdmissionTraceEntry blockedTrace = pipeline.admissionTraceEntry(
-                        blocked.admissionTraceSequence() - 1L
-                );
-                check(blockedTrace != null && blockedTrace.preflightAdmission()
-                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION,
-                        "blocked trace did not retain a wakeable Section key");
-                long sectionKey = blockedTrace.sectionKey();
-                check(fixture.registry().requeueReadySection(sectionKey),
-                        "same-revision ready hint could not be queued");
-                pipeline.tick();
-                RtAssetCompilationPipelineSnapshot suppressed = pipeline.snapshot();
-                check(suppressed.preflightAttempts() == stableAttempts
-                                && suppressed.blockedSuppressedWakeups() == 1L
-                                && suppressed.blockedWakeups() == 0L,
-                        "unrelated ready hint repeated blocked semantic preflight");
-
-                fixture.changeBlockInsideSection(sectionKey);
-                RtAssetCompilationPipelineSnapshot woken = pipeline.snapshot();
-                for (int attempt = 0; attempt < 64 && woken.blockedWakeups() == 0L; attempt++) {
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                RtAssetCompilationPipelineSnapshot built = pipeline.snapshot();
+                while (built.completions() == 0L || built.readySectionDebt() != 0
+                        || built.compiler().pending() != 0 || built.compiler().building() != 0
+                        || built.compiler().completed() != 0) {
                     pipeline.tick();
-                    woken = pipeline.snapshot();
+                    built = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("animated Section did not compile and drain");
+                    }
+                    Thread.onSpinWait();
                 }
-                check(woken.preflightAttempts() == stableAttempts + 1L
-                                && woken.blockedWakeups() == 1L
-                                && woken.captureAttempts() == 0L,
-                        "event wake did not re-evaluate exactly once before re-blocking");
-                RtAssetAdmissionTraceEntry trace = pipeline.admissionTraceEntry(
-                        woken.admissionTraceSequence() - 1L
-                );
-                check(trace != null && trace.preflightAdmission()
-                                == top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission.BLOCKED_AMBIENT_OCCLUSION
-                                && trace.captureStatus() == null,
-                        "blocked admission trace fabricated a G5 capture result");
-                check(!woken.gateFailed(), "declared semantic blocker failed the G7 scope gate");
-                check(RtAssetCompilerReporter.verdict(woken).equals("PASS"),
-                        "declared semantic blocked debt was mislabeled as operational draining");
-
-                int blockedBeforeUnload = woken.blockedSectionDebt();
-                fixture.unloadOriginChunk();
-                for (int scan = 0; scan < 16; scan++) pipeline.tick();
-                RtAssetCompilationPipelineSnapshot retired = pipeline.snapshot();
-                check(retired.blockedSectionDebt() == 0
-                                && retired.blockedRetiredGenerations() >= blockedBeforeUnload,
-                        "unloaded blocked generations were not retired within one table scan");
+                check(built.preflightBlockedAnimationClock() == 0L
+                                && built.blockedSectionDebt() == 0
+                                && built.captureAttempts() > 0L
+                                && built.captured() == built.captureAttempts()
+                                && built.submitted() == built.captured()
+                                && built.completions() == built.submitted()
+                                && built.compiler().built() == built.completions(),
+                        "animated geometry did not preserve the G4-G7 admission/build ledger");
+                long captures = built.captureAttempts();
+                long submissions = built.submitted();
+                long completions = built.completions();
+                for (int tick = 0; tick < 512; tick++) pipeline.tick();
+                RtAssetCompilationPipelineSnapshot stable = pipeline.snapshot();
+                check(stable.captureAttempts() == captures
+                                && stable.submitted() == submissions
+                                && stable.completions() == completions
+                                && stable.blockedSectionDebt() == 0
+                                && !stable.gateFailed(),
+                        "animation time alone recaptured or rebuilt immutable Section geometry");
             } finally {
                 pipeline.close();
             }
@@ -282,18 +256,67 @@ public final class RtAssetPipelineSelfTestCases {
                     pipeline.tick();
                 }
                 RtAssetCompilationPipelineSnapshot snapshot = pipeline.snapshot();
-                check(snapshot.preflightEmptySections() > 0L
-                                && snapshot.preflightEmptyLocalNoOps()
-                                == snapshot.preflightEmptySections()
+                check(snapshot.preflightEmptySections() == 0L
+                                && snapshot.preflightEmptyLocalNoOps() == 0L
                                 && snapshot.preflightEmptyRemovalCaptures() == 0L,
-                        "never-published empty Section was not classified as an owner-local no-op");
+                        "G4-filtered empty Section leaked into G7 preflight");
+                check(fixture.registry().contentSnapshot().neverNonEmptyAdmissionsFiltered() > 0L,
+                        "never-published empty Section was not filtered at its G4 source");
                 check(snapshot.captureAttempts() == 0L && snapshot.captured() == 0L
                                 && snapshot.compiler().started() == 0L
                                 && snapshot.compiler().empty() == 0L
-                                && snapshot.compiler().stableIdEntries() == 0,
+                                && snapshot.compiler().stableIdEntries() == 0
+                                && fixture.sourcePreflightCalls() == 0L,
                         "empty no-op consumed a snapshot, worker slot, completion, or stable ID");
                 check(!snapshot.gateFailed(), "empty no-op failed the G7 scope gate");
                 RtAssetPipelineJfrSelfTestCases.assertRecorded(snapshot);
+            } finally {
+                pipeline.close();
+            }
+        }
+    }
+
+    private static void emptySectionBecomingNonEmptyLeavesAuthorityFastPath() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(7L, false, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, false, false, false)) {
+            RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
+                    fixture.registry(), fixture.factory(), () -> resources
+            );
+            try {
+                for (int tick = 0; tick < 256 && pipeline.snapshot().readySectionDebt() != 0;
+                     tick++) pipeline.tick();
+                RtAssetCompilationPipelineSnapshot empty = pipeline.snapshot();
+                check(empty.readySectionDebt() == 0 && empty.preflightEmptyLocalNoOps() == 0L
+                                && fixture.registry().contentSnapshot()
+                                .neverNonEmptyAdmissionsFiltered() > 0L
+                                && fixture.sourcePreflightCalls() == 0L,
+                        "initial empty authority state did not stop at the G4 fast path");
+
+                fixture.makeOriginSectionNonEmpty();
+                long attemptsBeforeDrain = pipeline.snapshot().preflightAttempts();
+                for (int tick = 0; tick < 64; tick++) pipeline.tick();
+                check(pipeline.snapshot().preflightAttempts() == attemptsBeforeDrain,
+                        "queued emptiness reconciliation allowed stale authority admission");
+
+                fixture.changeBlockInsideSection(SectionPos.asLong(0, 0, 0));
+                long deadline = System.nanoTime() + 10_000_000_000L;
+                RtAssetCompilationPipelineSnapshot rebuilt = pipeline.snapshot();
+                while (rebuilt.compiler().built() == 0L || rebuilt.readySectionDebt() != 0
+                        || rebuilt.compiler().pending() != 0 || rebuilt.compiler().building() != 0
+                        || rebuilt.compiler().completed() != 0) {
+                    pipeline.tick();
+                    rebuilt = pipeline.snapshot();
+                    if (System.nanoTime() >= deadline) {
+                        throw new AssertionError("empty-to-nonempty transition did not drain");
+                    }
+                    Thread.onSpinWait();
+                }
+                check(rebuilt.preflightCaptureRequired() > 0L
+                                && fixture.sourcePreflightCalls() > 0L
+                                && rebuilt.compiler().stableIdEntries() > 0
+                                && !rebuilt.gateFailed(),
+                        "empty-to-nonempty transition remained trapped in the authority fast path");
             } finally {
                 pipeline.close();
             }
@@ -333,6 +356,7 @@ public final class RtAssetPipelineSelfTestCases {
                         "published build lost its exact Section trace");
                 long sectionKey = publishedTrace.sectionKey();
                 fixture.makeOriginSectionEmpty();
+                long sourcePreflightsBeforeEmpty = fixture.sourcePreflightCalls();
                 fixture.changeBlockInsideSection(sectionKey);
                 deadline = System.nanoTime() + 10_000_000_000L;
                 while (pipeline.snapshot().compiler().empty() == 0L) {
@@ -347,7 +371,8 @@ public final class RtAssetPipelineSelfTestCases {
                 check(emptied.preflightEmptyRemovalCaptures() > 0L
                                 && emptied.compiler().empty() > 0L
                                 && emptied.compiler().stableIdEntries()
-                                == published.compiler().stableIdEntries(),
+                                == published.compiler().stableIdEntries()
+                                && fixture.sourcePreflightCalls() == sourcePreflightsBeforeEmpty,
                         "empty optimization swallowed a required mesh/instance removal identity");
                 check(!emptied.gateFailed(), "empty removal transition failed the G7 gate");
             } finally {

@@ -4,8 +4,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** Process-lifetime stable API IDs. Namespaces make cross-asset collisions impossible. */
-final class RtStableAssetIdLedger {
+/** Stable API ID namespaces; bounded reload-scoped actor ordinals never enter the global maps. */
+public final class RtStableAssetIdLedger {
     private static final int MAX_IDS_PER_NAMESPACE = 1 << 20;
     private static final long COUNTER_MASK = (1L << 58) - 1L;
     private static final Map<String, Long> TEXTURES = new HashMap<>();
@@ -14,12 +14,28 @@ final class RtStableAssetIdLedger {
     private RtStableAssetIdLedger() {
     }
 
-    static synchronized long texture(String key) {
+    public static synchronized long texture(String key) {
         return allocate(TEXTURES, 1L, key);
     }
 
-    static synchronized long material(String key) {
+    public static synchronized long material(String key) {
         return allocate(MATERIALS, 2L, key);
+    }
+
+    public static long actorTexture(int generationOrdinal) {
+        return generationScoped(3L, generationOrdinal);
+    }
+
+    public static long actorMaterial(int generationOrdinal) {
+        return generationScoped(4L, generationOrdinal);
+    }
+
+    public static long actorMesh(int generationOrdinal) {
+        return generationScoped(5L, generationOrdinal);
+    }
+
+    public static long actorInstance(int generationOrdinal) {
+        return generationScoped(6L, generationOrdinal);
     }
 
     private static long allocate(Map<String, Long> ids, long namespace, String key) {
@@ -34,5 +50,12 @@ final class RtStableAssetIdLedger {
         long id = namespace << 58 | ordinal;
         ids.put(checkedKey, id);
         return id;
+    }
+
+    private static long generationScoped(long namespace, int ordinal) {
+        if (ordinal <= 0 || (ordinal & ~COUNTER_MASK) != 0L) {
+            throw new IllegalArgumentException("generation-scoped asset ordinal must be positive");
+        }
+        return namespace << 58 | ordinal;
     }
 }

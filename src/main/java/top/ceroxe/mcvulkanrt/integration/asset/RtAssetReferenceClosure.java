@@ -13,6 +13,7 @@ final class RtAssetReferenceClosure {
 
     static long validate(
             RtResolvedPart[] parts,
+            RtResolvedFluidModel[] fluidModels,
             TextureAsset[] textures,
             MaterialAsset[] materials
     ) {
@@ -43,6 +44,20 @@ final class RtAssetReferenceClosure {
                     referencedMaterials.add(quad.materialId());
                     fingerprint = mix(fingerprint, quad.materialId());
                 }
+            }
+        }
+        for (RtResolvedFluidModel fluidModel : fluidModels) {
+            long[] fluidMaterialIds = {
+                    fluidModel.stillMaterialId(), fluidModel.flowingMaterialId(),
+                    fluidModel.overlayMaterialId()
+            };
+            for (long materialId : fluidMaterialIds) {
+                if (materialId < 0L) continue;
+                if (!materialIds.contains(materialId)) {
+                    throw new IllegalArgumentException("resolved fluid references an absent material ID");
+                }
+                referencedMaterials.add(materialId);
+                fingerprint = mix(fingerprint, materialId);
             }
         }
         if (referencedMaterials.size() != materialIds.size()) {

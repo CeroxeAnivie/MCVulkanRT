@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorStateReporter;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientBlockEntityEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
@@ -14,6 +15,10 @@ import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
 import top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticReporter;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
+import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentReporter;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
+import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceReloadReporter;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -70,6 +75,10 @@ public final class McAuthorityFabricBindings {
             RtSemanticReporter.reportInstalled();
             RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
             RtSceneReporter.reportInstalled(McAuthorityObservers.sceneSnapshot());
+            RtFrameEnvironmentReporter.reportInstalled(McAuthorityObservers.frameEnvironmentSnapshot());
+            RtActorStateReporter.reportInstalled(McAuthorityObservers.actorStateSnapshot());
+            RtTransientStateReporter.reportInstalled(McAuthorityObservers.transientStateSnapshot());
+            RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;

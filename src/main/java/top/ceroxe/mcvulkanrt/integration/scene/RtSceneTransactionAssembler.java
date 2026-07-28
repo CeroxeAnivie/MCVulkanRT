@@ -10,12 +10,17 @@ import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 
 import java.util.Objects;
 import java.util.function.Predicate;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompiler;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerStatus;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelOwnerKind;
 
 /** Client-thread G8 owner for bounded batching, exact apply acceptance and lease release. */
 public final class RtSceneTransactionAssembler implements AutoCloseable {
     public static final int DEFAULT_PENDING_RESULT_CAPACITY = 1 << 10;
     public static final int DEFAULT_RETIREMENT_CAPACITY = 1 << 12;
     public static final int DEFAULT_MAX_RESULTS_PER_TRANSACTION = 256;
+    public static final int DEFAULT_TEXTURE_UPDATE_CAPACITY = 1 << 12;
     private static final int IDLE_LIFECYCLE_SAMPLE_INTERVAL_TICKS = 32;
     private static final long INITIAL_PROVIDER_RETRY_BACKOFF_NANOS = 1_000_000L;
     private static final long MAXIMUM_PROVIDER_RETRY_BACKOFF_NANOS = 50_000_000L;
@@ -24,6 +29,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private final Predicate<RtSnapshotTaskStamp> validity;
     private final RtSceneResultQueue pendingResults;
     private final RtSceneRetirementLedger retirements;
+    private final RtSceneTextureUpdateQueue textureUpdates;
+    private final RtSceneMeshResidencyLedger meshResidency = new RtSceneMeshResidencyLedger();
     private final RtSceneTransactionFactory transactionFactory = new RtSceneTransactionFactory();
     private final RtSceneLatencyHistogram assemblyLatency = new RtSceneLatencyHistogram();
     private final RtSceneLatencyHistogram applyQueueLatency = new RtSceneLatencyHistogram();
@@ -31,12 +38,27 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private final RtSceneLatencyHistogram applyObservationLatency = new RtSceneLatencyHistogram();
     private final RtSceneLatencyHistogram applyWallLatency = new RtSceneLatencyHistogram();
     private final int maximumResultsPerTransaction;
+    private RtActorSceneCompiler actorCompiler;
+    private RtSceneSectionResidencyObserver sectionResidencyObserver =
+            RtSceneSectionResidencyObserver.NOOP;
 
     private RtSceneTransactionBatch prepared;
     private RtSceneTransactionBatch inFlight;
     private long acceptedSceneRevision = -1L;
     private long nextSceneRevision;
     private long acceptedResourceGeneration;
+    // This is intentionally distinct from the reset target/current resource epoch. A reset may
+    // be accepted before any Section asset has supplied the texture/material reference closure.
+    private long acceptedSectionResourceClosureGeneration;
+    private long acceptedDynamicEnvironmentRevision;
+    private long acceptedDynamicEnvironmentLevelEpoch;
+    private long actorSatisfiedEnvironmentRevision;
+    private long actorSatisfiedEnvironmentLevelEpoch;
+    private long transientSatisfiedEnvironmentRevision;
+    private long transientSatisfiedEnvironmentLevelEpoch;
+    private long transientBlockerKindMask;
+    private RtActorSceneCompilerStatus actorBlockerStatus;
+    private long resetTargetResourceGeneration;
     private long resetSequence;
     private boolean resetPending;
     private boolean semanticBlocked;
@@ -65,10 +87,12 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private long upsertedInstances;
     private long removedMeshes;
     private long removedInstances;
+    private long textureUpdatesDiscardedOnClose;
     private long timedApplyCompletions;
     private long untimedApplyCompletions;
     private RtLifecycleFailureCode lastFailureCode = RtLifecycleFailureCode.NONE;
     private String lastFailureType = "none";
+    private String lastFailureDetail = "none";
     private RtLifecycleState observedLifecycleState = RtLifecycleState.NEW;
     private RtLifecycleFailureCode observedLifecycleFailure = RtLifecycleFailureCode.NONE;
     private int ticksUntilLifecycleSample;
@@ -96,6 +120,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         }
         pendingResults = new RtSceneResultQueue(pendingResultCapacity);
         retirements = new RtSceneRetirementLedger(retirementCapacity);
+        textureUpdates = new RtSceneTextureUpdateQueue(DEFAULT_TEXTURE_UPDATE_CAPACITY);
         this.maximumResultsPerTransaction = maximumResultsPerTransaction;
     }
 
@@ -141,6 +166,80 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         return true;
     }
 
+    public boolean offerAnimatedTexture(long resourceGeneration, top.ceroxe.rt.renderer.api.TextureAsset texture) {
+        if (closed || gateFailed) return false;
+        return textureUpdates.offer(resourceGeneration, texture);
+    }
+
+    public void installActorCompiler(RtActorSceneCompiler compiler) {
+        if (actorCompiler != null) throw new IllegalStateException("actor compiler installed twice");
+        actorCompiler = Objects.requireNonNull(compiler, "compiler");
+    }
+
+    public void installSectionResidencyObserver(RtSceneSectionResidencyObserver observer) {
+        if (sectionResidencyObserver != RtSceneSectionResidencyObserver.NOOP) {
+            throw new IllegalStateException("Section residency observer installed twice");
+        }
+        sectionResidencyObserver = Objects.requireNonNull(observer, "observer");
+    }
+
+    public boolean hasOpenResultFor(
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        if (pendingResults.contains(sectionKey, levelEpoch, recordGeneration)) return true;
+        return batchContains(prepared, sectionKey, levelEpoch, recordGeneration)
+                || batchContains(inFlight, sectionKey, levelEpoch, recordGeneration);
+    }
+
+    public void actorFrameNoChanges(long environmentRevision, long environmentLevelEpoch) {
+        if (closed || gateFailed || environmentRevision <= 0L || environmentLevelEpoch <= 0L) return;
+        if (environmentRevision < actorSatisfiedEnvironmentRevision) {
+            fail(RtLifecycleFailureCode.SUBMISSION_ORDER_REJECTED,
+                    new IllegalStateException("actor no-change environment revision regressed"));
+            return;
+        }
+        actorSatisfiedEnvironmentRevision = environmentRevision;
+        actorSatisfiedEnvironmentLevelEpoch = environmentLevelEpoch;
+        actorBlockerStatus = null;
+        promoteDynamicEnvironmentIfReady();
+    }
+
+    public void actorFrameBlocked(
+            long environmentRevision,
+            long environmentLevelEpoch,
+            RtActorSceneCompilerStatus status
+    ) {
+        if (closed || gateFailed || environmentRevision <= 0L || environmentLevelEpoch <= 0L) return;
+        actorBlockerStatus = Objects.requireNonNull(status, "status");
+    }
+
+    /** Transient payload is either mapped by this revision or explicitly blocks that exact frame. */
+    public void transientFrame(
+            long environmentRevision,
+            long environmentLevelEpoch,
+            long payloadKindMask
+    ) {
+        if (closed || gateFailed || environmentRevision <= 0L || environmentLevelEpoch <= 0L) return;
+        transientBlockerKindMask = payloadKindMask;
+        if (payloadKindMask != 0L) return;
+        if (environmentRevision < transientSatisfiedEnvironmentRevision) {
+            fail(RtLifecycleFailureCode.SUBMISSION_ORDER_REJECTED,
+                    new IllegalStateException("transient environment revision regressed"));
+            return;
+        }
+        transientSatisfiedEnvironmentRevision = environmentRevision;
+        transientSatisfiedEnvironmentLevelEpoch = environmentLevelEpoch;
+        promoteDynamicEnvironmentIfReady();
+    }
+
+    public boolean retireActorOwner(
+            RtActorModelOwnerKind kind, long ownerKey, long ownerGeneration
+    ) {
+        return actorCompiler != null && actorCompiler.retireOwner(kind, ownerKey, ownerGeneration);
+    }
+
     public boolean retirementAccepted(long sectionKey, long levelEpoch, long recordGeneration) {
         return retirements.accepted(sectionKey, levelEpoch, recordGeneration);
     }
@@ -162,6 +261,10 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         return acceptedSceneRevision;
     }
 
+    public long acceptedDynamicEnvironmentRevision() {
+        return acceptedDynamicEnvironmentRevision;
+    }
+
     public boolean gateFailed() {
         return gateFailed;
     }
@@ -177,13 +280,23 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
 
     /** Serializes reset after admitted work and discards only not-yet-admitted obsolete results. */
     public void requestReset() {
+        requestReset(Math.max(acceptedResourceGeneration, 0L));
+    }
+
+    public void requestReset(long targetResourceGeneration) {
         if (closed || gateFailed) return;
+        if (targetResourceGeneration < 0L) {
+            fail(RtLifecycleFailureCode.COMMAND_FAILED,
+                    new IllegalArgumentException("reset resource generation is negative"));
+            return;
+        }
         if (resetSequence == Long.MAX_VALUE) {
             fail(RtLifecycleFailureCode.COMMAND_FAILED,
                     new IllegalStateException("scene reset sequence exhausted"));
             return;
         }
         resetSequence++;
+        resetTargetResourceGeneration = targetResourceGeneration;
         resetsRequested++;
         resetPending = true;
         resultsReleased += pendingResults.clearAndRelease();
@@ -193,7 +306,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     /** Performs bounded polling, assembly and admission work without waiting on Provider/GPU work. */
     public void tick(boolean blocked) {
         if (closed) return;
-        semanticBlocked = blocked;
+        semanticBlocked = blocked || actorBlockerStatus != null || transientBlockerKindMask != 0L;
         completeInFlight();
         if (!gateFailed && inFlight == null) {
             if (prepared == null) prepared = buildNext();
@@ -217,7 +330,15 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     public RtSceneGateSnapshot snapshot() {
         return new RtSceneGateSnapshot(
                 takeoverState(), acceptedSceneRevision, nextSceneRevision,
-                acceptedResourceGeneration, pendingResults.size(), pendingResults.maximumSize(),
+                acceptedResourceGeneration, acceptedSectionResourceClosureGeneration,
+                acceptedDynamicEnvironmentRevision,
+                acceptedDynamicEnvironmentLevelEpoch, actorSatisfiedEnvironmentRevision,
+                transientSatisfiedEnvironmentRevision, transientBlockerKindMask,
+                actorBlockerStatus == null ? "NONE" : actorBlockerStatus.name(),
+                textureUpdates.size(), textureUpdates.maximumSize(),
+                textureUpdates.coalesced(), textureUpdates.backpressure(),
+                textureUpdates.staleGenerations(), textureUpdatesDiscardedOnClose,
+                pendingResults.size(), pendingResults.maximumSize(),
                 openResultLeases(), retirements.size(), retirements.acceptedCount(), prepared != null,
                 inFlight != null, resetPending, transactionsBuilt, transactionsAdmitted,
                 transactionsAccepted, admissionBackpressure, retryDeferredTicks,
@@ -226,6 +347,10 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                 resultsAccepted, resultsReleased, retirementsAccepted, resetsRequested,
                 resetsAccepted, upsertedTextures, upsertedMaterials, upsertedMeshes,
                 upsertedInstances, removedMeshes, removedInstances,
+                meshResidency.entries(), meshResidency.maximumEntries(),
+                meshResidency.retainedBytes(), meshResidency.maximumRetainedBytes(),
+                meshResidency.upserts(), meshResidency.replacements(), meshResidency.removals(),
+                meshResidency.removalMisses(), meshResidency.resets(),
                 assemblyLatency.p95UpperBound(), assemblyLatency.maximum(),
                 assemblyLatency.secondMaximum(), applyLatency.p95UpperBound(),
                 applyLatency.maximum(), applyLatency.secondMaximum(),
@@ -235,7 +360,9 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                 applyObservationLatency.maximum(), applyObservationLatency.secondMaximum(),
                 applyWallLatency.p95UpperBound(), applyWallLatency.maximum(),
                 applyWallLatency.secondMaximum(), lastFailureCode,
-                lastFailureType, closed, gateFailed
+                lastFailureType, lastFailureDetail,
+                actorCompiler == null ? null : actorCompiler.snapshot(),
+                closed, gateFailed
         );
     }
 
@@ -251,6 +378,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         }
         clearProviderRetry();
         retirements.clear();
+        textureUpdatesDiscardedOnClose += textureUpdates.size();
+        textureUpdates.clear();
         RtTakeoverHud.publishScene(gateFailed ? RtSceneTakeoverState.FAILED
                 : RtSceneTakeoverState.HOST_ONLY);
     }
@@ -309,12 +438,58 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             return;
         }
 
+        // Every fallible local precondition is checked before admission. Once Provider accepts,
+        // publishing local ledgers must be an ordered, non-rollbackable commit of the same fact.
+        if (completed.actorDelta != null) {
+            if (!actorCompiler.acceptPrepared(completed.actorDelta.environmentRevision())) {
+                throw new IllegalStateException("prevalidated actor acceptance ledger diverged");
+            }
+        } else if (completed.reset && completed.resetSequence == resetSequence
+                && actorCompiler != null) {
+            if (!actorCompiler.resetAfterAcceptedSceneReset(completed.resourceGeneration)) {
+                throw new IllegalStateException("prevalidated actor reset ledger diverged");
+            }
+        }
+        if (completed.actorDelta != null) {
+            actorSatisfiedEnvironmentRevision = completed.actorDelta.environmentRevision();
+            actorSatisfiedEnvironmentLevelEpoch = completed.actorDelta.environmentLevelEpoch();
+            actorBlockerStatus = null;
+        }
+        if (completed.publishesSectionResourceClosure) {
+            acceptedResourceGeneration = completed.resourceGeneration;
+            acceptedSectionResourceClosureGeneration = completed.resourceGeneration;
+        } else if (completed.reset) {
+            // The reset target is only a generation boundary. Do not let it authorize animation
+            // updates that would be accepted before their material references exist.
+            acceptedResourceGeneration = 0L;
+            acceptedSectionResourceClosureGeneration = 0L;
+        }
+        if (completed.reset && completed.resetSequence == resetSequence) {
+            resetPending = false;
+            actorSatisfiedEnvironmentRevision = 0L;
+            actorSatisfiedEnvironmentLevelEpoch = 0L;
+            transientSatisfiedEnvironmentRevision = 0L;
+            transientSatisfiedEnvironmentLevelEpoch = 0L;
+            acceptedDynamicEnvironmentRevision = 0L;
+            acceptedDynamicEnvironmentLevelEpoch = 0L;
+            actorBlockerStatus = null;
+            transientBlockerKindMask = 0L;
+        }
         acceptedSceneRevision = result.acceptedSceneRevision();
-        acceptedResourceGeneration = completed.reset ? completed.resourceGeneration
-                : Math.max(acceptedResourceGeneration, completed.resourceGeneration);
-        if (completed.reset && completed.resetSequence == resetSequence) resetPending = false;
-        if (completed.reset) resetsAccepted++;
-        retirementsAccepted += retirements.accepted(completed.transaction.revision());
+        promoteDynamicEnvironmentIfReady();
+        retirementsAccepted += retirements.accepted(
+                completed.transaction.revision(), meshResidency, completed.reset,
+                sectionResidencyObserver
+        );
+        if (completed.reset) {
+            resetsAccepted++;
+            meshResidency.reset();
+            sectionResidencyObserver.acceptedReset();
+        }
+        meshResidency.acceptResults(completed);
+        for (RtAssetBuildResult accepted : completed.results) {
+            sectionResidencyObserver.acceptedResult(accepted);
+        }
         transactionsAccepted++;
         clearProviderRetry();
         resultsAccepted += completed.results.length;
@@ -330,6 +505,7 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
                     new IllegalStateException("renderer lifecycle cannot accept scene work"));
             return;
         }
+        if (!validatePreparedLocalAcceptance()) return;
         RtSceneApplyGateway.ApplyTicket ticket;
         boolean accepted;
         try {
@@ -373,7 +549,13 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private RtSceneTransactionBatch buildNext() {
         // Idle client ticks are overwhelmingly common after world convergence. Avoid creating an
         // empty result array and Drain record when there is mechanically no scene work to build.
-        if (!resetPending && pendingResults.size() == 0 && retirements.pendingCount() == 0) {
+        boolean animationReady = !resetPending && textureUpdates.size() != 0
+                && acceptedResourceGeneration != 0L
+                && acceptedResourceGeneration == acceptedSectionResourceClosureGeneration;
+        RtActorSceneDelta actorDelta = resetPending || actorCompiler == null
+                ? null : actorCompiler.preparedDelta();
+        if (!resetPending && pendingResults.size() == 0 && retirements.pendingCount() == 0
+                && !animationReady && actorDelta == null) {
             return null;
         }
         int retirementBudget = resetPending ? 0
@@ -381,6 +563,14 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         RtSceneResultQueue.Drain drain = pendingResults.drainCurrent(
                 validity, maximumResultsPerTransaction - retirementBudget
         );
+        long batchResourceGeneration = resourceGeneration(drain.results());
+        long textureTargetGeneration = batchResourceGeneration != 0L
+                ? batchResourceGeneration
+                : !resetPending && acceptedResourceGeneration != 0L
+                        && acceptedResourceGeneration == acceptedSectionResourceClosureGeneration
+                ? acceptedResourceGeneration : 0L;
+        RtSceneTextureUpdateQueue.Drain textureDrain = textureUpdates.drain(
+                textureTargetGeneration, maximumResultsPerTransaction);
         staleResults += drain.stale();
         resultsReleased += drain.released();
         resultsAccepted += drain.locallyAccepted();
@@ -388,7 +578,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
             fail(RtLifecycleFailureCode.COMMAND_FAILED, drain.failure());
             return null;
         }
-        if (!resetPending && drain.results().length == 0 && retirements.pendingCount() == 0) {
+        if (!resetPending && drain.results().length == 0 && retirements.pendingCount() == 0
+                && textureDrain.textures().length == 0 && actorDelta == null) {
             return null;
         }
         long revision = allocateRevision();
@@ -399,12 +590,18 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         try {
             RtSceneTransactionFactory.Built built = transactionFactory.build(
                     revision, resetPending, resetSequence, acceptedResourceGeneration,
-                    drain.results(), retirements, maximumResultsPerTransaction
+                    acceptedSectionResourceClosureGeneration,
+                    resetTargetResourceGeneration,
+                    drain.results(), textureDrain.textures(), textureDrain.resourceGeneration(),
+                    actorDelta,
+                    retirements, maximumResultsPerTransaction
             );
             recordBuilt(built);
             return built.batch();
         } catch (Throwable failure) {
             retirements.rollback(revision);
+            textureUpdates.requeueIfAbsent(
+                    textureDrain.resourceGeneration(), textureDrain.textures());
             releaseResults(drain.results());
             fail(RtLifecycleFailureCode.SCENE_VALIDATION_REJECTED, failure);
             return null;
@@ -420,6 +617,34 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         upsertedInstances += built.instances();
         removedMeshes += built.removedMeshes();
         removedInstances += built.removedInstances();
+    }
+
+    private static long resourceGeneration(RtAssetBuildResult[] results) {
+        long generation = 0L;
+        for (RtAssetBuildResult result : results) {
+            if (result.empty()) continue;
+            long candidate = result.stamp().resources().assetResources().generation();
+            if (generation == 0L) generation = candidate;
+            else if (generation != candidate) {
+                throw new IllegalStateException("one scene batch crossed resource generations");
+            }
+        }
+        return generation;
+    }
+
+    private static boolean batchContains(
+            RtSceneTransactionBatch batch,
+            long sectionKey,
+            long levelEpoch,
+            long recordGeneration
+    ) {
+        if (batch == null) return false;
+        for (RtAssetBuildResult result : batch.results) {
+            RtSnapshotTaskStamp stamp = result.stamp();
+            if (stamp.key() == sectionKey && stamp.levelEpoch() == levelEpoch
+                    && stamp.recordGeneration() == recordGeneration) return true;
+        }
+        return false;
     }
 
     private long allocateRevision() {
@@ -442,6 +667,8 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
     private void discardPrepared() {
         if (prepared == null) return;
         retirements.rollback(prepared.transaction.revision());
+        textureUpdates.requeueIfAbsent(
+                prepared.textureUpdateGeneration, prepared.textureUpdates);
         releaseBatch(prepared);
         prepared = null;
         clearProviderRetry();
@@ -560,6 +787,67 @@ public final class RtSceneTransactionAssembler implements AutoCloseable {
         lastFailureCode = code == null || code == RtLifecycleFailureCode.NONE
                 ? RtLifecycleFailureCode.COMMAND_FAILED : code;
         lastFailureType = failure == null ? "unknown" : failure.getClass().getName();
+        lastFailureDetail = boundedFailureDetail(failure);
+        if (actorCompiler != null) actorCompiler.discardPreparedAndClose();
+    }
+
+    /** Cold-path causal breadcrumb retained after the submission lane has stopped. */
+    private static String boundedFailureDetail(Throwable failure) {
+        if (failure == null) return "unknown";
+        StringBuilder detail = new StringBuilder(256);
+        Throwable cursor = failure;
+        for (int depth = 0; cursor != null && depth < 4; depth++, cursor = cursor.getCause()) {
+            if (depth != 0) detail.append(" <- ");
+            detail.append(cursor.getClass().getSimpleName());
+            String message = cursor.getMessage();
+            if (message != null && !message.isBlank()) detail.append(": ").append(message);
+            if (detail.length() >= 512) {
+                detail.setLength(512);
+                break;
+            }
+        }
+        return detail.toString();
+    }
+
+    private boolean hasActorBatchDebt() {
+        return actorCompiler != null && actorCompiler.preparedDelta() != null
+                || prepared != null && prepared.actorDelta != null
+                || inFlight != null && inFlight.actorDelta != null;
+    }
+
+    private boolean validatePreparedLocalAcceptance() {
+        if (!meshResidency.canAccept(prepared, retirements)) {
+            failAndDiscardPrepared(RtLifecycleFailureCode.SCENE_RESIDENCY_CAPACITY_EXHAUSTED,
+                    new IllegalStateException("accepted Section mesh residency capacity exhausted"));
+            return false;
+        }
+        if (prepared.actorDelta != null && (actorCompiler == null
+                || !actorCompiler.canAcceptPrepared(prepared.actorDelta.environmentRevision()))) {
+            failAndDiscardPrepared(RtLifecycleFailureCode.PROVIDER_CONTRACT_VIOLATION,
+                    new IllegalStateException("actor delta acceptance precondition diverged"));
+            return false;
+        }
+        if (prepared.reset && prepared.resetSequence == resetSequence
+                && actorCompiler != null
+                && !actorCompiler.canResetAfterAcceptedSceneReset(prepared.resourceGeneration)) {
+            failAndDiscardPrepared(RtLifecycleFailureCode.PROVIDER_CONTRACT_VIOLATION,
+                    new IllegalStateException("actor reset acceptance precondition diverged"));
+            return false;
+        }
+        return true;
+    }
+
+    private void promoteDynamicEnvironmentIfReady() {
+        if (acceptedSceneRevision < 0L || hasActorBatchDebt()) return;
+        if (actorSatisfiedEnvironmentRevision <= acceptedDynamicEnvironmentRevision
+                || actorSatisfiedEnvironmentRevision != transientSatisfiedEnvironmentRevision
+                || actorSatisfiedEnvironmentLevelEpoch != transientSatisfiedEnvironmentLevelEpoch) return;
+        acceptedDynamicEnvironmentRevision = actorSatisfiedEnvironmentRevision;
+        acceptedDynamicEnvironmentLevelEpoch = actorSatisfiedEnvironmentLevelEpoch;
+    }
+
+    public boolean dynamicSemanticBlocked() {
+        return actorBlockerStatus != null || transientBlockerKindMask != 0L;
     }
 
     private RtSceneTakeoverState takeoverState() {

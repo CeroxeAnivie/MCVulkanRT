@@ -28,15 +28,21 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
     ) {
         sectionCaptures++;
         if (sectionFailure != null) throw sectionFailure;
-        for (int z = -1; z <= 16; z++) {
-            for (int y = -1; y <= 16; y++) {
-                for (int x = -1; x <= 16; x++) {
+        for (int z = -2; z <= 17; z++) {
+            for (int y = -2; y <= 17; y++) {
+                for (int x = -2; x <= 17; x++) {
+                    target.aoOcclusion(x, y, z, true);
+                    if (x < -1 || x > 16 || y < -1 || y > 16 || z < -1 || z > 16) continue;
                     if (omitLastVoxel && x == 16 && y == 16 && z == 16) continue;
                     int state = Math.floorMod(x * 31 + y * 17 + z * 13 + revision, 4096);
                     int fluid = Math.floorMod(x * 7 + y * 5 + z * 3 + revision, 64);
                     int blockLight = Math.floorMod(x + y + z + revision, 16);
                     int skyLight = Math.floorMod(x * 3 + y + z * 5 + revision, 16);
-                    target.voxel(x, y, z, state, fluid, blockLight << 4 | skyLight << 20);
+                    target.voxel(x, y, z, state, fluid, blockLight << 4 | skyLight << 20,
+                            1.0f, false);
+                    if (x >= 0 && x < 16 && y >= 0 && y < 16 && z >= 0 && z < 16) {
+                        target.fluidSurface(x, y, z, 0xffffff, 0.0f, 0.0f);
+                    }
                     if (x >= 0 && x < 16 && y >= 0 && y < 16 && z >= 0 && z < 16) {
                         long seed = mix(sectionKey, x, y, z, revision);
                         target.centerVoxel(x, y, z, seed);
@@ -47,7 +53,8 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
                 }
             }
         }
-        if (duplicateFirstVoxel) target.voxel(-1, -1, -1, 0, 0, 0);
+        target.sectionShading(true, 0.5f, 1.0f, 0.8f, 0.8f, 0.6f, 0.6f);
+        if (duplicateFirstVoxel) target.voxel(-1, -1, -1, 0, 0, 0, 1.0f, false);
         int sectionX = SectionPos.x(sectionKey);
         int sectionY = SectionPos.y(sectionKey);
         int sectionZ = SectionPos.z(sectionKey);

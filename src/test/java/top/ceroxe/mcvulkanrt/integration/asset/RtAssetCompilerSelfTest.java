@@ -3,7 +3,12 @@ package top.ceroxe.mcvulkanrt.integration.asset;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluid;
+import net.minecraft.world.level.material.Fluids;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAssetCompilerTestFixture;
+import top.ceroxe.mcvulkanrt.integration.authority.RtAssetCompilerTestVolume;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAssetPipelineSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionSnapshot;
 import top.ceroxe.rt.renderer.api.MeshAsset;
@@ -27,7 +32,13 @@ public final class RtAssetCompilerSelfTest {
         deterministicAssetsAndGenerations();
         staleCompletionIsRejectedOnPollingThread();
         wrongThreadCompletionPollFailsClosed();
-        semanticBlockersRemainExplicit();
+        RtDirectMeshStorageSelfTestCases.runAll();
+        semanticBoundariesRemainExplicit();
+        RtAnimatedTextureTimelineSelfTest.verify();
+        RtSpriteAnimationOracle.verify();
+        RtBlockQuadLighterOracle.verify();
+        RtFluidTessellatorOracle.verify();
+        fluidGeometryRulesMatchVanillaSemantics();
         invisibleFallbackModelDoesNotCreateGeometryOrBlockers();
         emptyTransitionPreservesOnlyRealAssetIdentity();
         coalescingAndCapacityAreBounded();
@@ -101,13 +112,21 @@ public final class RtAssetCompilerSelfTest {
         }
     }
 
-    private static void semanticBlockersRemainExplicit() {
-        assertStatus(RtAssetTestResources.cube(1L, true, false), false, false,
-                RtAssetBuildStatus.BLOCKED_AMBIENT_OCCLUSION);
-        assertStatus(RtAssetTestResources.cube(1L, false, true), false, false,
-                RtAssetBuildStatus.BLOCKED_ANIMATION_CLOCK);
-        assertStatus(RtAssetTestResources.cube(1L, false, false), false, true,
-                RtAssetBuildStatus.BLOCKED_FLUID_ASSETS);
+    private static void semanticBoundariesRemainExplicit() {
+        supportedAmbientOcclusionBuilds();
+        RtAssetResourceGeneration animated = RtAssetTestResources.cube(1L, false, true);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(animated, false, false);
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 6,
+                        "animated block sprite changed or blocked immutable geometry");
+            } finally {
+                result.close();
+            }
+        }
+        supportedFluidBuildsWithoutFallback();
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
         try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false);
              RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
@@ -119,6 +138,254 @@ public final class RtAssetCompilerSelfTest {
             completion = compiler.pollCompletion();
             check(completion == null, "invalid input created a completion");
         }
+    }
+
+    private static void supportedFluidBuildsWithoutFallback() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(
+                resources, false, false, true
+        );
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 11,
+                        "isolated full fluid emitted " + result.quadCount() + " quads instead of 11");
+                var mesh = result.mesh();
+                check(mesh.vertexCount() == 44 && mesh.triangleCount() == 22,
+                        "fluid quad topology diverged from the exact mesh shape");
+                var positions = mesh.positions();
+                while (positions.hasRemaining()) {
+                    check(Float.isFinite(positions.get()), "fluid mesh contains a non-finite position");
+                }
+                var uvs = mesh.textureCoordinates();
+                while (uvs.hasRemaining()) {
+                    float uv = uvs.get();
+                    check(Float.isFinite(uv) && uv >= 0.0f && uv <= 1.0f,
+                            "fluid mesh contains an invalid normalized UV");
+                }
+                var materialIds = mesh.triangleMaterialIds();
+                while (materialIds.hasRemaining()) {
+                    check(materialIds.get() == resources.fluidModel(0).stillMaterialId(),
+                            "fluid mesh escaped its resolved material closure");
+                }
+            } finally {
+                result.close();
+            }
+        }
+    }
+
+    private static void supportedAmbientOcclusionBuilds() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, true, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false);
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 6, "AO changed a cube's visible face topology");
+                var colors = result.mesh().vertexColorsRgba8();
+                check(colors.get(0) == 0x7f7f7fff && colors.get(4) == 0xffffffff,
+                        "AO path did not retain vanilla cardinal face brightness");
+            } finally {
+                result.close();
+            }
+        }
+
+        int airId = Block.getId(Blocks.AIR.defaultBlockState());
+        int stoneId = Block.getId(Blocks.STONE.defaultBlockState());
+        int emptyFluidId = Fluid.FLUID_STATE_REGISTRY.getId(Fluids.EMPTY.defaultFluidState());
+        RtAssetCompilerTestVolume cornerOcclusion = new RtAssetCompilerTestVolume()
+                .voxel(0, 0, 0, stoneId, emptyFluidId, 0)
+                .voxelShading(-1, 1, 0, 0.2f, true, false)
+                .voxelShading(0, 1, -1, 0.2f, true, false)
+                .aoOcclusion(-1, 2, 0, false)
+                .aoOcclusion(0, 2, -1, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, cornerOcclusion);
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.mesh().vertexColorsRgba8().get(4) == 0x666666ff,
+                        "AO corner did not preserve vanilla four-sample occlusion brightness");
+            } finally {
+                result.close();
+            }
+        }
+
+        // Full boundary faces consult the outer AO shell at normal distance two. The heavy
+        // block/light/fluid halo remains one cell because no other field is read there.
+        RtAssetCompilerTestVolume boundaryOcclusion = new RtAssetCompilerTestVolume()
+                .voxel(15, 0, 0, stoneId, emptyFluidId, 0)
+                .voxelShading(16, 0, -1, 0.2f, true, false)
+                .voxelShading(16, -1, 0, 0.2f, true, false)
+                .aoOcclusion(17, 0, -1, false)
+                .aoOcclusion(17, -1, 0, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, boundaryOcclusion);
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.mesh().vertexColorsRgba8().get(20) == 0x3d3d3dff,
+                        "Section boundary AO ignored the normal-distance-two occlusion shell");
+            } finally {
+                result.close();
+            }
+        }
+
+        RtAssetCompilerTestVolume flatVolume = new RtAssetCompilerTestVolume()
+                .ambientOcclusion(false)
+                .voxel(0, 0, 0, stoneId, emptyFluidId, 0)
+                .voxel(-1, 1, 0, stoneId, emptyFluidId, 0)
+                .voxel(0, 1, -1, stoneId, emptyFluidId, 0);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, flatVolume);
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.mesh().vertexColorsRgba8().get(4) == 0xffffffff,
+                        "disabled AO did not select vanilla flat lighting");
+            } finally {
+                result.close();
+            }
+        }
+
+        int glowstoneId = Block.getId(Blocks.GLOWSTONE.defaultBlockState());
+        RtAssetResourceGeneration emissive = RtAssetTestResources.emissiveCube(2L, true);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(emissive,
+                new RtAssetCompilerTestVolume()
+                        .voxel(0, 0, 0, glowstoneId, emptyFluidId, 0)
+                        .voxel(-1, 1, 0, stoneId, emptyFluidId, 0)
+                        .voxel(0, 1, -1, stoneId, emptyFluidId, 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.mesh().vertexColorsRgba8().get(4) == 0xffffffff,
+                        "emissive block did not force vanilla flat lighting");
+            } finally {
+                result.close();
+            }
+        }
+
+        RtAssetResourceGeneration tinted = RtAssetTestResources.tintedCube(3L, true);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(tinted,
+                new RtAssetCompilerTestVolume()
+                        .voxel(0, 0, 0, stoneId, emptyFluidId, 0)
+                        .modelTint(0, 0, 0, 0, 0x8197b3));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                // DOWN cardinal shading is quantized to 127, then multiplied by tint / 255.
+                check(result.mesh().vertexColorsRgba8().get(0) == 0x404b59ff,
+                        "tint, AO and cardinal color multiplication diverged from vanilla");
+            } finally {
+                result.close();
+            }
+        }
+    }
+
+    private static void fluidGeometryRulesMatchVanillaSemantics() {
+        int airId = Block.getId(Blocks.AIR.defaultBlockState());
+        int leavesId = Block.getId(Blocks.OAK_LEAVES.defaultBlockState());
+        int waterId = Fluid.FLUID_STATE_REGISTRY.getId(Fluids.WATER.defaultFluidState());
+
+        RtAssetResourceGeneration resources = RtAssetTestResources.fluid(1L, false, true);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources,
+                new RtAssetCompilerTestVolume().voxel(0, 0, 0, airId, waterId, 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 11, "isolated fluid face inventory regressed");
+                check(materialQuadCount(result.mesh(), 21L) == 3
+                                && materialQuadCount(result.mesh(), 22L) == 8,
+                        "still and flowing fluid material ownership diverged");
+            } finally {
+                result.close();
+            }
+        }
+
+        // A flowing top uses flowing material and rotated normalized UVs without changing topology.
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources,
+                new RtAssetCompilerTestVolume()
+                        .voxel(0, 0, 0, airId, waterId, 0)
+                        .fluidSurface(0, 0, 0, 0xffffff, 1.0f, 0.0f));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 11 && materialQuadCount(result.mesh(), 21L) == 1
+                                && materialQuadCount(result.mesh(), 22L) == 10,
+                        "flowing fluid did not move only the top face to the flowing material");
+                var uvs = result.mesh().textureCoordinates();
+                check(Math.abs(uvs.get(0) - 0.75f) <= 1.0E-6f
+                                && Math.abs(uvs.get(1) - 0.25f) <= 1.0E-6f,
+                        "flowing fluid top did not preserve vanilla UV rotation");
+            } finally {
+                result.close();
+            }
+        }
+
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources,
+                new RtAssetCompilerTestVolume()
+                        .voxel(0, 0, 0, airId, waterId, 0)
+                        .voxel(1, 0, 0, airId, waterId, 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 18,
+                        "same-fluid adjacency did not cull both sides of the shared face");
+            } finally {
+                result.close();
+            }
+        }
+
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources,
+                new RtAssetCompilerTestVolume()
+                        .voxel(0, 0, 0, airId, waterId, 0)
+                        .voxel(1, 0, 0, leavesId, Fluid.FLUID_STATE_REGISTRY.getId(
+                                Fluids.EMPTY.defaultFluidState()), 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 10 && materialQuadCount(result.mesh(), 23L) == 1,
+                        "fluid overlay did not replace exactly one side with one overlay face");
+            } finally {
+                result.close();
+            }
+        }
+
+        // The neighbor at x=16 is outside the Section proper; only a real halo read can cull it.
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources,
+                new RtAssetCompilerTestVolume()
+                        .voxel(15, 0, 0, airId, waterId, 0)
+                        .voxel(16, 0, 0, airId, waterId, 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 9,
+                        "Section boundary fluid did not consume the captured halo neighbor");
+            } finally {
+                result.close();
+            }
+        }
+
+        RtAssetResourceGeneration animated = RtAssetTestResources.fluid(2L, true, false);
+        try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(animated,
+                new RtAssetCompilerTestVolume().voxel(0, 0, 0, airId, waterId, 0));
+             RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
+            RtAssetBuildResult result = built(compiler, fixture.capture());
+            try {
+                check(result.quadCount() == 11,
+                        "animated fluid sprite changed or blocked vanilla fluid geometry");
+            } finally {
+                result.close();
+            }
+        }
+    }
+
+    private static int materialQuadCount(MeshAsset mesh, long materialId) {
+        int triangles = 0;
+        var materials = mesh.triangleMaterialIds();
+        while (materials.hasRemaining()) {
+            if (materials.get() == materialId) triangles++;
+        }
+        check(triangles % 2 == 0, "a fluid quad did not retain exactly two material triangles");
+        return triangles / 2;
     }
 
     private static void wrongThreadCompletionPollFailsClosed() throws InterruptedException {
@@ -246,7 +513,7 @@ public final class RtAssetCompilerSelfTest {
         }
     }
 
-    private static PerformanceSample performanceGate() {
+    static PerformanceSample performanceGate() {
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(1L, false, false);
         int builds = 200;
         RtAssetCompilerSnapshot diagnostics;
@@ -343,7 +610,7 @@ public final class RtAssetCompilerSelfTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private record PerformanceSample(
+    record PerformanceSample(
             int builds,
             long buildsPerSecond,
             long p95Nanos,

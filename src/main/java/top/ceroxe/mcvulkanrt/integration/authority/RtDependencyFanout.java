@@ -20,6 +20,7 @@ final class RtDependencyFanout {
     private long maximumFanoutSections;
     private long readyAdmissions;
     private long notReadyAdmissionsFiltered;
+    private long neverNonEmptyAdmissionsFiltered;
 
     RtDependencyFanout(
             RtChunkMembershipIndex chunks,
@@ -159,6 +160,10 @@ final class RtDependencyFanout {
         return notReadyAdmissionsFiltered;
     }
 
+    long neverNonEmptyAdmissionsFiltered() {
+        return neverNonEmptyAdmissionsFiltered;
+    }
+
     void resourceChanged(RtSectionRecord section) {
         bumpGeometry(section);
         bumpShading(section, true);
@@ -247,6 +252,13 @@ final class RtDependencyFanout {
                 || requireDependencyClosure
                 && !RtContentReadiness.dependenciesReady(section, chunks, section.levelEpoch)) {
             notReadyAdmissionsFiltered++;
+            return;
+        }
+        if (section.empty && !section.everNonEmpty) {
+            // This exact membership generation has never contained geometry, so it cannot own a
+            // G7 stable identity. Filtering here avoids moving known no-op air through G7's
+            // time-bounded queue; a later non-empty observation makes the sticky bit true.
+            neverNonEmptyAdmissionsFiltered++;
             return;
         }
         readyAdmissions++;

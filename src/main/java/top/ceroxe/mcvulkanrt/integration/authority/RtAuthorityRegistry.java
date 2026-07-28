@@ -34,6 +34,7 @@ public final class RtAuthorityRegistry
     private final RtReadySectionQueue readySections;
     private final RtContentDependencyTracker content;
     private RtSectionRetirementGate sectionRetirementGate = RtSectionRetirementGate.IMMEDIATE;
+    private RtActorStateLifecycle actorStateLifecycle = RtActorStateLifecycle.NOOP;
     private long ownerThreadId = UNBOUND_THREAD;
     private long lastEventSequence = NO_SEQUENCE;
     private long levelEpoch;
@@ -69,6 +70,14 @@ public final class RtAuthorityRegistry
             throw new IllegalStateException("Section retirement gate was installed twice");
         }
         sectionRetirementGate = gate;
+    }
+
+    void installActorStateLifecycle(RtActorStateLifecycle lifecycle) {
+        Objects.requireNonNull(lifecycle, "lifecycle");
+        if (actorStateLifecycle != RtActorStateLifecycle.NOOP) {
+            throw new IllegalStateException("Actor state lifecycle was installed twice");
+        }
+        actorStateLifecycle = lifecycle;
     }
 
     @Override
@@ -463,6 +472,7 @@ public final class RtAuthorityRegistry
         if (!content.releaseMembership(kind, key, expectedLevelEpoch, generation)) {
             health.failReconciliation();
         }
+        actorStateLifecycle.generationSuperseded(kind, key, expectedLevelEpoch, generation);
     }
 
     @Override
@@ -506,6 +516,23 @@ public final class RtAuthorityRegistry
         return view != null && view.state() == RtAuthorityRecordState.ACTIVE
                 && view.levelEpoch() == expectedLevelEpoch
                 && view.generation() == expectedGeneration;
+    }
+
+    /** Allocation-free G11 lookup; identity mismatch is treated as no active generation. */
+    long activeActorGeneration(
+            RtAuthorityRecordKind kind,
+            long key,
+            int typeId,
+            long uuidMost,
+            long uuidLeast
+    ) {
+        Objects.requireNonNull(kind, "kind");
+        return switch (kind) {
+            case ENTITY -> key >= 0L && key <= Integer.MAX_VALUE
+                    ? entities.activeGeneration((int) key, typeId, uuidMost, uuidLeast) : 0L;
+            case BLOCK_ENTITY -> chunks.activeBlockEntityGeneration(key, typeId);
+            default -> 0L;
+        };
     }
 
     public RtChunkContentView chunkContentView(long chunkKey) {
@@ -616,6 +643,10 @@ public final class RtAuthorityRegistry
 
     long levelEpoch() {
         return levelEpoch;
+    }
+
+    boolean levelActive() {
+        return levelActive;
     }
 
     long worldTransitions() {

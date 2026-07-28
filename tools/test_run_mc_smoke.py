@@ -41,6 +41,31 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         ):
             self.assertNotIn(marker, markers)
 
+    def test_g11_environment_requires_world_publication_without_g12_takeover(self) -> None:
+        markers = run_mc_smoke.expected_markers_for_stage("g11-environment")
+        self.assertEqual(markers[:-1], run_mc_smoke.G10_EXPECTED_MARKERS)
+        self.assertEqual(markers[-1], run_mc_smoke.G11_FRAME_ENVIRONMENT_MARKER)
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g11-environment"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g11-environment", None))
+        for marker in (
+            run_mc_smoke.BOOTSTRAP_BLAS_MARKER,
+            run_mc_smoke.WORLD_TLAS_CACHE_MARKER,
+            run_mc_smoke.RT_RENDER_REPLACEMENT_MARKER,
+        ):
+            self.assertNotIn(marker, markers)
+
+    def test_g11_environment_infers_managed_world_entry(self) -> None:
+        args = argparse.Namespace(
+            auto_create_smoke_world=None, quick_play_singleplayer="",
+            gate_stage="g11-environment", smoke_dynamic_view=False,
+            smoke_residency_traverse=False, smoke_block_mutation=False,
+            require_world_tlas_dispatch=False, require_presentation=False,
+            require_gated_presentation=False, enable_gpu_shared_presentation=False,
+            require_gpu_shared_presentation=False, require_smoke_screenshot=False,
+            enable_render_replacement=False, require_render_replacement=False,
+        )
+        self.assertTrue(run_mc_smoke.should_auto_create_smoke_world(args))
+
     def test_production_stage_preserves_the_native_runtime_contract(self) -> None:
         markers = run_mc_smoke.expected_markers_for_stage("production")
         self.assertIn(run_mc_smoke.HOOK_AUDIT_MARKER, markers)
@@ -113,6 +138,57 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(external), "")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(retired), "")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(readiness_only), "")
+
+    def test_g11_residency_accepts_bounded_exact_lifecycle(self) -> None:
+        log = "\n".join((
+            "MCVulkanRT G7 host asset compilation installed: residencySoftMeshes=6784, "
+            "residencyHardMeshes=8192, residencySoftBytes=1006632960, "
+            "residencyHardBytes=1073741824, residencyConcurrentEvictions=256, "
+            "residencyRetirementPollsPerMaintenance=64",
+            "MCVulkanRT G7 host asset compilation periodic: residency=count:6784/peak:6784/"
+            "bytes:900000000/peakBytes:900000000/evictions:128/completed:120/capacity:0/"
+            "distance:128/admissions:6784/10/120/heldAdmitted:120/deferred:400/held:128/"
+            "staleHeld:0/resetCancelled:0/0/closeDiscarded:0/0/cameraChanges:96/"
+            "readyRequeues:0/permits:general:0/held:0/pendingDebt:8/heldDebt:8/cameraReady:true/"
+            "saturated:true/pending:true/candidateHeld:true/gateFailed:false",
+            "MCVulkanRT G8 scene transaction audit periodic: "
+            "sectionMeshResidency=count:6784/peak:6784/bytes:900000000/"
+            "peakBytes:900000000/upserts:7000/replacements:100/removals:216/"
+            "misses:0/resets:1",
+        ))
+        self.assertEqual(run_mc_smoke.g11_section_residency_smoke_reason(log), "")
+
+    def test_g11_residency_rejects_unbounded_bytes_and_unconserved_debt(self) -> None:
+        prefix = (
+            "MCVulkanRT G7 host asset compilation installed: residencySoftMeshes=6784, "
+            "residencyHardMeshes=8192, residencySoftBytes=1006632960, "
+            "residencyHardBytes=1073741824, residencyConcurrentEvictions=256, "
+            "residencyRetirementPollsPerMaintenance=64\n"
+        )
+        suffix = (
+            "\nMCVulkanRT G8 scene transaction audit periodic: "
+            "sectionMeshResidency=count:1/peak:1/bytes:1/peakBytes:1"
+        )
+        unbounded = (
+            "MCVulkanRT G7 host asset compilation periodic: residency=count:1/peak:1/"
+            "bytes:1073741825/peakBytes:1073741825/evictions:0/completed:0/capacity:0/"
+            "distance:0/admissions:1/0/0/heldAdmitted:0/deferred:0/held:0/staleHeld:0/"
+            "resetCancelled:0/0/closeDiscarded:0/0/cameraChanges:1/readyRequeues:0/"
+            "permits:general:0/held:0/pendingDebt:0/heldDebt:0/cameraReady:true/saturated:true/"
+            "pending:false/candidateHeld:false/gateFailed:false"
+        )
+        self.assertIn(
+            "residentByteBoundExceeded",
+            run_mc_smoke.g11_section_residency_smoke_reason(prefix + unbounded + suffix),
+        )
+        lost = unbounded.replace(
+            "bytes:1073741825/peakBytes:1073741825/evictions:0/completed:0",
+            "bytes:1/peakBytes:1/evictions:2/completed:0",
+        ).replace("distance:0", "distance:2")
+        self.assertEqual(
+            run_mc_smoke.g11_section_residency_smoke_reason(prefix + lost + suffix),
+            "residencyEvictionDebtMismatch",
+        )
 
 
 class _FakeProcess:

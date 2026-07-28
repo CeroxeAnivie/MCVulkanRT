@@ -7,7 +7,7 @@ public final class RtSemanticGate {
     private RtSemanticGate() {
     }
 
-    public static RtSemanticGateReport audited030() {
+    public static RtSemanticGateReport audited031() {
         return AuditedHolder.REPORT;
     }
 
@@ -140,7 +140,7 @@ public final class RtSemanticGate {
 
     private static final class AuditedHolder {
         private static final RtSemanticGateReport REPORT =
-                evaluate(RtRendererCapabilityMatrix.audited030());
+                evaluate(RtRendererCapabilityMatrix.audited031());
     }
 
     private static final class ProductionHolder {

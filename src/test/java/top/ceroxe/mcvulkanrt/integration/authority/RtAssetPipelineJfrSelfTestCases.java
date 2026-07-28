@@ -48,6 +48,14 @@ final class RtAssetPipelineJfrSelfTestCases {
                             && event.getLong("reservedResultBytes")
                             == expected.compiler().reservedResultBytes(),
                     "G7 event ownership debt");
+            check(event.getInt("residentMeshes") == expected.residency().residentMeshes()
+                            && event.getLong("retainedMeshBytes")
+                            == expected.residency().retainedMeshBytes()
+                            && event.getLong("evictionCompletions")
+                            == expected.residency().evictionCompletions()
+                            && event.getBoolean("residencyGateFailed")
+                            == expected.residency().gateFailed(),
+                    "G7 event Section residency evidence");
             check(event.getBoolean("gateFailed") == expected.gateFailed(),
                     "G7 event gate verdict");
         } catch (IOException failure) {

@@ -1,0 +1,41 @@
+package top.ceroxe.mcvulkanrt.integration.authority;
+
+/** Point-in-time G7/G8 loaded-Section residency policy evidence. */
+public record RtSectionResidencySnapshot(
+        int residentMeshes,
+        int maximumResidentMeshes,
+        long retainedMeshBytes,
+        long maximumRetainedMeshBytes,
+        long acceptedResults,
+        long acceptedReplacements,
+        long acceptedEmptyRemovals,
+        long retirementAcceptances,
+        long evictionRequests,
+        long evictionCompletions,
+        long capacityEvictions,
+        long distanceSwaps,
+        long initialAdmissions,
+        long residentUpdateAdmissions,
+        long replacementAdmissions,
+        long deferredCandidates,
+        long heldCandidateAdmissions,
+        long heldCandidates,
+        long staleHeldCandidates,
+        long cameraSectionChanges,
+        long readyRequeues,
+        long evictionsCancelledByReset,
+        long heldCandidatesCancelledByReset,
+        long evictionsDiscardedOnClose,
+        long heldCandidatesDiscardedOnClose,
+        int generalVacancyPermits,
+        int heldVacancyPermits,
+        int pendingEvictions,
+        int heldCandidateDebt,
+        boolean cameraReady,
+        boolean saturated,
+        boolean evictionPending,
+        boolean candidateHeld,
+        boolean closed,
+        boolean gateFailed
+) {
+}

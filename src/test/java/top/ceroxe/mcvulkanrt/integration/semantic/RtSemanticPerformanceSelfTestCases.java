@@ -18,7 +18,7 @@ final class RtSemanticPerformanceSelfTestCases {
     }
 
     static PerformanceSample runAll() {
-        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited030();
+        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited031();
         for (int i = 0; i < EVALUATION_WARMUP; i++) {
             blackHole ^= RtSemanticGate.evaluate(matrix).fingerprint();
         }
@@ -40,7 +40,7 @@ final class RtSemanticPerformanceSelfTestCases {
         check(bytesPerEvaluation < 0L || bytesPerEvaluation <= 16_384L,
                 "G6 cold evaluation allocated more than 16 KiB: " + bytesPerEvaluation);
 
-        RtSemanticGateReport cached = RtSemanticGate.audited030();
+        RtSemanticGateReport cached = RtSemanticGate.audited031();
         RtSemanticFeature[] features = RtSemanticFeature.values();
         for (int i = 0; i < LOOKUP_WARMUP; i++) {
             blackHole += cached.classification(features[i % features.length]).performanceDebtMask();

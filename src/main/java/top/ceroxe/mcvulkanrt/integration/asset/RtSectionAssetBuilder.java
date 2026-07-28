@@ -50,7 +50,7 @@ final class RtSectionAssetBuilder {
             RtSectionAssetIdLedger.Reservation ids
     ) {
         if (!plan.buildable()) throw new IllegalArgumentException("plan is blocked");
-        if (plan.quadCount() == 0) return new RtBuiltSectionAssets(null, null, 0);
+        if (plan.quadCount() == 0) return new RtBuiltSectionAssets(null, null, 0, 0L);
         RtSectionMeshEmitter emitter = new RtSectionMeshEmitter(plan.snapshot(), plan.quadCount());
         RtSectionQuadWalker.WalkResult emitted = walker.walk(plan.snapshot(), plan.resources(), emitter);
         if (!emitted.passed() || emitted.quadCount() != plan.quadCount()) {
@@ -64,7 +64,10 @@ final class RtSectionAssetBuilder {
                         0.0F, 0.0F, 1.0F, plan.translationZ()
                 }))
                 .build();
-        return new RtBuiltSectionAssets(mesh, instance, plan.quadCount());
+        return new RtBuiltSectionAssets(
+                mesh, instance, plan.quadCount(),
+                RtDirectMeshStorage.retainedBytes(plan.quadCount())
+        );
     }
 
     private static float exactFloat(long value) {

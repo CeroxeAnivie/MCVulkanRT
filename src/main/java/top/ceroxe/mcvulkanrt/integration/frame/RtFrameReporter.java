@@ -43,12 +43,14 @@ public final class RtFrameReporter {
             LOGGER.error("{} {}: verdict=FAIL, reason=missing-frame-owner", RUNTIME_MARKER, phase);
             return;
         }
-        String verdict = snapshot.gateFailed() ? "FAIL"
+        String verdict = snapshot.gateFailed() || !snapshot.stagedCapturesConserved() ? "FAIL"
                 : snapshot.closed() && snapshot.scheduledDebt() == 0 && !snapshot.pollInFlight()
                 ? "PASS" : snapshot.framesScheduled() == 0 ? "WAITING" : "ACTIVE";
         LOGGER.info(
-                "{} {}: verdict={}, requests={}, admitted={}, scheduled={}, deferred={}, admissionBackpressure={}, ledgerBackpressure={}, semanticBlockedSkips={}, semanticCancelledPrepared={}, polls={}/notReady:{}, completedLeases={}, leasesClosed={}, leasesTransferred={}, superseded={}, shutdownTransfer=scheduled:{}/commands:{}, debt={}/peak:{}, prepared={}, submitInFlight={}, pollInFlight={}, scheduledSequence/revision={}/{}, completedSequence/revision/resource={}/{}/{}, submit=P95:{}/max:{}/secondMax:{}, poll=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}/{}, closed={}",
-                RUNTIME_MARKER, phase, verdict, snapshot.requestsBuilt(),
+                "{} {}: verdict={}, capture=staged:{}/committed:{}/aborted:{}/debt:{}, requests={}, admitted={}, scheduled={}, deferred={}, admissionBackpressure={}, ledgerBackpressure={}, semanticBlockedSkips={}, semanticCancelledPrepared={}, polls={}/notReady:{}, completedLeases={}, leasesClosed={}, leasesTransferred={}, superseded={}, shutdownTransfer=scheduled:{}/commands:{}, debt={}/peak:{}, prepared={}, submitInFlight={}, pollInFlight={}, scheduledSequence/revision={}/{}, completedSequence/revision/resource={}/{}/{}, submit=P95:{}/max:{}/secondMax:{}, poll=P95:{}/max:{}/secondMax:{}, lastFailure={}/{}/{}, closed={}",
+                RUNTIME_MARKER, phase, verdict, snapshot.capturesStaged(),
+                snapshot.capturesCommitted(), snapshot.capturesAborted(), snapshot.stagedCaptureDebt(),
+                snapshot.requestsBuilt(),
                 snapshot.submissionsAdmitted(), snapshot.framesScheduled(),
                 snapshot.providerDeferred(), snapshot.admissionBackpressure(),
                 snapshot.ledgerBackpressure(), snapshot.semanticBlockedSkips(),

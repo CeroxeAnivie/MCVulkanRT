@@ -10,11 +10,15 @@ import net.minecraft.world.level.material.FluidState;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionSnapshot;
 
 /** Allocation-free deterministic traversal shared by the preflight and emission passes. */
-final class RtSectionQuadWalker implements RtPartCollector {
+final class RtSectionQuadWalker implements RtPartCollector, RtFluidTessellator.Output {
+    private static final Direction[] DIRECTIONS = Direction.values();
     static final int MAX_QUADS = 1 << 18;
 
     private final RandomSource random = RandomSource.create(0L);
     private final byte[] faceVisibility = new byte[Direction.values().length];
+    private final RtFluidTessellator fluidTessellator = new RtFluidTessellator();
+    private final RtBlockQuadLighter blockLighter = new RtBlockQuadLighter();
+    private final RtQuadShading quadShading = new RtQuadShading();
     private RtSectionSnapshot snapshot;
     private RtAssetResourceGeneration resources;
     private RtSectionQuadVisitor visitor;
@@ -24,6 +28,8 @@ final class RtSectionQuadWalker implements RtPartCollector {
     private int blockZ;
     private int quadCount;
     private RtAssetBuildStatus status;
+    private boolean selectedPart;
+    private boolean useAmbientOcclusion;
 
     WalkResult walk(
             RtSectionSnapshot snapshot,
@@ -55,11 +61,12 @@ final class RtSectionQuadWalker implements RtPartCollector {
             status = RtAssetBuildStatus.INVALID_INPUT;
             return;
         }
-        if (part.ambientOcclusion()) {
-            status = RtAssetBuildStatus.BLOCKED_AMBIENT_OCCLUSION;
-            return;
+        if (!selectedPart) {
+            selectedPart = true;
+            useAmbientOcclusion = snapshot.ambientOcclusionEnabled()
+                    && blockState.getLightEmission() == 0 && part.ambientOcclusion();
         }
-        for (Direction direction : Direction.values()) {
+        for (Direction direction : DIRECTIONS) {
             if (!visible(direction)) continue;
             emit(part.rawQuads(direction.ordinal()), direction);
             if (status != null) return;
@@ -81,8 +88,15 @@ final class RtSectionQuadWalker implements RtPartCollector {
             return;
         }
         if (!fluidState.isEmpty()) {
-            status = RtAssetBuildStatus.BLOCKED_FLUID_ASSETS;
-            return;
+            RtResolvedFluidModel fluidModel = resources.fluidModel(fluidStateId);
+            if (fluidModel == null) {
+                status = RtAssetBuildStatus.INVALID_INPUT;
+                return;
+            }
+            status = fluidTessellator.tesselate(
+                    snapshot, resources, x, y, z, fluidState, fluidModel, this
+            );
+            if (status != null) return;
         }
         // Vanilla SectionCompiler skips air before model lookup and only tesselates MODEL render
         // shapes. Resource catalogs may legally expose a missing-model fallback for invisible
@@ -98,7 +112,19 @@ final class RtSectionQuadWalker implements RtPartCollector {
         blockZ = z;
         java.util.Arrays.fill(faceVisibility, (byte) 0);
         random.setSeed(snapshot.modelSeed(x, y, z));
+        selectedPart = false;
+        useAmbientOcclusion = false;
         model.collectParts(random, this);
+    }
+
+    @Override
+    public boolean emit(RtFluidQuad quad) {
+        if (++quadCount > MAX_QUADS) {
+            status = RtAssetBuildStatus.INVALID_INPUT;
+            return false;
+        }
+        if (visitor != null) visitor.visitFluid(quad);
+        return true;
     }
 
     private boolean visible(Direction direction) {
@@ -122,43 +148,20 @@ final class RtSectionQuadWalker implements RtPartCollector {
 
     private void emit(RtResolvedQuad[] quads, Direction culledDirection) {
         for (RtResolvedQuad quad : quads) {
-            if (quad.animated()) {
-                status = RtAssetBuildStatus.BLOCKED_ANIMATION_CLOCK;
-                return;
-            }
             if (++quadCount > MAX_QUADS) {
                 status = RtAssetBuildStatus.INVALID_INPUT;
                 return;
             }
             if (visitor == null) continue;
-            Direction lightDirection = culledDirection;
-            if (lightDirection == null) {
-                Direction quadDirection = Direction.values()[quad.faceDirection()];
-                if (liesOnBoundary(quad, quadDirection)) lightDirection = quadDirection;
+            if (useAmbientOcclusion) {
+                blockLighter.prepareAmbient(snapshot, resources, blockState, quad,
+                        blockX, blockY, blockZ, quadShading);
+            } else {
+                blockLighter.prepareFlat(snapshot, resources, blockState, quad,
+                        blockX, blockY, blockZ, culledDirection, quadShading);
             }
-            int lightX = blockX;
-            int lightY = blockY;
-            int lightZ = blockZ;
-            if (lightDirection != null) {
-                lightX += lightDirection.getStepX();
-                lightY += lightDirection.getStepY();
-                lightZ += lightDirection.getStepZ();
-            }
-            visitor.visit(quad, blockX, blockY, blockZ, lightX, lightY, lightZ);
+            visitor.visit(quad, blockX, blockY, blockZ, quadShading);
         }
-    }
-
-    private static boolean liesOnBoundary(RtResolvedQuad quad, Direction direction) {
-        int axis = switch (direction.getAxis()) {
-            case X -> 0;
-            case Y -> 1;
-            case Z -> 2;
-        };
-        float expected = direction.getAxisDirection() == Direction.AxisDirection.POSITIVE ? 1.0F : 0.0F;
-        for (int vertex = 0; vertex < 4; vertex++) {
-            if (Math.abs(quad.position(vertex, axis) - expected) > 1.0E-5F) return false;
-        }
-        return true;
     }
 
     private void clearReferences() {
@@ -166,6 +169,8 @@ final class RtSectionQuadWalker implements RtPartCollector {
         resources = null;
         visitor = null;
         blockState = null;
+        selectedPart = false;
+        useAmbientOcclusion = false;
     }
 
     record WalkResult(RtAssetBuildStatus status, int quadCount) {
