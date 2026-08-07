@@ -24,14 +24,15 @@ final class RtLifecycleRecorder {
     }
 
     void commandRejected(
-            RtSubmissionCommand<?> command,
+            RtSubmissionCommand.Kind kind,
+            long subjectRevision,
             RtLifecycleFailureCode failure,
             int queueDepth,
             int inFlight
     ) {
         record(RtLifecycleTrace.EventType.COMMAND_REJECTED, RtLifecycleTrace.ResultCode.REJECTED,
-                failure, command.subjectRevision(), NO_REVISION, queueDepth, inFlight,
-                0L, command.kind().traceId());
+                failure, subjectRevision, NO_REVISION, queueDepth, inFlight,
+                0L, kind.traceId());
     }
 
     void openCompleted(
@@ -103,6 +104,10 @@ final class RtLifecycleRecorder {
 
     long overwrittenCount() {
         return trace.overwrittenCount();
+    }
+
+    long droppedCount() {
+        return trace.droppedCount();
     }
 
     private void record(

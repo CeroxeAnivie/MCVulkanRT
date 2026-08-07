@@ -29,6 +29,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
     private final Object admissionLock = new Object();
     private final long rendererEpoch;
     private final RtLifecycleRecorder recorder;
+    private final RtLifecycleReporter reporter;
     private final RtSubmissionLane submissionLane;
     private final RtCompletion<RtLifecycleSnapshot> startCompletion = new RtCompletion<>();
     private final RtCompletion<RtLifecycleSnapshot> closeCompletion = new RtCompletion<>();
@@ -83,11 +84,24 @@ public final class RtRendererLifecycle implements AutoCloseable {
             RtLifecycleTrace trace,
             boolean requireVulkanInterop
     ) {
+        this(rendererFactory, rendererConfig, commandCapacity, trace, requireVulkanInterop,
+                new RtLifecycleReporter());
+    }
+
+    RtRendererLifecycle(
+            RtProviderSession.RendererFactory rendererFactory,
+            RayTracingRendererConfig rendererConfig,
+            int commandCapacity,
+            RtLifecycleTrace trace,
+            boolean requireVulkanInterop,
+            RtLifecycleReporter reporter
+    ) {
         if (commandCapacity < 2) {
             throw new IllegalArgumentException("command capacity must be >= 2");
         }
         rendererEpoch = nextRendererEpoch();
         recorder = new RtLifecycleRecorder(rendererEpoch, Objects.requireNonNull(trace, "trace"));
+        this.reporter = Objects.requireNonNull(reporter, "reporter");
         submissionLane = new RtSubmissionLane(
                 this,
                 Objects.requireNonNull(rendererFactory, "rendererFactory"),
@@ -164,6 +178,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 recorder.closeRequested(0, 0);
                 recorder.closeCompleted(true, RtLifecycleFailureCode.NONE, 0, 0, 0L);
                 RtLifecycleSnapshot closed = snapshot();
+                reporter.report(closed);
                 startCompletion.succeed(closed);
                 closeCompletion.succeed(closed);
                 return closeCompletion;
@@ -243,7 +258,8 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 vulkanInteropAvailable,
                 workerAlive,
                 cleanupComplete,
-                recorder.overwrittenCount()
+                recorder.overwrittenCount(),
+                recorder.droppedCount()
         );
     }
 
@@ -269,26 +285,39 @@ public final class RtRendererLifecycle implements AutoCloseable {
 
     <T> RtCommandAdmission<T> admit(
             ArrayBlockingQueue<RtSubmissionCommand<?>> commands,
-            RtSubmissionCommand<T> command,
-            RtCompletion<T> completion
+            RtSubmissionCommand.Kind kind,
+            Object payload,
+            long subjectRevision
     ) {
         int depth;
+        RtCompletion<T> completion;
+        RtSubmissionCommand<T> command;
         synchronized (admissionLock) {
             RtLifecycleFailureCode rejection = rejectionForState(state);
             if (rejection != RtLifecycleFailureCode.NONE) {
-                rejectedCommands.incrementAndGet();
-                recorder.commandRejected(command, rejection, commands.size(), inFlight);
-                return RtCommandAdmission.rejected(rejection);
+                return reject(kind, subjectRevision, rejection, commands.size());
             }
-            if (!commands.offer(command)) {
-                rejectedCommands.incrementAndGet();
-                recorder.commandRejected(
-                        command,
+            if (commands.remainingCapacity() == 0) {
+                return reject(
+                        kind,
+                        subjectRevision,
                         RtLifecycleFailureCode.COMMAND_QUEUE_FULL,
-                        commands.size(),
-                        inFlight
+                        commands.size()
                 );
-                return RtCommandAdmission.rejected(RtLifecycleFailureCode.COMMAND_QUEUE_FULL);
+            }
+            completion = new RtCompletion<>();
+            command = new RtSubmissionCommand<>(
+                    kind, payload, subjectRevision, completion
+            );
+            if (!commands.offer(command)) {
+                // The admission lock makes this impossible unless the queue implementation violates
+                // its capacity contract; keep the rejection fail-closed if that ever occurs.
+                return reject(
+                        kind,
+                        subjectRevision,
+                        RtLifecycleFailureCode.COMMAND_QUEUE_FULL,
+                        commands.size()
+                );
             }
             acceptedCommands.incrementAndGet();
             depth = commands.size();
@@ -296,6 +325,21 @@ public final class RtRendererLifecycle implements AutoCloseable {
         }
         recorder.commandQueued(command, depth, inFlight);
         return RtCommandAdmission.accepted(completion);
+    }
+
+    private <T> RtCommandAdmission<T> reject(
+            RtSubmissionCommand.Kind kind,
+            long subjectRevision,
+            RtLifecycleFailureCode failureCode,
+            int queueDepth
+    ) {
+        long rejectionCount = rejectedCommands.incrementAndGet();
+        // The exact counter is authoritative. Trace the initial burst and logarithmic milestones
+        // so a retry storm remains observable without overwriting the causal command evidence.
+        if (rejectionCount <= 16L || (rejectionCount & (rejectionCount - 1L)) == 0L) {
+            recorder.commandRejected(kind, subjectRevision, failureCode, queueDepth, inFlight);
+        }
+        return RtCommandAdmission.rejected(failureCode);
     }
 
     void providerOpened(
@@ -315,7 +359,9 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 durationNanos,
                 interopAvailable
         );
-        startCompletion.succeed(snapshot());
+        RtLifecycleSnapshot opened = snapshot();
+        reporter.report(opened);
+        startCompletion.succeed(opened);
     }
 
     void providerOpenFailed(
@@ -330,7 +376,9 @@ public final class RtRendererLifecycle implements AutoCloseable {
             if (!closeRequested) state = RtLifecycleState.FAILED;
         }
         recorder.openCompleted(false, code, submissionLane.queueDepth(), durationNanos, false);
-        startCompletion.succeed(snapshot());
+        RtLifecycleSnapshot failed = snapshot();
+        reporter.report(failed);
+        startCompletion.succeed(failed);
     }
 
     void commandStarted() {
@@ -414,6 +462,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
             if (!closeRequested) state = RtLifecycleState.FAILED;
         }
         recorder.providerTerminal(code, submissionLane.queueDepth(), inFlight);
+        reporter.report(snapshot());
     }
 
     void providerAbsentAtClose() {
@@ -450,7 +499,9 @@ public final class RtRendererLifecycle implements AutoCloseable {
                 inFlight,
                 durationNanos
         );
-        closeCompletion.succeed(snapshot());
+        RtLifecycleSnapshot closed = snapshot();
+        reporter.report(closed);
+        closeCompletion.succeed(closed);
     }
 
     private void recordExternalFailure(RtLifecycleFailureCode code, Throwable failure) {

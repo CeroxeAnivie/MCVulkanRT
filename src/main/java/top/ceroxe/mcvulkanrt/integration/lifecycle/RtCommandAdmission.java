@@ -6,6 +6,7 @@ import java.util.Objects;
  * Immediate O(1) result of attempting to enter the bounded submission lane.
  */
 public final class RtCommandAdmission<T> {
+    private static final RtCommandAdmission<?>[] REJECTED = rejectedAdmissions();
     private final RtCompletion<T> completion;
     private final RtLifecycleFailureCode failureCode;
 
@@ -22,7 +23,24 @@ public final class RtCommandAdmission<T> {
     }
 
     static <T> RtCommandAdmission<T> rejected(RtLifecycleFailureCode failureCode) {
-        return new RtCommandAdmission<>(null, Objects.requireNonNull(failureCode, "failureCode"));
+        RtLifecycleFailureCode checked = Objects.requireNonNull(failureCode, "failureCode");
+        if (checked == RtLifecycleFailureCode.NONE) {
+            throw new IllegalArgumentException("NONE cannot reject a command");
+        }
+        @SuppressWarnings("unchecked")
+        RtCommandAdmission<T> cached = (RtCommandAdmission<T>) REJECTED[checked.ordinal()];
+        return cached;
+    }
+
+    private static RtCommandAdmission<?>[] rejectedAdmissions() {
+        RtLifecycleFailureCode[] values = RtLifecycleFailureCode.values();
+        RtCommandAdmission<?>[] admissions = new RtCommandAdmission<?>[values.length];
+        for (RtLifecycleFailureCode value : values) {
+            if (value != RtLifecycleFailureCode.NONE) {
+                admissions[value.ordinal()] = new RtCommandAdmission<>(null, value);
+            }
+        }
+        return admissions;
     }
 
     public boolean accepted() {

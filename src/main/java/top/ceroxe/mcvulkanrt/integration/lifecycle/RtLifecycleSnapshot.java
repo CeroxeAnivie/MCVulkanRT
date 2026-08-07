@@ -26,7 +26,8 @@ public record RtLifecycleSnapshot(
         boolean vulkanInteropAvailable,
         boolean workerAlive,
         boolean cleanupComplete,
-        long traceOverwritten
+        long traceOverwritten,
+        long traceDropped
 ) {
     public RtLifecycleSnapshot {
         state = Objects.requireNonNull(state, "state");

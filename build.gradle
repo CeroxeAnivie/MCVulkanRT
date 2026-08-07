@@ -264,6 +264,14 @@ tasks.register('rtRendererProviderLifecycleSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererProviderLifecycleSelfTest'
 }
 
+tasks.register('g1Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1 mechanical gate before the G1 Minecraft smoke.'
+    dependsOn tasks.named('g0Check')
+    dependsOn tasks.named('rtRendererLifecycleSelfTest')
+    dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
+}
+
 tasks.register('mcAuthorityObserverSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the host-only G2 authority transport, fault, allocation, and throughput gate.'

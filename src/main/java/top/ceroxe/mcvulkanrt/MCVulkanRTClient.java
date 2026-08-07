@@ -19,22 +19,40 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class MCVulkanRTClient implements ClientModInitializer {
     public static final String G0_RUNTIME_ISOLATION_MARKER =
             "MCVulkanRT G0 runtime isolation: profile=REFERENCE_ONLY, downstreamOwnersInstalled=false";
+    public static final String G1_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G1 runtime isolation: profile=LIFECYCLE_ONLY, "
+                    + "rendererOwnerInstalled=true, minecraftHooksInstalled=false";
 
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G0");
-    private static final AtomicReference<RtRendererLifecycle> ACTIVE = new AtomicReference<>();
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
+    private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
 
     @Override
     public void onInitializeClient() {
         RtClientRuntimeProfile profile = RtClientRuntimeProfile.current();
-        profile.initialize(RtRendererReferenceReporter::reportInstalled, this::installProductionRuntime);
+        profile.initialize(
+                RtRendererReferenceReporter::reportInstalled,
+                this::installLifecycleOnlyRuntime,
+                this::installProductionRuntime
+        );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
             LOGGER.info(G0_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G1_LIFECYCLE_ONLY) {
+            LOGGER.info(G1_RUNTIME_ISOLATION_MARKER);
         }
     }
 
+    private void installLifecycleOnlyRuntime() {
+        installRendererRuntime(false);
+    }
+
     private void installProductionRuntime() {
+        installRendererRuntime(true);
+    }
+
+    private void installRendererRuntime(boolean installDownstreamOwners) {
         RtRendererLifecycle lifecycle = RtRendererLifecycle.production();
-        if (!ACTIVE.compareAndSet(null, lifecycle)) {
+        RuntimeOwner owner = new RuntimeOwner(lifecycle, installDownstreamOwners);
+        if (!ACTIVE.compareAndSet(null, owner)) {
             throw new IllegalStateException("MCVulkanRT client lifecycle was initialized twice");
         }
 
@@ -42,12 +60,15 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 .name("mcvulkanrt-renderer-shutdown")
                 .unstarted(MCVulkanRTClient::shutdownRenderer);
         try {
-            McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
-            RtFrameRuntime.install(RtFrameGateway.lifecycle(lifecycle), RtPresentationRuntime::accept);
-            RtPresentationRuntime.install();
+            if (installDownstreamOwners) {
+                McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
+                RtFrameRuntime.install(
+                        RtFrameGateway.lifecycle(lifecycle), RtPresentationRuntime::accept);
+                RtPresentationRuntime.install();
+            }
             Runtime.getRuntime().addShutdownHook(shutdownHook);
             ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-                McAuthorityObserverReporter.reportFinal();
+                if (installDownstreamOwners) McAuthorityObserverReporter.reportFinal();
                 shutdownRenderer();
             });
             // RendererBootstrap may need the client-owned Vulkan device and surface. Starting from
@@ -56,7 +77,11 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             // first Fabric lifecycle boundary where those resources are owned by the client.
             ClientLifecycleEvents.CLIENT_STARTED.register(client -> lifecycle.startAsync());
         } catch (Throwable initializationFailure) {
-            shutdownRenderer();
+            try {
+                shutdownRenderer();
+            } catch (RuntimeException shutdownFailure) {
+                initializationFailure.addSuppressed(shutdownFailure);
+            }
             if (ACTIVE.get() == null) removeShutdownHook(shutdownHook);
             throw initializationFailure;
         }
@@ -64,23 +89,33 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     private static void shutdownRenderer() {
         RuntimeException failure = null;
-        // G10 owns leases transferred by G9, so teardown follows the ownership chain backwards.
-        try {
-            RtPresentationRuntime.close();
-        } catch (RuntimeException closeFailure) {
-            failure = closeFailure;
+        RuntimeOwner owner = ACTIVE.get();
+        if (owner == null) return;
+        if (owner.downstreamOwnersInstalled()) {
+            // G10 owns leases transferred by G9, so teardown follows the ownership chain backwards.
+            try {
+                RtPresentationRuntime.close();
+            } catch (RuntimeException closeFailure) {
+                failure = closeFailure;
+            }
+            try {
+                RtFrameRuntime.close();
+            } catch (RuntimeException closeFailure) {
+                failure = accumulate(failure, closeFailure);
+            }
         }
-        try {
-            RtFrameRuntime.close();
-        } catch (RuntimeException closeFailure) {
-            failure = accumulate(failure, closeFailure);
+        boolean lifecycleClosed = owner.lifecycle().closeAndAwait(
+                RtRendererLifecycle.DEFAULT_CLOSE_TIMEOUT);
+        if (!lifecycleClosed) {
+            failure = accumulate(
+                    failure,
+                    new IllegalStateException("renderer lifecycle cleanup did not complete")
+            );
         }
-        RtRendererLifecycle lifecycle = ACTIVE.get();
-        if (lifecycle != null
-                && lifecycle.closeAndAwait(RtRendererLifecycle.DEFAULT_CLOSE_TIMEOUT)) {
-            // A timeout or interruption retains the owner so the later JVM shutdown path can
-            // wait again. Only mechanically proven cleanup may release the process reference.
-            ACTIVE.compareAndSet(lifecycle, null);
+        if (lifecycleClosed && failure == null) {
+            // A timeout, interruption, or downstream failure retains the complete owner topology
+            // so the later JVM shutdown path can retry every unproven cleanup step.
+            ACTIVE.compareAndSet(owner, null);
         }
         if (failure != null) throw failure;
     }
@@ -97,5 +132,11 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         } catch (IllegalStateException | SecurityException ignored) {
             // The JVM is already executing shutdown hooks; idempotent close remains authoritative.
         }
+    }
+
+    private record RuntimeOwner(
+            RtRendererLifecycle lifecycle,
+            boolean downstreamOwnersInstalled
+    ) {
     }
 }

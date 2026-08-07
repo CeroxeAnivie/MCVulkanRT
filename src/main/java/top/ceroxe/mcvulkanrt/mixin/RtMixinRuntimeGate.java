@@ -24,7 +24,7 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return RtClientRuntimeProfile.current().installsDownstreamOwners();
+        return RtClientRuntimeProfile.current().installsMinecraftHooks();
     }
 
     @Override
