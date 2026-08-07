@@ -18,10 +18,16 @@ import java.util.Objects;
 final class RtProviderSession {
     private final RayTracingRenderer renderer;
     private final VulkanFrameInterop vulkanInterop;
+    private final ProviderEvidence initialEvidence;
 
-    private RtProviderSession(RayTracingRenderer renderer, VulkanFrameInterop vulkanInterop) {
+    private RtProviderSession(
+            RayTracingRenderer renderer,
+            VulkanFrameInterop vulkanInterop,
+            ProviderEvidence initialEvidence
+    ) {
         this.renderer = renderer;
         this.vulkanInterop = vulkanInterop;
+        this.initialEvidence = initialEvidence;
     }
 
     static RtProviderSession open(
@@ -35,15 +41,18 @@ final class RtProviderSession {
             if (opened == null) {
                 throw new OpenReturnedNullException();
             }
-            ProviderEvidence evidence = observe(opened);
-            if (!evidence.readyAndConsistent()) {
-                throw new ProviderHealthException("provider status/health is not READY after open");
-            }
             VulkanFrameInterop interop = opened.extension(VulkanFrameInterop.class).orElse(null);
             if (requireVulkanInterop && interop == null) {
                 throw new MissingVulkanInteropException();
             }
-            return new RtProviderSession(opened, interop);
+            // Capabilities are resolved before the one authoritative health sample. This avoids a
+            // second observation after ownership transfer, which could otherwise leak an opened
+            // renderer if it failed or publish READY from stale/inconsistent evidence.
+            ProviderEvidence evidence = observe(opened);
+            if (!evidence.readyAndConsistent()) {
+                throw new ProviderHealthException("provider status/health is not READY after open");
+            }
+            return new RtProviderSession(opened, interop, evidence);
         } catch (Throwable openFailure) {
             if (opened != null) {
                 verifyOpenFailureCleanup(opened, openFailure);
@@ -129,6 +138,10 @@ final class RtProviderSession {
 
     boolean vulkanInteropAvailable() {
         return vulkanInterop != null;
+    }
+
+    ProviderEvidence initialEvidence() {
+        return initialEvidence;
     }
 
     private static ProviderEvidence observe(RayTracingRenderer renderer) {

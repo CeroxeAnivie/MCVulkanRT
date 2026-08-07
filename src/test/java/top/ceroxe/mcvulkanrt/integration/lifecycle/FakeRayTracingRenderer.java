@@ -8,6 +8,7 @@ import top.ceroxe.rt.renderer.api.RendererDiagnostics;
 import top.ceroxe.rt.renderer.api.RendererHealth;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
+import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
 
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -33,6 +34,7 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     private final AtomicInteger submitCount = new AtomicInteger();
     private final AtomicInteger closeCount = new AtomicInteger();
     private final AtomicInteger gpuPollCount = new AtomicInteger();
+    private final AtomicInteger healthObservationCount = new AtomicInteger();
     private final AtomicLong latestRevision = new AtomicLong();
     private final AtomicLong latestSequence = new AtomicLong(-1L);
     private final Set<Long> mutationThreadIds = ConcurrentHashMap.newKeySet();
@@ -46,6 +48,7 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     private volatile boolean closeLeavesDebt;
     private volatile CountDownLatch blockingApplyEntered;
     private volatile CountDownLatch blockingApplyRelease;
+    private volatile GpuFrameLease availableGpuFrame;
 
     FakeRayTracingRenderer(boolean exposeInterop) {
         this.exposeInterop = exposeInterop;
@@ -97,6 +100,15 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
         return gpuPollCount.get();
     }
 
+    int healthObservationCount() {
+        return healthObservationCount.get();
+    }
+
+    void makeGpuFrameAvailable(long renderedSceneRevision) {
+        availableGpuFrame = new TestGpuFrameLease(renderedSceneRevision, () ->
+                obligations = RendererHealth.ResourceObligations.none());
+    }
+
     int maxConcurrentMutations() {
         return maxConcurrentMutations.get();
     }
@@ -112,6 +124,7 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
 
     @Override
     public RendererHealth health() {
+        healthObservationCount.incrementAndGet();
         Optional<RendererHealth.Failure> failure = healthStatus == Status.FAILED
                 || healthStatus == Status.RECOVERING
                 ? Optional.of(TERMINAL_FAILURE)
@@ -214,7 +227,11 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
         enterMutation();
         try {
             gpuPollCount.incrementAndGet();
-            return VulkanFrameInterop.FrameNotReady.INSTANCE;
+            GpuFrameLease lease = availableGpuFrame;
+            if (lease == null) return VulkanFrameInterop.FrameNotReady.INSTANCE;
+            availableGpuFrame = null;
+            obligations = new RendererHealth.ResourceObligations(1, false, false);
+            return new VulkanFrameInterop.FrameAvailable(lease);
         } finally {
             exitMutation();
         }
@@ -249,5 +266,68 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
         NULL_RESULT,
         TERMINAL_FAILURE,
         BLOCK
+    }
+
+    private static final class TestGpuFrameLease implements GpuFrameLease {
+        private final FrameDescriptor descriptor;
+        private final Runnable closeAction;
+        private LeaseState state = LeaseState.ACTIVE;
+
+        private TestGpuFrameLease(long renderedSceneRevision, Runnable closeAction) {
+            this.closeAction = closeAction;
+            descriptor = FrameDescriptor.builder()
+                    .resourceId(1L)
+                    .frameSequence(1L)
+                    .renderedSceneRevision(renderedSceneRevision)
+                    .extent(1, 1)
+                    .format(new VulkanFormat(37))
+                    .imageType(new VulkanImageType(1))
+                    .imageTiling(new VulkanImageTiling(0))
+                    .imageUsage(new VulkanImageUsage(1))
+                    .imageCreateFlags(new VulkanImageCreateFlags(0))
+                    .imageLayout(new VulkanImageLayout(1))
+                    .mipLevels(1)
+                    .arrayLayers(1)
+                    .sampleCount(new VulkanSampleCount(1))
+                    .sharingMode(new VulkanSharingMode(0))
+                    .producerQueueFamily(new VulkanQueueFamily(0))
+                    .memoryTypeIndex(0)
+                    .allocationSize(4L)
+                    .allocationOffset(0L)
+                    .dedicatedAllocation(true)
+                    .build();
+        }
+
+        @Override
+        public FrameDescriptor descriptor() {
+            return descriptor;
+        }
+
+        @Override
+        public ExportedNativeHandle<VulkanMemoryHandleType> memoryHandle() {
+            throw new UnsupportedOperationException("test lease has no native handle");
+        }
+
+        @Override
+        public Optional<AcquireSignal> acquireSignal() {
+            return Optional.empty();
+        }
+
+        @Override
+        public void release(ConsumerCompletion completion) {
+            state = LeaseState.RELEASED;
+            closeAction.run();
+        }
+
+        @Override
+        public LeaseState state() {
+            return state;
+        }
+
+        @Override
+        public void close() {
+            state = LeaseState.CLOSED;
+            closeAction.run();
+        }
     }
 }

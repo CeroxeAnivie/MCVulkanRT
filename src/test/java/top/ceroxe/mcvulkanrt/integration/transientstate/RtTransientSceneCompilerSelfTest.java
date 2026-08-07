@@ -515,7 +515,7 @@ public final class RtTransientSceneCompilerSelfTest {
                     1L, RtLifecycleState.READY, RtProviderStatus.READY,
                     new RtLifecycleFailureDetail(RtLifecycleFailureCode.NONE, "", ""),
                     0, 1 << 10, 0, 0L, 0L, 0L, 0L, 0L, 0L,
-                    0, false, false, true, true, false, 0L
+                    0, false, false, true, true, false, 0L, 0L
             );
         }
     }

@@ -23,7 +23,7 @@ public final class RtLifecycleTrace {
     private final int capacity;
     private final int mask;
     private final AtomicLong nextSequence = new AtomicLong();
-    private final AtomicLong overwritten = new AtomicLong();
+    private final AtomicLong dropped = new AtomicLong();
     private final long[] slotStamp;
     private final long[] monotonicNanos;
     private final long[] rendererEpoch;
@@ -78,14 +78,13 @@ public final class RtLifecycleTrace {
     ) {
         long sequence = nextSequence.getAndIncrement();
         int index = (int) sequence & mask;
-        if (sequence >= capacity) {
-            overwritten.incrementAndGet();
-        }
-
         // A delayed producer can meet a producer one full ring generation newer at the same
         // slot. Claiming the slot before touching its fields prevents both writers from mixing,
         // while the odd stamp makes an in-progress overwrite invisible to snapshots.
-        if (!claimSlot(sequence, index)) return;
+        if (!claimSlot(sequence, index)) {
+            dropped.incrementAndGet();
+            return;
+        }
 
         monotonicNanos[index] = System.nanoTime();
         rendererEpoch[index] = epoch;
@@ -143,7 +142,8 @@ public final class RtLifecycleTrace {
                 ENTRY_BYTES,
                 startInclusive,
                 endExclusive,
-                overwritten.get(),
+                overwrittenCount(),
+                dropped.get(),
                 inconsistentSlots,
                 List.copyOf(entries)
         );
@@ -154,12 +154,17 @@ public final class RtLifecycleTrace {
     }
 
     public long overwrittenCount() {
-        return overwritten.get();
+        return Math.max(0L, nextSequence.get() - capacity);
+    }
+
+    public long droppedCount() {
+        return dropped.get();
     }
 
     private boolean claimSlot(long sequence, int index) {
         long writingStamp = writingStamp(sequence);
-        while (true) {
+        int attempts = 4;
+        while (attempts-- > 0) {
             long observed = (long) LONG_ARRAY.getAcquire(slotStamp, index);
             if (observed != UNPUBLISHED) {
                 long observedSequence = observed >>> 1;
@@ -169,12 +174,13 @@ public final class RtLifecycleTrace {
                     return false;
                 }
                 if ((observed & 1L) != 0L) {
-                    Thread.onSpinWait();
-                    continue;
+                    return false;
                 }
             }
             if (LONG_ARRAY.compareAndSet(slotStamp, index, observed, writingStamp)) return true;
+            // A trace record is diagnostic evidence, never a reason to stall the owner.
         }
+        return false;
     }
 
     private static long writingStamp(long sequence) {
@@ -265,6 +271,7 @@ public final class RtLifecycleTrace {
             long firstSequence,
             long nextSequence,
             long overwrittenCount,
+            long droppedCount,
             long inconsistentSlots,
             List<Entry> entries
     ) {

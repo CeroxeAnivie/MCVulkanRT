@@ -5,6 +5,8 @@ import top.ceroxe.rt.renderer.api.RayTracingRendererConfig;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.ArrayList;
+import java.util.List;
 
 final class RtLifecycleFailureSelfTestCases {
     private RtLifecycleFailureSelfTestCases() {
@@ -13,6 +15,8 @@ final class RtLifecycleFailureSelfTestCases {
     static void runAll() throws Exception {
         invalidHostInputsAreRejected();
         cpuReadbackIsForcedOff();
+        openUsesOneAuthoritativeHealthObservation();
+        structuredReporterFollowsRealStateTransitions();
         readyApplySubmitAndIdempotentClose();
         closeBeforeStart();
         nullProviderIsRejected();
@@ -24,6 +28,53 @@ final class RtLifecycleFailureSelfTestCases {
         terminalProviderStateFreezesLane();
         outstandingLeaseDebtFailsCloseGate();
         closeExceptionFailsCloseGate();
+    }
+
+    private static void structuredReporterFollowsRealStateTransitions() throws Exception {
+        List<String> messages = new ArrayList<>();
+        FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
+        RtRendererLifecycle lifecycle = new RtRendererLifecycle(
+                ignored -> renderer,
+                RayTracingRendererConfig.defaults(),
+                8,
+                new RtLifecycleTrace(64),
+                true,
+                new RtLifecycleReporter(messages::add)
+        );
+        RtLifecycleTestSupport.start(lifecycle);
+        RtLifecycleTestSupport.require(lifecycle.closeAndAwait(RtLifecycleTestSupport.TIMEOUT),
+                "reported lifecycle did not close cleanly");
+        RtLifecycleTestSupport.require(messages.size() == 2,
+                "clean lifecycle did not emit exactly READY and CLOSED evidence: " + messages);
+        requireStructuredMarker(messages.get(0), "state=READY", "worker=true", "cleanup=false");
+        requireStructuredMarker(messages.get(1), "state=CLOSED", "worker=false", "cleanup=true");
+    }
+
+    private static void requireStructuredMarker(String message, String... expectedFields) {
+        RtLifecycleTestSupport.require(message.startsWith("MCVulkanRT G1 renderer lifecycle "),
+                "G1 lifecycle marker prefix changed: " + message);
+        for (String field : expectedFields) {
+            RtLifecycleTestSupport.require(message.contains(field),
+                    "G1 lifecycle marker omitted " + field + ": " + message);
+        }
+        for (String field : List.of("epoch=", "provider=", "failureCode=", "queue=", "inFlight=",
+                "lease=", "nativeCleanup=", "recovery=", "interop=", "worker=", "cleanup=",
+                "traceOverwritten=", "traceDropped=")) {
+            RtLifecycleTestSupport.require(message.contains(field),
+                    "G1 lifecycle marker omitted structured field " + field + ": " + message);
+        }
+    }
+
+    private static void openUsesOneAuthoritativeHealthObservation() throws Exception {
+        FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
+        RtRendererLifecycle lifecycle = RtLifecycleTestSupport.lifecycle(renderer, 8, 64, true);
+        RtLifecycleSnapshot opened = RtLifecycleTestSupport.start(lifecycle);
+        RtLifecycleTestSupport.require(opened.state() == RtLifecycleState.READY,
+                "single-observation open did not become READY");
+        RtLifecycleTestSupport.require(renderer.healthObservationCount() == 1,
+                "renderer open sampled health more than once before publishing READY");
+        RtLifecycleTestSupport.require(lifecycle.closeAndAwait(RtLifecycleTestSupport.TIMEOUT),
+                "single-observation lifecycle did not close cleanly");
     }
 
     private static void cpuReadbackIsForcedOff() throws Exception {

@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Selects the exact client-owned runtime surface enabled for a process. */
 public enum RtClientRuntimeProfile {
     PRODUCTION,
+    G1_LIFECYCLE_ONLY,
     G0_REFERENCE_ONLY;
 
     public static final String SMOKE_GATE_STAGE_PROPERTY = "mcvulkanrt.smoke.gateStage";
@@ -19,24 +20,36 @@ public enum RtClientRuntimeProfile {
         if (stage == null) return PRODUCTION;
         return switch (stage) {
             case "g0" -> G0_REFERENCE_ONLY;
+            case "g1" -> G1_LIFECYCLE_ONLY;
             default -> throw new IllegalArgumentException(
                     "Unsupported MCVulkanRT smoke gate stage: " + stage);
         };
     }
 
     /**
-     * Runs the common reference audit and conditionally opens the downstream renderer owners.
-     * Keeping this decision in one testable boundary prevents G0 from allocating lifecycle,
-     * authority, frame, or presentation state before its independent baseline is measured.
+     * Runs the common reference audit and exactly one stage-owned runtime installer. Keeping this
+     * decision in one testable boundary prevents a narrow Gate from allocating later owners before
+     * its independent baseline is measured.
      */
-    public void initialize(Runnable referenceAudit, Runnable productionRuntime) {
+    public void initialize(
+            Runnable referenceAudit,
+            Runnable lifecycleOnlyRuntime,
+            Runnable productionRuntime
+    ) {
         Objects.requireNonNull(referenceAudit, "referenceAudit").run();
+        Objects.requireNonNull(lifecycleOnlyRuntime, "lifecycleOnlyRuntime");
         Objects.requireNonNull(productionRuntime, "productionRuntime");
-        if (installsDownstreamOwners()) productionRuntime.run();
+        switch (this) {
+            case G0_REFERENCE_ONLY -> {
+                // G0 owns only the public API/SPI reference audit.
+            }
+            case G1_LIFECYCLE_ONLY -> lifecycleOnlyRuntime.run();
+            case PRODUCTION -> productionRuntime.run();
+        }
     }
 
-    /** Applies every Minecraft hook only when the corresponding downstream owners exist. */
-    public boolean installsDownstreamOwners() {
+    /** Applies Minecraft hooks only when every owner they call is installed. */
+    public boolean installsMinecraftHooks() {
         return this == PRODUCTION;
     }
 }

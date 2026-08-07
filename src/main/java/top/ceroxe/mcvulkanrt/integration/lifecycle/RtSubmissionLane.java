@@ -37,6 +37,7 @@ final class RtSubmissionLane {
     private final Semaphore wakeups = new Semaphore(0);
     private final AtomicBoolean wakeupPending = new AtomicBoolean();
     private volatile Thread workerThread;
+    private volatile CloseResult closeResult;
 
     RtSubmissionLane(
             RtRendererLifecycle owner,
@@ -60,6 +61,10 @@ final class RtSubmissionLane {
         workerThread = created;
         owner.workerStarted();
         created.start();
+        Thread.ofPlatform()
+                .name("mcvulkanrt-renderer-termination-" + owner.rendererEpoch())
+                .daemon(true)
+                .start(() -> awaitWorkerTermination(created));
     }
 
     <T> RtCommandAdmission<T> enqueue(
@@ -67,11 +72,7 @@ final class RtSubmissionLane {
             Object payload,
             long subjectRevision
     ) {
-        RtCompletion<T> completion = new RtCompletion<>();
-        RtSubmissionCommand<T> command = new RtSubmissionCommand<>(
-                kind, payload, subjectRevision, completion
-        );
-        RtCommandAdmission<T> admission = owner.admit(commands, command, completion);
+        RtCommandAdmission<T> admission = owner.admit(commands, kind, payload, subjectRevision);
         if (admission.accepted()) wakeWorker();
         return admission;
     }
@@ -130,7 +131,34 @@ final class RtSubmissionLane {
             if (owner.closeRequested() && commands.isEmpty() && owner.inFlight() == 0) break;
         }
 
-        closeOwnedSession(session);
+        closeResult = closeOwnedSession(session);
+    }
+
+    private void awaitWorkerTermination(Thread worker) {
+        boolean interrupted = false;
+        while (worker.isAlive()) {
+            try {
+                worker.join();
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        CloseResult result = closeResult;
+        if (result == null) {
+            result = new CloseResult(
+                    RtLifecycleFailureCode.WORKER_INTERRUPTED,
+                    new IllegalStateException("renderer submission worker terminated without close evidence"),
+                    false,
+                    0L
+            );
+        }
+        owner.closeCompleted(
+                result.failureCode(),
+                result.failure(),
+                result.queueEmpty(),
+                result.durationNanos()
+        );
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     private RtProviderSession openAndValidate() {
@@ -142,7 +170,7 @@ final class RtSubmissionLane {
                     requireVulkanInterop
             );
             owner.providerOpened(
-                    session.observe(),
+                    session.initialEvidence(),
                     session.vulkanInteropAvailable(),
                     System.nanoTime() - started
             );
@@ -167,6 +195,7 @@ final class RtSubmissionLane {
         RtLifecycleTrace.ResultCode resultCode = RtLifecycleTrace.ResultCode.ACCEPTED;
         RtLifecycleFailureCode failureCode = RtLifecycleFailureCode.NONE;
         boolean providerUsable = true;
+        boolean refreshAfterFramePoll = false;
         Object completionResult = null;
         RtLifecycleException completionFailure = null;
         try {
@@ -189,10 +218,17 @@ final class RtSubmissionLane {
                 VulkanFrameInterop.FramePollResult poll = session.pollLatestFrame();
                 if (poll instanceof VulkanFrameInterop.FrameAvailable available) {
                     resultRevision = available.lease().descriptor().renderedSceneRevision();
+                    refreshAfterFramePoll = true;
                 }
                 completionResult = poll;
             }
             owner.commandSucceeded();
+            if (refreshAfterFramePoll) {
+                // A handed-out lease is an ownership transition, not a periodic health sample.
+                // Observe immediately so the completion and lifecycle snapshot cannot advertise
+                // zero lease debt after returning a live frame lease.
+                providerUsable = owner.refreshProviderEvidence(session);
+            }
         } catch (Throwable failure) {
             failureCode = mapCommandFailure(failure);
             resultCode = RtLifecycleTrace.ResultCode.FAILED;
@@ -225,7 +261,7 @@ final class RtSubmissionLane {
         return providerUsable;
     }
 
-    private void closeOwnedSession(RtProviderSession session) {
+    private CloseResult closeOwnedSession(RtProviderSession session) {
         long started = System.nanoTime();
         RtLifecycleFailureCode failureCode = RtLifecycleFailureCode.NONE;
         Throwable failure = null;
@@ -262,12 +298,15 @@ final class RtSubmissionLane {
             owner.providerAbsentAtClose();
         }
 
-        owner.closeCompleted(
-                failureCode,
-                failure,
-                commands.isEmpty(),
-                System.nanoTime() - started
-        );
+        return new CloseResult(failureCode, failure, commands.isEmpty(), System.nanoTime() - started);
+    }
+
+    private record CloseResult(
+            RtLifecycleFailureCode failureCode,
+            Throwable failure,
+            boolean queueEmpty,
+            long durationNanos
+    ) {
     }
 
     private void wakeWorker() {

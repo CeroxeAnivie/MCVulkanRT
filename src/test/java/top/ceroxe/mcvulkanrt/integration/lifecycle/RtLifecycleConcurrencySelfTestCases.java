@@ -11,15 +11,19 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.lang.reflect.Field;
 
 final class RtLifecycleConcurrencySelfTestCases {
     private static final int PRODUCERS = 8;
     private static final int COMMANDS_PER_PRODUCER = 2_000;
     private static final int PERFORMANCE_COMMANDS = 100_000;
-    private static final long MINIMUM_HOST_COMMANDS_PER_SECOND = 50_000L;
+    // Local three-run post-fix baseline: 1.12M-1.42M commands/s. A 600k floor leaves
+    // substantial CI/JIT headroom while rejecting the multi-fold regressions the old 50k gate hid.
+    private static final long MINIMUM_HOST_COMMANDS_PER_SECOND = 600_000L;
 
     private RtLifecycleConcurrencySelfTestCases() {
     }
@@ -27,9 +31,63 @@ final class RtLifecycleConcurrencySelfTestCases {
     static PerformanceSample runAll() throws Exception {
         boundedQueueRejectsWithoutBlocking();
         gpuFramePollRemainsOnSingleWriter();
+        availableGpuFramePublishesLeaseDebtImmediately();
+        closeCompletionFollowsWorkerTermination();
         concurrentProducersRemainSingleWriter();
         wrappedTraceNeverPublishesTornEntries();
+        stalledTraceWriterCannotBlockRingWrap();
         return measureHostLaneThroughput();
+    }
+
+    private static void availableGpuFramePublishesLeaseDebtImmediately() throws Exception {
+        FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
+        renderer.makeGpuFrameAvailable(17L);
+        RtRendererLifecycle lifecycle = RtLifecycleTestSupport.lifecycle(renderer, 16, 128, true);
+        RtLifecycleTestSupport.start(lifecycle);
+        VulkanFrameInterop.FramePollResult result = RtLifecycleTestSupport.await(lifecycle.pollLatestGpuFrame());
+        RtLifecycleTestSupport.require(result instanceof VulkanFrameInterop.FrameAvailable,
+                "fake available frame was not handed out");
+        RtLifecycleTestSupport.require(lifecycle.snapshot().outstandingGpuFrameLeases() == 1,
+                "available frame completion preceded lease-debt evidence");
+        ((VulkanFrameInterop.FrameAvailable) result).lease().close();
+        RtLifecycleTestSupport.require(lifecycle.closeAndAwait(RtLifecycleTestSupport.TIMEOUT),
+                "released available-frame lease did not close cleanly");
+    }
+
+    private static void closeCompletionFollowsWorkerTermination() throws Exception {
+        FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
+        RtRendererLifecycle lifecycle = RtLifecycleTestSupport.lifecycle(renderer, 8, 128, true);
+        RtLifecycleTestSupport.start(lifecycle);
+        RtLifecycleSnapshot closed = lifecycle.closeAsync().await(RtLifecycleTestSupport.TIMEOUT);
+        RtLifecycleTestSupport.require(closed.state() == RtLifecycleState.CLOSED
+                        && !closed.workerAlive() && closed.cleanupComplete(),
+                "close completion did not carry terminal worker/cleanup evidence");
+        long closeTraceThread = lifecycle.traceSnapshot().entries().stream()
+                .filter(entry -> entry.eventType() == RtLifecycleTrace.EventType.CLOSE_COMPLETED)
+                .mapToLong(RtLifecycleTrace.Entry::producerThreadId)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("close completion trace was absent"));
+        RtLifecycleTestSupport.require(!renderer.mutationThreadIds().contains(closeTraceThread),
+                "submission worker published close completion before it terminated");
+    }
+
+    private static void stalledTraceWriterCannotBlockRingWrap() throws Exception {
+        RtLifecycleTrace trace = new RtLifecycleTrace(64);
+        Field stampsField = RtLifecycleTrace.class.getDeclaredField("slotStamp");
+        Field sequenceField = RtLifecycleTrace.class.getDeclaredField("nextSequence");
+        stampsField.setAccessible(true);
+        sequenceField.setAccessible(true);
+        ((long[]) stampsField.get(trace))[0] = 1L;
+        ((AtomicLong) sequenceField.get(trace)).set(64L);
+        long started = System.nanoTime();
+        trace.record(RtLifecycleTrace.EventType.COMMAND_QUEUED,
+                RtLifecycleTrace.ResultCode.ACCEPTED, RtLifecycleFailureCode.NONE,
+                1L, 1L, -1L, 0, 0, 0L, 0);
+        long elapsed = System.nanoTime() - started;
+        RtLifecycleTestSupport.require(elapsed < TimeUnit.MILLISECONDS.toNanos(100),
+                "trace ring blocked behind an unfinished writer");
+        RtLifecycleTestSupport.require(trace.droppedCount() == 1L,
+                "bounded trace claim did not expose dropped evidence");
     }
 
     private static void gpuFramePollRemainsOnSingleWriter() throws Exception {
@@ -167,6 +225,20 @@ final class RtLifecycleConcurrencySelfTestCases {
         RtLifecycleTestSupport.require(!rejected.accepted(), "full bounded queue accepted excess work");
         RtLifecycleTestSupport.require(rejected.failureCode() == RtLifecycleFailureCode.COMMAND_QUEUE_FULL,
                 "queue overflow lost structured backpressure");
+        for (long revision = 5L; revision < 1_005L; revision++) {
+            RtCommandAdmission<RayTracingRenderer.SceneUpdateResult> repeated =
+                    lifecycle.apply(SceneTransaction.empty(revision));
+            RtLifecycleTestSupport.require(repeated == rejected,
+                    "full-queue rejection allocated a new admission object");
+        }
+        RtLifecycleSnapshot rejectionSnapshot = lifecycle.snapshot();
+        RtLifecycleTestSupport.require(rejectionSnapshot.rejectedCommands() == 1_001L,
+                "rejection aggregation lost exact backpressure count");
+        long rejectionTraceEntries = lifecycle.traceSnapshot().entries().stream()
+                .filter(entry -> entry.eventType() == RtLifecycleTrace.EventType.COMMAND_REJECTED)
+                .count();
+        RtLifecycleTestSupport.require(rejectionTraceEntries > 0L && rejectionTraceEntries <= 32L,
+                "backpressure diagnostics were absent or flooded the bounded trace");
 
         release.countDown();
         inFlight.completion().await(RtLifecycleTestSupport.TIMEOUT);
@@ -272,7 +344,7 @@ final class RtLifecycleConcurrencySelfTestCases {
             if (admission.accepted()) return admission.completion();
             RtLifecycleTestSupport.require(admission.failureCode() == RtLifecycleFailureCode.COMMAND_QUEUE_FULL,
                     "concurrent admission failed for a non-capacity reason");
-            Thread.onSpinWait();
+            LockSupport.parkNanos(10_000L);
         }
     }
 
