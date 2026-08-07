@@ -11,6 +11,7 @@ final class McAuthorityObserverAuditSelfTestCases {
     static void runAll() throws InterruptedException {
         cleanDrainProducesCompleteSnapshot();
         registryOnlyTopologyExcludesReplacementOwner();
+        activeDrainLatencyTracksP95AndTwoLargestSamples();
         tickDrainBudgetRetainsAndThenClearsDebt();
         frameDrainBudgetRetainsAndThenClearsDebt();
         overflowPermanentlyFailsGate();
@@ -86,7 +87,10 @@ final class McAuthorityObserverAuditSelfTestCases {
         check(snapshot.drainPasses() == 1L, "drain pass count");
         check(snapshot.maximumObservedDepth() == 32L, "peak queue depth");
         check(snapshot.maximumDrainBatch() == 32L, "maximum drain batch");
-        check(snapshot.maximumDrainNanos() >= 0L, "maximum drain duration");
+        check(snapshot.timedDrainPasses() == 1L
+                        && snapshot.p95DrainNanos() > 0L
+                        && snapshot.maximumDrainNanos() >= 0L,
+                "active drain latency evidence is incomplete");
         check(snapshot.firstSequence() == 0L && snapshot.nextExpectedSequence() == 32L, "sequence range");
         check(snapshot.observedTypeMask() == 1L, "observed type mask");
         check(snapshot.countsByType()[McAuthorityEventType.CHUNK_ADD_HINT.id()] == 32L, "type count");
@@ -102,6 +106,29 @@ final class McAuthorityObserverAuditSelfTestCases {
                         && hub.assetPipelineSnapshot() == null
                         && hub.replacementReadinessSnapshot() == null,
                 "registry-only topology leaked snapshot, asset, or replacement ownership");
+    }
+
+    private static void activeDrainLatencyTracksP95AndTwoLargestSamples() {
+        McAuthorityObserverAudit audit = new McAuthorityObserverAudit();
+        McAuthorityEventQueue queue = new McAuthorityEventQueue(64);
+        for (int sample = 0; sample < 95; sample++) {
+            audit.recordDrain(1L, 1L, 250_000L);
+        }
+        for (int sample = 0; sample < 3; sample++) {
+            audit.recordDrain(1L, 1L, 250_001L);
+        }
+        audit.recordDrain(1L, 1L, 2_000_000L);
+        audit.recordDrain(1L, 1L, 3_000_000L);
+        audit.recordDrain(0L, 0L, 50_000_000L);
+
+        McAuthorityObserverSnapshot snapshot = audit.snapshot(queue);
+        check(snapshot.drainPasses() == 101L && snapshot.timedDrainPasses() == 100L,
+                "empty drain was not separated from active latency samples");
+        check(snapshot.p95DrainNanos() == 250_000L,
+                "active drain nearest-rank P95 is incorrect");
+        check(snapshot.maximumDrainNanos() == 3_000_000L
+                        && snapshot.secondMaximumDrainNanos() == 2_000_000L,
+                "active drain maximum or second maximum is incorrect");
     }
 
     private static void overflowPermanentlyFailsGate() {

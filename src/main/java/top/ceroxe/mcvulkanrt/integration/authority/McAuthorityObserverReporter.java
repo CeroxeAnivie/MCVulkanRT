@@ -114,7 +114,7 @@ public final class McAuthorityObserverReporter {
     private static void report(String phase, McAuthorityObserverSnapshot snapshot) {
         String verdict = verdict(snapshot);
         LOGGER.info(
-                "{} {}: verdict={}, accepted={}, consumed={}, debt={}, drainPasses={}, peakDepth={}, maxDrainBatch={}, maxDrainNanos={}, overflow={}, sequenceViolations={}, typeMask=0x{}, "
+                "{} {}: verdict={}, accepted={}, consumed={}, debt={}, drainPasses={}/timed:{}, peakDepth={}, maxDrainBatch={}, drainLatency=P95:{}/max:{}/secondMax:{}, overflow={}, sequenceViolations={}, typeMask=0x{}, "
                         + "producerThreadViolations={}, consumerThreadViolations={}, externalFailures={}, counts={}",
                 RUNTIME_MARKER,
                 phase,
@@ -123,9 +123,12 @@ public final class McAuthorityObserverReporter {
                 snapshot.consumedEvents(),
                 snapshot.queueDepth(),
                 snapshot.drainPasses(),
+                snapshot.timedDrainPasses(),
                 snapshot.maximumObservedDepth(),
                 snapshot.maximumDrainBatch(),
+                snapshot.p95DrainNanos(),
                 snapshot.maximumDrainNanos(),
+                snapshot.secondMaximumDrainNanos(),
                 snapshot.overflowEvents(),
                 snapshot.sequenceViolations(),
                 Long.toUnsignedString(snapshot.observedTypeMask(), 16),
