@@ -15,13 +15,16 @@ public final class McAuthorityObserverAudit implements McAuthorityEventConsumer 
     private final AtomicLong consumerThreadViolations = new AtomicLong();
     private final AtomicLong externalFailures = new AtomicLong();
     private final AtomicLongArray countsByType = new AtomicLongArray(McAuthorityEventType.count() + 1);
+    private final RtAuthorityLatencyHistogram drainLatency = new RtAuthorityLatencyHistogram();
     private volatile long firstSequence = NO_SEQUENCE;
     private volatile long nextExpectedSequence = NO_SEQUENCE;
     private volatile long observedTypeMask;
     private volatile long drainPasses;
+    private volatile long timedDrainPasses;
     private volatile long maximumObservedDepth;
     private volatile long maximumDrainBatch;
     private volatile long maximumDrainNanos;
+    private volatile long secondMaximumDrainNanos;
 
     boolean enterDrain(long threadId) {
         long owner = consumerThreadId.getAcquire();
@@ -42,7 +45,17 @@ public final class McAuthorityObserverAudit implements McAuthorityEventConsumer 
         drainPasses++;
         if (depthBefore > maximumObservedDepth) maximumObservedDepth = depthBefore;
         if (drained > maximumDrainBatch) maximumDrainBatch = drained;
-        if (durationNanos > maximumDrainNanos) maximumDrainNanos = durationNanos;
+        // Empty client ticks are useful ownership passes but not event-batch latency samples.
+        // Including them would let idle time dominate P95 and hide expensive active drains.
+        if (drained <= 0L) return;
+        timedDrainPasses++;
+        drainLatency.record(durationNanos);
+        if (durationNanos > maximumDrainNanos) {
+            secondMaximumDrainNanos = maximumDrainNanos;
+            maximumDrainNanos = durationNanos;
+        } else if (durationNanos > secondMaximumDrainNanos) {
+            secondMaximumDrainNanos = durationNanos;
+        }
     }
 
     @Override
@@ -103,9 +116,12 @@ public final class McAuthorityObserverAudit implements McAuthorityEventConsumer 
                 queue.consumedCount(),
                 queue.depth(),
                 drainPasses,
+                timedDrainPasses,
                 maximumObservedDepth,
                 maximumDrainBatch,
+                drainLatency.percentileUpperBoundNanos(95),
                 maximumDrainNanos,
+                secondMaximumDrainNanos,
                 overflow,
                 sequence,
                 invalid,
