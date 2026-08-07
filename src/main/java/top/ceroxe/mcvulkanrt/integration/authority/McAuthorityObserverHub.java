@@ -49,8 +49,7 @@ public final class McAuthorityObserverHub {
     private final RtFrameEnvironmentOwner frameEnvironment;
     private final RtActorAuthorityBridge actorBridge;
     private final RtTransientAuthorityBridge transientBridge;
-    private final RtReplacementReadinessGate replacementReadiness =
-            new RtReplacementReadinessGate();
+    private final RtReplacementReadinessGate replacementReadiness;
     private final McAuthorityEventConsumer consumer = this::accept;
 
     public McAuthorityObserverHub(RtSceneApplyGateway sceneGateway) {
@@ -79,6 +78,12 @@ public final class McAuthorityObserverHub {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
+        // Replacement readiness belongs to the full snapshot/frame pipeline, not to raw
+        // authority membership. Binding it to registry presence leaks a G12 owner into isolated
+        // G2-G7 profiles and makes their retained-owner evidence structurally false.
+        this.replacementReadiness = installProductionSnapshots
+                ? new RtReplacementReadinessGate()
+                : null;
         this.frameEnvironment = registry == null ? null : new RtFrameEnvironmentOwner();
         this.actorBridge = registry == null ? null : new RtActorAuthorityBridge(registry);
         this.transientBridge = registry == null ? null : new RtTransientAuthorityBridge();
@@ -120,7 +125,7 @@ public final class McAuthorityObserverHub {
     }
 
     boolean observeLevelChanged(int flags, long transitionToken) {
-        replacementReadiness.levelTransitionObserved();
+        if (replacementReadiness != null) replacementReadiness.levelTransitionObserved();
         if (frameEnvironment != null) frameEnvironment.observeLevelTransition(transitionToken);
         if (actorBridge != null) actorBridge.observeLevelTransition(transitionToken);
         if (transientBridge != null) transientBridge.observeLevelTransition(transitionToken);
@@ -244,6 +249,7 @@ public final class McAuthorityObserverHub {
     }
 
     void observeReplacementReadiness(RtAssetCompilationPipelineSnapshot pipeline) {
+        if (replacementReadiness == null) return;
         RtReplacementReadinessEvidence evidence = RtReplacementReadinessEvidence.from(
                 registrySnapshot(), pipeline, frameSemanticBlocked(), frameGateFailed());
         replacementReadiness.observe(evidence);
@@ -262,7 +268,7 @@ public final class McAuthorityObserverHub {
     }
 
     RtReplacementReadinessSnapshot replacementReadinessSnapshot() {
-        return replacementReadiness.snapshot();
+        return replacementReadiness == null ? null : replacementReadiness.snapshot();
     }
 
     RtFrameEnvironmentCapture beginFrameEnvironmentCapture() {

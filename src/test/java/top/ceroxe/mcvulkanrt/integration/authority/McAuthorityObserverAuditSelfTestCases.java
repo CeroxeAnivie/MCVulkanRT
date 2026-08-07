@@ -10,6 +10,7 @@ final class McAuthorityObserverAuditSelfTestCases {
 
     static void runAll() throws InterruptedException {
         cleanDrainProducesCompleteSnapshot();
+        registryOnlyTopologyExcludesReplacementOwner();
         tickDrainBudgetRetainsAndThenClearsDebt();
         frameDrainBudgetRetainsAndThenClearsDebt();
         overflowPermanentlyFailsGate();
@@ -65,8 +66,9 @@ final class McAuthorityObserverAuditSelfTestCases {
         check(!hub.downstreamOwnersInstalled(), "G2-only hub installed a G3+ owner");
         check(hub.registrySnapshot() == null
                         && hub.snapshotFactorySnapshot() == null
-                        && hub.assetPipelineSnapshot() == null,
-                "G2-only hub exposed registry, snapshot, or asset state");
+                        && hub.assetPipelineSnapshot() == null
+                        && hub.replacementReadinessSnapshot() == null,
+                "G2-only hub exposed registry, snapshot, asset, or replacement state");
         for (int i = 0; i < 32; i++) {
             check(hub.observe(
                     McAuthorityEventType.CHUNK_ADD_HINT, 0, i, 0L,
@@ -88,6 +90,18 @@ final class McAuthorityObserverAuditSelfTestCases {
         check(snapshot.firstSequence() == 0L && snapshot.nextExpectedSequence() == 32L, "sequence range");
         check(snapshot.observedTypeMask() == 1L, "observed type mask");
         check(snapshot.countsByType()[McAuthorityEventType.CHUNK_ADD_HINT.id()] == 32L, "type count");
+    }
+
+    private static void registryOnlyTopologyExcludesReplacementOwner() {
+        McAuthorityObserverHub hub = new McAuthorityObserverHub(
+                64, new RtAuthorityRegistry(new MinecraftAuthorityWorldView())
+        );
+        check(hub.registrySnapshot() != null,
+                "registry-only topology did not install its declared authority owner");
+        check(hub.snapshotFactorySnapshot() == null
+                        && hub.assetPipelineSnapshot() == null
+                        && hub.replacementReadinessSnapshot() == null,
+                "registry-only topology leaked snapshot, asset, or replacement ownership");
     }
 
     private static void overflowPermanentlyFailsGate() {
