@@ -62,6 +62,11 @@ final class McAuthorityObserverAuditSelfTestCases {
 
     private static void cleanDrainProducesCompleteSnapshot() {
         McAuthorityObserverHub hub = new McAuthorityObserverHub(64);
+        check(!hub.downstreamOwnersInstalled(), "G2-only hub installed a G3+ owner");
+        check(hub.registrySnapshot() == null
+                        && hub.snapshotFactorySnapshot() == null
+                        && hub.assetPipelineSnapshot() == null,
+                "G2-only hub exposed registry, snapshot, or asset state");
         for (int i = 0; i < 32; i++) {
             check(hub.observe(
                     McAuthorityEventType.CHUNK_ADD_HINT, 0, i, 0L,

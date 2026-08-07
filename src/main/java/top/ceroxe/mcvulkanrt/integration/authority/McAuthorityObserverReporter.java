@@ -97,6 +97,8 @@ public final class McAuthorityObserverReporter {
         McAuthorityObservers.drainAndResetForShutdown();
         McAuthorityObserverSnapshot snapshot = McAuthorityObservers.snapshot();
         if (snapshot != null) report("client-stopping", snapshot);
+        McAuthorityObserverHub hub = McAuthorityObservers.activeHub();
+        if (hub == null || !hub.downstreamOwnersInstalled()) return;
         RtAuthorityRegistryReporter.reportFinal(McAuthorityObservers.registrySnapshot());
         RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
         RtAssetCompilationPipelineSnapshot pipeline = McAuthorityObservers.assetPipelineSnapshot();

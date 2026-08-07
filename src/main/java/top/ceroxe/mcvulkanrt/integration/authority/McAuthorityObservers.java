@@ -50,6 +50,14 @@ public final class McAuthorityObservers {
 
     public static McAuthorityObserverHub activateProduction(RtSceneApplyGateway sceneGateway) {
         McAuthorityObserverHub hub = new McAuthorityObserverHub(sceneGateway);
+        return activate(hub);
+    }
+
+    public static McAuthorityObserverHub activateObserverOnly() {
+        return activate(new McAuthorityObserverHub(McAuthorityEventQueue.DEFAULT_CAPACITY));
+    }
+
+    private static McAuthorityObserverHub activate(McAuthorityObserverHub hub) {
         if (!ACTIVE.compareAndSet(null, hub)) {
             throw new IllegalStateException("Minecraft authority observers were initialized twice");
         }
@@ -65,6 +73,7 @@ public final class McAuthorityObservers {
         if (drained > 0) {
             McAuthorityObserverReporter.reportAfterDrain(hub);
         }
+        if (!hub.downstreamOwnersInstalled()) return drained;
         RtAuthorityRegistryReporter.reportAfterDrain(hub.registry());
         RtContentDependencyReporter.reportAfterDrain(hub.registry());
         RtAssetCompilationPipelineSnapshot pipeline = hub.assetPipelineSnapshot();
@@ -645,6 +654,10 @@ public final class McAuthorityObservers {
     static void drainAndResetForShutdown() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub != null) hub.drainAndResetForShutdown();
+    }
+
+    static McAuthorityObserverHub activeHub() {
+        return ACTIVE.getAcquire();
     }
 
     public static void emit(

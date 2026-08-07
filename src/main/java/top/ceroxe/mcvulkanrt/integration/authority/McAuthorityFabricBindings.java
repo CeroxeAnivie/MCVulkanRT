@@ -30,10 +30,23 @@ public final class McAuthorityFabricBindings {
     }
 
     public static void install(RtSceneApplyGateway sceneGateway) {
+        install(sceneGateway, true);
+    }
+
+    public static void installObserverOnly() {
+        install(null, false);
+    }
+
+    private static void install(RtSceneApplyGateway sceneGateway, boolean installDownstreamOwners) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
-        McAuthorityObservers.activateProduction(sceneGateway);
+        if (installDownstreamOwners) {
+            McAuthorityObservers.activateProduction(
+                    java.util.Objects.requireNonNull(sceneGateway, "sceneGateway"));
+        } else {
+            McAuthorityObservers.activateObserverOnly();
+        }
         try {
             // Fabric's CHUNK_LOAD fires after every successful packet application, including an
             // in-place refresh. Its current TAIL injection also fires with null when vanilla
@@ -69,6 +82,7 @@ public final class McAuthorityFabricBindings {
             });
             ClientTickEvents.END_CLIENT_TICK.register(client -> McAuthorityObservers.drainAtClientTick());
             McAuthorityObserverReporter.reportInstalled();
+            if (!installDownstreamOwners) return;
             RtAuthorityRegistryReporter.reportInstalled();
             RtContentDependencyReporter.reportInstalled();
             RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());

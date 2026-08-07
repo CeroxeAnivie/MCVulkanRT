@@ -10,6 +10,24 @@ import java.util.Set;
 
 /** Keeps Minecraft hooks and their downstream owners on the same process runtime profile. */
 public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
+    private static final Set<String> SHARED_AUTHORITY_MIXINS = Set.of(
+            "BlockEntityMixin",
+            "ClientChunkCacheMixin",
+            "ClientChunkCacheStorageMixin",
+            "ClientLevelEntityCallbacksMixin",
+            "ClientPacketListenerMixin",
+            "LevelChunkMixin",
+            "ParticleEngineMixin"
+    );
+    private static final Set<String> G2_ONLY_AUTHORITY_MIXINS = Set.of(
+            "G2AuthorityBlockEntityRenderDispatcherMixin",
+            "G2AuthorityClientLevelMixin",
+            "G2AuthorityEntityRenderDispatcherMixin",
+            "G2AuthorityGameRendererMixin",
+            "G2AuthorityLevelExtractorMixin",
+            "G2AuthorityModelManagerMixin"
+    );
+
     @Override
     public void onLoad(String mixinPackage) {
         // Profile resolution is intentionally forced during Mixin configuration. An explicitly
@@ -24,7 +42,17 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return RtClientRuntimeProfile.current().installsMinecraftHooks();
+        return allowsMixin(RtClientRuntimeProfile.current(), mixinClassName);
+    }
+
+    static boolean allowsMixin(RtClientRuntimeProfile profile, String mixinClassName) {
+        String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
+            return SHARED_AUTHORITY_MIXINS.contains(simpleName)
+                    || G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);
+        }
+        if (!profile.installsProductionHooks()) return false;
+        return !G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);
     }
 
     @Override

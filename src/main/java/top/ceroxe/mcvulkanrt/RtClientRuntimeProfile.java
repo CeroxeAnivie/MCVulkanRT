@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Selects the exact client-owned runtime surface enabled for a process. */
 public enum RtClientRuntimeProfile {
     PRODUCTION,
+    G2_AUTHORITY_ONLY,
     G1_LIFECYCLE_ONLY,
     G0_REFERENCE_ONLY;
 
@@ -21,6 +22,7 @@ public enum RtClientRuntimeProfile {
         return switch (stage) {
             case "g0" -> G0_REFERENCE_ONLY;
             case "g1" -> G1_LIFECYCLE_ONLY;
+            case "g2" -> G2_AUTHORITY_ONLY;
             default -> throw new IllegalArgumentException(
                     "Unsupported MCVulkanRT smoke gate stage: " + stage);
         };
@@ -34,22 +36,28 @@ public enum RtClientRuntimeProfile {
     public void initialize(
             Runnable referenceAudit,
             Runnable lifecycleOnlyRuntime,
+            Runnable authorityOnlyRuntime,
             Runnable productionRuntime
     ) {
         Objects.requireNonNull(referenceAudit, "referenceAudit").run();
         Objects.requireNonNull(lifecycleOnlyRuntime, "lifecycleOnlyRuntime");
+        Objects.requireNonNull(authorityOnlyRuntime, "authorityOnlyRuntime");
         Objects.requireNonNull(productionRuntime, "productionRuntime");
         switch (this) {
             case G0_REFERENCE_ONLY -> {
                 // G0 owns only the public API/SPI reference audit.
             }
             case G1_LIFECYCLE_ONLY -> lifecycleOnlyRuntime.run();
+            case G2_AUTHORITY_ONLY -> authorityOnlyRuntime.run();
             case PRODUCTION -> productionRuntime.run();
         }
     }
 
-    /** Applies Minecraft hooks only when every owner they call is installed. */
-    public boolean installsMinecraftHooks() {
+    public boolean installsAuthorityHooks() {
+        return this == G2_AUTHORITY_ONLY || this == PRODUCTION;
+    }
+
+    public boolean installsProductionHooks() {
         return this == PRODUCTION;
     }
 }
