@@ -7,8 +7,8 @@ import org.joml.Quaternionfc;
  * Bounded glyph-run payload for entity name tags.
  *
  * <p>No Component, Style, Font, or other Minecraft object survives the call. Each tag points at a
- * contiguous glyph range, allowing G12 to build the presentation pass without reparsing chat
- * components or silently delegating text back to vanilla.</p>
+ * contiguous logical glyph range. This is lifetime/ordering Oracle evidence for the
+ * presentation-owned pass, not final font-atlas geometry and not SceneTransaction input.</p>
  */
 final class RtNameTagPayloadBuffer {
     static final int GLYPH_CAPACITY = 1 << 17;
@@ -107,6 +107,33 @@ final class RtNameTagPayloadBuffer {
     int size() { return tagSize; }
     int glyphSize() { return glyphSize; }
     boolean tagOpen() { return tagOpen; }
+
+    RtNameTagSnapshot snapshot(int index) {
+        if (index < 0 || index >= tagSize) throw new IndexOutOfBoundsException(index);
+        int first = firstGlyphs[index];
+        int count = glyphCounts[index];
+        int[] codepointCopy = new int[count];
+        int[] textColorCopy = new int[count];
+        int[] shadowColorCopy = new int[count];
+        int[] fontHashCopy = new int[count];
+        byte[] styleFlagCopy = new byte[count];
+        System.arraycopy(codepoints, first, codepointCopy, 0, count);
+        System.arraycopy(textColors, first, textColorCopy, 0, count);
+        System.arraycopy(shadowColors, first, shadowColorCopy, 0, count);
+        System.arraycopy(fontHashes, first, fontHashCopy, 0, count);
+        System.arraycopy(styleFlags, first, styleFlagCopy, 0, count);
+        int vector = index * 3;
+        int rotation = index * 4;
+        return new RtNameTagSnapshot(
+                transforms.snapshot(index),
+                attachment[vector], attachment[vector + 1], attachment[vector + 2],
+                cameraRotation[rotation], cameraRotation[rotation + 1],
+                cameraRotation[rotation + 2], cameraRotation[rotation + 3],
+                entityIds[index], offsets[index], seeThrough[index] != 0,
+                packedLights[index], backgroundColors[index],
+                codepointCopy, textColorCopy, shadowColorCopy, fontHashCopy, styleFlagCopy
+        );
+    }
 
     long payloadBytes() {
         return tagSize * (RtMatrix4fStore.bytesPerEntry() + 3L * Double.BYTES

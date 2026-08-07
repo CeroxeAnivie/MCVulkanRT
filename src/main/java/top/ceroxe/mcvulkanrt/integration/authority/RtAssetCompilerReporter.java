@@ -23,7 +23,7 @@ final class RtAssetCompilerReporter {
         lastReportNanos = System.nanoTime();
         RtAssetCompilerSnapshot compiler = pipeline.compiler();
         LOGGER.info(
-                "{} installed: taskCapacity={}, workers={}, resultByteCapacity={}, perResultByteCapacity={}, stableIdCapacity={}, stableIdPrimitiveBytes={}, residencySoftMeshes={}, residencyHardMeshes={}, residencySoftBytes={}, residencyHardBytes={}, residencyConcurrentEvictions={}, residencyRetirementPollsPerMaintenance={}, admissionPerTick=256, admissionBudgetNanos=1000000, readyQueue=bounded-coalescing, deferredQueue=bounded-coalescing-min-heap, blockedLedger=adaptive-bounded-exact-revision-event-woken, blockedRetirementScansPerTick=1024, workerLiveMinecraftRefs=false",
+                "{} installed: taskCapacity={}, workers={}, resultByteCapacity={}, perResultByteCapacity={}, stableIdCapacity={}, stableIdPrimitiveBytes={}, residencySoftMeshes={}, residencyHardMeshes={}, residencySoftBytes={}, residencyHardBytes={}, residencyConcurrentEvictions={}, residencyRetirementPollsPerMaintenance={}, admissionPerTick=256, admissionBudgetNanos=1000000, readyQueue=bounded-coalescing-indexed-fifo, deferredQueue=bounded-coalescing-min-heap, blockedLedger=adaptive-bounded-exact-revision-event-woken, blockedRetirementScansPerTick=1024, workerLiveMinecraftRefs=false",
                 RUNTIME_MARKER,
                 RtAssetCompiler.DEFAULT_TASK_CAPACITY,
                 RtAssetCompiler.DEFAULT_WORKERS,
@@ -86,12 +86,13 @@ final class RtAssetCompilerReporter {
     ) {
         RtSectionResidencySnapshot residency = pipeline.residency();
         LOGGER.info(
-                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/empty:{}/emptyLocalNoOp:{}/emptyRemovalCapture:{}/notReady:{}/awaitingAuthority:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, residency=count:{}/peak:{}/bytes:{}/peakBytes:{}/evictions:{}/completed:{}/capacity:{}/distance:{}/admissions:{}/{}/{}/heldAdmitted:{}/deferred:{}/held:{}/staleHeld:{}/resetCancelled:{}/{}/closeDiscarded:{}/{}/cameraChanges:{}/readyRequeues:{}/permits:general:{}/held:{}/pendingDebt:{}/heldDebt:{}/cameraReady:{}/saturated:{}/pending:{}/candidateHeld:{}/gateFailed:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
+                "{} {}: verdict={}, preflight=attempts:{}/captureRequired:{}/empty:{}/emptyLocalNoOp:{}/emptyRemovalCapture:{}/notReady:{}/awaitingAuthority:{}/authorityDeferrals:{}/blocked:{}/failures:{}/blockers:resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, captures=attempts:{}/captured:{}/notReady:{}/backpressure:{}/failures:{}, submissions=accepted:{}/coalesced:{}/backpressure:{}, completionBackpressure={}, completions={}, resultsClosed={}, readyDebt={}/peak:{}/backpressure:{}, deferredDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/cancelled:{}/backpressure:{}/primitiveBytes:{}/maxDeferrals:{}/shutdownDiscarded:{}, awaitingAuthorityDebt={}/peak:{}/offers:{}/coalesced:{}/polled:{}/backpressure:{}/primitiveBytes:{}, blockedDebt={}/peak:{}/offers:{}/coalesced:{}/wakeups:{}/suppressed:{}/retired:{}/retirementScans:{}/backpressure:{}/primitiveBytes:{}, residency=count:{}/peak:{}/bytes:{}/peakBytes:{}/evictions:{}/completed:{}/capacity:{}/distance:{}/admissions:{}/{}/{}/heldAdmitted:{}/deferred:{}/held:{}/staleHeld:{}/resetCancelled:{}/{}/closeDiscarded:{}/{}/cameraChanges:{}/readyRequeues:{}/cameraPriority=selected:{}/inFlightSuppressed:{}/emptyAccepted:{}/emptyInvalidated:{}/emptyDebt:{}/permits:general:{}/held:{}/pendingDebt:{}/heldDebt:{}/cameraReady:{}/cameraRegion=ready:{}/required:{}/resident:{}/acceptedEmpty:{}/missing:{}/stale:{}/firstStale:{}/saturated:{}/pending:{}/candidateHeld:{}/gateFailed:{}, lastFailure=key:{}/status:{}/stage:{}/dependency:{}, admissionTrace={}/capacity:{}/bytes:{}/overwritten:{}, compiler=started:{}/built:{}/empty:{}/stale:{}/blocked:{}/backpressure:{}/failures:{}, blockers=resources:{}/fluid:{}/ao:{}/animation:{}/origin:{}, taskDebt=pending:{}/building:{}/completed:{}, resultDebt=leases:{}/peak:{}/bytes:{}/peakBytes:{}/capacity:{}, ids={}/capacity:{}/primitiveBytes:{}, latencyP95Nanos={}, maxNanos={}, secondMaxNanos={}, trace={}/overwritten:{}, closed={}",
                 RUNTIME_MARKER, phase, verdict,
                 pipeline.preflightAttempts(), pipeline.preflightCaptureRequired(),
                 pipeline.preflightEmptySections(), pipeline.preflightEmptyLocalNoOps(),
                 pipeline.preflightEmptyRemovalCaptures(),
                 pipeline.preflightNotReady(), pipeline.preflightAwaitingAuthority(),
+                pipeline.authorityBlockedDeferrals(),
                 pipeline.preflightBlocked(),
                 pipeline.preflightFailures(), pipeline.preflightBlockedResourceGeneration(),
                 pipeline.preflightBlockedFluidAssets(), pipeline.preflightBlockedAmbientOcclusion(),
@@ -130,9 +131,19 @@ final class RtAssetCompilerReporter {
                 residency.evictionsDiscardedOnClose(),
                 residency.heldCandidatesDiscardedOnClose(),
                 residency.cameraSectionChanges(), residency.readyRequeues(),
+                residency.cameraCandidateSelections(),
+                residency.cameraCandidateInFlightSuppressions(),
+                residency.acceptedEmptyCameraProofs(),
+                residency.invalidatedEmptyCameraProofs(), residency.emptyCameraProofDebt(),
                 residency.generalVacancyPermits(), residency.heldVacancyPermits(),
                 residency.pendingEvictions(),
-                residency.heldCandidateDebt(), residency.cameraReady(), residency.saturated(),
+                residency.heldCandidateDebt(), residency.cameraReady(),
+                residency.cameraRegionReadySections(), residency.cameraRegionRequiredSections(),
+                residency.cameraRegionResidentSections(),
+                residency.cameraRegionAcceptedEmptySections(),
+                residency.cameraRegionMissingSections(),
+                residency.cameraRegionStaleSections(), residency.cameraRegionFirstStaleSection(),
+                residency.saturated(),
                 residency.evictionPending(), residency.candidateHeld(), residency.gateFailed(),
                 pipeline.lastFailureSectionKey(),
                 pipeline.lastFailureStatus(), pipeline.lastFailureStage(),
@@ -153,5 +164,24 @@ final class RtAssetCompilerReporter {
                 compiler.secondMaximumDurationNanos(), compiler.traceSequence(),
                 compiler.traceOverwritten(), compiler.closed()
         );
+        if (residency.cameraRegionStaleSections() != 0) {
+            LOGGER.info(
+                    "{} {} camera-stale-diagnostic: key={}, mismatchMask=0x{}, stateRecord={}, residentRecord={}, stateChunk={}, residentChunk={}, stateGeometry={}, residentGeometry={}, stateShading={}, residentShading={}, stateLight={}, residentLight={}, stateBiome={}, residentBiome={}",
+                    RUNTIME_MARKER, phase, residency.cameraRegionFirstStaleSection(),
+                    Integer.toHexString(residency.cameraRegionFirstStaleMismatchMask()),
+                    residency.cameraRegionFirstStaleStateRecordGeneration(),
+                    residency.cameraRegionFirstStaleResidentRecordGeneration(),
+                    residency.cameraRegionFirstStaleStateChunkGeneration(),
+                    residency.cameraRegionFirstStaleResidentChunkGeneration(),
+                    residency.cameraRegionFirstStaleStateGeometryRevision(),
+                    residency.cameraRegionFirstStaleResidentGeometryRevision(),
+                    residency.cameraRegionFirstStaleStateShadingRevision(),
+                    residency.cameraRegionFirstStaleResidentShadingRevision(),
+                    residency.cameraRegionFirstStaleStateLightRevision(),
+                    residency.cameraRegionFirstStaleResidentLightRevision(),
+                    residency.cameraRegionFirstStaleStateBiomeRevision(),
+                    residency.cameraRegionFirstStaleResidentBiomeRevision()
+            );
+        }
     }
 }

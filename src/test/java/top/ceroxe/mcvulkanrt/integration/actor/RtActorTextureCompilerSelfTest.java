@@ -224,8 +224,7 @@ final class RtActorTextureCompilerSelfTest {
                 generation, id, "test-" + id, "minecraft:test/" + id, texture,
                 RtActorBlendMode.OPAQUE, sampler, -1.0F, false, false,
                 true, false, false, false, false, false,
-                1, true, true, 0, 15, 0.0f, 0.0f,
-                1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f
+                1, true, true, 0, 15, 0.0f, 0.0f
         );
     }
 

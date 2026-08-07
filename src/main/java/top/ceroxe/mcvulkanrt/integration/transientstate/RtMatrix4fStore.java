@@ -41,7 +41,13 @@ final class RtMatrix4fStore {
         return copy;
     }
 
+    float value(int index, int component) {
+        if (component < 0 || component >= COMPONENTS) throw new IndexOutOfBoundsException(component);
+        return values[Math.addExact(Math.multiplyExact(index, COMPONENTS), component)];
+    }
+
     static long bytesPerEntry() {
         return COMPONENTS * (long) Float.BYTES;
     }
+
 }

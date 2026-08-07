@@ -18,12 +18,21 @@ import java.util.Objects;
  */
 final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver, AutoCloseable {
     private static final long NO_SECTION = Long.MIN_VALUE;
+    private static final int CAMERA_REGION_HORIZONTAL_RADIUS = 1;
+    // The smoke and normal creative-flight paths can place the camera well above terrain. The
+    // lower bound therefore follows the visible world volume farther than the upper bound, while
+    // remaining a fixed 3x3x13 probe independent of render distance.
+    private static final int CAMERA_REGION_BELOW_RADIUS = 10;
+    private static final int CAMERA_REGION_ABOVE_RADIUS = 2;
 
     private final boolean enabled;
     private final RtAuthorityRegistry registry;
     private final RtSectionResidencyLedger ledger = new RtSectionResidencyLedger();
     private final RtSectionEvictionQueue evictions = new RtSectionEvictionQueue();
     private final RtSectionResidencyPriority priority = new RtSectionResidencyPriority();
+    private final RtCameraRegionCoverageLedger cameraCoverage =
+            new RtCameraRegionCoverageLedger();
+    private final RtSectionRegionState regionState = new RtSectionRegionState();
     private final int softResidentMeshes;
     private final long softRetainedMeshBytes;
     private RetirementRelease retirementRelease;
@@ -47,10 +56,33 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
     private long heldCandidates;
     private long staleHeldCandidates;
     private long readyRequeues;
+    private long cameraCandidateSelections;
+    private long cameraCandidateInFlightSuppressions;
     private long evictionsCancelledByReset;
     private long heldCandidatesCancelledByReset;
     private long evictionsDiscardedOnClose;
     private long heldCandidatesDiscardedOnClose;
+    private int cameraRegionRequiredSections;
+    private int cameraRegionReadySections;
+    private int cameraRegionResidentSections;
+    private int cameraRegionAcceptedEmptySections;
+    private int cameraRegionMissingSections;
+    private int cameraRegionStaleSections;
+    private boolean cameraRegionReady;
+    private long cameraRegionFirstStaleSection = NO_SECTION;
+    private int cameraRegionFirstStaleMismatchMask;
+    private long cameraRegionFirstStaleStateRecordGeneration;
+    private long cameraRegionFirstStaleResidentRecordGeneration;
+    private long cameraRegionFirstStaleStateChunkGeneration;
+    private long cameraRegionFirstStaleResidentChunkGeneration;
+    private long cameraRegionFirstStaleStateGeometryRevision;
+    private long cameraRegionFirstStaleResidentGeometryRevision;
+    private long cameraRegionFirstStaleStateShadingRevision;
+    private long cameraRegionFirstStaleResidentShadingRevision;
+    private long cameraRegionFirstStaleStateLightRevision;
+    private long cameraRegionFirstStaleResidentLightRevision;
+    private long cameraRegionFirstStaleStateBiomeRevision;
+    private long cameraRegionFirstStaleResidentBiomeRevision;
 
     private RtSectionResidencyPolicy(
             boolean enabled,
@@ -116,14 +148,63 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
         return enabled && ledger.containsSection(sectionKey);
     }
 
+    /**
+     * Returns one current-generation, non-empty Section in the bounded camera core that still
+     * lacks an accepted residency entry. This is a fixed probe used to prevent a large FIFO ready
+     * backlog from starving the correctness boundary; it does not mutate ownership.
+     */
+    long nextCameraRegionCandidate() {
+        if (!enabled || closed || !priority.ready()) return NO_SECTION;
+        int centerX = priority.cameraSectionX();
+        int centerY = priority.cameraSectionY();
+        int centerZ = priority.cameraSectionZ();
+        long epoch = registry.levelEpoch();
+        for (int dz = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                dz <= CAMERA_REGION_HORIZONTAL_RADIUS; dz++) {
+            for (int dx = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                    dx <= CAMERA_REGION_HORIZONTAL_RADIUS; dx++) {
+                for (int dy = -CAMERA_REGION_BELOW_RADIUS;
+                        dy <= CAMERA_REGION_ABOVE_RADIUS; dy++) {
+                    long key = net.minecraft.core.SectionPos.asLong(
+                            centerX + dx, centerY + dy, centerZ + dz);
+                    if (!registry.readSectionRegionState(key, epoch, regionState)
+                            || !regionState.present || regionState.empty || !regionState.ready) {
+                        continue;
+                    }
+                    RtSectionResidencyLedger.Entry resident = ledger.current(key);
+                    if (resident == null || !resident.matches(regionState) || resident.evicting) {
+                        if (cameraCoverage.covers(key, regionState)) continue;
+                        if (!matchesPending(key, epoch, regionState.recordGeneration)
+                                && !matchesHeld(key, epoch, regionState.recordGeneration)
+                                && !evictions.contains(key)) {
+                            if (evictionSafety != null && !evictionSafety.safe(
+                                    key, epoch, regionState.recordGeneration)) {
+                                cameraCandidateInFlightSuppressions++;
+                                continue;
+                            }
+                            cameraCandidateSelections++;
+                            return key;
+                        }
+                    }
+                }
+            }
+        }
+        return NO_SECTION;
+    }
+
     void observeCamera(RtFrameEnvironmentSnapshot environment) {
         if (!enabled || closed || environment == null
                 || environment.levelEpoch() != registry.levelEpoch()) return;
+        long changes = priority.changes();
         priority.observe(environment);
+        if (priority.changes() != changes) pruneCameraCoverage();
     }
 
     void observeCameraSection(int x, int y, int z) {
-        if (enabled && !closed) priority.observeSection(x, y, z);
+        if (!enabled || closed) return;
+        long changes = priority.changes();
+        priority.observeSection(x, y, z);
+        if (priority.changes() != changes) pruneCameraCoverage();
     }
 
     Admission admission(long sectionKey) {
@@ -131,8 +212,7 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
         RtSectionContentView view = registry.sectionContentView(sectionKey);
         if (view == null || !view.ready()) return Admission.ADMIT;
         RtSectionResidencyLedger.Entry current = ledger.current(sectionKey);
-        if (current != null && current.levelEpoch == view.levelEpoch()
-                && current.recordGeneration == view.recordGeneration() && !current.evicting) {
+        if (current != null && current.matches(view) && !current.evicting) {
             residentUpdateAdmissions++;
             return Admission.ADMIT;
         }
@@ -163,8 +243,15 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
             deferredCandidates++;
             return Admission.DEFER;
         }
-        RtSectionResidencyLedger.Entry farthest = farthestEvictable();
-        if (farthest != null && priority.sufficientlyCloser(sectionKey, farthest.sectionKey)) {
+        // The bounded cutover core is a correctness reservation, not merely a distance hint. A
+        // required Section at the lower/upper camera boundary can legitimately be farther than
+        // the current working-set tail; applying ordinary hysteresis here would defer it forever
+        // once the set is saturated. Retire only a non-core entry for this exceptional admission,
+        // preserving already resident core Sections and the exact G7/G8 ownership protocol.
+        boolean cameraRegionRequired = isCameraRegionRequired(sectionKey, view.levelEpoch());
+        RtSectionResidencyLedger.Entry farthest = farthestEvictable(cameraRegionRequired);
+        if (farthest != null && (cameraRegionRequired
+                || priority.sufficientlyCloser(sectionKey, farthest.sectionKey))) {
             if (!evictions.beginSwap(
                     farthest, sectionKey, view.levelEpoch(), view.recordGeneration()
             )) {
@@ -231,6 +318,7 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
     }
 
     RtSectionResidencySnapshot snapshot() {
+        refreshCameraRegionEvidence();
         return new RtSectionResidencySnapshot(
                 ledger.size(), ledger.maximumResidentMeshes(), ledger.retainedMeshBytes(),
                 ledger.maximumRetainedMeshBytes(), ledger.acceptedResults(),
@@ -240,12 +328,30 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
                 residentUpdateAdmissions, replacementAdmissions, deferredCandidates,
                 heldCandidateAdmissions, heldCandidates, staleHeldCandidates,
                 priority.changes(), readyRequeues,
+                cameraCandidateSelections, cameraCandidateInFlightSuppressions,
+                cameraCoverage.acceptances(), cameraCoverage.invalidations(), cameraCoverage.size(),
                 evictionsCancelledByReset, heldCandidatesCancelledByReset,
                 evictionsDiscardedOnClose, heldCandidatesDiscardedOnClose,
                 generalVacancyPermits, heldVacancyPermits,
                 evictions.pendingSize(), evictions.heldSize(), priority.ready(),
                 saturated, !evictions.isPendingEmpty(), evictions.heldSize() != 0, closed,
-                gateFailed()
+                gateFailed(), cameraRegionRequiredSections, cameraRegionReadySections,
+                cameraRegionResidentSections, cameraRegionAcceptedEmptySections,
+                cameraRegionMissingSections,
+                cameraRegionStaleSections, cameraRegionReady,
+                cameraRegionFirstStaleSection, cameraRegionFirstStaleMismatchMask,
+                cameraRegionFirstStaleStateRecordGeneration,
+                cameraRegionFirstStaleResidentRecordGeneration,
+                cameraRegionFirstStaleStateChunkGeneration,
+                cameraRegionFirstStaleResidentChunkGeneration,
+                cameraRegionFirstStaleStateGeometryRevision,
+                cameraRegionFirstStaleResidentGeometryRevision,
+                cameraRegionFirstStaleStateShadingRevision,
+                cameraRegionFirstStaleResidentShadingRevision,
+                cameraRegionFirstStaleStateLightRevision,
+                cameraRegionFirstStaleResidentLightRevision,
+                cameraRegionFirstStaleStateBiomeRevision,
+                cameraRegionFirstStaleResidentBiomeRevision
         );
     }
 
@@ -255,10 +361,17 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
         boolean wasResident = result.hasAssetIdentity()
                 && ledger.current(result.stamp().key()) != null;
         if (result.empty()) {
+            var stamp = result.stamp();
+            if (registry.matchesActiveSectionGeneration(
+                    stamp.key(), stamp.levelEpoch(), stamp.recordGeneration())
+                    && isCameraRegionRequired(stamp.key(), stamp.levelEpoch())) {
+                cameraCoverage.acceptedEmpty(stamp);
+            }
             ledger.acceptedResult(result);
             if (wasResident) grantGeneralVacancy();
             return;
         }
+        cameraCoverage.acceptedMesh(result.stamp().key());
         ledger.acceptedResult(result);
         updateSaturation();
     }
@@ -287,6 +400,7 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
         evictionsCancelledByReset += evictions.pendingSize();
         heldCandidatesCancelledByReset += evictions.heldSize();
         ledger.clear();
+        cameraCoverage.clear();
         saturated = false;
         evictions.clear();
         generalVacancyPermits = 0;
@@ -303,6 +417,7 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
         evictionsDiscardedOnClose += evictions.pendingSize();
         heldCandidatesDiscardedOnClose += evictions.heldSize();
         ledger.clear();
+        cameraCoverage.clear();
         evictions.clear();
         generalVacancyPermits = 0;
         heldVacancyPermits = 0;
@@ -372,23 +487,63 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
     }
 
     private RtSectionResidencyLedger.Entry farthestEvictable() {
+        return farthestEvictable(false);
+    }
+
+    private RtSectionResidencyLedger.Entry farthestEvictable(boolean protectCameraRegion) {
         if (!priority.ready() || evictionSafety == null) return null;
         RtSectionResidencyLedger.Entry farthest = null;
         long farthestDistance = Long.MIN_VALUE;
         for (RtSectionResidencyLedger.Entry entry : ledger.entries()) {
-            if (entry.evicting || !registry.matchesActiveSectionGeneration(
-                    entry.sectionKey, entry.levelEpoch, entry.recordGeneration)
-                    || !evictionSafety.safe(
-                    entry.sectionKey, entry.levelEpoch, entry.recordGeneration)) continue;
+            // An accepted asset from an older G3 generation is precisely the retirement debt
+            // that must be reclaimed when content changes faster than G8 can apply it. Skipping
+            // stale entries here makes every retained slot unevictable and permanently starves
+            // a current camera Section. The retirement callback below still carries the exact
+            // epoch/generation and therefore rejects ABA; only in-flight ownership can defer it.
+            if (entry.evicting || protectCameraRegion
+                    && isCurrentCameraRegionResidency(entry)) continue;
             long distance = priority.distanceSquared(entry.sectionKey);
-            if (distance > farthestDistance
+            boolean farther = distance > farthestDistance
                     || distance == farthestDistance && (farthest == null
-                    || Long.compareUnsigned(entry.sectionKey, farthest.sectionKey) > 0)) {
-                farthest = entry;
-                farthestDistance = distance;
-            }
+                    || Long.compareUnsigned(entry.sectionKey, farthest.sectionKey) > 0);
+            // The safety predicate inspects bounded compiler/G8 ownership. Once a safe farther
+            // entry exists, evaluating it for closer entries cannot affect the selected result.
+            if (!farther || !evictionSafety.safe(
+                    entry.sectionKey, entry.levelEpoch, entry.recordGeneration)) continue;
+            farthest = entry;
+            farthestDistance = distance;
         }
         return farthest;
+    }
+
+    private boolean isCurrentCameraRegionResidency(RtSectionResidencyLedger.Entry entry) {
+        return isCameraRegionRequired(entry.sectionKey, entry.levelEpoch)
+                && entry.matches(regionState);
+    }
+
+    private boolean isCameraRegionRequired(long sectionKey, long expectedLevelEpoch) {
+        if (!priority.ready() || expectedLevelEpoch != registry.levelEpoch()) return false;
+        int centerX = priority.cameraSectionX();
+        int centerY = priority.cameraSectionY();
+        int centerZ = priority.cameraSectionZ();
+        for (int dz = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                dz <= CAMERA_REGION_HORIZONTAL_RADIUS; dz++) {
+            for (int dx = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                    dx <= CAMERA_REGION_HORIZONTAL_RADIUS; dx++) {
+                for (int dy = -CAMERA_REGION_BELOW_RADIUS;
+                        dy <= CAMERA_REGION_ABOVE_RADIUS; dy++) {
+                    long candidate = net.minecraft.core.SectionPos.asLong(
+                            centerX + dx, centerY + dy, centerZ + dz);
+                    if (candidate != sectionKey) continue;
+                    if (!registry.readSectionRegionState(candidate, expectedLevelEpoch, regionState)) {
+                        return false;
+                    }
+                    return regionState.present && !regionState.empty && regionState.ready
+                            && regionState.levelEpoch == expectedLevelEpoch;
+                }
+            }
+        }
+        return false;
     }
 
     private void updateSaturation() {
@@ -403,12 +558,153 @@ final class RtSectionResidencyPolicy implements RtSceneSectionResidencyObserver,
                 && ledger.size() < softResidentMeshes;
     }
 
+    /**
+     * Proves only a bounded cutover core. Remote ready hints remain observable and continue to
+     * drain after cutover, while a missing or stale Section in the visible core keeps G12 closed.
+     */
+    private void refreshCameraRegionEvidence() {
+        cameraRegionRequiredSections = 0;
+        cameraRegionReadySections = 0;
+        cameraRegionResidentSections = 0;
+        cameraRegionAcceptedEmptySections = 0;
+        cameraRegionMissingSections = 0;
+        cameraRegionStaleSections = 0;
+        cameraRegionReady = false;
+        cameraRegionFirstStaleSection = NO_SECTION;
+        cameraRegionFirstStaleMismatchMask = 0;
+        cameraRegionFirstStaleStateRecordGeneration = 0L;
+        cameraRegionFirstStaleResidentRecordGeneration = 0L;
+        cameraRegionFirstStaleStateChunkGeneration = 0L;
+        cameraRegionFirstStaleResidentChunkGeneration = 0L;
+        cameraRegionFirstStaleStateGeometryRevision = 0L;
+        cameraRegionFirstStaleResidentGeometryRevision = 0L;
+        cameraRegionFirstStaleStateShadingRevision = 0L;
+        cameraRegionFirstStaleResidentShadingRevision = 0L;
+        cameraRegionFirstStaleStateLightRevision = 0L;
+        cameraRegionFirstStaleResidentLightRevision = 0L;
+        cameraRegionFirstStaleStateBiomeRevision = 0L;
+        cameraRegionFirstStaleResidentBiomeRevision = 0L;
+        if (!enabled || closed || !priority.ready()) return;
+
+        int centerX = priority.cameraSectionX();
+        int centerY = priority.cameraSectionY();
+        int centerZ = priority.cameraSectionZ();
+        long epoch = registry.levelEpoch();
+        boolean centerPlaneComplete = true;
+        for (int dz = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                dz <= CAMERA_REGION_HORIZONTAL_RADIUS; dz++) {
+            for (int dx = -CAMERA_REGION_HORIZONTAL_RADIUS;
+                    dx <= CAMERA_REGION_HORIZONTAL_RADIUS; dx++) {
+                long centerKey = net.minecraft.core.SectionPos.asLong(centerX + dx, centerY, centerZ + dz);
+                if (!registry.readSectionRegionState(centerKey, epoch, regionState)) {
+                    centerPlaneComplete = false;
+                }
+                for (int dy = -CAMERA_REGION_BELOW_RADIUS;
+                        dy <= CAMERA_REGION_ABOVE_RADIUS; dy++) {
+                    if (dy != 0) {
+                        long key = net.minecraft.core.SectionPos.asLong(
+                                centerX + dx, centerY + dy, centerZ + dz);
+                        if (!registry.readSectionRegionState(key, epoch, regionState)) continue;
+                        evaluateRegionSection(regionState, key, epoch);
+                    } else if (regionState.present) {
+                        evaluateRegionSection(regionState, centerKey, epoch);
+                    }
+                }
+            }
+        }
+        if (!centerPlaneComplete || cameraRegionRequiredSections == 0) {
+            // A complete all-air probe cannot prove that the RT world has a visible geometry
+            // owner. Keep this distinct from stale ownership so the HUD/log explains the hold.
+            cameraRegionMissingSections++;
+        }
+        cameraRegionReady = centerPlaneComplete
+                && cameraRegionMissingSections == 0
+                && cameraRegionStaleSections == 0
+                && cameraRegionRequiredSections > 0
+                && cameraRegionReadySections == cameraRegionRequiredSections;
+    }
+
+    private void evaluateRegionSection(
+            RtSectionRegionState state,
+            long sectionKey,
+            long epoch
+    ) {
+        if (!state.present) return;
+        RtSectionResidencyLedger.Entry resident = ledger.current(sectionKey);
+        if (state.empty) {
+            if (resident != null) recordCameraRegionStale(sectionKey, state, resident);
+            return;
+        }
+        cameraRegionRequiredSections++;
+        if (!state.ready) {
+            cameraRegionMissingSections++;
+            return;
+        }
+        if (resident == null || !resident.matches(state) || resident.evicting) {
+            if (cameraCoverage.covers(sectionKey, state)) {
+                cameraRegionReadySections++;
+                cameraRegionAcceptedEmptySections++;
+                return;
+            }
+            recordCameraRegionStale(sectionKey, state, resident);
+            return;
+        }
+        cameraRegionReadySections++;
+        cameraRegionResidentSections++;
+    }
+
+    private void recordCameraRegionStale(
+            long sectionKey,
+            RtSectionRegionState state,
+            RtSectionResidencyLedger.Entry resident
+    ) {
+        cameraRegionStaleSections++;
+        if (cameraRegionFirstStaleSection == NO_SECTION) {
+            cameraRegionFirstStaleSection = sectionKey;
+            cameraRegionFirstStaleMismatchMask = resident == null ? 0x80
+                    : mismatchMask(state, resident);
+            cameraRegionFirstStaleStateRecordGeneration = state.recordGeneration;
+            cameraRegionFirstStaleResidentRecordGeneration = resident == null ? 0L : resident.recordGeneration;
+            cameraRegionFirstStaleStateChunkGeneration = state.chunkGeneration;
+            cameraRegionFirstStaleResidentChunkGeneration = resident == null ? 0L : resident.chunkGeneration;
+            cameraRegionFirstStaleStateGeometryRevision = state.geometryInputRevision;
+            cameraRegionFirstStaleResidentGeometryRevision = resident == null ? 0L : resident.geometryInputRevision;
+            cameraRegionFirstStaleStateShadingRevision = state.shadingInputRevision;
+            cameraRegionFirstStaleResidentShadingRevision = resident == null ? 0L : resident.shadingInputRevision;
+            cameraRegionFirstStaleStateLightRevision = state.lightRevision;
+            cameraRegionFirstStaleResidentLightRevision = resident == null ? 0L : resident.lightRevision;
+            cameraRegionFirstStaleStateBiomeRevision = state.biomeTintRevision;
+            cameraRegionFirstStaleResidentBiomeRevision = resident == null ? 0L : resident.biomeTintRevision;
+        }
+    }
+
+    private static int mismatchMask(RtSectionRegionState state, RtSectionResidencyLedger.Entry resident) {
+        int mask = 0;
+        if (state.levelEpoch != resident.levelEpoch) mask |= 1;
+        if (state.recordGeneration != resident.recordGeneration) mask |= 2;
+        if (state.chunkGeneration != resident.chunkGeneration) mask |= 4;
+        if (state.geometryInputRevision != resident.geometryInputRevision) mask |= 8;
+        if (state.shadingInputRevision != resident.shadingInputRevision) mask |= 16;
+        if (state.lightRevision != resident.lightRevision) mask |= 32;
+        if (state.biomeTintRevision != resident.biomeTintRevision) mask |= 64;
+        return mask;
+    }
+
     private boolean matchesPending(long sectionKey, long levelEpoch, long generation) {
         return evictions.matchesPending(sectionKey, levelEpoch, generation);
     }
 
     private boolean matchesHeld(long sectionKey, long levelEpoch, long generation) {
         return evictions.matchesHeld(sectionKey, levelEpoch, generation);
+    }
+
+    private void pruneCameraCoverage() {
+        if (!priority.ready()) {
+            cameraCoverage.clear();
+            return;
+        }
+        long epoch = registry.levelEpoch();
+        cameraCoverage.retain(key -> isCameraRegionRequired(key, epoch));
     }
 
     enum Admission {

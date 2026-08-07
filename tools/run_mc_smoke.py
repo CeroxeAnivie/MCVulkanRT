@@ -13,6 +13,7 @@ import ctypes
 import ctypes.wintypes
 import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -26,6 +27,7 @@ import time
 import uuid
 import zlib
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -68,7 +70,12 @@ G8_SCENE_TRANSACTION_MARKER = "MCVulkanRT G8 scene transaction audit"
 G9_FRAME_ADMISSION_MARKER = "MCVulkanRT G9 frame admission audit"
 G10_VULKAN_PRESENTATION_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION"
 G10_VULKAN_PRESENTATION_SAMPLE_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION sample "
+G0_REFERENCE_MARKER = "MCVulkanRT G0 reference audit installed:"
+G0_RUNTIME_ISOLATION_MARKER = (
+    "MCVulkanRT G0 runtime isolation: profile=REFERENCE_ONLY, downstreamOwnersInstalled=false"
+)
 G11_FRAME_ENVIRONMENT_MARKER = "MCVulkanRT G11 frame environment audit first-published:"
+G11_RESOURCE_RELOAD_MARKER = "MCVulkanRT G11 resource reload audit"
 G2_AUTHORITY_MARKER = "MCVulkanRT G2 authority audit installed:"
 G3_REGISTRY_MARKER = "MCVulkanRT G3 authority registry installed:"
 G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
@@ -108,6 +115,7 @@ SUSTAINED_FORBIDDEN_RENDER_REPLACEMENT_COUNTERS = (
     *FORBIDDEN_RENDER_REPLACEMENT_COUNTERS,
 )
 G10_EXPECTED_MARKERS = (
+    G0_REFERENCE_MARKER,
     G2_AUTHORITY_MARKER,
     G3_REGISTRY_MARKER,
     G4_DEPENDENCY_MARKER,
@@ -118,6 +126,20 @@ G10_EXPECTED_MARKERS = (
     G9_FRAME_ADMISSION_MARKER,
     G10_VULKAN_PRESENTATION_MARKER,
     G10_VULKAN_PRESENTATION_SAMPLE_MARKER,
+)
+G0_EXPECTED_MARKERS = (G0_REFERENCE_MARKER, G0_RUNTIME_ISOLATION_MARKER)
+G0_FORBIDDEN_DOWNSTREAM_MARKERS = (
+    G2_AUTHORITY_MARKER,
+    G3_REGISTRY_MARKER,
+    G4_DEPENDENCY_MARKER,
+    G5_SNAPSHOT_MARKER,
+    G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+    G7_HOST_ASSET_COMPILATION_MARKER,
+    G8_SCENE_TRANSACTION_MARKER,
+    G9_FRAME_ADMISSION_MARKER,
+    G10_VULKAN_PRESENTATION_MARKER,
+    G11_FRAME_ENVIRONMENT_MARKER,
+    G11_RESOURCE_RELOAD_MARKER,
 )
 G11_ENVIRONMENT_EXPECTED_MARKERS = (
     *G10_EXPECTED_MARKERS,
@@ -149,11 +171,14 @@ PRODUCTION_EXPECTED_MARKERS = (
     RAY_TRACING_BOOTSTRAP_READBACK_MARKER,
     DEVICE_ADDRESS_MARKER,
 )
-# The repository is currently closing G10. Keeping the stage default explicit
-# prevents future G12/native-backend markers from turning a valid cumulative
-# G0-G10 smoke into a false failure. G12 callers must opt into ``production``.
-DEFAULT_GATE_STAGE = "g10"
-DEFAULT_EXPECTED_MARKERS = G10_EXPECTED_MARKERS
+# Sequential cumulative acceptance restarts at G0. Later stages remain available only when
+# explicitly selected; this prevents a default command from skipping the active gate.
+DEFAULT_GATE_STAGE = "g0"
+DEFAULT_EXPECTED_MARKERS = G0_EXPECTED_MARKERS
+AUDITED_RENDERER_API_VERSION = "0.5.2"
+G0_TIMEOUT_SECONDS = 40.0
+RENDERER_RUNTIME_MODULES = ("renderer-api", "renderer-core", "renderer-nvidia")
+PUBLIC_BACKEND_SERVICE = "META-INF/services/top.ceroxe.rt.renderer.spi.RayTracingBackendProvider"
 WINDOWS_GPU_PREFERENCE_KEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 WINDOWS_HIGH_PERFORMANCE_GPU_PREFERENCE = "GpuPreference=2;"
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -162,6 +187,17 @@ LIST_MODULES_ALL = 0x03
 MAX_PATH_CHARS = 32768
 MINECRAFT_OPTIONS_MAX_FRAMERATE = 260
 REQUIRED_RT_RENDER_DISTANCE_CHUNKS = 32
+G0_RENDER_DISTANCE_CHUNKS = 10
+G0_MAX_RETAINED_HEAP_BYTES = 64 * 1024
+G0_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
+    "RtRendererLifecycle",
+    "McAuthorityObserverHub",
+    "RtAssetResourceCatalog",
+    "RtResolvedQuad",
+    "RtAuthorityRegistry",
+    "RtFrameRuntime",
+    "RtPresentationRuntime",
+)
 MIN_SMOKE_TIMEOUT_SECONDS = 20.0
 MAX_SMOKE_TIMEOUT_SECONDS = 120.0
 MANUAL_ACCEPTANCE_TIMEOUT_SECONDS = 120.0
@@ -258,6 +294,31 @@ class RuntimeAudit:
             "memory_audit_native_summary=" + compact_jcmd_output(native_memory, 16_000),
         ]
         return self._final_memory_lines
+
+    def memory_evidence_reason(self) -> str:
+        if not self.enabled:
+            return "runtimeAuditDisabled"
+        if not self.memory_audit:
+            return "memoryAuditDisabled"
+        if self._final_memory_commands is None:
+            return "finalMemoryEvidenceUnavailable"
+        histogram, native_memory = self._final_memory_commands
+        if histogram.returncode != 0:
+            return f"classHistogramFailed:{histogram.returncode}"
+        if native_memory.returncode != 0:
+            return f"nativeMemorySummaryFailed:{native_memory.returncode}"
+        native_output = (native_memory.stdout or "") + (native_memory.stderr or "")
+        if "Native Memory Tracking" not in native_output:
+            return "nativeMemorySummaryMissingNmtHeader"
+        return ""
+
+    def class_histogram_output(self) -> str | None:
+        if self._final_memory_commands is None:
+            return None
+        histogram, _ = self._final_memory_commands
+        if histogram.returncode != 0:
+            return None
+        return (histogram.stdout or "") + (histogram.stderr or "")
 
     def write_memory_audit(self, output_path: Path | None) -> Path | None:
         """Persists raw JVM evidence outside the verbose smoke console output.
@@ -384,8 +445,218 @@ def mod_jar_build_identity(jar: Path) -> str:
         return "buildIdentity=malformed"
     return "buildIdentity=" + ",".join(
         f"{key}={values.get(key, 'unknown')}"
-        for key in ("version", "revision", "epochMillis")
+        for key in ("version", "revision", "epochMillis", "rendererApiVersion")
     )
+
+
+@dataclass(frozen=True)
+class G0CandidateEvidence:
+    path: Path
+    sha256: str
+    mod_version: str
+    revision: str
+    epoch_millis: str
+    renderer_api_version: str
+    backend_service_registrations: int
+
+
+def inspect_g0_candidate_jar(
+        candidate: Path,
+        expected_sha256: str,
+        mods_dir: Path,
+) -> G0CandidateEvidence:
+    """Verifies the exact outer mod and nested public renderer runtime before launch."""
+    candidate = candidate.expanduser().resolve()
+    expected = expected_sha256.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        fail("G0 candidate SHA-256 must contain exactly 64 hexadecimal characters")
+    if not candidate.is_file():
+        fail(f"G0 candidate JAR not found: {candidate}")
+    if candidate.parent != mods_dir.resolve():
+        fail(f"G0 candidate must be the deployed JAR under {mods_dir.resolve()}: {candidate}")
+    actual = sha256_file(candidate)
+    if actual != expected:
+        fail(f"G0 candidate SHA-256 mismatch: expected={expected} actual={actual}")
+
+    matching_mods: list[Path] = []
+    for jar in sorted(mods_dir.glob("*.jar")):
+        try:
+            with zipfile.ZipFile(jar) as archive:
+                metadata = json.loads(archive.read("fabric.mod.json").decode("utf-8"))
+        except (KeyError, OSError, UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile):
+            continue
+        if metadata.get("id") == "mcvulkanrt":
+            matching_mods.append(jar.resolve())
+    if matching_mods != [candidate]:
+        fail(f"G0 requires exactly one deployed mcvulkanrt mod JAR: found={matching_mods}")
+
+    try:
+        with zipfile.ZipFile(candidate) as archive:
+            fabric_metadata = json.loads(archive.read("fabric.mod.json").decode("utf-8"))
+            build_values = parse_properties(
+                archive.read("mcvulkanrt-build.properties").decode("utf-8")
+            )
+            nested_names = set(archive.namelist())
+            service_registrations: set[str] = set()
+            for module in RENDERER_RUNTIME_MODULES:
+                nested = f"META-INF/jars/{module}-{AUDITED_RENDERER_API_VERSION}.jar"
+                if nested not in nested_names:
+                    fail(f"G0 candidate is missing nested renderer artifact: {nested}")
+                nested_bytes = archive.read(nested)
+                with zipfile.ZipFile(io.BytesIO(nested_bytes)) as nested_archive:
+                    try:
+                        raw_service = nested_archive.read(PUBLIC_BACKEND_SERVICE).decode("utf-8")
+                    except KeyError:
+                        continue
+                    for line in raw_service.splitlines():
+                        provider = line.partition("#")[0].strip()
+                        if provider:
+                            service_registrations.add(provider)
+    except (KeyError, OSError, UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile) as ex:
+        fail(f"G0 candidate metadata is unreadable: {type(ex).__name__}:{ex}")
+
+    if fabric_metadata.get("id") != "mcvulkanrt":
+        fail("G0 candidate fabric.mod.json does not declare id=mcvulkanrt")
+    required_identity = ("version", "revision", "epochMillis", "rendererApiVersion")
+    missing = [key for key in required_identity if not build_values.get(key)]
+    if missing:
+        fail(f"G0 candidate build identity is incomplete: missing={','.join(missing)}")
+    if build_values["revision"] == "unknown" or not build_values["epochMillis"].isdigit() \
+            or int(build_values["epochMillis"]) <= 0:
+        fail("G0 candidate build revision/epoch is invalid")
+    if build_values["rendererApiVersion"] != AUDITED_RENDERER_API_VERSION:
+        fail(
+            "G0 candidate renderer API version mismatch: "
+            f"expected={AUDITED_RENDERER_API_VERSION} actual={build_values['rendererApiVersion']}"
+        )
+    if not service_registrations:
+        fail("G0 candidate contains no public RayTracingBackendProvider service registration")
+    return G0CandidateEvidence(
+        path=candidate,
+        sha256=actual,
+        mod_version=build_values["version"],
+        revision=build_values["revision"],
+        epoch_millis=build_values["epochMillis"],
+        renderer_api_version=build_values["rendererApiVersion"],
+        backend_service_registrations=len(service_registrations),
+    )
+
+
+def parse_properties(raw: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in raw.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            values[key.strip()] = value.strip()
+    return values
+
+
+G0_REFERENCE_PATTERN = re.compile(
+    re.escape(G0_REFERENCE_MARKER)
+    + r" verdict=(?P<verdict>PASS|FAIL), "
+      r"build=version:(?P<version>[^/\s,]+)/revision:(?P<revision>[^/\s,]+)/"
+      r"epochMillis:(?P<epoch>[0-9]+), apiVersion=(?P<api>[^\s,]+), "
+      r"apiProbe=(?P<probe>[A-Z_]+), capabilities=known:(?P<known>[0-9]+)/"
+      r"supported:(?P<supported>[0-9]+)/unsupported:(?P<unsupported>[0-9]+)/"
+      r"unknown:(?P<unknown>[0-9]+)/supportedMask:0x(?P<supported_mask>[0-9a-f]+)/"
+      r"unsupportedMask:0x(?P<unsupported_mask>[0-9a-f]+), "
+      r"providerSpi=discovered:(?P<providers>[0-9]+)/"
+      r"apiMajorCompatible:(?P<compatible>[0-9]+)/duplicateIds:(?P<duplicates>[0-9]+)/"
+      r"invalidDescriptors:(?P<invalid>[0-9]+)/fingerprint:(?P<fingerprint>[0-9a-f]+), "
+      r"providerBoundary=(?P<boundary>[A-Z_]+), failure=(?P<failure>[A-Z_]+)"
+)
+
+
+def g0_runtime_reference_reason(log_text: str, expected: G0CandidateEvidence | None) -> str:
+    if expected is None:
+        return "candidateEvidenceUnavailable"
+    matches = list(G0_REFERENCE_PATTERN.finditer(log_text))
+    if len(matches) != 1:
+        return f"referenceMarkerCount:{len(matches)}"
+    fields = matches[0].groupdict()
+    if fields["verdict"] != "PASS" or fields["failure"] != "NONE":
+        return f"referenceAuditFailed:{fields['failure']}"
+    if fields["version"] != expected.mod_version or fields["revision"] != expected.revision \
+            or fields["epoch"] != expected.epoch_millis:
+        return "loadedBuildIdentityMismatch"
+    if fields["api"] != expected.renderer_api_version or fields["probe"] != "PASSED":
+        return f"rendererApiProbeMismatch:{fields['api']}:{fields['probe']}"
+    known = int(fields["known"])
+    supported = int(fields["supported"])
+    unsupported = int(fields["unsupported"])
+    unknown = int(fields["unknown"])
+    if unknown != 0 or known <= 0 or supported + unsupported != known:
+        return f"capabilityClassificationOpen:{supported}+{unsupported}+{unknown}/{known}"
+    providers = int(fields["providers"])
+    compatible = int(fields["compatible"])
+    duplicates = int(fields["duplicates"])
+    invalid = int(fields["invalid"])
+    if providers < compatible or compatible <= 0 or duplicates != 0 or invalid != 0:
+        return f"providerSpiInvalid:{providers}/{compatible}/{duplicates}/{invalid}"
+    if fields["boundary"] != "PUBLIC_API_SPI_ONLY":
+        return f"providerBoundaryInvalid:{fields['boundary']}"
+    return ""
+
+
+def world_entry_smoke_reason(log_text: str, username: str) -> str:
+    """Require an actual managed singleplayer world, not merely a live client window.
+
+    The integrated-server line proves that Quick Play selected a world save.  The
+    matching login and join lines prove that the managed offline player completed
+    the integrated-server handoff. These are vanilla/Fabric launch facts, so G0
+    does not need to initialize or trust a G1+ renderer owner to prove world entry.
+    """
+    if "Starting integrated minecraft server" not in log_text:
+        return "noIntegratedServerStart"
+    escaped_username = re.escape(username)
+    if not re.search(rf"\b{escaped_username}\[[^\r\n]*\] logged in with entity id \d+", log_text):
+        return "noManagedPlayerLogin"
+    if not re.search(rf"\b{escaped_username} joined the game\b", log_text):
+        return "noManagedPlayerJoin"
+    return ""
+
+
+def g0_runtime_isolation_reason(log_text: str) -> str:
+    if log_text.count(G0_RUNTIME_ISOLATION_MARKER) != 1:
+        return "runtimeIsolationMarkerCountInvalid"
+    leaked = [marker for marker in G0_FORBIDDEN_DOWNSTREAM_MARKERS if marker in log_text]
+    if leaked:
+        return "downstreamRuntimeInitialized:" + ",".join(leaked)
+    future_leak = re.search(r"MCVulkanRT G([1-9][0-9]*)\b", log_text)
+    if future_leak:
+        return "downstreamRuntimeInitialized:MCVulkanRT G" + future_leak.group(1)
+    return ""
+
+
+def g0_retained_heap_reason(histogram_output: str | None) -> str:
+    if histogram_output is None:
+        return "classHistogramUnavailable"
+    retained_bytes = 0
+    for line in histogram_output.splitlines():
+        match = re.match(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S+)", line)
+        if match is None:
+            continue
+        class_name = match.group(3)
+        if not re.match(r"^\[*L?top\.ceroxe\.mcvulkanrt\.", class_name):
+            continue
+        forbidden = next(
+            (fragment for fragment in G0_FORBIDDEN_RETAINED_TYPE_FRAGMENTS if fragment in class_name),
+            "",
+        )
+        if forbidden:
+            return "downstreamRetainedType:" + forbidden
+        retained_bytes += int(match.group(2))
+    if retained_bytes > G0_MAX_RETAINED_HEAP_BYTES:
+        return f"mcvulkanrtRetainedHeapBytes:{retained_bytes}>{G0_MAX_RETAINED_HEAP_BYTES}"
+    return ""
+
+
+def render_distance_for_stage(stage: str) -> int:
+    if stage == "g0":
+        return G0_RENDER_DISTANCE_CHUNKS
+    if stage in {"g10", "g11-environment", "production"}:
+        return REQUIRED_RT_RENDER_DISTANCE_CHUNKS
+    raise ValueError(f"unsupported smoke gate stage: {stage}")
 
 def open_process(pid: int, access: int) -> int:
     configure_windows_api()
@@ -579,6 +850,8 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
     BLAS/TLAS/runtime-dispatch and final replacement markers belong to the G12
     production gate and must never be silently imposed on an earlier stage.
     """
+    if stage == "g0":
+        return G0_EXPECTED_MARKERS
     if stage == "g10":
         return G10_EXPECTED_MARKERS
     if stage == "g11-environment":
@@ -590,14 +863,14 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
 
 def requires_takeover_evidence(stage: str) -> bool:
     """Keep final visual cutover evidence owned by the G12 production gate."""
-    if stage not in {"g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production"
 
 
 def requires_nvidia_device_evidence(stage: str, override: bool | None) -> bool:
     """Default the Provider device identity gate to production, while preserving explicit overrides."""
-    if stage not in {"g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production" if override is None else override
 
@@ -633,7 +906,7 @@ def validate_smoke_timeout(
 MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
 
 
-def validate_smoke_max_heap(max_heap: str) -> None:
+def smoke_heap_bytes(max_heap: str) -> int:
     """Keep every stage smoke inside the repository-wide 5 GiB heap budget."""
     match = re.fullmatch(r"([1-9][0-9]*)([kKmMgG]?)", max_heap)
     if match is None:
@@ -644,8 +917,54 @@ def validate_smoke_max_heap(max_heap: str) -> None:
         "m": 1024 * 1024,
         "g": 1024 * 1024 * 1024,
     }[match.group(2).lower()]
-    if int(match.group(1)) * multiplier > MAX_SMOKE_HEAP_BYTES:
+    return int(match.group(1)) * multiplier
+
+
+def validate_smoke_max_heap(max_heap: str) -> None:
+    if smoke_heap_bytes(max_heap) > MAX_SMOKE_HEAP_BYTES:
         fail("smoke --max-heap must not exceed the cumulative G0-G10 ceiling of 5 GiB")
+
+
+def validate_g0_smoke_contract(args: argparse.Namespace) -> None:
+    """Keep G0 independent while requiring the same real-world launch boundary as later gates.
+
+    G0 owns the public API/runtime identity audit, but a menu-only JVM run is not a
+    Minecraft smoke.  World rendering is therefore a shared harness precondition,
+    not a G1+ rendering assertion: the function does not add any authority, scene,
+    frame, presentation, or takeover markers to G0.
+    """
+    if args.timeout != G0_TIMEOUT_SECONDS:
+        fail("G0 smoke requires exactly --timeout 40")
+    if smoke_heap_bytes(args.max_heap) != MAX_SMOKE_HEAP_BYTES:
+        fail("G0 smoke requires exactly --max-heap 5G")
+    if not args.runtime_audit_enabled or not args.memory_audit:
+        fail("G0 smoke requires runtime audit plus --memory-audit for JFR/NMT evidence")
+    if args.candidate_jar is None or not args.candidate_sha256:
+        fail("G0 smoke requires --candidate-jar and --candidate-sha256")
+    if args.auto_create_smoke_world is not True:
+        fail("G0 smoke requires --auto-create-smoke-world so the harness enters a real world")
+    forbidden = {
+        "observationOnly": args.observation_only,
+        "manualAcceptance": args.manual_acceptance,
+        "detachAfterMarkers": args.detach_after_markers,
+        "quickPlay": bool(args.quick_play_singleplayer.strip()),
+        "freshWorld": args.fresh_smoke_world,
+        "blockMutation": args.smoke_block_mutation,
+        "dynamicView": args.smoke_dynamic_view,
+        "residencyTraverse": args.smoke_residency_traverse,
+        "thirdPerson": args.smoke_third_person,
+        "worldTlas": args.require_world_tlas_dispatch,
+        "presentation": args.require_presentation or args.require_gated_presentation,
+        "gpuPresentation": args.enable_gpu_shared_presentation or args.require_gpu_shared_presentation,
+        "screenshot": args.require_smoke_screenshot,
+        "replacement": args.enable_render_replacement or args.require_render_replacement,
+        "visualExperiment": args.enable_visual_output_experiment,
+        "sustainedVisual": args.require_sustained_visual_stability,
+        "fastWarmup": args.require_fast_rt_warmup,
+    }
+    enabled = [name for name, value in forbidden.items() if value]
+    if enabled:
+        fail("G0 smoke forbids G1+ workload/evidence flags: " + ",".join(enabled))
 
 
 def main() -> int:
@@ -658,6 +977,8 @@ def main() -> int:
     apply_production_smoke_contract(args)
     validate_smoke_timeout(args.timeout, args.observation_only, args.manual_acceptance)
     validate_smoke_max_heap(args.max_heap)
+    if args.gate_stage == "g0":
+        validate_g0_smoke_contract(args)
     if args.disable_render_replacement and args.enable_render_replacement:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
@@ -740,6 +1061,15 @@ def main() -> int:
     if not metadata_path.is_file():
         fail(f"version json not found: {metadata_path}")
 
+    g0_candidate_evidence = (
+        inspect_g0_candidate_jar(
+            args.candidate_jar,
+            args.candidate_sha256,
+            version_dir / "mods",
+        )
+        if args.gate_stage == "g0" else None
+    )
+
     with metadata_path.open("r", encoding="utf-8") as handle:
         metadata = json.load(handle)
 
@@ -767,8 +1097,30 @@ def main() -> int:
             allow_existing=not args.fresh_smoke_world,
         )
         auto_create_smoke_world = not smoke_world_dir.is_dir()
+        if auto_create_smoke_world and not args.dry_run:
+            # The client has no public hook that creates a save from a JVM property.
+            # Seed a dedicated managed slot from the already validated reusable smoke
+            # world, then enter it through vanilla Quick Play.  This keeps world
+            # creation outside the renderer and makes the launch path deterministic.
+            seed_world_dir = version_dir / "saves" / DEFAULT_REUSABLE_SMOKE_WORLD_ID
+            if seed_world_dir.resolve() == smoke_world_dir.resolve() or not seed_world_dir.is_dir():
+                fail(
+                    "managed smoke world is missing and no reusable seed world exists: "
+                    f"{seed_world_dir}"
+                )
+            seed_level = seed_world_dir / "level.dat"
+            if not seed_level.is_file():
+                fail(f"reusable smoke seed is missing level.dat: {seed_world_dir}")
+            shutil.copytree(
+                seed_world_dir,
+                smoke_world_dir,
+                ignore=shutil.ignore_patterns("session.lock"),
+            )
+            (smoke_world_dir / "session.lock").unlink(missing_ok=True)
+            print(f"smoke_world_prepared=seeded:{seed_world_dir} target:{smoke_world_dir}")
+            auto_create_smoke_world = False
         cleanup_smoke_world = args.fresh_smoke_world and not args.keep_smoke_world
-        quick_play_singleplayer = "" if auto_create_smoke_world else smoke_world_id
+        quick_play_singleplayer = smoke_world_id
     else:
         quick_play_singleplayer = validate_quick_play_singleplayer(version_dir, args.quick_play_singleplayer)
     java_exe = resolve_java(args.java)
@@ -859,6 +1211,11 @@ def main() -> int:
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
+        *(
+            ["-Dmcvulkanrt.smoke.gateStage=g0"]
+            if args.gate_stage == "g0"
+            else []
+        ),
         *(["-XX:NativeMemoryTracking=summary"] if args.memory_audit else []),
         *(
             [
@@ -1034,6 +1391,9 @@ def main() -> int:
             expected_markers = (*expected_markers, RT_VISUAL_OUTPUT_DISABLED_MARKER)
     if args.require_smoke_screenshot:
         expected_markers = (*expected_markers, SMOKE_SCREENSHOT_MARKER)
+    # World entry is validated separately from stage-owned runtime markers.  The
+    # marker below is retained only for backwards-compatible callers that still
+    # provide a renderer-side world creator.
     if auto_create_smoke_world:
         expected_markers = (*expected_markers, SMOKE_AUTO_WORLD_MARKER)
     if args.require_render_replacement:
@@ -1049,7 +1409,7 @@ def main() -> int:
         override_width=smoke_override_width,
         override_height=smoke_override_height,
         fullscreen=args.smoke_fullscreen,
-        render_distance=REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
+        render_distance=render_distance_for_stage(args.gate_stage),
     ):
         return run_and_watch(
             command=command,
@@ -1088,6 +1448,9 @@ def main() -> int:
             warmup_max_current_frame_millis=args.warmup_max_current_frame_millis,
             warmup_frame_time_min_world_frames=args.warmup_frame_time_min_world_frames,
             gate_stage=args.gate_stage,
+            g0_candidate_evidence=g0_candidate_evidence,
+            require_world_entry=not args.observation_only,
+            world_username=args.username,
         )
 
 
@@ -1103,13 +1466,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument(
         "--gate-stage",
-        choices=("g10", "g11-environment", "production"),
+        choices=("g0", "g10", "g11-environment", "production"),
         default=DEFAULT_GATE_STAGE,
         help=(
-            "Select the cumulative evidence contract. g10 requires G2-G10 host/presentation evidence; "
+            "Select the cumulative evidence contract. g0 requires packaged build/API/SPI identity only; "
+            "g10 requires G0 plus G2-G10 host/presentation evidence; "
             "g11-environment additionally requires an in-world atomic environment publication; "
             "production additionally requires the native runtime/BLAS/TLAS identity markers reserved for G12."
         ),
+    )
+    parser.add_argument(
+        "--candidate-jar",
+        type=Path,
+        default=None,
+        help="Exact deployed MCVulkanRT candidate JAR; mandatory for the G0 identity gate.",
+    )
+    parser.add_argument(
+        "--candidate-sha256",
+        default="",
+        help="Full expected SHA-256 of --candidate-jar; mandatory for the G0 identity gate.",
     )
     parser.add_argument("--java", type=Path, default=None, help="Path to java.exe. Defaults to JAVA_HOME or PATH.")
     parser.add_argument(
@@ -1836,7 +2211,7 @@ def should_auto_create_smoke_world(args: argparse.Namespace) -> bool:
     if args.quick_play_singleplayer.strip():
         return False
     return (
-        args.gate_stage == "g11-environment"
+        args.gate_stage in {"g0", "g10", "g11-environment", "production"}
         or args.smoke_dynamic_view
         or args.smoke_residency_traverse
         or args.smoke_block_mutation
@@ -2031,6 +2406,9 @@ def run_and_watch(
     warmup_max_current_frame_millis: float,
     warmup_frame_time_min_world_frames: int,
     gate_stage: str,
+    g0_candidate_evidence: G0CandidateEvidence | None,
+    require_world_entry: bool,
+    world_username: str,
 ) -> int:
     log_path = game_dir / "logs" / "latest.log"
     start_time = time.time()
@@ -2100,6 +2478,8 @@ def run_and_watch(
             warmup_max_current_frame_millis=warmup_max_current_frame_millis,
             warmup_frame_time_min_world_frames=warmup_frame_time_min_world_frames,
             gate_stage=gate_stage,
+            g0_candidate_evidence=g0_candidate_evidence,
+            require_world_entry=require_world_entry,
             jfr_name=jfr_name,
             jfr_path=jfr_path,
         )
@@ -2143,6 +2523,8 @@ def watch_process(
     warmup_max_current_frame_millis: float,
     warmup_frame_time_min_world_frames: int,
     gate_stage: str,
+    g0_candidate_evidence: G0CandidateEvidence | None,
+    require_world_entry: bool,
     jfr_name: str,
     jfr_path: Path,
 ) -> int:
@@ -2178,6 +2560,25 @@ def watch_process(
         reasons: list[tuple[str, str]] = []
         if not jfr_started:
             reasons.append(("jfr_smoke_log", jfr_error or "requiredJfrDidNotStart"))
+        if gate_stage == "g0":
+            reference_reason = g0_runtime_reference_reason(log_text, g0_candidate_evidence)
+            if reference_reason:
+                reasons.append(("g0_reference_smoke_log", reference_reason))
+            isolation_reason = g0_runtime_isolation_reason(log_text)
+            if isolation_reason:
+                reasons.append(("g0_runtime_isolation", isolation_reason))
+            memory_reason = runtime_audit.memory_evidence_reason()
+            if memory_reason:
+                reasons.append(("g0_memory_evidence", memory_reason))
+            retained_heap_reason = g0_retained_heap_reason(runtime_audit.class_histogram_output())
+            if retained_heap_reason:
+                reasons.append(("g0_retained_heap", retained_heap_reason))
+            if memory_audit_artifact is None:
+                reasons.append(("g0_memory_artifact", "missing"))
+        if require_world_entry:
+            world_reason = world_entry_smoke_reason(log_text, world_username)
+            if world_reason:
+                reasons.append(("world_entry_smoke_log", world_reason))
         if SMOKE_SCREENSHOT_MARKER in found:
             screenshot_reason = required_screenshot_smoke_reason(
                 smoke_screenshot_path,
@@ -2187,12 +2588,13 @@ def watch_process(
             )
             if screenshot_reason:
                 reasons.append(("screenshot_smoke_log", screenshot_reason))
-        early_failure = next((marker for marker in EARLY_FAILURE_MARKERS if marker in log_text), "")
-        if early_failure:
-            reasons.append(("early_failure_smoke_log", early_failure))
-        forbidden_reason = forbidden_smoke_reason(log_text)
-        if forbidden_reason:
-            reasons.append(("forbidden_smoke_log", forbidden_reason))
+        if gate_stage != "g0":
+            early_failure = next((marker for marker in EARLY_FAILURE_MARKERS if marker in log_text), "")
+            if early_failure:
+                reasons.append(("early_failure_smoke_log", early_failure))
+            forbidden_reason = forbidden_smoke_reason(log_text)
+            if forbidden_reason:
+                reasons.append(("forbidden_smoke_log", forbidden_reason))
         g10_reason = (
             g10_stage_smoke_reason(log_text)
             if gate_stage in {"g10", "g11-environment"}
@@ -2290,6 +2692,8 @@ def watch_process(
             if return_code is not None:
                 runtime_audit.sample(force=True)
                 failure_reasons = smoke_failure_reasons(log_text)
+                if gate_stage == "g0":
+                    failure_reasons.append(("g0_full_window", "processExitedBefore40Seconds"))
                 print_smoke_failures(failure_reasons)
                 print_result(
                     found,
@@ -2313,7 +2717,7 @@ def watch_process(
                 else ""
             )
             stable_fps_observed = takeover_hidden_observed and not stable_fps_reason and not frame_trace_reason
-            if len(found) == len(expected_markers) and (not takeover_hidden_observed or not stable_fps_observed):
+            if len(found) == len(expected_markers) and takeover_hidden_observed and not stable_fps_observed:
                 # The marker can appear at TRACE. Keep the real client alive
                 # until vanilla's own loading-close edge and post-active FPS
                 # window make the handoff contract measurable.
@@ -2416,13 +2820,26 @@ def watch_process(
         if client_alive:
             print(f"launcher_output_path={output_path}")
         else:
-            output_path.unlink(missing_ok=True)
+            remove_launcher_output_if_released(output_path)
         if not keep_natives and not client_alive:
             shutil.rmtree(natives_dir, ignore_errors=True)
         if not client_alive and cleanup_smoke_world:
             cleanup_auto_smoke_world(log_path.parent.parent, smoke_world_dir)
         if jfr_started and not jfr_artifact_ready:
             raise RuntimeError(f"required smoke JFR artifact was not produced: {jfr_path}")
+
+
+def remove_launcher_output_if_released(output_path: Path) -> bool:
+    """Removes a closed launcher log without masking the primary smoke result."""
+    try:
+        output_path.unlink(missing_ok=True)
+        return True
+    except PermissionError:
+        # A just-exited Windows child can retain its inherited stdout handle briefly. The raw
+        # launcher log is useful failure evidence; preserving it is safer than replacing the
+        # actual client failure with a cleanup exception.
+        print(f"launcher_output_cleanup_deferred={output_path}", file=sys.stderr)
+        return False
 
 
 @contextlib.contextmanager
@@ -2514,6 +2931,9 @@ def g10_stage_smoke_reason(log_text: str) -> str:
         "inFlight",
         "pendingCpu",
         "readinessSkips",
+        "compositions",
+        "repeated",
+        "postWorldReplays",
     )
     try:
         values = {name: int(fields[name]) for name in required_integer_fields}
@@ -2529,6 +2949,8 @@ def g10_stage_smoke_reason(log_text: str) -> str:
         return "malformedQueuedState"
     if fields.get("awaitingSurface") not in {"true", "false"}:
         return "malformedAwaitingSurfaceState"
+    if fields.get("historyReady") not in {"true", "false"}:
+        return "malformedHistoryReadyState"
     if values["inFlight"] > 4:
         return f"presentationContextDebtExceeded:{values['inFlight']}"
     if values["pendingCpu"] > values["inFlight"]:
@@ -2547,10 +2969,18 @@ def g10_stage_smoke_reason(log_text: str) -> str:
     if values["superseded"] > values["queuedRetired"]:
         return "supersededExceedsQueuedRetirements"
     awaiting_surface_debt = 1 if fields["awaitingSurface"] == "true" else 0
-    if values["submitted"] != values["presented"] + values["retired"] + awaiting_surface_debt:
-        return "submittedSurfaceOutcomeMismatch"
+    # Surface outcomes belong to each world composition, including repeated history
+    # compositions that intentionally reuse the last completed Provider image.  Provider
+    # submissions have a separate lease/completion ledger above and are not the surface
+    # denominator once repeated compositions are present.
+    if values["compositions"] != values["presented"] + values["retired"] + awaiting_surface_debt:
+        return "compositionSurfaceOutcomeMismatch"
     if values["readinessSkips"] <= 0:
         return "missingReadinessEvaluation"
+    if values["repeated"] > values["compositions"]:
+        return "repeatedCompositionExceedsCompositions"
+    if values["postWorldReplays"] != values["compositions"]:
+        return "postWorldPresentationReplayMismatch"
     return ""
 
 
@@ -2602,9 +3032,17 @@ def g11_section_residency_smoke_reason(log_text: str) -> str:
         latest_g7,
     )
     debt = re.search(
-        r"/permits:general:([0-9]+)/held:([0-9]+)/pendingDebt:([0-9]+)/heldDebt:([0-9]+)"
-        r"/cameraReady:(true|false)/saturated:(true|false)/pending:(true|false)"
-        r"/candidateHeld:(true|false)/gateFailed:(true|false)",
+        r"/permits:general:(?P<general>[0-9]+)/held:(?P<held>[0-9]+)"
+        r"/pendingDebt:(?P<pending_debt>[0-9]+)/heldDebt:(?P<held_debt>[0-9]+)"
+        r"/cameraReady:(?P<camera_ready>true|false)"
+        # G7 gained the camera-region evidence between cameraReady and the
+        # bounded debt flags. Keep this parser compatible with both the old
+        # smoke artifacts and the current diagnostic contract.
+        r"(?:/cameraRegion=ready:[0-9]+/required:[0-9]+/resident:[0-9]+"
+        r"/acceptedEmpty:[0-9]+/missing:[0-9]+/stale:[0-9]+/firstStale:-?[0-9]+)?"
+        r"/saturated:(?P<saturated>true|false)/pending:(?P<pending>true|false)"
+        r"/candidateHeld:(?P<candidate_held>true|false)"
+        r"/gateFailed:(?P<gate_failed>true|false)",
         latest_g7,
     )
     if ownership is None or lifecycle is None or cancellations is None or debt is None:
@@ -2618,10 +3056,14 @@ def g11_section_residency_smoke_reason(log_text: str) -> str:
     held_total, stale_held, reset_evictions, reset_held, close_evictions, close_held = (
         int(value) for value in cancellations.groups()
     )
-    general_permits, held_permits, pending, held_debt = (
-        int(value) for value in debt.groups()[:4]
-    )
-    camera_ready, _, pending_flag, held_flag, gate_failed = debt.groups()[4:]
+    general_permits = int(debt.group("general"))
+    held_permits = int(debt.group("held"))
+    pending = int(debt.group("pending_debt"))
+    held_debt = int(debt.group("held_debt"))
+    camera_ready = debt.group("camera_ready")
+    pending_flag = debt.group("pending")
+    held_flag = debt.group("candidate_held")
+    gate_failed = debt.group("gate_failed")
     if resident > hard_meshes or peak_resident > hard_meshes:
         return f"residentMeshBoundExceeded={resident}/{peak_resident}>{hard_meshes}"
     if retained > hard_bytes or peak_retained > hard_bytes:

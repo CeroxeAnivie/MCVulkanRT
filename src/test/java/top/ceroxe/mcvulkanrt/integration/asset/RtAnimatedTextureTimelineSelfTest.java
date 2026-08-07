@@ -42,10 +42,30 @@ final class RtAnimatedTextureTimelineSelfTest {
         checkPixel(quantized.phase(1), 213, 0, 42, 255);
         checkPixel(quantized.phase(5), 43, 0, 212, 255);
 
+        byte[][] mipFrames = {solidMipChain((byte) 0xff, (byte) 0x00),
+                solidMipChain((byte) 0x00, (byte) 0xff)};
+        RtAnimatedTextureTimeline mipmapped = RtAnimatedTextureTimeline.create(
+                "test:mipmapped", 11L, 2, 2, 2,
+                new int[]{0, 1}, new int[]{2, 1}, true, mipFrames
+        );
+        check(mipmapped.initialTexture().mipLevelCount() == 2
+                        && mipmapped.initialTexture().rgba8().remaining() == 20,
+                "animated sprite lost its complete mip chain");
+
         expectInvalid(() -> RtAnimatedTextureTimeline.create(
                 "test:unbounded", 10L, 1, 1,
                 new int[]{0, 1}, new int[]{RtAnimatedTextureTimeline.MAX_PHASES, 1},
                 false, frames));
+    }
+
+    private static byte[] solidMipChain(byte red, byte blue) {
+        byte[] pixels = new byte[20];
+        for (int offset = 0; offset < pixels.length; offset += 4) {
+            pixels[offset] = red;
+            pixels[offset + 2] = blue;
+            pixels[offset + 3] = (byte) 0xff;
+        }
+        return pixels;
     }
 
     private static void verifyClockCoalescing(RtAnimatedTextureTimeline timeline) {

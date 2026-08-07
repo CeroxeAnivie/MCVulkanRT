@@ -34,6 +34,21 @@ final class RtAnimatedTextureTimeline {
             boolean interpolate,
             byte[][] framePixels
     ) {
+        return create(logicalKey, textureId, width, height, 1,
+                frameIndices, frameDurations, interpolate, framePixels);
+    }
+
+    static RtAnimatedTextureTimeline create(
+            String logicalKey,
+            long textureId,
+            int width,
+            int height,
+            int mipLevelCount,
+            int[] frameIndices,
+            int[] frameDurations,
+            boolean interpolate,
+            byte[][] framePixels
+    ) {
         Objects.requireNonNull(frameIndices, "frameIndices");
         Objects.requireNonNull(frameDurations, "frameDurations");
         Objects.requireNonNull(framePixels, "framePixels");
@@ -41,7 +56,9 @@ final class RtAnimatedTextureTimeline {
                 || frameIndices.length <= 1 || frameIndices.length != frameDurations.length) {
             throw new IllegalArgumentException("animated texture metadata is invalid");
         }
-        int pixelBytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
+        int pixelBytes = Math.toIntExact(TextureAsset.requiredByteCount(
+                width, height, mipLevelCount
+        ));
         int phaseCount = 0;
         for (int index = 0; index < frameIndices.length; index++) {
             int frame = frameIndices[index];
@@ -66,7 +83,7 @@ final class RtAnimatedTextureTimeline {
             int duration = frameDurations[entry];
             TextureAsset exact = exactFrames[current];
             if (exact == null) {
-                exact = texture(textureId, width, height, framePixels[current]);
+                exact = texture(textureId, width, height, mipLevelCount, framePixels[current]);
                 exactFrames[current] = exact;
                 retainedBytes = Math.addExact(retainedBytes, pixelBytes);
             }
@@ -77,7 +94,7 @@ final class RtAnimatedTextureTimeline {
                     continue;
                 }
                 byte[] blended = blend(framePixels[current], framePixels[next], subFrame, duration);
-                phases[cursor++] = texture(textureId, width, height, blended);
+                phases[cursor++] = texture(textureId, width, height, mipLevelCount, blended);
                 retainedBytes = Math.addExact(retainedBytes, pixelBytes);
             }
             if (retainedBytes > MAX_RETAINED_BYTES) {
@@ -108,11 +125,19 @@ final class RtAnimatedTextureTimeline {
     }
 
     private static TextureAsset texture(long id, int width, int height, byte[] rgba8) {
-        return TextureAsset.builder(id, width, height)
+        return texture(id, width, height, 1, rgba8);
+    }
+
+    private static TextureAsset texture(
+            long id, int width, int height, int mipLevelCount, byte[] rgba8
+    ) {
+        TextureAsset.Builder builder = TextureAsset.builder(id, width, height)
                 .addressModes(TextureAsset.AddressMode.CLAMP_TO_EDGE,
                         TextureAsset.AddressMode.CLAMP_TO_EDGE)
-                .filter(TextureAsset.Filter.NEAREST)
-                .pixelsRgba8(rgba8)
+                .filter(TextureAsset.Filter.NEAREST);
+        if (mipLevelCount == 1) builder.pixelsRgba8(rgba8);
+        else builder.mipChainRgba8(mipLevelCount, rgba8);
+        return builder
                 .build();
     }
 

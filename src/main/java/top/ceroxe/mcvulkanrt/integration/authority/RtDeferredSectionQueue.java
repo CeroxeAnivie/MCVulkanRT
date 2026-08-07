@@ -83,6 +83,10 @@ final class RtDeferredSectionQueue {
         return priorDeferrals;
     }
 
+    boolean contains(long sectionKey) {
+        return indexByKey.get(sectionKey) >= 0;
+    }
+
     void clear() {
         indexByKey.clear();
         size = 0;

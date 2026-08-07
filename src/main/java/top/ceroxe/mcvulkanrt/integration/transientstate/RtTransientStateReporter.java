@@ -46,9 +46,16 @@ public final class RtTransientStateReporter {
             return;
         }
         RtTransientStateJfrEvent.emit(phase, snapshot);
+        long mappedKindMask = RtTransientSceneCompiler.mappedKindMask();
+        long presentationKindMask = RtTransientKind.presentationKindMask();
+        long framePrimitiveKindMask = RtTransientHostPreparation.framePrimitiveKindMask();
         LOGGER.info(
-                "{} {}: verdict={}, semanticInput=BLOCKED_PAYLOAD_MAPPING, frames={}/{}/aborted:{}, skips=transitionPending:{}/inactive:{}, recorded={}, overflow={}, observedKindMask=0x{}, payloadKindMask=0x{}, payloadBytes=current:{}/total:{}, wrongThread={}, transition={}/{}, levelEpoch={}, levelActive={}, frameSequence={}, firstFailure={}/{}, frameOpen={}, closed={}",
-                RUNTIME_MARKER, phase, verdict(snapshot), snapshot.framesStarted(),
+                "{} {}: verdict={}, semanticCoverage=captured:0x{}/transactionMapped:0x{}/presentation:0x{}/framePrimitive:0x{}, frames={}/{}/aborted:{}, skips=transitionPending:{}/inactive:{}, recorded={}, overflow={}, observedKindMask=0x{}, payloadKindMask=0x{}, payloadBytes=current:{}/total:{}, wrongThread={}, transition={}/{}, levelEpoch={}, levelActive={}, frameSequence={}, firstFailure={}/{}, frameOpen={}, closed={}",
+                RUNTIME_MARKER, phase, verdict(snapshot),
+                Long.toUnsignedString(RtTransientKind.allKindMask(), 16),
+                Long.toUnsignedString(mappedKindMask, 16),
+                Long.toUnsignedString(presentationKindMask, 16),
+                Long.toUnsignedString(framePrimitiveKindMask, 16), snapshot.framesStarted(),
                 snapshot.framesPublished(), snapshot.framesAborted(),
                 snapshot.transitionPendingSkips(), snapshot.inactiveLevelSkips(),
                 snapshot.totalRecorded(), snapshot.totalOverflow(),

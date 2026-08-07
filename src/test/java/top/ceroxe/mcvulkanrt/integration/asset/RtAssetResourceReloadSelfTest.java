@@ -2,6 +2,9 @@ package top.ceroxe.mcvulkanrt.integration.asset;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
+import top.ceroxe.rt.renderer.api.TextureAsset;
+
+import java.util.Set;
 
 /** Adversarial G11 two-phase resource reload and rollback ownership gate. */
 public final class RtAssetResourceReloadSelfTest {
@@ -11,6 +14,8 @@ public final class RtAssetResourceReloadSelfTest {
     public static void main(String[] args) {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        breakingTextureClosureUsesVanillaLocations();
+        runtimeTextureClosureIsExplicitAndFailClosed();
         RtAssetResourceCatalog.abortReload();
         long initialGeneration = RtAssetResourceCatalog.current().generation();
 
@@ -68,11 +73,54 @@ public final class RtAssetResourceReloadSelfTest {
         );
     }
 
+    private static void breakingTextureClosureUsesVanillaLocations() {
+        for (int progress = 0; progress < 10; progress++) {
+            String expected = "minecraft:textures/block/destroy_stage_" + progress + ".png";
+            check(RtAssetResourceCatalogBuilder.breakingTextureLocation(progress).toString()
+                            .equals(expected),
+                    "breaking texture location diverged at progress " + progress);
+        }
+        expectIllegalArgument(() -> RtAssetResourceCatalogBuilder.breakingTextureLocation(-1),
+                "negative breaking progress was accepted");
+        expectIllegalArgument(() -> RtAssetResourceCatalogBuilder.breakingTextureLocation(10),
+                "overflow breaking progress was accepted");
+    }
+
+    private static void runtimeTextureClosureIsExplicitAndFailClosed() {
+        TextureAsset dynamic = TextureAsset.color(901L, 1, 1,
+                new byte[]{-1, -1, -1, -1});
+        long fingerprint = RtAssetReferenceClosure.validate(
+                new RtResolvedPart[0], new RtResolvedFluidModel[0],
+                new TextureAsset[]{dynamic}, new top.ceroxe.rt.renderer.api.MaterialAsset[0],
+                Set.of(dynamic.id())
+        );
+        check(fingerprint != 0L, "runtime-owned texture closure produced no fingerprint");
+        expectIllegalArgument(() -> RtAssetReferenceClosure.validate(
+                        new RtResolvedPart[0], new RtResolvedFluidModel[0],
+                        new TextureAsset[]{dynamic},
+                        new top.ceroxe.rt.renderer.api.MaterialAsset[0], Set.of(902L)),
+                "absent runtime texture owner was accepted");
+        expectIllegalArgument(() -> RtAssetReferenceClosure.validate(
+                        new RtResolvedPart[0], new RtResolvedFluidModel[0],
+                        new TextureAsset[]{dynamic},
+                        new top.ceroxe.rt.renderer.api.MaterialAsset[0], Set.of()),
+                "unowned dynamic texture was accepted");
+    }
+
     private static void expectIllegalState(Runnable action, String message) {
         try {
             action.run();
             throw new AssertionError(message);
         } catch (IllegalStateException expected) {
+            // Expected fail-closed path.
+        }
+    }
+
+    private static void expectIllegalArgument(Runnable action, String message) {
+        try {
+            action.run();
+            throw new AssertionError(message);
+        } catch (IllegalArgumentException expected) {
             // Expected fail-closed path.
         }
     }

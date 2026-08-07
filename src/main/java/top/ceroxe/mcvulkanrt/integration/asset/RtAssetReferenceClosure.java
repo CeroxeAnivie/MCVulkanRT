@@ -4,6 +4,7 @@ import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 /** Reload-time validation for the immutable resource generation's complete API reference graph. */
@@ -15,7 +16,8 @@ final class RtAssetReferenceClosure {
             RtResolvedPart[] parts,
             RtResolvedFluidModel[] fluidModels,
             TextureAsset[] textures,
-            MaterialAsset[] materials
+            MaterialAsset[] materials,
+            Set<Long> runtimeTextureOwners
     ) {
         Set<Long> textureIds = uniqueTextureIds(textures);
         Set<Long> materialIds = new HashSet<>(hashCapacity(materials.length));
@@ -32,6 +34,23 @@ final class RtAssetReferenceClosure {
                     textureIds, referencedTextures, material.metallicRoughnessTextureId(), fingerprint
             );
             fingerprint = requireTexture(textureIds, referencedTextures, material.emissiveTextureId(), fingerprint);
+        }
+
+        // Frame-time domains do not exist in the immutable block/fluid material graph. Their
+        // generation builder must explicitly retain the exact texture IDs they can consume.
+        Objects.requireNonNull(runtimeTextureOwners, "runtimeTextureOwners");
+        long[] sortedRuntimeOwners = runtimeTextureOwners.stream()
+                .mapToLong(Long::longValue)
+                .sorted()
+                .toArray();
+        for (long textureId : sortedRuntimeOwners) {
+            if (!textureIds.contains(textureId)) {
+                throw new IllegalArgumentException(
+                        "runtime texture owner references an absent texture ID"
+                );
+            }
+            referencedTextures.add(textureId);
+            fingerprint = mix(fingerprint, textureId);
         }
 
         Set<Long> referencedMaterials = new HashSet<>(hashCapacity(materials.length));

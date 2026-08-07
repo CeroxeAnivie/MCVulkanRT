@@ -1,7 +1,10 @@
 package top.ceroxe.mcvulkanrt.integration.scene;
 
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
+import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleState;
+import top.ceroxe.mcvulkanrt.integration.lifecycle.RtProviderStatus;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSnapshot;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompilerSnapshot;
 
 import java.util.Objects;
 
@@ -18,6 +21,7 @@ public record RtSceneGateSnapshot(
         long transientSatisfiedEnvironmentRevision,
         long transientBlockerKindMask,
         String actorBlockerStatus,
+        String transientBlockerStatus,
         int pendingTextureUpdates,
         int maximumPendingTextureUpdates,
         long coalescedTextureUpdates,
@@ -78,18 +82,34 @@ public record RtSceneGateSnapshot(
         long applyWallP95Nanos,
         long applyWallMaximumNanos,
         long applyWallSecondMaximumNanos,
+        RtLifecycleState observedLifecycleState,
+        RtProviderStatus observedProviderStatus,
+        RtLifecycleFailureCode observedLifecycleFailureCode,
+        String observedLifecycleFailureType,
+        String observedLifecycleFailureDetail,
         RtLifecycleFailureCode lastFailureCode,
         String lastFailureType,
         String lastFailureDetail,
         RtActorSceneCompilerSnapshot actorCompiler,
+        RtTransientSceneCompilerSnapshot transientCompiler,
         boolean closed,
         boolean gateFailed
 ) {
     public RtSceneGateSnapshot {
         Objects.requireNonNull(takeoverState, "takeoverState");
+        Objects.requireNonNull(observedLifecycleState, "observedLifecycleState");
+        Objects.requireNonNull(observedProviderStatus, "observedProviderStatus");
+        Objects.requireNonNull(observedLifecycleFailureCode, "observedLifecycleFailureCode");
+        observedLifecycleFailureType = Objects.requireNonNull(
+                observedLifecycleFailureType, "observedLifecycleFailureType");
+        observedLifecycleFailureDetail = Objects.requireNonNull(
+                observedLifecycleFailureDetail, "observedLifecycleFailureDetail");
         Objects.requireNonNull(lastFailureCode, "lastFailureCode");
         lastFailureType = Objects.requireNonNull(lastFailureType, "lastFailureType");
         lastFailureDetail = Objects.requireNonNull(lastFailureDetail, "lastFailureDetail");
         actorBlockerStatus = Objects.requireNonNull(actorBlockerStatus, "actorBlockerStatus");
+        transientBlockerStatus = Objects.requireNonNull(
+                transientBlockerStatus, "transientBlockerStatus"
+        );
     }
 }

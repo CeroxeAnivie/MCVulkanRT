@@ -98,7 +98,8 @@ final class RtSectionResidencyLedger {
         Entry existing = entriesByMesh.get(ids.meshId());
         if (existing == null) {
             Entry entry = new Entry(
-                    stamp.key(), stamp.levelEpoch(), stamp.recordGeneration(), ids, bytes
+                    stamp.key(), stamp.levelEpoch(), stamp.recordGeneration(), ids, bytes,
+                    stamp.ownerGeneration(), stamp.dependencyStamp()
             );
             entriesByMesh.put(ids.meshId(), entry);
             currentBySection.put(stamp.key(), entry);
@@ -113,6 +114,11 @@ final class RtSectionResidencyLedger {
             existing.sectionKey = stamp.key();
             existing.levelEpoch = stamp.levelEpoch();
             existing.recordGeneration = stamp.recordGeneration();
+            existing.chunkGeneration = stamp.ownerGeneration();
+            existing.geometryInputRevision = stamp.dependencyStamp().centerGeometryRevision();
+            existing.shadingInputRevision = stamp.dependencyStamp().centerShadingRevision();
+            existing.lightRevision = stamp.dependencyStamp().centerLightRevision();
+            existing.biomeTintRevision = stamp.dependencyStamp().centerBiomeRevision();
             existing.ids = ids;
             existing.bytes = bytes;
             existing.evicting = false;
@@ -178,6 +184,11 @@ final class RtSectionResidencyLedger {
         long sectionKey;
         long levelEpoch;
         long recordGeneration;
+        long chunkGeneration;
+        long geometryInputRevision;
+        long shadingInputRevision;
+        long lightRevision;
+        long biomeTintRevision;
         RtSectionAssetIds ids;
         long bytes;
         boolean evicting;
@@ -187,13 +198,38 @@ final class RtSectionResidencyLedger {
                 long levelEpoch,
                 long recordGeneration,
                 RtSectionAssetIds ids,
-                long bytes
+                long bytes,
+                long ownerGeneration,
+                RtDependencyStamp dependency
         ) {
             this.sectionKey = sectionKey;
             this.levelEpoch = levelEpoch;
             this.recordGeneration = recordGeneration;
             this.ids = ids;
             this.bytes = bytes;
+            this.chunkGeneration = ownerGeneration;
+            this.geometryInputRevision = dependency.centerGeometryRevision();
+            this.shadingInputRevision = dependency.centerShadingRevision();
+            this.lightRevision = dependency.centerLightRevision();
+            this.biomeTintRevision = dependency.centerBiomeRevision();
+        }
+
+        boolean matches(RtSectionRegionState state) {
+            return levelEpoch == state.levelEpoch && recordGeneration == state.recordGeneration
+                    && chunkGeneration == state.chunkGeneration
+                    && geometryInputRevision == state.geometryInputRevision
+                    && shadingInputRevision == state.shadingInputRevision
+                    && lightRevision == state.lightRevision
+                    && biomeTintRevision == state.biomeTintRevision;
+        }
+
+        boolean matches(RtSectionContentView view) {
+            return levelEpoch == view.levelEpoch() && recordGeneration == view.recordGeneration()
+                    && chunkGeneration == view.chunkGeneration()
+                    && geometryInputRevision == view.geometryInputRevision()
+                    && shadingInputRevision == view.shadingInputRevision()
+                    && lightRevision == view.lightRevision()
+                    && biomeTintRevision == view.biomeTintRevision();
         }
     }
 }

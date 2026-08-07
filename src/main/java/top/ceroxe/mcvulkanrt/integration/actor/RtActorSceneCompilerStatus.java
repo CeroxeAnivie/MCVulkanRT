@@ -7,6 +7,7 @@ public enum RtActorSceneCompilerStatus {
     PENDING_ACCEPTANCE,
     PENDING_MATERIAL,
     BLOCKED_MATERIAL,
+    /** Retained for diagnostic compatibility; 0.5.2 no longer emits this blocker. */
     BLOCKED_CARDINAL_LIGHTING,
     BLOCKED_DECAL_TRANSFORM,
     BLOCKED_OUTLINE,

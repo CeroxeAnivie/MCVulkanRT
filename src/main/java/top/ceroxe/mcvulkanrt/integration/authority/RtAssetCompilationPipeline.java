@@ -32,6 +32,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private static final int MAX_COMPLETIONS_PER_TICK = RtAssetCompiler.DEFAULT_TASK_CAPACITY;
     static final long MAX_ADMISSION_NANOS_PER_TICK = 1_000_000L;
     private static final int MAX_READY_HINTS_PER_POLL = 64;
+    private static final int MAX_AUTHORITY_BLOCKED_SCANS_PER_TICK = 256;
     private static final int BLOCKED_RETIREMENT_SCANS_PER_TICK = 1 << 10;
 
     private final RtAuthorityRegistry registry;
@@ -39,6 +40,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private final RtAssetCompiler compiler;
     private final RtAssetResourceSource assetResources;
     private final RtDeferredSectionQueue deferredSections;
+    private final RtAuthorityBlockedSectionLedger authorityBlockedSections;
     private final RtBlockedSectionLedger blockedSections;
     private final RtSceneTransactionAssembler scene;
     private final RtAnimationTextureSink animationTextureSink;
@@ -55,6 +57,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private long preflightEmptyRemovalCaptures;
     private long preflightNotReady;
     private long preflightAwaitingAuthority;
+    private long authorityBlockedDeferrals;
     private long preflightBlocked;
     private long preflightFailures;
     private final long[] preflightAdmissionCounts =
@@ -80,6 +83,16 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private RtSnapshotFailureStage lastFailureStage = RtSnapshotFailureStage.NONE;
     private int maximumCaptureDeferrals;
     private int polledDeferrals;
+    private boolean cameraPrioritySuppressedForTick;
+    private int authorityBlockedScansThisTick;
+    /**
+     * G12 convergence barrier. Once the bounded camera core is complete, the first-cutover gate
+     * must be able to observe result/retirement debt draining without the global ready queue
+     * replenishing that debt on every client tick. This flag never skips completion or scene
+     * maintenance; it only pauses new Section admissions until readiness either latches or the
+     * camera core becomes incomplete again.
+     */
+    private boolean cutoverConvergenceRequested;
     private boolean closed;
     private boolean gateFailed;
 
@@ -144,6 +157,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 ? new RtAssetCompiler(this::isCurrent)
                 : injectedCompiler;
         deferredSections = new RtDeferredSectionQueue(registry.readySectionCapacity());
+        authorityBlockedSections = new RtAuthorityBlockedSectionLedger(registry.readySectionCapacity());
         blockedSections = new RtBlockedSectionLedger(registry.readySectionCapacity());
         scene = sceneGateway == null ? null
                 : new RtSceneTransactionAssembler(sceneGateway, this::isCurrent);
@@ -170,84 +184,107 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             return;
         }
         tickSequence++;
+        cameraPrioritySuppressedForTick = false;
+        authorityBlockedScansThisTick = 0;
         synchronizeSceneEpochs();
         residency.observeCamera(frameEnvironment.get());
         blockedSections.retireInvalidGenerations(registry, BLOCKED_RETIREMENT_SCANS_PER_TICK);
         drainCompletions(MAX_COMPLETIONS_PER_TICK);
         residency.maintain();
-        long started = System.nanoTime();
-        admissions:
-        for (int admitted = 0; admitted < MAX_ADMISSIONS_PER_TICK; admitted++) {
-            if (System.nanoTime() - started >= admissionNanos) break;
-            long sectionKey = pollNextSection(((tickSequence + admitted) & 1L) == 0L);
-            if (sectionKey == RtReadySectionQueue.EMPTY) break;
-            RtSectionResidencyPolicy.Admission residencyAdmission = residency.admission(sectionKey);
-            if (residencyAdmission != RtSectionResidencyPolicy.Admission.ADMIT) {
-                if (residencyAdmission == RtSectionResidencyPolicy.Admission.DEFER
-                        && !registry.requeueReadySection(sectionKey)) gateFailed = true;
-                continue;
-            }
-            int priorDeferrals = polledDeferrals;
-            preflightAttempts++;
-            snapshots.preflightSection(sectionKey, preflight);
-            RtSectionCaptureAdmission admission = preflight.admission();
-            preflightAdmissionCounts[admission.ordinal()]++;
-            if (admission == RtSectionCaptureAdmission.EMPTY_SECTION) {
-                preflightEmptySections++;
-                if (!compiler.hasPublishedIdentity(
-                        sectionKey, preflight.levelEpoch(), preflight.recordGeneration())) {
-                    preflightEmptyLocalNoOps++;
-                    admissionTrace.record(
-                            sectionKey, admission, null, RtSnapshotFailureStage.NONE,
-                            0L, priorDeferrals, registry.readySectionDebt(),
-                            deferredSections.size()
-                    );
+        if (cutoverConvergenceRequested
+                && !residency.snapshot().cameraRegionReady()) {
+            // A camera move invalidates the previous convergence window. Resume normal
+            // camera-priority admission so the new bounded core can become complete again.
+            cutoverConvergenceRequested = false;
+        }
+        if (!cutoverConvergenceRequested) {
+            long started = System.nanoTime();
+            admissions:
+            for (int admitted = 0; admitted < MAX_ADMISSIONS_PER_TICK; admitted++) {
+                if (System.nanoTime() - started >= admissionNanos) break;
+                long sectionKey = pollNextSection(((tickSequence + admitted) & 1L) == 0L);
+                if (sectionKey == RtReadySectionQueue.EMPTY) break;
+                // Preserve the ordered G4 barrier only for this Section. Other ready Sections may
+                // proceed while its owner-local event is still queued; stale completion checks
+                // remain the final publication guard.
+                if (registry.sectionPresent(sectionKey)
+                        && registry.snapshotAdmissionBlocked(sectionKey)) {
+                    authorityBlockedDeferrals++;
+                    if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+                    // Keep the exact hint, but do not select the same blocked camera candidate on
+                    // every remaining admission slot in this tick. The event-woken ledger keeps
+                    // the owner-local debt out of the generic capture delay heap.
+                    cameraPrioritySuppressedForTick = true;
                     continue;
                 }
-                // A prior non-empty generation owns real IDs. Preserve the normal immutable
-                // capture path so the compiler emits an EMPTY result carrying exact removals.
-                preflightEmptyRemovalCaptures++;
-                admission = RtSectionCaptureAdmission.CAPTURE_REQUIRED;
-            }
-            if (admission != RtSectionCaptureAdmission.CAPTURE_REQUIRED) {
-                handlePreflightRefusal(sectionKey, preflight, priorDeferrals);
-                continue;
-            }
-            preflightCaptureRequired++;
-            captureAttempts++;
-            RtSnapshotCaptureResult<RtSectionSnapshot> capture = snapshots.captureSection(sectionKey);
-            admissionTrace.record(
-                    sectionKey, admission, capture.status(), capture.failureStage(),
-                    capture.dependencyFingerprint(), priorDeferrals,
-                    registry.readySectionDebt(), deferredSections.size()
-            );
-            if (capture.status() != RtSnapshotCaptureStatus.CAPTURED) {
-                handleCaptureRefusal(sectionKey, capture, priorDeferrals);
-                continue;
-            }
-            captured++;
-            RtSectionSnapshot snapshot = capture.snapshot();
-            RtAssetSubmissionStatus submission = compiler.submit(snapshot);
-            switch (submission) {
-                case ACCEPTED -> submitted++;
-                case COALESCED -> coalesced++;
-                case BACKPRESSURE -> {
-                    submissionBackpressure++;
-                    snapshot.close();
-                    defer(sectionKey, priorDeferrals);
-                    // Stop producing more G7 work this tick, but never skip the downstream G8
-                    // maintenance that releases result leases and breaks the pressure cycle.
-                    break admissions;
+                RtSectionResidencyPolicy.Admission residencyAdmission = residency.admission(sectionKey);
+                if (residencyAdmission != RtSectionResidencyPolicy.Admission.ADMIT) {
+                    if (residencyAdmission == RtSectionResidencyPolicy.Admission.DEFER
+                            && !registry.requeueReadySection(sectionKey)) gateFailed = true;
+                    continue;
                 }
-                case INVALID_INPUT, CLOSED -> {
-                    snapshot.close();
-                    captureFailures++;
-                    gateFailed = true;
-                    rememberFailure(
-                            sectionKey, RtSnapshotCaptureStatus.INVALID_SOURCE,
-                            RtSnapshotFailureStage.POST_VALIDATION,
-                            capture.dependencyFingerprint()
-                    );
+                int priorDeferrals = polledDeferrals;
+                preflightAttempts++;
+                snapshots.preflightSection(sectionKey, preflight);
+                RtSectionCaptureAdmission admission = preflight.admission();
+                preflightAdmissionCounts[admission.ordinal()]++;
+                if (admission == RtSectionCaptureAdmission.EMPTY_SECTION) {
+                    preflightEmptySections++;
+                    if (!compiler.hasPublishedIdentity(
+                            sectionKey, preflight.levelEpoch(), preflight.recordGeneration())) {
+                        preflightEmptyLocalNoOps++;
+                        admissionTrace.record(
+                                sectionKey, admission, null, RtSnapshotFailureStage.NONE,
+                                0L, priorDeferrals, registry.readySectionDebt(),
+                                deferredSections.size()
+                        );
+                        continue;
+                    }
+                    // A prior non-empty generation owns real IDs. Preserve the normal immutable
+                    // capture path so the compiler emits an EMPTY result carrying exact removals.
+                    preflightEmptyRemovalCaptures++;
+                    admission = RtSectionCaptureAdmission.CAPTURE_REQUIRED;
+                }
+                if (admission != RtSectionCaptureAdmission.CAPTURE_REQUIRED) {
+                    handlePreflightRefusal(sectionKey, preflight, priorDeferrals);
+                    continue;
+                }
+                preflightCaptureRequired++;
+                captureAttempts++;
+                RtSnapshotCaptureResult<RtSectionSnapshot> capture = snapshots.captureSection(sectionKey);
+                admissionTrace.record(
+                        sectionKey, admission, capture.status(), capture.failureStage(),
+                        capture.dependencyFingerprint(), priorDeferrals,
+                        registry.readySectionDebt(), deferredSections.size()
+                );
+                if (capture.status() != RtSnapshotCaptureStatus.CAPTURED) {
+                    handleCaptureRefusal(sectionKey, capture, priorDeferrals);
+                    continue;
+                }
+                captured++;
+                RtSectionSnapshot snapshot = capture.snapshot();
+                RtAssetSubmissionStatus submission = compiler.submit(snapshot);
+                switch (submission) {
+                    case ACCEPTED -> submitted++;
+                    case COALESCED -> coalesced++;
+                    case BACKPRESSURE -> {
+                        submissionBackpressure++;
+                        snapshot.close();
+                        defer(sectionKey, priorDeferrals);
+                        // Stop producing more G7 work this tick, but never skip the downstream G8
+                        // maintenance that releases result leases and breaks the pressure cycle.
+                        break admissions;
+                    }
+                    case INVALID_INPUT, CLOSED -> {
+                        snapshot.close();
+                        captureFailures++;
+                        gateFailed = true;
+                        rememberFailure(
+                                sectionKey, RtSnapshotCaptureStatus.INVALID_SOURCE,
+                                RtSnapshotFailureStage.POST_VALIDATION,
+                                capture.dependencyFingerprint()
+                        );
+                    }
                 }
             }
         }
@@ -261,6 +298,15 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         if (compiler.gateFailed()) gateFailed = true;
     }
 
+    /**
+     * Requests or releases the G12 first-cutover convergence barrier. The caller must be the
+     * client/render owner that already owns the immutable pipeline snapshot.
+     */
+    void requestCutoverConvergence(boolean requested) {
+        if (closed || gateFailed) return;
+        cutoverConvergenceRequested = requested;
+    }
+
     RtAssetCompilationPipelineSnapshot snapshot() {
         RtAssetCompilerSnapshot compilerSnapshot = compiler.snapshot();
         RtSceneGateSnapshot sceneSnapshot = scene == null ? null : scene.snapshot();
@@ -270,6 +316,11 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 preflightEmptySections, preflightEmptyLocalNoOps,
                 preflightEmptyRemovalCaptures, preflightNotReady,
                 preflightAwaitingAuthority,
+                authorityBlockedDeferrals,
+                authorityBlockedSections.size(), authorityBlockedSections.offers(),
+                authorityBlockedSections.coalesced(), authorityBlockedSections.wakeups(),
+                authorityBlockedSections.backpressure(),
+                authorityBlockedSections.boundedPrimitivePayloadBytes(),
                 preflightBlocked, preflightFailures,
                 preflightAdmissionCounts[RtSectionCaptureAdmission.BLOCKED_RESOURCE_GENERATION.ordinal()],
                 preflightAdmissionCounts[RtSectionCaptureAdmission.BLOCKED_FLUID_ASSETS.ordinal()],
@@ -315,6 +366,10 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         return scene == null ? 0L : scene.acceptedDynamicEnvironmentRevision();
     }
 
+    long acceptedDynamicEnvironmentLevelEpoch() {
+        return scene == null ? 0L : scene.acceptedDynamicEnvironmentLevelEpoch();
+    }
+
     long acceptedSceneResetCount() {
         return scene == null ? 0L : scene.acceptedResetCount();
     }
@@ -340,6 +395,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         closed = true;
         deferredDiscardedOnClose += deferredSections.size();
         deferredSections.clear();
+        authorityBlockedSections.clear();
         blockedSections.clear();
         drainCompletions(Integer.MAX_VALUE);
         // G8 owns every result already removed from the compiler completion queue. Return those
@@ -477,7 +533,8 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             preflightAwaitingAuthority++;
             // A same-thread state change between poll and preflight is not expected, but keeping
             // the key in the registry's original coalescing owner is still lossless and bounded.
-            if (!registry.requeueReadySection(sectionKey)) gateFailed = true;
+            authorityBlockedDeferrals++;
+            defer(sectionKey, priorDeferrals);
             admissionTrace.record(
                     sectionKey, admission, null, RtSnapshotFailureStage.AUTHORITY,
                     0L, priorDeferrals, registry.readySectionDebt(),
@@ -523,21 +580,35 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         // while ordered G3/G4 work is outstanding only moves the same owner into a second queue
         // after an avoidable live preflight. Leave every hint in its original queue until the
         // exact-vector capture predicate can possibly succeed.
-        if (registry.snapshotAdmissionBlocked()) {
-            polledDeferrals = 0;
-            return RtReadySectionQueue.EMPTY;
+        // G3/G4 debt is global bookkeeping, but a ready Section carries its own exact authority
+        // vector. Do not starve the bounded ready queue while unrelated Sections are still being
+        // reconciled; preflight/capture validation will reject a Section whose own vector moved.
+        long cameraCandidate = cameraPrioritySuppressedForTick
+                ? RtReadySectionQueue.EMPTY : residency.nextCameraRegionCandidate();
+        if (cameraCandidate != RtReadySectionQueue.EMPTY
+                && (deferredSections.contains(cameraCandidate)
+                || authorityBlockedSections.contains(cameraCandidate))) {
+            cameraCandidate = RtReadySectionQueue.EMPTY;
+        }
+        if (cameraCandidate != RtReadySectionQueue.EMPTY) {
+            long preferred = registry.pollPreferredReadySection(cameraCandidate);
+            polledDeferrals = deferredSections.cancel(cameraCandidate);
+            // A ready authority record is sufficient to enter the normal immutable capture path
+            // even when its coalesced ready hint was lost to bounded-queue backpressure.
+            long selected = preferred != RtReadySectionQueue.EMPTY ? preferred : cameraCandidate;
+            return wakeAuthorityBlockedHint(selected);
         }
         long held = residency.pollHeldCandidate();
         if (held != RtReadySectionQueue.EMPTY) {
             polledDeferrals = deferredSections.cancel(held);
-            return held;
+            return wakeAuthorityBlockedHint(held);
         }
         long sectionKey;
         if (deferredFirst) {
             sectionKey = deferredSections.pollDue(tickSequence);
             if (sectionKey != RtDeferredSectionQueue.EMPTY) {
                 polledDeferrals = deferredSections.lastPolledDeferrals();
-                return sectionKey;
+                return wakeAuthorityBlockedHint(sectionKey);
             }
         }
         for (int scanned = 0; scanned < MAX_READY_HINTS_PER_POLL; scanned++) {
@@ -545,16 +616,38 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             if (sectionKey == RtReadySectionQueue.EMPTY) break;
             polledDeferrals = deferredSections.cancel(sectionKey);
             if (blockedSections.suppressUnchangedReady(sectionKey, registry)) continue;
-            return sectionKey;
+            long selected = wakeAuthorityBlockedHint(sectionKey);
+            if (selected != RtReadySectionQueue.EMPTY) return selected;
+            if (authorityBlockedScansThisTick >= MAX_AUTHORITY_BLOCKED_SCANS_PER_TICK) {
+                return RtReadySectionQueue.EMPTY;
+            }
         }
         if (!deferredFirst) {
             sectionKey = deferredSections.pollDue(tickSequence);
             if (sectionKey != RtDeferredSectionQueue.EMPTY) {
                 polledDeferrals = deferredSections.lastPolledDeferrals();
-                return sectionKey;
+                return wakeAuthorityBlockedHint(sectionKey);
             }
         }
         polledDeferrals = 0;
+        return RtReadySectionQueue.EMPTY;
+    }
+
+    /**
+     * Consumes a fresh ready hint and wakes an authority-blocked key. A key that is still blocked
+     * is put back into the event-woken set and never enters the generic delay heap.
+     */
+    private long wakeAuthorityBlockedHint(long sectionKey) {
+        if (sectionKey == RtReadySectionQueue.EMPTY) return RtReadySectionQueue.EMPTY;
+        authorityBlockedSections.wake(sectionKey);
+        if (!registry.sectionPresent(sectionKey)
+                || !registry.snapshotAdmissionBlocked(sectionKey)) {
+            return sectionKey;
+        }
+        authorityBlockedDeferrals++;
+        authorityBlockedScansThisTick++;
+        if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+        cameraPrioritySuppressedForTick = true;
         return RtReadySectionQueue.EMPTY;
     }
 

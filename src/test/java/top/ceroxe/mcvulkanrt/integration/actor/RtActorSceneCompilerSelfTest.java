@@ -5,6 +5,8 @@ import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordKind;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordState;
 import top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRecordView;
+import top.ceroxe.rt.renderer.api.CardinalLightingState;
+import top.ceroxe.rt.renderer.api.DirectionalDiffuseState;
 import top.ceroxe.rt.renderer.api.MeshAsset;
 import top.ceroxe.rt.renderer.api.SceneInstance;
 
@@ -22,17 +24,109 @@ public final class RtActorSceneCompilerSelfTest {
     }
 
     public static void main(String[] args) {
+        long semanticLookupsPerSecond = renderTypeSemanticIdentityIsBounded();
+        long maskChurnPerSecond = objectMaskOwnershipSurvivesLongChurn();
         exactPoseInstanceAndRemovalOracle();
-        cardinalAndSpecialPassesFailClosed();
+        UvPerformance uvPerformance = uvTransformIsInstanceOnlyOracle();
+        OutlinePerformance outlinePerformance = outlineIsInstanceOnlyOracle();
+        directionalLightingOracleRejectsDominantAxisApproximation();
+        directionalAndSpecialPassesFailClosed();
+        dimensionLightingTransitionIsInstanceOnly();
         preparedBatchIsRetriedVerbatim();
         long snapshotsPerSecond = snapshotPerformance();
         Performance performance = unchangedPerformance();
         System.out.printf(
                 "G11_ACTOR_SCENE_COMPILER_PASS unchangedFramesPerSecond=%d "
-                        + "unchangedAllocatedBytesPerFrame=%d snapshotsPerSecond=%d%n",
+                        + "unchangedAllocatedBytesPerFrame=%d snapshotsPerSecond=%d "
+                        + "semanticLookupsPerSecond=%d uvFramesPerSecond=%d "
+                        + "outlineFramesPerSecond=%d maskChurnPerSecond=%d%n",
                 performance.framesPerSecond(), performance.allocatedBytesPerFrame(),
-                snapshotsPerSecond
+                snapshotsPerSecond, semanticLookupsPerSecond, uvPerformance.framesPerSecond(),
+                outlinePerformance.framesPerSecond(), maskChurnPerSecond
         );
+    }
+
+    private static long objectMaskOwnershipSurvivesLongChurn() {
+        RtActorObjectMaskLedger ledger = new RtActorObjectMaskLedger();
+        int sharedA = ledger.acquire(RtActorModelOwnerKind.ENTITY, 1L, 1L);
+        int sharedB = ledger.acquire(RtActorModelOwnerKind.ENTITY, 1L, 1L);
+        int distinct = ledger.acquire(RtActorModelOwnerKind.BLOCK_ENTITY, 1L, 1L);
+        check(sharedA == sharedB && distinct != sharedA && ledger.activeOwners() == 2,
+                "object-mask ledger aliased owners or split one owner generation");
+        ledger.release(RtActorModelOwnerKind.ENTITY, 1L, 1L, sharedA);
+        check(ledger.activeOwners() == 2,
+                "object mask was recycled before its last identity retired");
+        ledger.release(RtActorModelOwnerKind.ENTITY, 1L, 1L, sharedA);
+        ledger.release(RtActorModelOwnerKind.BLOCK_ENTITY, 1L, 1L, distinct);
+        check(ledger.activeOwners() == 0, "object-mask ledger retained accepted ownership");
+
+        int owners = 200_000;
+        long started = System.nanoTime();
+        for (int owner = 0; owner < owners; owner++) {
+            long ownerKey = Integer.toUnsignedLong(owner + 10);
+            long generation = owner + 2L;
+            int mask = ledger.acquire(RtActorModelOwnerKind.ENTITY, ownerKey, generation);
+            check(mask != 0, "object-mask ledger issued the disabled mask");
+            ledger.release(RtActorModelOwnerKind.ENTITY, ownerKey, generation, mask);
+        }
+        long elapsed = System.nanoTime() - started;
+        check(ledger.activeOwners() == 0,
+                "long owner-generation churn retained object-mask ownership");
+        long churnPerSecond = owners * 1_000_000_000L / elapsed;
+        check(churnPerSecond >= 100_000L,
+                "object-mask churn throughput regressed: " + churnPerSecond);
+        return churnPerSecond;
+    }
+
+    private static long renderTypeSemanticIdentityIsBounded() {
+        RtActorRenderTypeSemanticTable table = new RtActorRenderTypeSemanticTable();
+        Object pipeline = new Object();
+        Object texture = new String("minecraft:dynamic");
+        table.insert(
+                "energy_swirl", pipeline, texture,
+                false, -1, -1, -1, -1, 0, true, true, 1, 7
+        );
+        check(table.find(
+                "energy_swirl", pipeline, texture,
+                false, -1, -1, -1, -1, 0, true, true, 1
+        ) == 7,
+                "canonical render-type identity was not found");
+        check(table.find(
+                "energy_swirl", pipeline, texture,
+                false, -1, -1, -1, -1, 0, true, false, 1
+        ) == -1,
+                "different render-type semantics aliased");
+        ThreadMXBean allocation = allocationBean();
+        long thread = Thread.currentThread().threadId();
+        for (int warmup = 0; warmup < 20_000; warmup++) {
+            table.find(
+                    "energy_swirl", pipeline, texture,
+                    false, -1, -1, -1, -1, 0, true, true, 1
+            );
+        }
+        long before = allocation == null ? 0L : allocation.getThreadAllocatedBytes(thread);
+        long started = System.nanoTime();
+        int lookups = 1_000_000;
+        for (int lookup = 0; lookup < lookups; lookup++) {
+            if (table.find(
+                    "energy_swirl", pipeline, texture,
+                    false, -1, -1, -1, -1, 0, true, true, 1
+            ) != 7) {
+                throw new AssertionError("canonical render-type identity changed during stress");
+            }
+        }
+        long elapsed = System.nanoTime() - started;
+        long allocated = allocation == null ? 0L
+                : allocation.getThreadAllocatedBytes(thread) - before;
+        check(table.size() == 1, "dynamic render-type cardinality grew during lookup stress");
+        long allocatedBytesPerLookup = allocated / lookups;
+        check(allocation == null || allocatedBytesPerLookup == 0L,
+                "canonical render-type lookup allocated per operation: "
+                        + allocatedBytesPerLookup);
+        long lookupsPerSecond = lookups * 1_000_000_000L / elapsed;
+        check(lookupsPerSecond >= 1_000_000L,
+                "canonical render-type lookup throughput regressed: " + lookupsPerSecond);
+        return lookupsPerSecond;
     }
 
     /** Guards the diagnostic façade against accidentally scanning the fixed 131,072-slot table. */
@@ -42,7 +136,7 @@ public final class RtActorSceneCompilerSelfTest {
         try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
             owner.installFrameSink(compiler);
             check(publishRaw(owner, 1L, transform, transform, 0x00F000F0,
-                    renderType(0, true, true), modelAsset(), 0, null),
+                    renderType(0, true, false), modelAsset(), 0, null),
                     "actor snapshot performance seed was rejected");
             check(compiler.acceptPrepared(1L),
                     "actor snapshot performance seed was not accepted");
@@ -69,7 +163,7 @@ public final class RtActorSceneCompilerSelfTest {
             owner.installFrameSink(compiler);
             Matrix4f root = new Matrix4f();
             check(publishRaw(owner, 1L, root, root, 0x00F000F0,
-                    renderType(0, true, true), modelAsset(), 0, null),
+                    renderType(0, true, false), modelAsset(), 0, null),
                     "initial immutable actor batch was rejected");
             RtActorSceneDelta prepared = compiler.preparedDelta();
             publishRaw(owner, 2L, root, root, 0x00F000F0,
@@ -88,7 +182,7 @@ public final class RtActorSceneCompilerSelfTest {
         try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
             owner.installFrameSink(compiler);
             check(publishRaw(owner, 1L, root, part, 0x00F000F0,
-                    renderType(0, true, true), modelAsset(), 0, null),
+                    renderType(0, true, false), modelAsset(), 0, null),
                     "actor performance seed was rejected");
             check(compiler.acceptPrepared(1L), "actor performance seed was not accepted");
             for (int frame = 0; frame < 20_000; frame++) {
@@ -133,11 +227,160 @@ public final class RtActorSceneCompilerSelfTest {
     private record Performance(long framesPerSecond, long allocatedBytesPerFrame) {
     }
 
+    private record UvPerformance(long framesPerSecond) {
+    }
+
+    private record OutlinePerformance(long framesPerSecond) {
+    }
+
+    private static UvPerformance uvTransformIsInstanceOnlyOracle() {
+        RtActorRenderStateOwner owner = activeOwner(2L);
+        Matrix4f root = new Matrix4f().translation(2.0F, 3.0F, 4.0F);
+        Matrix4f part = new Matrix4f(root).translate(0.25F, 0.5F, 0.75F);
+        Matrix4f uvA = new Matrix4f().m00(2.0F).m11(3.0F).m30(0.25F).m31(0.5F);
+        Matrix4f uvB = new Matrix4f().m00(2.0F).m11(3.0F).m30(0.75F).m31(0.125F);
+        try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
+            owner.installFrameSink(compiler);
+            check(publishRawWithUv(
+                    owner, 1L, root, part, uvA, 0x00F000F0,
+                    renderType(0, true, true), modelAsset(), 0, null
+            ), "dynamic UV seed was rejected");
+            RtActorSceneDelta seed = compiler.preparedDelta();
+            check(seed != null && seed.meshCount() == 1 && seed.instanceCount() == 1,
+                    "dynamic UV seed did not close its dependency set");
+            assertSourceUvs(seed.mesh(0));
+            near(seed.instance(0).renderState().uvTransform().transformU(1.0F, 0.0F),
+                    2.25F, "instance UV seed U");
+            near(seed.instance(0).renderState().uvTransform().transformV(0.0F, 1.0F),
+                    3.5F, "instance UV seed V");
+            check(compiler.acceptPrepared(1L), "dynamic UV seed was not accepted");
+
+            check(publishRawWithUv(
+                    owner, 2L, root, part, uvB, 0x00F000F0,
+                    null, null, 0, null
+            ), "UV-only actor update was rejected");
+            RtActorSceneDelta changed = compiler.preparedDelta();
+            check(changed != null && changed.meshCount() == 0
+                            && changed.materialCount() == 0 && changed.instanceCount() == 1,
+                    "UV-only actor update amplified into mesh/material writes");
+            near(changed.instance(0).renderState().uvTransform().transformU(1.0F, 0.0F),
+                    2.75F, "instance UV update U");
+            check(compiler.acceptPrepared(2L), "UV-only actor update was not accepted");
+
+            int frames = 50_000;
+            long started = System.nanoTime();
+            for (int frame = 0; frame < frames; frame++) {
+                Matrix4f uv = (frame & 1) == 0 ? uvA : uvB;
+                long revision = frame + 3L;
+                check(publishRawWithUv(
+                        owner, revision, root, part, uv, 0x00F000F0,
+                        null, null, 0, null
+                ), "dynamic UV stress frame was rejected");
+                check(compiler.preparedDelta().meshCount() == 0
+                                && compiler.preparedDelta().instanceCount() == 1,
+                        "dynamic UV stress rebuilt mesh/BLAS input");
+                check(compiler.acceptPrepared(revision),
+                        "dynamic UV stress frame was not accepted");
+            }
+            long elapsed = System.nanoTime() - started;
+            long framesPerSecond = frames * 1_000_000_000L / elapsed;
+            RtActorSceneCompilerSnapshot snapshot = compiler.snapshot();
+            check(snapshot.meshUpserts() == 1L
+                            && snapshot.instanceUpserts() == frames + 2L
+                            && snapshot.uvOnlyUpdates() == frames + 1L,
+                    "dynamic UV stress amplified scene ownership: " + snapshot);
+            check(framesPerSecond >= 20_000L,
+                    "dynamic UV instance-update throughput regressed: " + framesPerSecond);
+            return new UvPerformance(framesPerSecond);
+        }
+    }
+
+    private static OutlinePerformance outlineIsInstanceOnlyOracle() {
+        RtActorRenderStateOwner owner = activeOwner(2L);
+        Matrix4f root = new Matrix4f().translation(3.0F, 4.0F, 5.0F);
+        Matrix4f part = new Matrix4f(root).translate(0.5F, 0.25F, 0.75F);
+        int colorA = 0xff3366cc;
+        int colorB = 0xffaa5500;
+        try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
+            owner.installFrameSink(compiler);
+            check(publishOutlinedPair(
+                    owner, 1L, root, part, colorA,
+                    renderType(0, true, false), modelAsset()
+            ), "outlined actor seed was rejected");
+            RtActorSceneDelta seed = compiler.preparedDelta();
+            check(seed != null && seed.meshCount() == 2 && seed.instanceCount() == 2,
+                    "outlined actor seed did not retain both ordinary layers");
+            int firstMask = seed.instance(0).renderState().objectMask();
+            check(firstMask != 0
+                            && seed.instance(1).renderState().objectMask() == firstMask,
+                    "one actor generation received internal outline seams");
+            check(seed.instance(0).renderState().outline().enabled()
+                            && seed.instance(0).renderState().outline().colorRgba8()
+                            == 0xffcc6633
+                            && seed.instance(0).renderState().outline().widthPixels() == 1.0F,
+                    "Minecraft ARGB outline did not map exactly to Provider RGBA8");
+            check(compiler.acceptPrepared(1L), "outlined actor seed was not accepted");
+
+            check(publishOutlinedPair(owner, 2L, root, part, colorB, null, null),
+                    "outline-color-only update was rejected");
+            RtActorSceneDelta recolored = compiler.preparedDelta();
+            check(recolored.meshCount() == 0 && recolored.materialCount() == 0
+                            && recolored.instanceCount() == 2,
+                    "outline-color-only update amplified into mesh/material writes");
+            check(recolored.instance(0).renderState().objectMask() == firstMask,
+                    "outline-color update changed stable object identity");
+            check(compiler.acceptPrepared(2L), "outline color update was not accepted");
+
+            int frames = 20_000;
+            long started = System.nanoTime();
+            for (int frame = 0; frame < frames; frame++) {
+                int color = (frame & 1) == 0 ? colorA : colorB;
+                long revision = frame + 3L;
+                check(publishOutlinedPair(owner, revision, root, part, color, null, null),
+                        "outline stress frame was rejected");
+                check(compiler.preparedDelta().meshCount() == 0
+                                && compiler.preparedDelta().instanceCount() == 2,
+                        "outline stress rebuilt mesh/BLAS input");
+                check(compiler.acceptPrepared(revision),
+                        "outline stress frame was not accepted");
+            }
+            long elapsed = System.nanoTime() - started;
+            long disableRevision = frames + 3L;
+            check(publishOutlinedPair(owner, disableRevision, root, part, 0, null, null),
+                    "outline disable update was rejected");
+            RtActorSceneDelta disabled = compiler.preparedDelta();
+            check(disabled.meshCount() == 0 && disabled.instanceCount() == 2
+                            && !disabled.instance(0).renderState().outline().enabled()
+                            && disabled.instance(0).renderState().objectMask() == 0,
+                    "outline disable retained stale instance state");
+            check(compiler.acceptPrepared(disableRevision),
+                    "outline disable update was not accepted");
+            RtActorSceneCompilerSnapshot snapshot = compiler.snapshot();
+            check(snapshot.meshUpserts() == 2L
+                            && snapshot.instanceUpserts() == frames * 2L + 6L
+                            && snapshot.outlineOnlyUpdates() == frames * 2L + 4L
+                            && snapshot.retainedObjectMaskOwnerCount() == 1,
+                    "outline stress amplified scene ownership: " + snapshot);
+
+            check(compiler.retireOwner(RtActorModelOwnerKind.ENTITY, OWNER_KEY, 2L),
+                    "outlined owner retirement was not queued");
+            publishEmpty(owner, disableRevision + 1L);
+            check(compiler.preparedDelta().removedInstanceCount() == 2
+                            && compiler.acceptPrepared(disableRevision + 1L)
+                            && compiler.snapshot().retainedObjectMaskOwnerCount() == 0,
+                    "accepted outline retirement retained mask ownership");
+            long framesPerSecond = frames * 1_000_000_000L / elapsed;
+            check(framesPerSecond >= 20_000L,
+                    "outline instance-update throughput regressed: " + framesPerSecond);
+            return new OutlinePerformance(framesPerSecond);
+        }
+    }
+
     private static void exactPoseInstanceAndRemovalOracle() {
         RtActorRenderStateOwner owner = activeOwner(2L);
         try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
             owner.installFrameSink(compiler);
-            RtActorRenderTypeDefinition supported = renderType(0, true, true);
+            RtActorRenderTypeDefinition supported = renderType(0, true, false);
             RtActorModelAssetDefinition asset = modelAsset();
             Matrix4f localPose = new Matrix4f().translation(2.0F, 3.0F, 4.0F)
                     .scale(2.0F, 1.0F, 0.5F);
@@ -218,6 +461,7 @@ public final class RtActorSceneCompilerSelfTest {
             check(snapshot.meshUpserts() == 3 && snapshot.instanceUpserts() == 5
                             && snapshot.transformOnlyUpdates() == 1
                             && snapshot.lightOnlyUpdates() == 1
+                            && snapshot.uvOnlyUpdates() == 0
                             && snapshot.meshRemovals() == 1
                             && snapshot.instanceRemovals() == 1
                             && !snapshot.preparedBatch(),
@@ -231,13 +475,121 @@ public final class RtActorSceneCompilerSelfTest {
         }
     }
 
-    private static void cardinalAndSpecialPassesFailClosed() {
-        assertBlocked(renderType(1, false, false), 0,
-                RtActorSceneCompilerStatus.BLOCKED_CARDINAL_LIGHTING);
+    private static void directionalAndSpecialPassesFailClosed() {
+        RtActorRenderStateOwner owner = activeOwner(2L);
+        try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
+            owner.installFrameSink(compiler);
+            RtActorRenderTypeDefinition renderType = renderType(1, false, false);
+            check(publishRaw(
+                    owner, 21L, new Matrix4f(), new Matrix4f(), 0x00F000F0,
+                    renderType, modelAsset(), 0, null
+            ), "directional actor frame was rejected");
+            check(compiler.lastStatus() == RtActorSceneCompilerStatus.READY
+                            && compiler.lastResult().delta().instanceCount() == 1,
+                    "continuous directional actor lighting did not reach READY");
+            var state = compiler.lastResult().delta().instance(0).renderState();
+            DirectionalDiffuseState diffuse = state.directionalDiffuse();
+            check(diffuse.enabled()
+                            && diffuse.coordinateSpace()
+                            == DirectionalDiffuseState.CoordinateSpace.WORLD
+                            && diffuse.firstIntensity() == 0.6F
+                            && diffuse.secondIntensity() == 0.6F
+                            && diffuse.ambient() == 0.4F,
+                    "actor directional diffuse state was not published exactly");
+            check(compiler.acceptPrepared(21L), "directional actor delta was not accepted");
+        }
         assertBlocked(renderType(2, true, false), MinecraftActorModelCapture.FLAG_DECAL,
                 RtActorSceneCompilerStatus.BLOCKED_DECAL_TRANSFORM);
         assertBlocked(renderType(3, true, false), MinecraftActorModelCapture.FLAG_OUTLINE,
                 RtActorSceneCompilerStatus.BLOCKED_OUTLINE);
+    }
+
+    private static void dimensionLightingTransitionIsInstanceOnly() {
+        RtActorRenderStateOwner owner = activeOwner(2L);
+        try (RtActorSceneCompiler compiler = new RtActorSceneCompiler()) {
+            owner.installFrameSink(compiler);
+            RtActorRenderTypeDefinition renderType = renderType(41, false, false);
+            RtActorModelAssetDefinition asset = modelAsset();
+            check(publishRaw(
+                    owner, 41L, new Matrix4f(), new Matrix4f(), 0x00F000F0,
+                    renderType, asset, 0, null
+            ), "default lighting fixture was rejected");
+            check(compiler.acceptPrepared(41L), "default lighting fixture was not accepted");
+
+            check(publishRawWithProfile(
+                    owner, RtActorDirectionalLightingProfile.NETHER,
+                    42L, new Matrix4f(), new Matrix4f(), 0x00F000F0,
+                    renderType, asset
+            ), "nether lighting fixture was rejected");
+            RtActorSceneDelta delta = compiler.lastResult().delta();
+            check(delta.meshCount() == 0 && delta.instanceCount() == 1,
+                    "dimension lighting transition rebuilt actor geometry");
+            var diffuse = delta.instance(0).renderState().directionalDiffuse();
+            check(diffuse.secondDirectionY() < 0.0F,
+                    "nether lighting did not publish the inverted second direction");
+            check(compiler.acceptPrepared(42L), "nether lighting fixture was not accepted");
+        }
+    }
+
+    private static void directionalLightingOracleRejectsDominantAxisApproximation() {
+        float[] light0 = normalized(0.2F, 1.0F, -0.7F);
+        float[] light1 = normalized(-0.2F, 1.0F, 0.7F);
+        CardinalLightingState dominantAxis = CardinalLightingState.worldSpace(
+                vanillaDirectionalLight(light0, light1, -1.0F, 0.0F, 0.0F),
+                vanillaDirectionalLight(light0, light1, 1.0F, 0.0F, 0.0F),
+                vanillaDirectionalLight(light0, light1, 0.0F, -1.0F, 0.0F),
+                vanillaDirectionalLight(light0, light1, 0.0F, 1.0F, 0.0F),
+                vanillaDirectionalLight(light0, light1, 0.0F, 0.0F, -1.0F),
+                vanillaDirectionalLight(light0, light1, 0.0F, 0.0F, 1.0F)
+        );
+
+        // A posed model part produces this valid unit normal. Vanilla evaluates both continuous
+        // dot products; a dominant-axis approximation collapses it to the dominant +X bucket.
+        float nx = 0.8F;
+        float ny = 0.6F;
+        float vanilla = vanillaDirectionalLight(light0, light1, nx, ny, 0.0F);
+        float cardinal = dominantAxisLight(dominantAxis, nx, ny, 0.0F);
+        check(vanilla > 0.98F && cardinal < 0.50F && vanilla - cardinal > 0.48F,
+                "dominant-axis state unexpectedly matched continuous actor lighting");
+
+        // PER_FACE_LIGHTING applies the opposite normal to a back face. The Provider state selects
+        // from the unflipped geometric normal, so one six-value state cannot represent both sides.
+        float front = vanillaDirectionalLight(light0, light1, 0.0F, 1.0F, 0.0F);
+        float back = vanillaDirectionalLight(light0, light1, 0.0F, -1.0F, 0.0F);
+        float providerBothFaces = dominantAxisLight(dominantAxis, 0.0F, 1.0F, 0.0F);
+        check(front == providerBothFaces && back == 0.4F && front != back,
+                "PER_FACE_LIGHTING counterexample no longer distinguishes front and back");
+    }
+
+    private static float vanillaDirectionalLight(
+            float[] light0,
+            float[] light1,
+            float nx,
+            float ny,
+            float nz
+    ) {
+        float dot0 = Math.max(0.0F, light0[0] * nx + light0[1] * ny + light0[2] * nz);
+        float dot1 = Math.max(0.0F, light1[0] * nx + light1[1] * ny + light1[2] * nz);
+        return Math.min(1.0F, (dot0 + dot1) * 0.6F + 0.4F);
+    }
+
+    private static float dominantAxisLight(
+            CardinalLightingState state,
+            float nx,
+            float ny,
+            float nz
+    ) {
+        float ax = Math.abs(nx);
+        float ay = Math.abs(ny);
+        float az = Math.abs(nz);
+        if (ax >= ay && ax >= az) return nx >= 0.0F ? state.positiveX() : state.negativeX();
+        if (ay >= az) return ny >= 0.0F ? state.positiveY() : state.negativeY();
+        return nz >= 0.0F ? state.positiveZ() : state.negativeZ();
+    }
+
+    private static float[] normalized(float x, float y, float z) {
+        float inverseLength = (float) (1.0 / Math.sqrt(x * x + y * y + z * z));
+        return new float[]{x * inverseLength, y * inverseLength, z * inverseLength};
     }
 
     private static void assertBlocked(
@@ -296,6 +648,33 @@ public final class RtActorSceneCompilerSelfTest {
         );
     }
 
+    private static boolean publishRawWithProfile(
+            RtActorRenderStateOwner owner,
+            RtActorDirectionalLightingProfile profile,
+            long environmentRevision,
+            Matrix4f root,
+            Matrix4f part,
+            int packedLight,
+            RtActorRenderTypeDefinition renderType,
+            RtActorModelAssetDefinition asset
+    ) {
+        check(owner.beginFrame(profile)
+                        && owner.bindFrameResourceGeneration(RESOURCE_GENERATION)
+                        && owner.bindFrameEnvironment(
+                        environmentRevision, 1L, 0.0, 0.0, 0.0
+                ), "actor profile fixture could not open");
+        check(owner.registerRenderType(renderType), "profile render type rejected");
+        check(owner.registerModelAsset(asset), "profile model asset rejected");
+        int submission = owner.beginModelSubmission(
+                RtActorModelOwnerKind.ENTITY, OWNER_KEY, RESOURCE_GENERATION,
+                0, renderType.renderTypeId(), -1, 0,
+                packedLight, 0, -1, 0, 0, root, null, null
+        );
+        check(submission == 0, "profile actor submission was not admitted");
+        owner.captureModelPart(submission, RESOURCE_GENERATION, 0, part);
+        return owner.endFrame();
+    }
+
     private static boolean publishRaw(
             RtActorRenderStateOwner owner,
             long environmentRevision,
@@ -324,6 +703,64 @@ public final class RtActorSceneCompilerSelfTest {
         );
         check(submission == 0, "actor scene submission was not admitted");
         owner.captureModelPart(submission, RESOURCE_GENERATION, 0, part);
+        return owner.endFrame();
+    }
+
+    private static boolean publishRawWithUv(
+            RtActorRenderStateOwner owner,
+            long environmentRevision,
+            Matrix4f root,
+            Matrix4f part,
+            Matrix4f textureTransform,
+            int packedLight,
+            RtActorRenderTypeDefinition renderType,
+            RtActorModelAssetDefinition asset,
+            int flags,
+            Matrix4f decal
+    ) {
+        check(owner.beginFrame()
+                        && owner.bindFrameResourceGeneration(RESOURCE_GENERATION)
+                        && owner.bindFrameEnvironment(
+                        environmentRevision, 1L, 0.0, 0.0, 0.0
+                ), "actor UV fixture could not open");
+        if (renderType != null) check(owner.registerRenderType(renderType), "render type rejected");
+        if (asset != null) check(owner.registerModelAsset(asset), "model asset rejected");
+        int submission = owner.beginModelSubmission(
+                RtActorModelOwnerKind.ENTITY, OWNER_KEY, RESOURCE_GENERATION,
+                0, renderType == null ? 0 : renderType.renderTypeId(), -1, 0,
+                packedLight, 0, -1, 0, flags, root, textureTransform, decal
+        );
+        check(submission == 0, "actor UV submission was not admitted");
+        owner.captureModelPart(submission, RESOURCE_GENERATION, 0, part);
+        return owner.endFrame();
+    }
+
+    private static boolean publishOutlinedPair(
+            RtActorRenderStateOwner owner,
+            long environmentRevision,
+            Matrix4f root,
+            Matrix4f part,
+            int outlineColor,
+            RtActorRenderTypeDefinition renderType,
+            RtActorModelAssetDefinition asset
+    ) {
+        check(owner.beginFrame()
+                        && owner.bindFrameResourceGeneration(RESOURCE_GENERATION)
+                        && owner.bindFrameEnvironment(
+                        environmentRevision, 1L, 0.0, 0.0, 0.0
+                ), "actor outline fixture could not open");
+        if (renderType != null) check(owner.registerRenderType(renderType), "render type rejected");
+        if (asset != null) check(owner.registerModelAsset(asset), "model asset rejected");
+        for (int occurrence = 0; occurrence < 2; occurrence++) {
+            int submission = owner.beginModelSubmission(
+                    RtActorModelOwnerKind.ENTITY, OWNER_KEY, RESOURCE_GENERATION,
+                    0, renderType == null ? 0 : renderType.renderTypeId(), -1, occurrence,
+                    0x00F000F0, 0, -1, outlineColor, 0,
+                    root, null, null
+            );
+            check(submission == occurrence, "actor outline submission was not admitted");
+            owner.captureModelPart(submission, RESOURCE_GENERATION, 0, part);
+        }
         return owner.endFrame();
     }
 
@@ -360,8 +797,7 @@ public final class RtActorSceneCompilerSelfTest {
                 RtActorBlendMode.OPAQUE, RtActorSamplerDefinition.SOURCE_DEFAULT,
                 -1.0F, false, false, true, false, true,
                 false, noCardinalLighting, textureMatrix, 0,
-                true, true, 0, 15, 0.0F, 0.0F,
-                2.0F, 0.0F, 0.25F, 0.0F, 3.0F, 0.5F
+                true, true, 0, 15, 0.0F, 0.0F
         );
     }
 
@@ -383,13 +819,20 @@ public final class RtActorSceneCompilerSelfTest {
         near(positions.get(2), 4.0F, "local vertex 0 z");
         near(positions.get(3), 4.0F, "local vertex 1 x");
         FloatBuffer uvs = mesh.textureCoordinates();
-        near(uvs.get(0), 0.25F, "texture matrix u0");
-        near(uvs.get(1), 0.5F, "texture matrix v0");
-        near(uvs.get(2), 2.25F, "texture matrix u1");
+        near(uvs.get(0), 0.0F, "source u0");
+        near(uvs.get(1), 0.0F, "source v0");
+        near(uvs.get(2), 1.0F, "source u1");
         FloatBuffer normals = mesh.normals();
         near(normals.get(0), 0.2182179F, "inverse-transpose normal x");
         near(normals.get(1), 0.4364358F, "inverse-transpose normal y");
         near(normals.get(2), 0.8728716F, "inverse-transpose normal z");
+    }
+
+    private static void assertSourceUvs(MeshAsset mesh) {
+        FloatBuffer uvs = mesh.textureCoordinates();
+        near(uvs.get(0), 0.0F, "source u0");
+        near(uvs.get(1), 0.0F, "source v0");
+        near(uvs.get(2), 1.0F, "source u1");
     }
 
     private static void near(float actual, float expected, String field) {

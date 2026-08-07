@@ -64,7 +64,7 @@ public final class RtAssetResourceCatalog {
     ) {
         long generation = increment(NEXT_GENERATION, "resource generation");
         RtAssetResourceGeneration candidate = RtAssetResourceCatalogBuilder.build(
-                modelManager, generation
+                modelManager, resources, generation
         );
         stagePrepared(reloadToken, candidate, new RtExternalTextureResourceGeneration(
                 generation, Objects.requireNonNull(resources, "resources")

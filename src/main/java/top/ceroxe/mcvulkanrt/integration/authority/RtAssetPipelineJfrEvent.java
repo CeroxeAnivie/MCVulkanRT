@@ -19,6 +19,9 @@ final class RtAssetPipelineJfrEvent extends Event {
     String phase;
     long preflightAttempts;
     long preflightAwaitingAuthority;
+    long authorityBlockedDeferrals;
+    long authorityBlockedDebt;
+    long authorityBlockedWakeups;
     long emptySections;
     long emptyLocalNoOps;
     long emptyRemovalCaptures;
@@ -71,6 +74,9 @@ final class RtAssetPipelineJfrEvent extends Event {
         event.phase = phase;
         event.preflightAttempts = pipeline.preflightAttempts();
         event.preflightAwaitingAuthority = pipeline.preflightAwaitingAuthority();
+        event.authorityBlockedDeferrals = pipeline.authorityBlockedDeferrals();
+        event.authorityBlockedDebt = pipeline.authorityBlockedSectionDebt();
+        event.authorityBlockedWakeups = pipeline.authorityBlockedWakeups();
         event.emptySections = pipeline.preflightEmptySections();
         event.emptyLocalNoOps = pipeline.preflightEmptyLocalNoOps();
         event.emptyRemovalCaptures = pipeline.preflightEmptyRemovalCaptures();

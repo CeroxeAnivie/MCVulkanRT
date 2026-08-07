@@ -11,17 +11,14 @@ final class RtSemanticDebtModel {
             RtRendererCapabilityMatrix capabilities
     ) {
         long debt = 0L;
-        if (mapping.sceneTransaction()
-                && !capabilities.supports(RtRendererCapability.DELTA_REFERENCE_VALIDATION)) {
-            debt |= RtPerformanceDebt.APPLY_FULL_SCENE_REFERENCE_SCAN.bit();
+        if (mapping.sceneTransaction()) {
+            debt |= RtPerformanceDebt.PROVIDER_SCENE_APPLY_UNMEASURED.bit();
         }
-        if (mapping.accelerationGeneration()
-                && !capabilities.supports(RtRendererCapability.DELTA_ACCELERATION_ACTIVE_MAP)) {
-            debt |= RtPerformanceDebt.ACCELERATION_ACTIVE_MAP_COPY.bit();
+        if (mapping.accelerationGeneration()) {
+            debt |= RtPerformanceDebt.PROVIDER_ACCELERATION_UPDATE_UNMEASURED.bit();
         }
-        if (mapping.meshWrite()
-                && !capabilities.supports(RtRendererCapability.MESH_ATTRIBUTE_PATCH_WITHOUT_BLAS)) {
-            debt |= RtPerformanceDebt.MESH_WRITE_REBUILDS_BLAS.bit();
+        if (mapping.meshWrite()) {
+            debt |= RtPerformanceDebt.PROVIDER_MESH_UPDATE_UNMEASURED.bit();
         }
         if (mapping.textureWrite()
                 && !capabilities.supports(RtRendererCapability.TEXTURE_SUBRESOURCE_PATCH)) {

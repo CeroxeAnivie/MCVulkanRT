@@ -384,8 +384,7 @@ final class RtActorMaterialCompilerSelfTest {
                 blend, sampler, alphaCutout, textureBindings > 1, emissive,
                 useLightmap, useOverlay, noOverlay, false, false, false,
                 textureBindings, cull, true,
-                0, 15, 0.0F, 0.0F,
-                1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F
+                0, 15, 0.0F, 0.0F
         );
     }
 

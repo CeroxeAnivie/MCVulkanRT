@@ -5,11 +5,12 @@ import java.util.Objects;
 /** Immutable G0 capability evidence consumed by G6. */
 public record RtRendererCapabilityMatrix(
         String apiVersion,
-        long capabilityMask,
+        long supportedMask,
+        long unsupportedMask,
         ProbeStatus probeStatus
 ) {
-    public static final String AUDITED_API_VERSION = "0.3.1";
-    private static final long AUDITED_031_CAPABILITIES = RtRendererCapability.mask(
+    public static final String AUDITED_API_VERSION = "0.5.2";
+    private static final long AUDITED_052_CAPABILITIES = RtRendererCapability.mask(
             RtRendererCapability.TEXTURE_ASSET,
             RtRendererCapability.MATERIAL_ASSET,
             RtRendererCapability.MATERIAL_BLEND_MODES,
@@ -25,26 +26,42 @@ public record RtRendererCapabilityMatrix(
             RtRendererCapability.FRAME_FOG,
             RtRendererCapability.FRAME_ENVIRONMENT,
             RtRendererCapability.CAMERA_MEDIUM,
-            RtRendererCapability.MESH_ATTRIBUTE_PATCH_WITHOUT_BLAS,
-            RtRendererCapability.DELTA_REFERENCE_VALIDATION,
-            RtRendererCapability.DELTA_ACCELERATION_ACTIVE_MAP
+            RtRendererCapability.FRAME_PRIMITIVE_BATCH,
+            RtRendererCapability.INSTANCE_RENDER_STATE,
+            RtRendererCapability.SURFACE_OVERLAY_DEPTH,
+            RtRendererCapability.SURFACE_OVERLAY_MULTIPLY,
+            RtRendererCapability.INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING,
+            RtRendererCapability.VULKAN_FRAME_INTEROP_EXTENSION,
+            RtRendererCapability.TRANSIENT_BATCH
+    );
+    private static final long AUDITED_052_UNSUPPORTED = RtRendererCapability.mask(
+            RtRendererCapability.INSTANCE_DOMINANT_AXIS_LIGHTING,
+            RtRendererCapability.TEXTURE_SUBRESOURCE_PATCH,
+            RtRendererCapability.SPRITE_ANIMATION_INDIRECTION,
+            RtRendererCapability.INSTANCE_CUSTOM_PAYLOAD,
+            RtRendererCapability.SKINNING_BUFFER
     );
 
     public RtRendererCapabilityMatrix {
         Objects.requireNonNull(apiVersion, "apiVersion");
         Objects.requireNonNull(probeStatus, "probeStatus");
-        if ((capabilityMask & ~RtRendererCapability.knownMask()) != 0L) {
-            throw new IllegalArgumentException("capability mask contains unknown bits");
+        long knownMask = RtRendererCapability.knownMask();
+        if (((supportedMask | unsupportedMask) & ~knownMask) != 0L) {
+            throw new IllegalArgumentException("capability classification contains unknown bits");
         }
-        if (probeStatus != ProbeStatus.PASSED && capabilityMask != 0L) {
-            throw new IllegalArgumentException("an unverified API baseline cannot expose capabilities");
+        if ((supportedMask & unsupportedMask) != 0L) {
+            throw new IllegalArgumentException("capability cannot be both supported and unsupported");
+        }
+        if (probeStatus != ProbeStatus.PASSED && (supportedMask != 0L || unsupportedMask != 0L)) {
+            throw new IllegalArgumentException("an unverified API baseline cannot classify capabilities");
         }
     }
 
-    public static RtRendererCapabilityMatrix audited031() {
+    public static RtRendererCapabilityMatrix audited052() {
         return new RtRendererCapabilityMatrix(
                 AUDITED_API_VERSION,
-                AUDITED_031_CAPABILITIES,
+                AUDITED_052_CAPABILITIES,
+                AUDITED_052_UNSUPPORTED,
                 ProbeStatus.PASSED
         );
     }
@@ -53,19 +70,55 @@ public record RtRendererCapabilityMatrix(
         if (status == ProbeStatus.PASSED) {
             throw new IllegalArgumentException("unavailable matrix cannot be PASSED");
         }
-        return new RtRendererCapabilityMatrix(version == null ? "missing" : version, 0L, status);
+        return new RtRendererCapabilityMatrix(version == null ? "missing" : version, 0L, 0L, status);
     }
 
     public boolean supports(RtRendererCapability capability) {
         Objects.requireNonNull(capability, "capability");
-        return (capabilityMask & capability.bit()) != 0L;
+        return (supportedMask & capability.bit()) != 0L;
+    }
+
+    public CapabilityState state(RtRendererCapability capability) {
+        Objects.requireNonNull(capability, "capability");
+        if ((supportedMask & capability.bit()) != 0L) return CapabilityState.SUPPORTED;
+        if ((unsupportedMask & capability.bit()) != 0L) return CapabilityState.UNSUPPORTED;
+        return CapabilityState.UNKNOWN;
+    }
+
+    public long unknownMask() {
+        return RtRendererCapability.knownMask() & ~(supportedMask | unsupportedMask);
+    }
+
+    public int unknownCount() {
+        return Long.bitCount(unknownMask());
+    }
+
+    /** Compatibility name for diagnostics that historically exposed the supported bit set. */
+    public long capabilityMask() {
+        return supportedMask;
     }
 
     /** Test/audit hook for conservative capability-loss fault injection. */
     public RtRendererCapabilityMatrix without(RtRendererCapability capability) {
         Objects.requireNonNull(capability, "capability");
-        return new RtRendererCapabilityMatrix(apiVersion, capabilityMask & ~capability.bit(), probeStatus);
+        return new RtRendererCapabilityMatrix(
+                apiVersion,
+                supportedMask & ~capability.bit(),
+                unsupportedMask | capability.bit(),
+                probeStatus);
     }
+
+    /** Test/audit hook proving that unclassified public capability evidence fails closed. */
+    RtRendererCapabilityMatrix withUnknown(RtRendererCapability capability) {
+        Objects.requireNonNull(capability, "capability");
+        return new RtRendererCapabilityMatrix(
+                apiVersion,
+                supportedMask & ~capability.bit(),
+                unsupportedMask & ~capability.bit(),
+                probeStatus);
+    }
+
+    public enum CapabilityState { SUPPORTED, UNSUPPORTED, UNKNOWN }
 
     public enum ProbeStatus {
         PASSED,

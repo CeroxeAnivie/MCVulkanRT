@@ -6,6 +6,7 @@ import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
 
 import java.util.Optional;
 import java.util.Set;
+import org.lwjgl.vulkan.VK10;
 
 /** Host-only G10 mailbox, supersession, failure and ownership-conservation gate. */
 public final class RtVulkanLeasePresenterSelfTest {
@@ -36,8 +37,11 @@ public final class RtVulkanLeasePresenterSelfTest {
         replacementClosesExactPreviousOwner();
         blockedAdmissionRetainsCallerOwnership();
         invalidLeaseFailsClosed();
+        orphanPostWorldReplayFailsClosed();
         completionCapabilityIntersection();
         exactCopyFastPathSelection();
+        staleViewportLeaseIsRejectedBeforeGpuUse();
+        mainTargetLayoutContract();
         Throughput throughput = throughput();
         System.out.printf(
                 "G10_SELF_TEST_PASS accepted=%d acceptedPerSecond=%d elapsedNanos=%d%n",
@@ -92,6 +96,18 @@ public final class RtVulkanLeasePresenterSelfTest {
         presenter.close();
     }
 
+    private static void orphanPostWorldReplayFailsClosed() {
+        RtVulkanLeasePresenter presenter = new RtVulkanLeasePresenter();
+        presenter.postWorldPresentationReplayed();
+        RtPresentationGateSnapshot snapshot = presenter.snapshot();
+        check(snapshot.gateFailed()
+                        && snapshot.lastFailureCode() == RtPresentationFailureCode.INTERNAL_ERROR
+                        && snapshot.worldCompositions() == 0L
+                        && snapshot.postWorldPresentationReplays() == 0L,
+                "presentation replay without an RT composition did not fail closed: " + snapshot);
+        presenter.close();
+    }
+
     private static void completionCapabilityIntersection() {
         GpuFrameLease.ConsumerCompletionCapabilities cpuAndBinary =
                 GpuFrameLease.ConsumerCompletionCapabilities.cpuAndBinarySemaphore();
@@ -122,6 +138,26 @@ public final class RtVulkanLeasePresenterSelfTest {
                 "format conversion incorrectly selected the copy-only path");
         check(!RtVulkanCopyRecorder.canCopyDirect(37, 1920, 1080, 37, 2560, 1440),
                 "extent scaling incorrectly selected the copy-only path");
+    }
+
+    private static void staleViewportLeaseIsRejectedBeforeGpuUse() {
+        check(RtVulkanLeasePresenter.matchesTarget(DESCRIPTOR, 37, 1920, 1080),
+                "exact Provider frame did not match the Minecraft target");
+        check(!RtVulkanLeasePresenter.matchesTarget(DESCRIPTOR, 44, 1920, 1080),
+                "format-mismatched Provider frame was accepted");
+        check(!RtVulkanLeasePresenter.matchesTarget(DESCRIPTOR, 37, 2560, 1440),
+                "resize-stale Provider frame was accepted");
+        check(!RtVulkanLeasePresenter.matchesTarget(DESCRIPTOR, 37, 0, 1080),
+                "zero-width target was accepted");
+    }
+
+    private static void mainTargetLayoutContract() {
+        check(RtVulkanCopyRecorder.destinationInitialLayout()
+                        == VK10.VK_IMAGE_LAYOUT_GENERAL,
+                "Minecraft history was not acquired from its canonical GENERAL layout");
+        check(RtVulkanCopyRecorder.destinationFinalLayout()
+                        == VK10.VK_IMAGE_LAYOUT_GENERAL,
+                "Minecraft history was not returned to GENERAL for the vanilla command stream");
     }
 
     private static Throughput throughput() {

@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.integration.presentation;
 
+import com.mojang.blaze3d.systems.GpuDevice;
 import com.mojang.blaze3d.vulkan.VulkanDevice;
+import com.mojang.blaze3d.vulkan.VulkanGpuTexture;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
 import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
 
@@ -33,20 +35,24 @@ public final class RtPresentationRuntime {
         return presenter != null && presenter.accept(lease);
     }
 
-    public static boolean blit(
+    public static boolean composeWorld(
+            GpuDevice gpuDevice,
             VulkanDevice device,
-            long swapchainImage,
-            int swapchainFormat,
-            int swapchainWidth,
-            int swapchainHeight,
-            long acquireSemaphore,
-            long presentSemaphore
+            VulkanGpuTexture mainTarget
     ) {
         RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
-        return presenter != null && presenter.blit(
-                device, swapchainImage, swapchainFormat, swapchainWidth, swapchainHeight,
-                acquireSemaphore, presentSemaphore
-        );
+        return presenter != null && presenter.composeWorld(gpuDevice, device, mainTarget);
+    }
+
+    public static void compositionUnavailable(String reason) {
+        RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
+        if (presenter != null) presenter.compositionUnavailable(reason);
+    }
+
+    /** Records completion of the vanilla display-space replay paired with one RT composition. */
+    public static void postWorldPresentationReplayed() {
+        RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
+        if (presenter != null) presenter.postWorldPresentationReplayed();
     }
 
     public static void maintenance() {
@@ -59,9 +65,14 @@ public final class RtPresentationRuntime {
         if (presenter != null) presenter.surfacePresented(success);
     }
 
-    public static void semanticBlocked(boolean blocked) {
+    public static void readinessBlocked(boolean blocked) {
         RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
         if (presenter != null) presenter.semanticBlocked(blocked);
+    }
+
+    /** Compatibility name for G9 callers; readiness now includes the G12 initial cutover gate. */
+    public static void semanticBlocked(boolean blocked) {
+        readinessBlocked(blocked);
     }
 
     public static RtPresentationGateSnapshot snapshot() {

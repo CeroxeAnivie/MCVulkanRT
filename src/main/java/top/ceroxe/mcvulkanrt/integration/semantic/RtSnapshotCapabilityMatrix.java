@@ -25,6 +25,11 @@ public record RtSnapshotCapabilityMatrix(long capabilityMask) {
             RtSnapshotCapability.ANIMATION_CLOCK,
             RtSnapshotCapability.FRAME_ENVIRONMENT
     );
+    private static final long G11_CAPABILITIES = G5_CAPABILITIES | RtSnapshotCapability.mask(
+            RtSnapshotCapability.ENTITY_RENDER_STATE,
+            RtSnapshotCapability.BLOCK_ENTITY_RENDER_STATE,
+            RtSnapshotCapability.TRANSIENT_RENDER_STATE
+    );
 
     public RtSnapshotCapabilityMatrix {
         if ((capabilityMask & ~RtSnapshotCapability.knownMask()) != 0L) {
@@ -34,6 +39,16 @@ public record RtSnapshotCapabilityMatrix(long capabilityMask) {
 
     public static RtSnapshotCapabilityMatrix g5() {
         return new RtSnapshotCapabilityMatrix(G5_CAPABILITIES);
+    }
+
+    /**
+     * Returns the production input surface after G11 established the remaining render-state
+     * owners. Keeping this distinct from {@link #g5()} preserves the historical G6 audit: a later
+     * owner may promote a formerly blocked semantic input only after its lifetime, bounded storage,
+     * handoff and failure contracts have independent evidence.
+     */
+    public static RtSnapshotCapabilityMatrix g11() {
+        return new RtSnapshotCapabilityMatrix(G11_CAPABILITIES);
     }
 
     public boolean supports(RtSnapshotCapability capability) {

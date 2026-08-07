@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.environment;
 
 import top.ceroxe.rt.renderer.api.CameraState;
+import top.ceroxe.rt.renderer.api.DepthProjectionState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
 import top.ceroxe.rt.renderer.api.LightmapState;
@@ -25,6 +26,9 @@ public final class RtFrameEnvironmentMapper {
                         * ((float) camera.viewportWidth() / camera.viewportHeight()), tanHalfFovY)
                 .build();
         RtFrameEnvironmentSnapshot.Fog sourceFog = snapshot.fog();
+        DepthProjectionState depthProjection = DepthProjectionState.vulkanPerspective(
+                0.05F, sourceFog.depthFar()
+        );
         DistanceFogState fog = DistanceFogState.builder()
                 .color(clamp01(sourceFog.colorRed()), clamp01(sourceFog.colorGreen()),
                         clamp01(sourceFog.colorBlue()))
@@ -48,8 +52,9 @@ public final class RtFrameEnvironmentMapper {
                 .build();
         LightmapState lightmap = lightmaps.compile(snapshot.revision(), snapshot.lightmap());
         return new Mapped(
-                snapshot.revision(), camera.viewportWidth(), camera.viewportHeight(),
-                cameraState, environment, lightmap, fog
+                snapshot.levelEpoch(), snapshot.revision(),
+                camera.viewportWidth(), camera.viewportHeight(),
+                cameraState, environment, lightmap, fog, depthProjection
         );
     }
 
@@ -75,13 +80,15 @@ public final class RtFrameEnvironmentMapper {
     private static float clamp01(float value) { return Math.max(0.0F, Math.min(1.0F, value)); }
 
     public record Mapped(
+            long levelEpoch,
             long revision,
             int width,
             int height,
             CameraState camera,
             EnvironmentState environment,
             LightmapState lightmap,
-            DistanceFogState fog
+            DistanceFogState fog,
+            DepthProjectionState depthProjection
     ) {
     }
 }

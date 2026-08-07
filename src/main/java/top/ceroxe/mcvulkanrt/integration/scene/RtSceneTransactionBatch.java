@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetBuildResult;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneDelta;
 
 /** One immutable transaction plus every G7 result lease retained through its acceptance. */
 final class RtSceneTransactionBatch {
@@ -15,6 +16,7 @@ final class RtSceneTransactionBatch {
     /** True only when this batch carries the complete Section texture/material closure. */
     final boolean publishesSectionResourceClosure;
     final RtActorSceneDelta actorDelta;
+    final RtTransientSceneDelta transientDelta;
     final boolean reset;
     final long resetSequence;
     final long assemblyNanos;
@@ -29,6 +31,7 @@ final class RtSceneTransactionBatch {
             long resourceGeneration,
             boolean publishesSectionResourceClosure,
             RtActorSceneDelta actorDelta,
+            RtTransientSceneDelta transientDelta,
             boolean reset,
             long resetSequence,
             long assemblyNanos
@@ -40,6 +43,7 @@ final class RtSceneTransactionBatch {
         this.resourceGeneration = resourceGeneration;
         this.publishesSectionResourceClosure = publishesSectionResourceClosure;
         this.actorDelta = actorDelta;
+        this.transientDelta = transientDelta;
         this.reset = reset;
         this.resetSequence = resetSequence;
         this.assemblyNanos = assemblyNanos;

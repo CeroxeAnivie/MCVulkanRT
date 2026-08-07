@@ -58,12 +58,10 @@ final class RtVulkanPresentationSession implements AutoCloseable {
     SubmitOutcome submit(
             GpuFrameLease lease,
             RtVulkanImportedImage imported,
-            long swapchainImage,
-            int swapchainFormat,
-            int swapchainWidth,
-            int swapchainHeight,
-            long surfaceAcquireSemaphore,
-            long surfacePresentSemaphore
+            long destinationImage,
+            int destinationFormat,
+            int destinationWidth,
+            int destinationHeight
     ) {
         requireOpen();
         FrameContext context = acquireContext();
@@ -90,12 +88,10 @@ final class RtVulkanPresentationSession implements AutoCloseable {
             }
             if (externalCompletion) completion = RtVulkanSemaphore.exportCompletion(device);
             RtVulkanCopyRecorder.record(
-                    context.commandBuffer, imported, swapchainImage, swapchainFormat,
-                    swapchainWidth, swapchainHeight, queueFamilyIndex
+                    context.commandBuffer, imported, destinationImage, destinationFormat,
+                    destinationWidth, destinationHeight, queueFamilyIndex
             );
-            submitCommands(
-                    context, acquire, completion, surfaceAcquireSemaphore, surfacePresentSemaphore
-            );
+            submitCommands(context, acquire, completion);
             submitted = true;
             imported.retainGpuUse();
             context.importedImage = imported;
@@ -269,32 +265,26 @@ final class RtVulkanPresentationSession implements AutoCloseable {
     private void submitCommands(
             FrameContext context,
             RtVulkanSemaphore.ImportedAcquire acquire,
-            RtVulkanSemaphore.ExportedCompletion completion,
-            long surfaceAcquireSemaphore,
-            long surfacePresentSemaphore
+            RtVulkanSemaphore.ExportedCompletion completion
     ) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            int waitCount = acquire == null ? 1 : 2;
-            VkSemaphoreSubmitInfo.Buffer waits = VkSemaphoreSubmitInfo.calloc(waitCount, stack);
-            waits.position(0).sType$Default()
-                    .semaphore(surfaceAcquireSemaphore).value(0L).stageMask(TRANSFER_STAGE);
+            VkSemaphoreSubmitInfo.Buffer waits = null;
             if (acquire != null) {
-                waits.position(1).sType$Default()
+                waits = VkSemaphoreSubmitInfo.calloc(1, stack);
+                waits.position(0).sType$Default()
                         .semaphore(acquire.semaphore()).value(acquire.value()).stageMask(TRANSFER_STAGE);
+                waits.position(0);
             }
-            waits.position(0);
 
             VkCommandBufferSubmitInfo.Buffer command = VkCommandBufferSubmitInfo.calloc(1, stack);
             command.sType$Default().commandBuffer(context.commandBuffer);
-            int signalCount = completion == null ? 1 : 2;
-            VkSemaphoreSubmitInfo.Buffer signals = VkSemaphoreSubmitInfo.calloc(signalCount, stack);
-            signals.position(0).sType$Default()
-                    .semaphore(surfacePresentSemaphore).value(0L).stageMask(TRANSFER_STAGE);
+            VkSemaphoreSubmitInfo.Buffer signals = null;
             if (completion != null) {
-                signals.position(1).sType$Default()
+                signals = VkSemaphoreSubmitInfo.calloc(1, stack);
+                signals.position(0).sType$Default()
                         .semaphore(completion.semaphore()).value(0L).stageMask(ALL_COMMANDS_STAGE);
+                signals.position(0);
             }
-            signals.position(0);
 
             VkSubmitInfo2.Buffer submit = VkSubmitInfo2.calloc(1, stack);
             submit.sType$Default()

@@ -13,4 +13,10 @@ public interface RtActorModelSubmissionIdentityCarrier {
     RtActorModelOwnerKind mcvulkanrt$actorModelOwnerKind();
 
     long mcvulkanrt$actorModelOwnerKey();
+
+    void mcvulkanrt$setActorOutlineMetadata(int outlineColor, boolean syntheticOutline);
+
+    int mcvulkanrt$actorOutlineColor();
+
+    boolean mcvulkanrt$isSyntheticActorOutline();
 }

@@ -61,6 +61,8 @@ public final class RtActorRenderStateOwner {
     private double modelFrameCameraX;
     private double modelFrameCameraY;
     private double modelFrameCameraZ;
+    private RtActorDirectionalLightingProfile modelFrameDirectionalLightingProfile =
+            RtActorDirectionalLightingProfile.DEFAULT;
     private long modelFramesOffered;
     private long modelFrameBackpressure;
     private long modelFrameCausalitySkips;
@@ -152,6 +154,10 @@ public final class RtActorRenderStateOwner {
     }
 
     public boolean beginFrame() {
+        return beginFrame(RtActorDirectionalLightingProfile.DEFAULT);
+    }
+
+    public boolean beginFrame(RtActorDirectionalLightingProfile directionalLightingProfile) {
         framesStarted++;
         if (!enterOwnerThread()) return false;
         if (closed) {
@@ -165,6 +171,11 @@ public final class RtActorRenderStateOwner {
         }
         if (!currentTransition()) {
             transitionPendingSkips++;
+            return false;
+        }
+        if (directionalLightingProfile == null) {
+            invalidInputs++;
+            fail(RtActorFailureCode.INVALID_INPUT, "directional-lighting-profile");
             return false;
         }
         if (!levelActive || levelEpoch <= 0L) {
@@ -186,6 +197,7 @@ public final class RtActorRenderStateOwner {
         modelFrameCameraX = 0.0;
         modelFrameCameraY = 0.0;
         modelFrameCameraZ = 0.0;
+        modelFrameDirectionalLightingProfile = directionalLightingProfile;
         frameOpen = true;
         return true;
     }
@@ -210,6 +222,7 @@ public final class RtActorRenderStateOwner {
                     frameSequence, modelFrameResourceGeneration,
                     modelFrameEnvironmentRevision, modelFrameEnvironmentLevelEpoch,
                     modelFrameCameraX, modelFrameCameraY, modelFrameCameraZ,
+                    modelFrameDirectionalLightingProfile,
                     modelAssets, modelMaterials, modelPayload
             );
             try {
@@ -294,6 +307,7 @@ public final class RtActorRenderStateOwner {
         modelFrameResourceGeneration = 0L;
         modelFrameEnvironmentRevision = 0L;
         modelFrameEnvironmentLevelEpoch = 0L;
+        modelFrameDirectionalLightingProfile = RtActorDirectionalLightingProfile.DEFAULT;
         abortedFrames++;
     }
 
@@ -378,6 +392,30 @@ public final class RtActorRenderStateOwner {
             Matrix4fc rootTransform,
             Matrix4fc decalTransform
     ) {
+        return beginModelSubmission(
+                kind, ownerKey, resourceGeneration, modelId, renderTypeId, spriteId,
+                occurrence, packedLight, overlay, tint, 0, flags,
+                rootTransform, null, decalTransform
+        );
+    }
+
+    public int beginModelSubmission(
+            RtActorModelOwnerKind kind,
+            long ownerKey,
+            long resourceGeneration,
+            int modelId,
+            int renderTypeId,
+            int spriteId,
+            int occurrence,
+            int packedLight,
+            int overlay,
+            int tint,
+            int outlineColor,
+            int flags,
+            Matrix4fc rootTransform,
+            Matrix4fc textureTransform,
+            Matrix4fc decalTransform
+    ) {
         if (!enterOwnerThread() || !frameOpen) return -1;
         if (!bindModelResourceGeneration(resourceGeneration)) {
             invalidInputs++;
@@ -395,7 +433,8 @@ public final class RtActorRenderStateOwner {
             int submission = modelPayload.beginSubmission(
                     kind, ownerKey, generation, resourceGeneration,
                     modelId, renderTypeId, spriteId, occurrence,
-                    packedLight, overlay, tint, flags, rootTransform, decalTransform
+                    packedLight, overlay, tint, outlineColor, flags,
+                    rootTransform, textureTransform, decalTransform
             );
             if (submission < 0) {
                 modelCapacityRejected++;
@@ -594,6 +633,8 @@ public final class RtActorRenderStateOwner {
                 modelFrameCameraX, modelFrameCameraY, modelFrameCameraZ,
                 modelAssets.resourceGeneration(), modelAssets.size(), modelAssets.primitiveBytes(),
                 modelMaterials.resourceGeneration(), modelMaterials.renderTypeCount(),
+                MinecraftActorMaterialCapture.retainedRenderTypeIdentityCount(),
+                MinecraftActorMaterialCapture.renderTypeSemanticCount(),
                 modelMaterials.spriteCount(), modelMaterials.retainedBytes(),
                 modelFramesOffered, modelFrameBackpressure, modelFrameCausalitySkips,
                 modelPayload.submissionPageAllocations(), modelPayload.partPageAllocations(),

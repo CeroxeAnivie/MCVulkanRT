@@ -51,6 +51,8 @@ final class RtActorStateJfrEvent extends Event {
     long modelAssetPrimitiveBytes;
     long modelMaterialResourceGeneration;
     int modelRenderTypeCount;
+    int modelHostRenderTypeIdentityCount;
+    int modelCanonicalRenderTypeCount;
     int modelSpriteCount;
     long modelMaterialRetainedBytes;
     long modelFramesOffered;
@@ -103,6 +105,8 @@ final class RtActorStateJfrEvent extends Event {
         event.modelAssetPrimitiveBytes = snapshot.modelAssetPrimitiveBytes();
         event.modelMaterialResourceGeneration = snapshot.modelMaterialResourceGeneration();
         event.modelRenderTypeCount = snapshot.modelRenderTypeCount();
+        event.modelHostRenderTypeIdentityCount = snapshot.modelHostRenderTypeIdentityCount();
+        event.modelCanonicalRenderTypeCount = snapshot.modelCanonicalRenderTypeCount();
         event.modelSpriteCount = snapshot.modelSpriteCount();
         event.modelMaterialRetainedBytes = snapshot.modelMaterialRetainedBytes();
         event.modelFramesOffered = snapshot.modelFramesOffered();

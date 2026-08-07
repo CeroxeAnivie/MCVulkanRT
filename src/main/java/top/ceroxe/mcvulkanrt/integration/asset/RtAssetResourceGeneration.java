@@ -1,14 +1,23 @@
 package top.ceroxe.mcvulkanrt.integration.asset;
 
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.client.resources.model.ModelBakery;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
 import java.util.Objects;
+import java.util.HashMap;
+import java.util.Set;
+import java.util.Map;
 
 /** One fully detached, immutable model/texture generation published atomically after reload. */
 public final class RtAssetResourceGeneration {
     public static final int MAX_TINTS_PER_BLOCK = 4;
+    private static final String ENTITY_SHADOW_TEXTURE_KEY =
+            "minecraft:textures/misc/shadow.png";
+    private static final String[] BREAKING_TEXTURE_KEYS = createBreakingTextureKeys();
     private static final RtAssetResourceGeneration UNAVAILABLE = new RtAssetResourceGeneration(
             0L, new RtResolvedModel[0], new BlockState[0], new RtResolvedPart[0],
             new int[0][], new RtResolvedFluidModel[0],
@@ -25,6 +34,7 @@ public final class RtAssetResourceGeneration {
     private final RtResolvedFluidModel[] fluidModelsByStateId;
     private final TextureAsset[] textures;
     private final MaterialAsset[] materials;
+    private final Map<String, TextureAsset> texturesByLogicalKey;
     private final RtAnimatedTextureTimeline[] animatedTextures;
     private final long retainedPixelBytes;
     private final long buildNanos;
@@ -44,7 +54,7 @@ public final class RtAssetResourceGeneration {
     ) {
         this(generation, modelsByBlockStateId, blockStatesById, parts,
                 tintIndicesByBlockStateId, fluidModelsByStateId, textures, materials,
-                new RtAnimatedTextureTimeline[0], retainedPixelBytes, buildNanos);
+                new RtAnimatedTextureTimeline[0], new String[0], Set.of(), retainedPixelBytes, buildNanos);
     }
 
     RtAssetResourceGeneration(
@@ -57,6 +67,45 @@ public final class RtAssetResourceGeneration {
             TextureAsset[] textures,
             MaterialAsset[] materials,
             RtAnimatedTextureTimeline[] animatedTextures,
+            long retainedPixelBytes,
+            long buildNanos
+    ) {
+        this(generation, modelsByBlockStateId, blockStatesById, parts,
+                tintIndicesByBlockStateId, fluidModelsByStateId, textures, materials,
+                animatedTextures, new String[0], Set.of(), retainedPixelBytes, buildNanos);
+    }
+
+    RtAssetResourceGeneration(
+            long generation,
+            RtResolvedModel[] modelsByBlockStateId,
+            BlockState[] blockStatesById,
+            RtResolvedPart[] parts,
+            int[][] tintIndicesByBlockStateId,
+            RtResolvedFluidModel[] fluidModelsByStateId,
+            TextureAsset[] textures,
+            MaterialAsset[] materials,
+            RtAnimatedTextureTimeline[] animatedTextures,
+            String[] textureLogicalKeys,
+            long retainedPixelBytes,
+            long buildNanos
+    ) {
+        this(generation, modelsByBlockStateId, blockStatesById, parts,
+                tintIndicesByBlockStateId, fluidModelsByStateId, textures, materials,
+                animatedTextures, textureLogicalKeys, Set.of(), retainedPixelBytes, buildNanos);
+    }
+
+    RtAssetResourceGeneration(
+            long generation,
+            RtResolvedModel[] modelsByBlockStateId,
+            BlockState[] blockStatesById,
+            RtResolvedPart[] parts,
+            int[][] tintIndicesByBlockStateId,
+            RtResolvedFluidModel[] fluidModelsByStateId,
+            TextureAsset[] textures,
+            MaterialAsset[] materials,
+            RtAnimatedTextureTimeline[] animatedTextures,
+            String[] textureLogicalKeys,
+            Set<Long> runtimeTextureOwners,
             long retainedPixelBytes,
             long buildNanos
     ) {
@@ -105,8 +154,29 @@ public final class RtAssetResourceGeneration {
         this.textures = checkedCopy(textures, "textures");
         this.materials = checkedCopy(materials, "materials");
         this.animatedTextures = checkedCopy(animatedTextures, "animatedTextures");
+        Objects.requireNonNull(runtimeTextureOwners, "runtimeTextureOwners");
+        for (Long textureId : runtimeTextureOwners) {
+            if (textureId == null || textureId < 0L) {
+                throw new IllegalArgumentException("runtime texture owner IDs must be non-negative");
+            }
+        }
+        Objects.requireNonNull(textureLogicalKeys, "textureLogicalKeys");
+        if (textureLogicalKeys.length != 0
+                && textureLogicalKeys.length != this.textures.length) {
+            throw new IllegalArgumentException("texture logical keys must align with textures");
+        }
+        HashMap<String, TextureAsset> logicalTextures = new HashMap<>();
+        for (int index = 0; index < textureLogicalKeys.length; index++) {
+            String key = Objects.requireNonNull(textureLogicalKeys[index],
+                    "textureLogicalKeys element");
+            if (logicalTextures.put(key, this.textures[index]) != null) {
+                throw new IllegalArgumentException("duplicate texture logical key");
+            }
+        }
+        texturesByLogicalKey = Map.copyOf(logicalTextures);
         referenceClosureFingerprint = RtAssetReferenceClosure.validate(
-                this.parts, this.fluidModelsByStateId, this.textures, this.materials
+                this.parts, this.fluidModelsByStateId, this.textures, this.materials,
+                runtimeTextureOwners
         );
         this.retainedPixelBytes = retainedPixelBytes;
         this.buildNanos = buildNanos;
@@ -173,6 +243,22 @@ public final class RtAssetResourceGeneration {
         return textures[index];
     }
 
+    /** Exact generation-local lookup shared by Section, actor and transient material compilers. */
+    public TextureAsset textureByLogicalKey(String logicalKey) {
+        return logicalKey == null ? null : texturesByLogicalKey.get(logicalKey);
+    }
+
+    /** Exact generation-local standalone texture used by vanilla's entity shadow pass. */
+    public TextureAsset entityShadowTexture() {
+        return texturesByLogicalKey.get(ENTITY_SHADOW_TEXTURE_KEY);
+    }
+
+    /** Exact generation-local standalone destroy-stage texture; never performs resource I/O. */
+    public TextureAsset breakingTexture(int progress) {
+        return progress < 0 || progress >= BREAKING_TEXTURE_KEYS.length
+                ? null : texturesByLogicalKey.get(BREAKING_TEXTURE_KEYS[progress]);
+    }
+
     public MaterialAsset material(int index) {
         return materials[index];
     }
@@ -180,6 +266,20 @@ public final class RtAssetResourceGeneration {
     public RtResolvedModel model(int blockStateId) {
         if (blockStateId < 0 || blockStateId >= modelsByBlockStateId.length) return null;
         return modelsByBlockStateId[blockStateId];
+    }
+
+    /** True only when the generation contains the exact registry state at this numeric ID. */
+    public boolean containsBlockState(int blockStateId) {
+        if (blockStateId < 0 || blockStateId >= blockStatesById.length
+                || modelsByBlockStateId[blockStateId] == null) return false;
+        BlockState state = blockStatesById[blockStateId];
+        return state != null && Block.getId(state) == blockStateId;
+    }
+
+    /** Mirrors vanilla's block-breaking visibility gate without consulting live world state. */
+    public boolean isModelBlockState(int blockStateId) {
+        return containsBlockState(blockStateId)
+                && blockStatesById[blockStateId].getRenderShape() == RenderShape.MODEL;
     }
 
     public RtResolvedPart part(int partId) {
@@ -224,6 +324,14 @@ public final class RtAssetResourceGeneration {
 
     MaterialAsset[] rawMaterials() {
         return materials;
+    }
+
+    private static String[] createBreakingTextureKeys() {
+        String[] keys = new String[ModelBakery.DESTROY_STAGE_COUNT];
+        for (int progress = 0; progress < keys.length; progress++) {
+            keys[progress] = "minecraft:textures/block/destroy_stage_" + progress + ".png";
+        }
+        return keys;
     }
 
     private static <T> T[] checkedCopy(T[] values, String name) {

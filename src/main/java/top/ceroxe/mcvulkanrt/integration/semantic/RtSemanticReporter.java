@@ -18,13 +18,15 @@ public final class RtSemanticReporter {
     static void report(RtSemanticGateReport report) {
         String scopeVerdict = report.scopePassed() ? "PASS" : "FAIL";
         LOGGER.info(
-                "{} installed: scopeVerdict={}, replacementReady={}, apiVersion={}, apiProbe={}, apiCapabilityMask={}, snapshotCapabilityMask={}, features={}, classified={}, supported={}, blocked={}, unknown={}, missing={}, duplicate={}, blockedBy=api:{}/input:{}/owner:{}, highCostFeatures={}, debtFeatures={}, debtOccurrences={}, fingerprint={}",
+                "{} installed: scopeVerdict={}, replacementReady={}, apiVersion={}, apiProbe={}, apiCapabilities=supported:0x{}/unsupported:0x{}/unknown:0x{}, snapshotCapabilityMask={}, features={}, classified={}, supported={}, blocked={}, unknown={}, missing={}, duplicate={}, blockedBy=api:{}/input:{}/owner:{}, highCostFeatures={}, debtFeatures={}, debtOccurrences={}, fingerprint={}",
                 RUNTIME_MARKER,
                 scopeVerdict,
                 report.replacementReady(),
                 report.capabilityMatrix().apiVersion(),
                 report.capabilityMatrix().probeStatus(),
-                Long.toUnsignedString(report.capabilityMatrix().capabilityMask(), 16),
+                Long.toUnsignedString(report.capabilityMatrix().supportedMask(), 16),
+                Long.toUnsignedString(report.capabilityMatrix().unsupportedMask(), 16),
+                Long.toUnsignedString(report.capabilityMatrix().unknownMask(), 16),
                 Long.toUnsignedString(report.snapshotCapabilityMatrix().capabilityMask(), 16),
                 report.featureCount(),
                 report.classifiedCount(),

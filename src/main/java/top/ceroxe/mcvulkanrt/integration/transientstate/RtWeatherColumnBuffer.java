@@ -61,6 +61,17 @@ final class RtWeatherColumnBuffer {
         return size;
     }
 
+    boolean snow(int index) { return snow[index] != 0; }
+    int x(int index) { return x[index]; }
+    int z(int index) { return z[index]; }
+    int bottomY(int index) { return bottomY[index]; }
+    int topY(int index) { return topY[index]; }
+    float uOffset(int index) { return uOffset[index]; }
+    float vOffset(int index) { return vOffset[index]; }
+    int packedLight(int index) { return packedLight[index]; }
+    float intensity() { return intensity; }
+    int radius() { return radius; }
+
     RtWeatherColumnSnapshot snapshot(int index) {
         if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
         return new RtWeatherColumnSnapshot(

@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
 import org.joml.Matrix4fc;
+import org.joml.Matrix3fc;
 import org.joml.Quaternionfc;
 
 /** Primitive-only capture surface used by Minecraft adapters. */
@@ -13,7 +14,7 @@ public interface RtTransientCaptureSink {
 
     void recordParticle(
             boolean translucent,
-            int atlasLocationHash,
+            int spriteId,
             float x,
             float y,
             float z,
@@ -36,11 +37,13 @@ public interface RtTransientCaptureSink {
     );
 
     void recordWorldBorder(
-            double minX, double maxX, double minZ, double maxZ, int tint, double alpha
+            double minX, double maxX, double minZ, double maxZ,
+            int tint, double alpha, double renderDistance, float depthFar, float textureOffset
     );
 
     void recordFire(
-            Matrix4fc transform, Quaternionfc rotation, float width, float height, int packedLight
+            Matrix4fc transform, Matrix3fc normalTransform, Quaternionfc rotation,
+            float width, float height, int packedLight
     );
 
     void recordLeash(
@@ -60,20 +63,29 @@ public interface RtTransientCaptureSink {
             float alpha
     );
 
-    void recordMovingBlock(
-            Matrix4fc transform, long blockPos, long seedPos, int blockStateId,
-            int packedLight, int outlineColor,
-            int grassTint, int foliageTint, int dryFoliageTint, int waterTint,
-            float down, float up, float north, float south, float west, float east
+    boolean beginMovingBlock(
+            RtMovingBlockOwnerKind ownerKind,
+            long ownerKey,
+            long blockPos,
+            long seedPos,
+            int blockStateId,
+            Matrix4fc transform
     );
 
-    void recordBlockBreaking(long blockPos, int blockStateId, int progress);
+    boolean recordMovingBlockQuad(RtMovingBlockQuadScratch quad);
+
+    void endMovingBlock(boolean commit);
+
+    void recordBlockBreaking(
+            long blockPos, long modelSeed, int blockStateId, int progress,
+            float offsetX, float offsetY, float offsetZ
+    );
 
     void recordBlockOutlineEdge(
             Matrix4fc transform,
             double x0, double y0, double z0,
             double x1, double y1, double z1,
-            int color, float width, boolean afterTerrain
+            int color, float width, RtOutlineRenderStyle style, boolean afterTerrain
     );
 
     void recordEntityOutline(int entityId, int color);

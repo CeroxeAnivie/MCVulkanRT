@@ -6,8 +6,10 @@ import top.ceroxe.mcvulkanrt.integration.lifecycle.RtLifecycleFailureCode;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
 import top.ceroxe.rt.renderer.api.CameraState;
+import top.ceroxe.rt.renderer.api.DepthProjectionState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
+import top.ceroxe.rt.renderer.api.FramePrimitiveBatch;
 import top.ceroxe.rt.renderer.api.HistoryResetReason;
 import top.ceroxe.rt.renderer.api.LightmapState;
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
@@ -27,9 +29,11 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private final RtFrameGateway gateway;
     private final RtFrameLeaseSink leaseSink;
     private final RtFrameAdmissionLedger ledger;
+    private final RtFramePrimitiveCommitSink primitiveCommitSink;
     private final RtFrameLatencyHistogram submitLatency = new RtFrameLatencyHistogram();
     private final RtFrameLatencyHistogram pollLatency = new RtFrameLatencyHistogram();
     private RenderFrameRequest preparedRequest;
+    private long preparedPrimitivePublicationId;
     private RtFrameGateway.Ticket<RayTracingRenderer.FrameSubmissionAttempt> submitTicket;
     private RtFrameGateway.Ticket<VulkanFrameInterop.FramePollResult> pollTicket;
     private long submitAdmittedNanos;
@@ -43,6 +47,8 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private long capturesStaged;
     private long capturesCommitted;
     private long capturesAborted;
+    private long projectionBlockedFrames;
+    private String lastProjectionBlocker = "none";
     private long submissionsAdmitted;
     private long framesScheduled;
     private long providerDeferred;
@@ -50,6 +56,9 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private long ledgerBackpressure;
     private long semanticBlockedSkips;
     private long preparedRequestsCancelledForSemanticBlock;
+    private long replacementWarmupSkips;
+    private long dynamicHandoffSkips;
+    private long preparedRequestsCancelledForReadinessBlock;
     private long pollCommands;
     private long pollNotReady;
     private long completedLeases;
@@ -64,6 +73,18 @@ public final class RtFrameCoordinator implements AutoCloseable {
     private long lastCompletedSequence = -1L;
     private long lastRenderedSceneRevision = -1L;
     private long lastResourceId = -1L;
+    private long latestStagedEnvironmentLevelEpoch;
+    private long latestStagedEnvironmentRevision;
+    private long acceptedDynamicEnvironmentLevelEpoch;
+    private long acceptedDynamicEnvironmentRevision;
+    private long dynamicEnvironmentRevisionLag;
+    private int handoffBufferedFrames;
+    private int maximumHandoffBufferedFrames;
+    private long handoffFrameHits;
+    private long handoffFrameMisses;
+    private long handoffFrameEvictions;
+    private long lastOwnedEnvironmentLevelEpoch;
+    private long lastOwnedEnvironmentRevision;
     private RtLifecycleFailureCode lastFailureCode = RtLifecycleFailureCode.NONE;
     private String lastFailureType = "none";
     private String lastFailureMessage = "none";
@@ -87,12 +108,24 @@ public final class RtFrameCoordinator implements AutoCloseable {
             RtFrameLeaseSink leaseSink,
             int ledgerCapacity
     ) {
+        this(gateway, leaseSink, RtFramePrimitiveCommitSink.unavailable(), ledgerCapacity);
+    }
+
+    public RtFrameCoordinator(
+            RtFrameGateway gateway,
+            RtFrameLeaseSink leaseSink,
+            RtFramePrimitiveCommitSink primitiveCommitSink,
+            int ledgerCapacity
+    ) {
         this.gateway = Objects.requireNonNull(gateway, "gateway");
         this.leaseSink = Objects.requireNonNull(leaseSink, "leaseSink");
+        this.primitiveCommitSink = Objects.requireNonNull(
+                primitiveCommitSink, "primitiveCommitSink"
+        );
         ledger = new RtFrameAdmissionLedger(ledgerCapacity);
     }
 
-    public synchronized void capture(
+    public boolean capture(
             int width,
             int height,
             CameraState camera,
@@ -104,42 +137,222 @@ public final class RtFrameCoordinator implements AutoCloseable {
             boolean semanticBlocked,
             boolean upstreamFailed
     ) {
-        if (closed) return;
+        return capture(width, height, camera, environment, lightmap, fog, acceptedSceneRevision,
+                acceptedSceneResetCount,
+                semanticBlocked ? RtFrameBlockReason.SEMANTIC : RtFrameBlockReason.NONE,
+                upstreamFailed, FramePrimitiveBatch.empty(), 0L);
+    }
+
+    public synchronized boolean capture(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            long acceptedSceneRevision,
+            long acceptedSceneResetCount,
+            RtFrameBlockReason blockReason,
+            boolean upstreamFailed
+    ) {
+        return capture(width, height, camera, environment, lightmap, fog, acceptedSceneRevision,
+                acceptedSceneResetCount, blockReason, upstreamFailed,
+                FramePrimitiveBatch.empty(), 0L);
+    }
+
+    public synchronized boolean capture(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            long acceptedSceneRevision,
+            long acceptedSceneResetCount,
+            RtFrameBlockReason blockReason,
+            boolean upstreamFailed,
+            FramePrimitiveBatch primitiveBatch,
+            long primitivePublicationId
+    ) {
+        return capture(
+                width, height, camera, environment, lightmap, fog,
+                acceptedSceneRevision, acceptedSceneResetCount, blockReason, upstreamFailed,
+                primitiveBatch, primitivePublicationId, 0L, 0L,
+                DepthProjectionState.unknown()
+        );
+    }
+
+    /** Compatibility overload for direct G9 callers that do not publish depth projection. */
+    public synchronized boolean capture(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            long acceptedSceneRevision,
+            long acceptedSceneResetCount,
+            RtFrameBlockReason blockReason,
+            boolean upstreamFailed,
+            FramePrimitiveBatch primitiveBatch,
+            long primitivePublicationId,
+            long environmentLevelEpoch,
+            long environmentRevision
+    ) {
+        return capture(
+                width, height, camera, environment, lightmap, fog,
+                acceptedSceneRevision, acceptedSceneResetCount, blockReason, upstreamFailed,
+                primitiveBatch, primitivePublicationId, environmentLevelEpoch, environmentRevision,
+                DepthProjectionState.unknown()
+        );
+    }
+
+    public synchronized boolean capture(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            long acceptedSceneRevision,
+            long acceptedSceneResetCount,
+            RtFrameBlockReason blockReason,
+            boolean upstreamFailed,
+            long environmentLevelEpoch,
+            long environmentRevision
+    ) {
+        return capture(
+                width, height, camera, environment, lightmap, fog,
+                acceptedSceneRevision, acceptedSceneResetCount, blockReason, upstreamFailed,
+                FramePrimitiveBatch.empty(), 0L, environmentLevelEpoch, environmentRevision,
+                DepthProjectionState.unknown()
+        );
+    }
+
+    public synchronized boolean capture(
+            int width,
+            int height,
+            CameraState camera,
+            EnvironmentState environment,
+            LightmapState lightmap,
+            DistanceFogState fog,
+            long acceptedSceneRevision,
+            long acceptedSceneResetCount,
+            RtFrameBlockReason blockReason,
+            boolean upstreamFailed,
+            FramePrimitiveBatch primitiveBatch,
+            long primitivePublicationId,
+            long environmentLevelEpoch,
+            long environmentRevision,
+            DepthProjectionState depthProjection
+    ) {
+        if (closed) return false;
+        Objects.requireNonNull(blockReason, "blockReason");
+        Objects.requireNonNull(depthProjection, "depthProjection");
+        boolean identifiesEnvironment = environmentLevelEpoch != 0L || environmentRevision != 0L;
+        if (identifiesEnvironment
+                && (environmentLevelEpoch <= 0L || environmentRevision <= 0L)) {
+            throw new IllegalArgumentException(
+                    "environment handoff epoch and revision must both be positive"
+            );
+        }
         completeSubmit();
         completePoll();
         if (upstreamFailed && !gateFailed) {
             fail(RtLifecycleFailureCode.COMMAND_FAILED,
                     new IllegalStateException("upstream scene gate failed"));
         }
-        if (!gateFailed && semanticBlocked) {
-            semanticBlockedSkips++;
+        boolean blocked = blockReason != RtFrameBlockReason.NONE;
+        if (!gateFailed && blocked) {
+            if (blockReason == RtFrameBlockReason.SEMANTIC) semanticBlockedSkips++;
+            if (blockReason == RtFrameBlockReason.REPLACEMENT_WARMUP) replacementWarmupSkips++;
+            if (blockReason == RtFrameBlockReason.DYNAMIC_HANDOFF) dynamicHandoffSkips++;
             if (preparedRequest != null && submitTicket == null) {
+                discardPreparedPublicationOrFail();
                 preparedRequest = null;
-                preparedRequestsCancelledForSemanticBlock++;
+                if (blockReason == RtFrameBlockReason.SEMANTIC) {
+                    preparedRequestsCancelledForSemanticBlock++;
+                } else {
+                    preparedRequestsCancelledForReadinessBlock++;
+                }
             }
             invalidateTemporalHistory();
+            lastOwnedEnvironmentLevelEpoch = 0L;
+            lastOwnedEnvironmentRevision = 0L;
         }
-        if (!gateFailed && !semanticBlocked
+        boolean owned = false;
+        if (!gateFailed && !blocked
                 && acceptedSceneRevision >= 0L && width > 0 && height > 0) {
-            prepareRequest(width, height, camera, environment, lightmap, fog,
-                    acceptedSceneRevision, acceptedSceneResetCount);
+            boolean newEnvironment = !identifiesEnvironment
+                    || environmentLevelEpoch != lastOwnedEnvironmentLevelEpoch
+                    || environmentRevision != lastOwnedEnvironmentRevision;
+            if (identifiesEnvironment && lastOwnedEnvironmentLevelEpoch != 0L
+                    && (environmentLevelEpoch < lastOwnedEnvironmentLevelEpoch
+                    || environmentLevelEpoch == lastOwnedEnvironmentLevelEpoch
+                    && environmentRevision < lastOwnedEnvironmentRevision)) {
+                fail(RtLifecycleFailureCode.SUBMISSION_ORDER_REJECTED,
+                        new IllegalStateException("dynamic environment handoff regressed"));
+            } else if (newEnvironment && prepareRequest(
+                     width, height, camera, environment, lightmap, fog,
+                     acceptedSceneRevision, acceptedSceneResetCount,
+                     primitiveBatch, primitivePublicationId, depthProjection
+             )) {
+                if (identifiesEnvironment) {
+                    lastOwnedEnvironmentLevelEpoch = environmentLevelEpoch;
+                    lastOwnedEnvironmentRevision = environmentRevision;
+                }
+                owned = true;
+            } else if (!newEnvironment) {
+                owned = true;
+            }
             admitPrepared();
         }
         if (!gateFailed && ledger.size() != 0 && pollTicket == null) admitPoll();
-        publishHud(acceptedSceneRevision, semanticBlocked);
+        publishHud(acceptedSceneRevision, blocked);
+        return owned && !gateFailed;
+    }
+
+    synchronized void observeDynamicHandoff(
+            long stagedLevelEpoch,
+            long stagedRevision,
+            long acceptedLevelEpoch,
+            long acceptedRevision,
+            RtFrameHandoffBuffer.Snapshot handoff
+    ) {
+        latestStagedEnvironmentLevelEpoch = stagedLevelEpoch;
+        latestStagedEnvironmentRevision = stagedRevision;
+        acceptedDynamicEnvironmentLevelEpoch = acceptedLevelEpoch;
+        acceptedDynamicEnvironmentRevision = acceptedRevision;
+        dynamicEnvironmentRevisionLag = stagedLevelEpoch == acceptedLevelEpoch
+                && stagedRevision >= acceptedRevision && acceptedRevision > 0L
+                ? stagedRevision - acceptedRevision : 0L;
+        handoffBufferedFrames = handoff.size();
+        maximumHandoffBufferedFrames = handoff.maximumSize();
+        handoffFrameHits = handoff.hits();
+        handoffFrameMisses = handoff.misses();
+        handoffFrameEvictions = handoff.evictions();
     }
 
     public synchronized RtFrameGateSnapshot snapshot() {
         return new RtFrameGateSnapshot(
                 nextFrameSequence, capturesStaged, capturesCommitted, capturesAborted,
+                projectionBlockedFrames, lastProjectionBlocker,
                 requestsBuilt, submissionsAdmitted, framesScheduled,
                 providerDeferred, admissionBackpressure, ledgerBackpressure,
-                semanticBlockedSkips, preparedRequestsCancelledForSemanticBlock, pollCommands,
+                semanticBlockedSkips, preparedRequestsCancelledForSemanticBlock,
+                replacementWarmupSkips, dynamicHandoffSkips,
+                preparedRequestsCancelledForReadinessBlock, pollCommands,
                 pollNotReady, completedLeases, leasesClosed, leasesTransferred, supersededFrames,
                 shutdownTransferredScheduledFrames, shutdownTransferredCommands,
                 ledger.size(), maximumScheduledDebt, preparedRequest != null, submitTicket != null,
                 pollTicket != null, lastScheduledSequence, lastScheduledSceneRevision,
                 lastCompletedSequence, lastRenderedSceneRevision, lastResourceId,
+                latestStagedEnvironmentLevelEpoch, latestStagedEnvironmentRevision,
+                acceptedDynamicEnvironmentLevelEpoch, acceptedDynamicEnvironmentRevision,
+                dynamicEnvironmentRevisionLag, handoffBufferedFrames,
+                maximumHandoffBufferedFrames, handoffFrameHits,
+                handoffFrameMisses, handoffFrameEvictions,
+                lastOwnedEnvironmentLevelEpoch, lastOwnedEnvironmentRevision,
                 submitLatency.p95UpperBound(), submitLatency.maximum(),
                 submitLatency.secondMaximum(), pollLatency.p95UpperBound(),
                 pollLatency.maximum(), pollLatency.secondMaximum(),
@@ -159,6 +372,12 @@ public final class RtFrameCoordinator implements AutoCloseable {
         return completedLeases;
     }
 
+    synchronized boolean ownsDynamicEnvironment(long levelEpoch, long revision) {
+        return levelEpoch > 0L && revision > 0L
+                && lastOwnedEnvironmentLevelEpoch == levelEpoch
+                && lastOwnedEnvironmentRevision == revision;
+    }
+
     public synchronized void recordExternalFailure(Throwable failure) {
         if (!closed && !gateFailed) fail(RtLifecycleFailureCode.COMMAND_FAILED,
                 Objects.requireNonNull(failure, "failure"));
@@ -174,6 +393,19 @@ public final class RtFrameCoordinator implements AutoCloseable {
 
     synchronized void recordCaptureAborted() {
         capturesAborted = incrementMetric(capturesAborted);
+    }
+
+    /**
+     * Records a frame-local projection contract blocker without poisoning the long-lived G9 gate.
+     *
+     * <p>A portal or nausea warp is a valid vanilla state, but it is not representable by the
+     * public perspective-camera contract. The correct outcome is to reject only this staged
+     * frame and let the next ordinary frame retry; treating that expected boundary as a command
+     * failure would permanently disable RT after a transient vanilla effect.</p>
+     */
+    synchronized void recordProjectionBlocked(String blocker) {
+        projectionBlockedFrames = incrementMetric(projectionBlockedFrames);
+        lastProjectionBlocker = boundedDiagnostic(blocker, "unknown");
     }
 
     @Override
@@ -223,12 +455,13 @@ public final class RtFrameCoordinator implements AutoCloseable {
             fail(RtLifecycleFailureCode.CLOSE_TIMEOUT,
                     new IllegalStateException("completed-frame poll did not return during G9 close"));
         }
+        discardPreparedPublicationOrFail();
         preparedRequest = null;
         shutdownTransferredScheduledFrames += ledger.size();
         ledger.clear();
     }
 
-    private void prepareRequest(
+    private boolean prepareRequest(
             int width,
             int height,
             CameraState camera,
@@ -236,12 +469,15 @@ public final class RtFrameCoordinator implements AutoCloseable {
             LightmapState lightmap,
             DistanceFogState fog,
             long acceptedSceneRevision,
-            long acceptedSceneResetCount
+            long acceptedSceneResetCount,
+            FramePrimitiveBatch primitiveBatch,
+            long primitivePublicationId,
+            DepthProjectionState depthProjection
     ) {
-        if (preparedRequest != null || submitTicket != null) return;
+        if (preparedRequest != null || submitTicket != null) return false;
         if (!ledger.hasCapacity()) {
             ledgerBackpressure++;
-            return;
+            return false;
         }
         Objects.requireNonNull(camera, "camera");
         RenderFrameRequest.Builder builder = RenderFrameRequest.builder(
@@ -249,7 +485,13 @@ public final class RtFrameCoordinator implements AutoCloseable {
                 .minimumSceneRevision(acceptedSceneRevision)
                 .environment(Objects.requireNonNull(environment, "environment"))
                 .lightmap(Objects.requireNonNull(lightmap, "lightmap"))
-                .fog(Objects.requireNonNull(fog, "fog"));
+                .fog(Objects.requireNonNull(fog, "fog"))
+                .depthProjection(Objects.requireNonNull(depthProjection, "depthProjection"))
+                .primitiveBatch(Objects.requireNonNull(primitiveBatch, "primitiveBatch"));
+        if (primitivePublicationId < 0L
+                || !primitiveBatch.isEmpty() && primitivePublicationId == 0L) {
+            throw new IllegalArgumentException("frame primitive publication identity is invalid");
+        }
         if (previousCamera == null || cameraCut(previousCamera, camera)) {
             builder.resetTemporalHistory(HistoryResetReason.CAMERA_CUT);
         }
@@ -260,11 +502,13 @@ public final class RtFrameCoordinator implements AutoCloseable {
             builder.resetTemporalHistory(HistoryResetReason.SCENE_DISCONTINUITY);
         }
         preparedRequest = builder.build();
+        preparedPrimitivePublicationId = primitivePublicationId;
         previousCamera = camera;
         previousWidth = width;
         previousHeight = height;
         previousSceneResetCount = acceptedSceneResetCount;
         requestsBuilt++;
+        return true;
     }
 
     private void invalidateTemporalHistory() {
@@ -355,16 +599,26 @@ public final class RtFrameCoordinator implements AutoCloseable {
             fail(RtLifecycleFailureCode.PROVIDER_CONTRACT_VIOLATION, ledgerFailure);
             return;
         }
+        long submittedPublicationId = preparedPrimitivePublicationId;
+        preparedPrimitivePublicationId = 0L;
         maximumScheduledDebt = Math.max(maximumScheduledDebt, ledger.size());
         lastScheduledSequence = result.frameSequence();
         lastScheduledSceneRevision = result.scheduledSceneRevision();
         framesScheduled++;
         preparedRequest = null;
-        if (nextFrameSequence == Long.MAX_VALUE) {
+        boolean sequenceExhausted = nextFrameSequence == Long.MAX_VALUE;
+        if (!sequenceExhausted) nextFrameSequence++;
+        if (submittedPublicationId != 0L) {
+            try {
+                primitiveCommitSink.submitted(submittedPublicationId);
+            } catch (Throwable commitFailure) {
+                fail(RtLifecycleFailureCode.COMMAND_FAILED, commitFailure);
+                return;
+            }
+        }
+        if (sequenceExhausted) {
             fail(RtLifecycleFailureCode.SUBMISSION_ORDER_REJECTED,
                     new IllegalStateException("frame sequence space exhausted"));
-        } else {
-            nextFrameSequence++;
         }
     }
 
@@ -481,6 +735,12 @@ public final class RtFrameCoordinator implements AutoCloseable {
     }
 
     private void fail(RtLifecycleFailureCode code, Throwable failure) {
+        Throwable discardFailure = discardPreparedPublication();
+        if (discardFailure != null) {
+            if (failure == null) failure = discardFailure;
+            else failure.addSuppressed(discardFailure);
+        }
+        if (submitTicket == null) preparedRequest = null;
         RtLifecycleFailureCode normalizedCode = code == null || code == RtLifecycleFailureCode.NONE
                 ? RtLifecycleFailureCode.COMMAND_FAILED : code;
         if (gateFailed) {
@@ -496,12 +756,35 @@ public final class RtFrameCoordinator implements AutoCloseable {
                 normalizedCode, failure);
     }
 
+    private void discardPreparedPublicationOrFail() {
+        Throwable failure = discardPreparedPublication();
+        if (failure != null) fail(RtLifecycleFailureCode.COMMAND_FAILED, failure);
+    }
+
+    private Throwable discardPreparedPublication() {
+        if (preparedPrimitivePublicationId == 0L) return null;
+        long publicationId = preparedPrimitivePublicationId;
+        preparedPrimitivePublicationId = 0L;
+        try {
+            primitiveCommitSink.discarded(publicationId);
+            return null;
+        } catch (Throwable failure) {
+            return failure;
+        }
+    }
+
     private static String boundedFailureMessage(Throwable failure) {
         if (failure == null || failure.getMessage() == null || failure.getMessage().isBlank()) {
             return "none";
         }
         String message = failure.getMessage().replace('\n', ' ').replace('\r', ' ');
         return message.length() <= 160 ? message : message.substring(0, 160);
+    }
+
+    private static String boundedDiagnostic(String value, String fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        String normalized = value.replace('\n', ' ').replace('\r', ' ');
+        return normalized.length() <= 96 ? normalized : normalized.substring(0, 96);
     }
 
     private static boolean cameraCut(CameraState previous, CameraState current) {

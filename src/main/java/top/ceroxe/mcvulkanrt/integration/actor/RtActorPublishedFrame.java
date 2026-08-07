@@ -17,6 +17,7 @@ public final class RtActorPublishedFrame {
     private double cameraX;
     private double cameraY;
     private double cameraZ;
+    private RtActorDirectionalLightingProfile directionalLightingProfile;
     private boolean open;
 
     void open(
@@ -27,6 +28,7 @@ public final class RtActorPublishedFrame {
             double cameraX,
             double cameraY,
             double cameraZ,
+            RtActorDirectionalLightingProfile directionalLightingProfile,
             RtActorModelAssetCatalog assets,
             RtActorMaterialCatalog materials,
             RtActorModelFramePayload payload
@@ -34,7 +36,7 @@ public final class RtActorPublishedFrame {
         if (open || frameSequence <= 0L || resourceGeneration <= 0L
                 || environmentRevision <= 0L || environmentLevelEpoch <= 0L
                 || !Double.isFinite(cameraX) || !Double.isFinite(cameraY)
-                || !Double.isFinite(cameraZ)) {
+                || !Double.isFinite(cameraZ) || directionalLightingProfile == null) {
             throw new IllegalStateException("actor published-frame borrow is invalid");
         }
         this.frameSequence = frameSequence;
@@ -44,6 +46,7 @@ public final class RtActorPublishedFrame {
         this.cameraX = cameraX;
         this.cameraY = cameraY;
         this.cameraZ = cameraZ;
+        this.directionalLightingProfile = directionalLightingProfile;
         this.assets = assets;
         this.materials = materials;
         this.payload = payload;
@@ -62,6 +65,7 @@ public final class RtActorPublishedFrame {
         cameraX = 0.0;
         cameraY = 0.0;
         cameraZ = 0.0;
+        directionalLightingProfile = null;
     }
 
     public long frameSequence() { requireOpen(); return frameSequence; }
@@ -71,6 +75,9 @@ public final class RtActorPublishedFrame {
     public double cameraX() { requireOpen(); return cameraX; }
     public double cameraY() { requireOpen(); return cameraY; }
     public double cameraZ() { requireOpen(); return cameraZ; }
+    public RtActorDirectionalLightingProfile directionalLightingProfile() {
+        requireOpen(); return directionalLightingProfile;
+    }
     public int submissionCount() { requireOpen(); return payload.submissionCount(); }
     public int partCount() { requireOpen(); return payload.partCount(); }
     public RtActorModelOwnerKind ownerKind(int submission) {
@@ -89,12 +96,21 @@ public final class RtActorPublishedFrame {
     public int packedLight(int submission) { requireOpen(); return payload.packedLight(submission); }
     public int overlay(int submission) { requireOpen(); return payload.overlay(submission); }
     public int tint(int submission) { requireOpen(); return payload.tint(submission); }
+    public int outlineColor(int submission) {
+        requireOpen(); return payload.outlineColor(submission);
+    }
     public int flags(int submission) { requireOpen(); return payload.flags(submission); }
     public int firstPart(int submission) { requireOpen(); return payload.firstPart(submission); }
     public int submissionPartCount(int submission) {
         requireOpen(); return payload.submissionPartCount(submission);
     }
     public boolean hasDecal(int submission) { requireOpen(); return payload.hasDecal(submission); }
+    public boolean hasTextureTransform(int submission) {
+        requireOpen(); return payload.hasTextureTransform(submission);
+    }
+    public float textureTransformElement(int submission, int element) {
+        requireOpen(); return payload.textureTransformElement(submission, element);
+    }
     public float decalElement(int submission, int element) {
         requireOpen(); return payload.decalElement(submission, element);
     }

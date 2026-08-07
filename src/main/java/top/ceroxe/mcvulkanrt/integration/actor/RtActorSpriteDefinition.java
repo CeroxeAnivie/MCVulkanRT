@@ -12,7 +12,8 @@ public record RtActorSpriteDefinition(
         int height,
         int mipLevelCount,
         boolean animated,
-        int transparencyFlags
+        int transparencyFlags,
+        String logicalTextureKey
 ) {
     public RtActorSpriteDefinition {
         if (resourceGeneration <= 0L || spriteId < 0 || width <= 0 || height <= 0
@@ -21,10 +22,36 @@ public record RtActorSpriteDefinition(
         }
         atlasLocation = Objects.requireNonNull(atlasLocation, "atlasLocation");
         contentsLocation = Objects.requireNonNull(contentsLocation, "contentsLocation");
+        logicalTextureKey = Objects.requireNonNull(logicalTextureKey, "logicalTextureKey");
+        int separator = atlasLocation.length();
+        if (logicalTextureKey.length() != separator + 1 + contentsLocation.length()
+                || !logicalTextureKey.startsWith(atlasLocation)
+                || logicalTextureKey.charAt(separator) != '\0'
+                || !logicalTextureKey.regionMatches(
+                        separator + 1, contentsLocation, 0, contentsLocation.length())) {
+            throw new IllegalArgumentException("sprite logical texture key diverges from identity");
+        }
+    }
+
+    public RtActorSpriteDefinition(
+            long resourceGeneration,
+            int spriteId,
+            String atlasLocation,
+            String contentsLocation,
+            int width,
+            int height,
+            int mipLevelCount,
+            boolean animated,
+            int transparencyFlags
+    ) {
+        this(resourceGeneration, spriteId, atlasLocation, contentsLocation, width, height,
+                mipLevelCount, animated, transparencyFlags,
+                atlasLocation + '\0' + contentsLocation);
     }
 
     long primitiveAndStringBytes() {
         return Long.BYTES + 5L * Integer.BYTES + Byte.BYTES
-                + (long) (atlasLocation.length() + contentsLocation.length()) * Character.BYTES;
+                + (long) (atlasLocation.length() + contentsLocation.length()
+                + logicalTextureKey.length()) * Character.BYTES;
     }
 }

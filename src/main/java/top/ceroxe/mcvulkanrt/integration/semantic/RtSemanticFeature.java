@@ -8,6 +8,7 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.came
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.cloudState;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.distantEnvironmentGeometry;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.entityLight;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.entityDirectionalLighting;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.entityMembership;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.entityMeshInstance;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.entityPose;
@@ -33,9 +34,13 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sect
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionState;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionSurface;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.exactModelTint;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.breakingOverlayState;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.framePrimitiveState;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.postRtPresentationState;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.sectionBiomeTint;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.spriteAnimation;
-import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.transientState;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.surfaceFramePrimitiveState;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticPolicies.transientSceneState;
 
 /**
  * Closed G6 feature inventory. Adding a semantic field necessarily changes the enum cardinality,
@@ -87,25 +92,26 @@ public enum RtSemanticFeature {
     ENTITY_TRANSFORM(RtSemanticDomain.ENTITY, entityTransform()),
     ENTITY_BOUNDS_VISIBILITY(RtSemanticDomain.ENTITY, entityMeshInstance()),
     ENTITY_PACKED_LIGHT(RtSemanticDomain.ENTITY, entityLight()),
+    ENTITY_DIRECTIONAL_LIGHTING(RtSemanticDomain.ENTITY, entityDirectionalLighting()),
     ENTITY_OVERLAY(RtSemanticDomain.ENTITY, entityRenderState()),
-    ENTITY_FIRE(RtSemanticDomain.ENTITY, transientState()),
-    ENTITY_LEASH(RtSemanticDomain.ENTITY, transientState()),
-    ENTITY_NAME_TAG(RtSemanticDomain.ENTITY, transientState()),
-    ENTITY_SHADOW(RtSemanticDomain.ENTITY, transientState()),
+    ENTITY_FIRE(RtSemanticDomain.ENTITY, transientSceneState()),
+    ENTITY_LEASH(RtSemanticDomain.ENTITY, transientSceneState()),
+    ENTITY_NAME_TAG(RtSemanticDomain.ENTITY, postRtPresentationState()),
+    ENTITY_SHADOW(RtSemanticDomain.ENTITY, surfaceFramePrimitiveState()),
 
     BLOCK_ENTITY_MEMBERSHIP(RtSemanticDomain.BLOCK_ENTITY, blockEntityMembership()),
     BLOCK_ENTITY_COMMON_STATE(RtSemanticDomain.BLOCK_ENTITY, blockEntityMeshInstance()),
     BLOCK_ENTITY_RENDERER_STATE(RtSemanticDomain.BLOCK_ENTITY, blockEntityRenderState()),
     BLOCK_ENTITY_GLOBAL_RENDERING(RtSemanticDomain.BLOCK_ENTITY, blockEntityRenderState()),
 
-    TRANSIENT_BLOCK_BREAKING(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_PARTICLES(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_WEATHER(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_MOVING_BLOCK(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_WORLD_BORDER(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_BLOCK_OUTLINE(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_ENTITY_OUTLINE(RtSemanticDomain.TRANSIENT, transientState()),
-    TRANSIENT_DEBUG_GIZMOS(RtSemanticDomain.TRANSIENT, transientState()),
+    TRANSIENT_BLOCK_BREAKING(RtSemanticDomain.TRANSIENT, breakingOverlayState()),
+    TRANSIENT_PARTICLES(RtSemanticDomain.TRANSIENT, transientSceneState()),
+    TRANSIENT_WEATHER(RtSemanticDomain.TRANSIENT, transientSceneState()),
+    TRANSIENT_MOVING_BLOCK(RtSemanticDomain.TRANSIENT, framePrimitiveState()),
+    TRANSIENT_WORLD_BORDER(RtSemanticDomain.TRANSIENT, transientSceneState()),
+    TRANSIENT_BLOCK_OUTLINE(RtSemanticDomain.TRANSIENT, postRtPresentationState()),
+    TRANSIENT_ENTITY_OUTLINE(RtSemanticDomain.TRANSIENT, postRtPresentationState()),
+    TRANSIENT_DEBUG_GIZMOS(RtSemanticDomain.TRANSIENT, postRtPresentationState()),
 
     ENVIRONMENT_SKY_RADIANCE(RtSemanticDomain.ENVIRONMENT, frameEnvironment()),
     ENVIRONMENT_SUN(RtSemanticDomain.ENVIRONMENT, frameEnvironment()),

@@ -156,6 +156,44 @@ public final class RtAssetCompilerTestFixture implements AutoCloseable {
         }
     }
 
+    void addReadyChunk(int chunkX, int chunkZ) {
+        long chunkKey = ChunkPos.pack(chunkX, chunkZ);
+        authorityFixture.world.putChunk(chunkKey, -2, 5);
+        for (int sectionY = -2; sectionY < 3; sectionY++) {
+            authorityFixture.world.setSectionEmpty(
+                    SectionPos.asLong(chunkX, sectionY, chunkZ), false
+            );
+        }
+        authorityFixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, chunkKey, 0L, 0L, 0L);
+        long ticket = authorityFixture.nextTicket();
+        authorityFixture.fullPacket(chunkKey, ticket);
+        authorityFixture.fullQueued(chunkKey, ticket, -3, 0b111_1111L);
+        authorityFixture.lightApplied(chunkKey, ticket, true);
+        authorityFixture.commitBoundary();
+        authorityFixture.flush();
+    }
+
+    /** Replaces one ready Chunk through the real G3 unload/re-add generation protocol. */
+    void replaceReadyChunkGeneration(int chunkX, int chunkZ) {
+        long chunkKey = ChunkPos.pack(chunkX, chunkZ);
+        authorityFixture.world.removeChunk(chunkKey);
+        authorityFixture.event(McAuthorityEventType.CHUNK_REMOVED, 0, chunkKey, 0L, 0L, 0L);
+        authorityFixture.flush();
+        authorityFixture.world.putChunk(chunkKey, -2, 5);
+        for (int sectionY = -2; sectionY < 3; sectionY++) {
+            authorityFixture.world.setSectionEmpty(
+                    SectionPos.asLong(chunkX, sectionY, chunkZ), false
+            );
+        }
+        authorityFixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, chunkKey, 0L, 0L, 0L);
+        long ticket = authorityFixture.nextTicket();
+        authorityFixture.fullPacket(chunkKey, ticket);
+        authorityFixture.fullQueued(chunkKey, ticket, -3, 0b111_1111L);
+        authorityFixture.lightApplied(chunkKey, ticket, true);
+        authorityFixture.commitBoundary();
+        authorityFixture.flush();
+    }
+
     long sourcePreflightCalls() {
         return source.preflightCalls;
     }

@@ -8,10 +8,13 @@ final class RtActorSceneIdentityTable {
 
     private final Entry[] table = new Entry[TABLE_CAPACITY];
     private final Entry[] retirementQueue = new Entry[MAX_ENTRIES];
+    private final int[] freeOrdinals = new int[MAX_ENTRIES];
+    private final RtActorObjectMaskLedger objectMasks = new RtActorObjectMaskLedger();
     private int entries;
     private int activeEntries;
     private int nextOrdinal;
     private int retirementCount;
+    private int freeOrdinalCount;
 
     Entry findOrCreate(RtActorPublishedFrame frame, int submission) {
         RtActorModelOwnerKind kind = frame.ownerKind(submission);
@@ -23,24 +26,14 @@ final class RtActorSceneIdentityTable {
         int occurrence = frame.occurrence(submission);
         int slot = slot(kind, ownerKey, ownerGeneration, modelId, renderTypeId, spriteId, occurrence);
         int reusableSlot = -1;
-        while (true) {
+        for (int probes = 0; probes < TABLE_CAPACITY; probes++) {
             Entry entry = table[slot];
             if (entry == null) {
                 int target = reusableSlot >= 0 ? reusableSlot : slot;
-                int ordinal;
-                if (reusableSlot >= 0) {
-                    ordinal = table[reusableSlot].ordinal;
-                } else {
-                    if (entries == MAX_ENTRIES || nextOrdinal == MAX_ENTRIES) return null;
-                    ordinal = ++nextOrdinal;
-                    entries++;
-                }
-                entry = new Entry(
-                        frame.resourceGeneration(), kind, ownerKey, ownerGeneration, modelId, renderTypeId,
-                        spriteId, occurrence, ordinal
+                return install(
+                        target, reusableSlot < 0, frame.resourceGeneration(), kind,
+                        ownerKey, ownerGeneration, modelId, renderTypeId, spriteId, occurrence
                 );
-                table[target] = entry;
-                return entry;
             }
             if (entry.matches(
                     frame.resourceGeneration(), kind, ownerKey, ownerGeneration,
@@ -50,6 +43,10 @@ final class RtActorSceneIdentityTable {
                     && reusableSlot < 0) reusableSlot = slot;
             slot = slot + 1 & TABLE_MASK;
         }
+        return reusableSlot < 0 ? null : install(
+                reusableSlot, false, frame.resourceGeneration(), kind,
+                ownerKey, ownerGeneration, modelId, renderTypeId, spriteId, occurrence
+        );
     }
 
     int retireOwner(RtActorModelOwnerKind kind, long ownerKey, long ownerGeneration) {
@@ -86,6 +83,13 @@ final class RtActorSceneIdentityTable {
                 }
                 activeEntries--;
             }
+            objectMasks.release(
+                    entry.kind, entry.ownerKey, entry.ownerGeneration, entry.objectMask
+            );
+            if (freeOrdinalCount == freeOrdinals.length) {
+                throw new IllegalStateException("actor ordinal free list overflow");
+            }
+            freeOrdinals[freeOrdinalCount++] = entry.ordinal;
             entry.active = false;
             entry.retirementPending = false;
             retirementQueue[index] = null;
@@ -115,14 +119,43 @@ final class RtActorSceneIdentityTable {
 
     int size() { return entries; }
     int activeCount() { return activeEntries; }
+    int retainedObjectMaskOwnerCount() { return objectMasks.activeOwners(); }
 
     void clearAfterAcceptedReset() {
         java.util.Arrays.fill(table, null);
         java.util.Arrays.fill(retirementQueue, null);
+        java.util.Arrays.fill(freeOrdinals, 0);
         entries = 0;
         activeEntries = 0;
         nextOrdinal = 0;
         retirementCount = 0;
+        freeOrdinalCount = 0;
+        objectMasks.clearAfterAcceptedReset();
+    }
+
+    private Entry install(
+            int slot,
+            boolean newTableSlot,
+            long resourceGeneration,
+            RtActorModelOwnerKind kind,
+            long ownerKey,
+            long ownerGeneration,
+            int modelId,
+            int renderTypeId,
+            int spriteId,
+            int occurrence
+    ) {
+        int ordinal = freeOrdinalCount == 0 ? ++nextOrdinal
+                : freeOrdinals[--freeOrdinalCount];
+        if (ordinal <= 0 || ordinal > MAX_ENTRIES) return null;
+        int objectMask = objectMasks.acquire(kind, ownerKey, ownerGeneration);
+        Entry entry = new Entry(
+                resourceGeneration, kind, ownerKey, ownerGeneration, modelId, renderTypeId,
+                spriteId, occurrence, ordinal, objectMask
+        );
+        table[slot] = entry;
+        if (newTableSlot) entries++;
+        return entry;
     }
 
     static final class Entry {
@@ -135,11 +168,15 @@ final class RtActorSceneIdentityTable {
         final int spriteId;
         final int occurrence;
         final int ordinal;
+        final int objectMask;
         final float[] root = new float[12];
+        final float[] textureTransform = new float[6];
         int[] partAssetIds;
         float[] localPartTransforms;
         long materialId = -1L;
         int packedLight;
+        int outlineColor;
+        RtActorDirectionalLightingProfile directionalLightingProfile;
         long seenFrameSequence;
         boolean active;
         boolean staged;
@@ -154,7 +191,8 @@ final class RtActorSceneIdentityTable {
                 int renderTypeId,
                 int spriteId,
                 int occurrence,
-                int ordinal
+                int ordinal,
+                int objectMask
         ) {
             this.resourceGeneration = resourceGeneration;
             this.kind = kind;
@@ -165,6 +203,7 @@ final class RtActorSceneIdentityTable {
             this.spriteId = spriteId;
             this.occurrence = occurrence;
             this.ordinal = ordinal;
+            this.objectMask = objectMask;
         }
 
         boolean matches(

@@ -26,13 +26,7 @@ public record RtActorRenderTypeDefinition(
         int depthTestOrdinal,
         int colorWriteMask,
         float depthBiasScale,
-        float depthBiasConstant,
-        float textureM00,
-        float textureM10,
-        float textureM30,
-        float textureM01,
-        float textureM11,
-        float textureM31
+        float depthBiasConstant
 ) {
     public RtActorRenderTypeDefinition {
         if (resourceGeneration <= 0L || renderTypeId < 0 || depthTestOrdinal < -1
@@ -50,17 +44,11 @@ public record RtActorRenderTypeDefinition(
         }
         requireFinite(depthBiasScale, "depthBiasScale");
         requireFinite(depthBiasConstant, "depthBiasConstant");
-        requireFinite(textureM00, "textureM00");
-        requireFinite(textureM10, "textureM10");
-        requireFinite(textureM30, "textureM30");
-        requireFinite(textureM01, "textureM01");
-        requireFinite(textureM11, "textureM11");
-        requireFinite(textureM31, "textureM31");
     }
 
     long primitiveAndStringBytes() {
-        return 2L * Long.BYTES + 5L * Integer.BYTES + 7L * Float.BYTES
-                + 11L * Byte.BYTES + 5L * Integer.BYTES
+        return Long.BYTES + 10L * Integer.BYTES + 3L * Float.BYTES
+                + 11L * Byte.BYTES
                 + stringBytes(name) + stringBytes(pipelineLocation)
                 + stringBytes(primaryTextureLocation);
     }

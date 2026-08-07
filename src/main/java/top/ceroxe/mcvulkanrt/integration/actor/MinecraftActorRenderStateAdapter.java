@@ -28,7 +28,15 @@ public final class MinecraftActorRenderStateAdapter {
     }
 
     public static void beginFrame() {
-        capturingFrame = McAuthorityObservers.beginActorFrame();
+        beginFrame(false);
+    }
+
+    public static void beginFrame(boolean netherLighting) {
+        capturingFrame = McAuthorityObservers.beginActorFrame(
+                netherLighting
+                        ? RtActorDirectionalLightingProfile.NETHER
+                        : RtActorDirectionalLightingProfile.DEFAULT
+        );
         if (capturingFrame && !MinecraftActorModelCapture.beginFrame()) {
             capturingFrame = false;
             McAuthorityObservers.markActorStateFailure(

@@ -17,6 +17,7 @@ public final class RtTransientGateSnapshot {
     private final long levelEpoch;
     private final long environmentRevision;
     private final long environmentLevelEpoch;
+    private final long resourceGeneration;
     private final long payloadKindMask;
     private final long currentPayloadBytes;
     private final long totalPayloadBytes;
@@ -43,6 +44,7 @@ public final class RtTransientGateSnapshot {
             long levelEpoch,
             long environmentRevision,
             long environmentLevelEpoch,
+            long resourceGeneration,
             long payloadKindMask,
             long currentPayloadBytes,
             long totalPayloadBytes,
@@ -68,6 +70,7 @@ public final class RtTransientGateSnapshot {
         this.levelEpoch = levelEpoch;
         this.environmentRevision = environmentRevision;
         this.environmentLevelEpoch = environmentLevelEpoch;
+        this.resourceGeneration = resourceGeneration;
         this.payloadKindMask = payloadKindMask;
         this.currentPayloadBytes = currentPayloadBytes;
         this.totalPayloadBytes = totalPayloadBytes;
@@ -94,6 +97,7 @@ public final class RtTransientGateSnapshot {
     public long levelEpoch() { return levelEpoch; }
     public long environmentRevision() { return environmentRevision; }
     public long environmentLevelEpoch() { return environmentLevelEpoch; }
+    public long resourceGeneration() { return resourceGeneration; }
     public long payloadKindMask() { return payloadKindMask; }
     public long currentPayloadBytes() { return currentPayloadBytes; }
     public long totalPayloadBytes() { return totalPayloadBytes; }

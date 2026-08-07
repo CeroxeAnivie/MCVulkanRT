@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -12,9 +18,28 @@ import run_mc_smoke
 
 
 class SmokeGateMarkerContractTest(unittest.TestCase):
-    def test_default_smoke_requires_every_current_g2_through_g10_marker(self) -> None:
-        self.assertEqual(run_mc_smoke.DEFAULT_GATE_STAGE, "g10")
-        self.assertEqual(run_mc_smoke.DEFAULT_EXPECTED_MARKERS, run_mc_smoke.G10_EXPECTED_MARKERS)
+    def test_default_smoke_restarts_at_isolated_g0(self) -> None:
+        self.assertEqual(run_mc_smoke.DEFAULT_GATE_STAGE, "g0")
+        self.assertEqual(run_mc_smoke.DEFAULT_EXPECTED_MARKERS, run_mc_smoke.G0_EXPECTED_MARKERS)
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g0"),
+            (
+                run_mc_smoke.G0_REFERENCE_MARKER,
+                run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER,
+            ),
+        )
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g0"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g0", None))
+        for marker in (
+            run_mc_smoke.G2_AUTHORITY_MARKER,
+            run_mc_smoke.G10_VULKAN_PRESENTATION_MARKER,
+            run_mc_smoke.BOOTSTRAP_BLAS_MARKER,
+            run_mc_smoke.RT_RENDER_REPLACEMENT_MARKER,
+        ):
+            self.assertNotIn(marker, run_mc_smoke.G0_EXPECTED_MARKERS)
+
+    def test_g10_remains_cumulative_from_g0(self) -> None:
+        self.assertIn(run_mc_smoke.G0_REFERENCE_MARKER, run_mc_smoke.G10_EXPECTED_MARKERS)
         for marker in (
             run_mc_smoke.G2_AUTHORITY_MARKER,
             run_mc_smoke.G3_REGISTRY_MARKER,
@@ -27,7 +52,39 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.G10_VULKAN_PRESENTATION_MARKER,
             run_mc_smoke.G10_VULKAN_PRESENTATION_SAMPLE_MARKER,
         ):
-            self.assertIn(marker, run_mc_smoke.DEFAULT_EXPECTED_MARKERS)
+            self.assertIn(marker, run_mc_smoke.G10_EXPECTED_MARKERS)
+
+    def test_g0_runtime_reference_parser_is_exact_and_candidate_bound(self) -> None:
+        expected = run_mc_smoke.G0CandidateEvidence(
+            path=Path("candidate.jar"),
+            sha256="a" * 64,
+            mod_version="0.1.0",
+            revision="0123456789ab",
+            epoch_millis="123",
+            renderer_api_version="0.5.2",
+            backend_service_registrations=1,
+        )
+        line = (
+            "MCVulkanRT G0 reference audit installed: verdict=PASS, "
+            "build=version:0.1.0/revision:0123456789ab/epochMillis:123, "
+            "apiVersion=0.5.2, apiProbe=PASSED, "
+            "capabilities=known:27/supported:22/unsupported:5/unknown:0/"
+            "supportedMask:0x7fffff/unsupportedMask:0x7800000, "
+            "providerSpi=discovered:2/apiMajorCompatible:1/duplicateIds:0/"
+            "invalidDescriptors:0/fingerprint:1234, "
+            "providerBoundary=PUBLIC_API_SPI_ONLY, failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g0_runtime_reference_reason(line, expected), "")
+        self.assertEqual(
+            run_mc_smoke.g0_runtime_reference_reason(line.replace("unknown:0", "unknown:1"), expected),
+            "capabilityClassificationOpen:22+5+1/27",
+        )
+        self.assertEqual(
+            run_mc_smoke.g0_runtime_reference_reason(
+                line.replace("revision:0123456789ab", "revision:fedcba987654"), expected
+            ),
+            "loadedBuildIdentityMismatch",
+        )
 
     def test_g10_stage_excludes_g12_native_and_replacement_markers(self) -> None:
         markers = run_mc_smoke.expected_markers_for_stage("g10")
@@ -66,6 +123,94 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         )
         self.assertTrue(run_mc_smoke.should_auto_create_smoke_world(args))
 
+    def test_g0_requires_managed_world_entry(self) -> None:
+        args = argparse.Namespace(
+            timeout=40, max_heap="5G", runtime_audit_enabled=True, memory_audit=True,
+            candidate_jar=Path("candidate.jar"), candidate_sha256="a" * 64,
+            auto_create_smoke_world=None, quick_play_singleplayer="", observation_only=False,
+            manual_acceptance=False, detach_after_markers=False, fresh_smoke_world=False,
+            smoke_block_mutation=False, smoke_dynamic_view=False, smoke_residency_traverse=False,
+            smoke_third_person=False, require_world_tlas_dispatch=False,
+            require_presentation=False, require_gated_presentation=False,
+            enable_gpu_shared_presentation=False, require_gpu_shared_presentation=False,
+            require_smoke_screenshot=False, enable_render_replacement=False,
+            require_render_replacement=False, enable_visual_output_experiment=False,
+            require_fast_rt_warmup=False, smoke_camera_pitch=None, smoke_camera_yaw=None,
+            require_sustained_visual_stability=False,
+        )
+        with self.assertRaisesRegex(SystemExit, "--auto-create-smoke-world"):
+            run_mc_smoke.validate_g0_smoke_contract(args)
+        args.auto_create_smoke_world = True
+        run_mc_smoke.validate_g0_smoke_contract(args)
+
+    def test_world_entry_requires_a_completed_world_render(self) -> None:
+        self.assertEqual(
+            "noIntegratedServerStart",
+            run_mc_smoke.world_entry_smoke_reason("CodexSmoke joined the game", "CodexSmoke"),
+        )
+        self.assertEqual(
+            "noManagedPlayerLogin",
+            run_mc_smoke.world_entry_smoke_reason("Starting integrated minecraft server", "CodexSmoke"),
+        )
+        self.assertEqual(
+            "noManagedPlayerJoin",
+            run_mc_smoke.world_entry_smoke_reason(
+                "Starting integrated minecraft server\n"
+                "CodexSmoke[local:E:abc] logged in with entity id 4 at (0, 80, 0)",
+                "CodexSmoke",
+            ),
+        )
+        self.assertEqual(
+            "",
+            run_mc_smoke.world_entry_smoke_reason(
+                "Starting integrated minecraft server\n"
+                "CodexSmoke[local:E:abc] logged in with entity id 4 at (0, 80, 0)\n"
+                "CodexSmoke joined the game",
+                "CodexSmoke",
+            ),
+        )
+
+    def test_g0_runtime_isolation_rejects_every_downstream_gate_marker(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.g0_runtime_isolation_reason(
+                run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        self.assertEqual(
+            run_mc_smoke.g0_runtime_isolation_reason(""),
+            "runtimeIsolationMarkerCountInvalid",
+        )
+        for marker in run_mc_smoke.G0_FORBIDDEN_DOWNSTREAM_MARKERS:
+            reason = run_mc_smoke.g0_runtime_isolation_reason(
+                run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER + "\n" + marker
+            )
+            self.assertTrue(reason.startswith("downstreamRuntimeInitialized:"), marker)
+
+    def test_g0_uses_a_lightweight_reproducible_world_distance(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.render_distance_for_stage("g0"),
+            run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS,
+        )
+        self.assertLess(
+            run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS,
+            run_mc_smoke.render_distance_for_stage("g10"),
+        )
+
+    def test_g0_retained_heap_gate_rejects_downstream_owners_and_growth(self) -> None:
+        safe = " 1: 100 3200 top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability"
+        self.assertEqual(run_mc_smoke.g0_retained_heap_reason(safe), "")
+        forbidden = " 1: 1 16 top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle"
+        self.assertEqual(
+            run_mc_smoke.g0_retained_heap_reason(forbidden),
+            "downstreamRetainedType:RtRendererLifecycle",
+        )
+        oversized = (
+            " 1: 1 " + str(run_mc_smoke.G0_MAX_RETAINED_HEAP_BYTES + 1)
+            + " top.ceroxe.mcvulkanrt.integration.semantic.UnexpectedRetention"
+        )
+        self.assertIn("mcvulkanrtRetainedHeapBytes", run_mc_smoke.g0_retained_heap_reason(oversized))
+
     def test_production_stage_preserves_the_native_runtime_contract(self) -> None:
         markers = run_mc_smoke.expected_markers_for_stage("production")
         self.assertIn(run_mc_smoke.HOOK_AUDIT_MARKER, markers)
@@ -88,30 +233,37 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         blocked = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=0 readinessRejected=7924 superseded=0 queuedRetired=0 "
             "imports=0/0 submitted=0 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 "
-            "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=0 gpuShared=false readback=false blitMisses=0 "
+            "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=0 gpuShared=false readback=false "
+            "compositions=0 repeated=0 postWorldReplays=0 historyReady=false blitMisses=0 "
             "readinessSkips=8056 waitCount=0 waitMaxNs=0 failure=NONE"
         )
         presented = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=13129 readinessRejected=0 superseded=0 queuedRetired=0 "
             "imports=1/1 submitted=13129 releaseExternal=0 releaseCpu=13128 closed=13128 presented=13128 "
-            "retired=0 queued=false awaitingSurface=true inFlight=1 pendingCpu=1 fps=1100 gpuShared=true readback=false blitMisses=0 "
+            "retired=0 queued=false awaitingSurface=true inFlight=1 pendingCpu=1 fps=1100 gpuShared=true readback=false "
+            "compositions=13129 repeated=0 postWorldReplays=13129 historyReady=true blitMisses=0 "
             "readinessSkips=1 waitCount=13128 waitMaxNs=33900000 failure=NONE"
         )
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(blocked), "")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(presented), "")
+        missing_replay = presented.replace("postWorldReplays=13129", "postWorldReplays=13128")
+        self.assertEqual(
+            run_mc_smoke.g10_stage_smoke_reason(missing_replay),
+            "postWorldPresentationReplayMismatch",
+        )
 
     def test_g10_accounting_rejects_readback_and_lost_lease_ownership(self) -> None:
         readback = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=1 readinessRejected=0 superseded=0 queuedRetired=0 "
             "submitted=1 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 queued=false "
-            "awaitingSurface=true inFlight=1 pendingCpu=1 "
-            "readback=true readinessSkips=1 failure=NONE"
+            "awaitingSurface=true inFlight=1 pendingCpu=1 readback=true "
+            "compositions=1 repeated=0 postWorldReplays=1 historyReady=true readinessSkips=1 failure=NONE"
         )
         lost = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=2 readinessRejected=0 superseded=0 queuedRetired=0 "
             "submitted=2 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 queued=false "
-            "awaitingSurface=true inFlight=1 pendingCpu=1 "
-            "readback=false readinessSkips=1 failure=NONE"
+            "awaitingSurface=true inFlight=1 pendingCpu=1 readback=false "
+            "compositions=2 repeated=0 postWorldReplays=2 historyReady=true readinessSkips=1 failure=NONE"
         )
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(readback), "cpuReadbackEnabled:true")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(lost), "submittedCompletionDebtMismatch")
@@ -121,23 +273,42 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=4 readinessRejected=0 superseded=1 queuedRetired=1 "
             "imports=1/3 submitted=3 releaseExternal=3 releaseCpu=0 closed=4 presented=2 retired=0 "
             "queued=false awaitingSurface=true inFlight=3 pendingCpu=0 fps=1200 gpuShared=true readback=false "
-            "blitMisses=0 readinessSkips=1 waitCount=0 waitMaxNs=0 failure=NONE"
+            "compositions=3 repeated=0 postWorldReplays=3 historyReady=true blitMisses=0 readinessSkips=1 "
+            "waitCount=0 waitMaxNs=0 failure=NONE"
         )
         retired = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=2 readinessRejected=0 superseded=0 queuedRetired=0 "
             "imports=1/1 submitted=2 releaseExternal=2 releaseCpu=0 closed=2 presented=1 retired=1 "
             "queued=false awaitingSurface=false inFlight=2 pendingCpu=0 fps=900 gpuShared=true readback=false "
-            "blitMisses=0 readinessSkips=1 waitCount=0 waitMaxNs=0 failure=NONE"
+            "compositions=2 repeated=0 postWorldReplays=2 historyReady=true blitMisses=0 readinessSkips=1 "
+            "waitCount=0 waitMaxNs=0 failure=NONE"
         )
         readiness_only = (
             "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=0 readinessRejected=0 superseded=0 queuedRetired=0 "
             "imports=0/0 submitted=0 releaseExternal=0 releaseCpu=0 closed=0 presented=0 retired=0 "
             "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=0 gpuShared=false readback=false "
-            "blitMisses=0 readinessSkips=100 waitCount=0 waitMaxNs=0 failure=NONE"
+            "compositions=0 repeated=0 postWorldReplays=0 historyReady=false blitMisses=0 readinessSkips=100 "
+            "waitCount=0 waitMaxNs=0 failure=NONE"
         )
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(external), "")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(retired), "")
         self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(readiness_only), "")
+
+    def test_g10_accounting_uses_compositions_for_surface_outcomes(self) -> None:
+        repeated = (
+            "MCVULKANRT_G10_VULKAN_PRESENTATION sample accepted=1 readinessRejected=0 superseded=0 queuedRetired=0 "
+            "imports=1/1 submitted=1 releaseExternal=0 releaseCpu=1 closed=1 presented=3 retired=0 "
+            "queued=false awaitingSurface=false inFlight=0 pendingCpu=0 fps=90 gpuShared=true readback=false "
+            "compositions=3 repeated=2 postWorldReplays=3 historyReady=true blitMisses=0 "
+            "readinessSkips=1 waitCount=0 waitMaxNs=0 failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g10_stage_smoke_reason(repeated), "")
+
+        mismatched = repeated.replace("presented=3", "presented=2")
+        self.assertEqual(
+            run_mc_smoke.g10_stage_smoke_reason(mismatched),
+            "compositionSurfaceOutcomeMismatch",
+        )
 
     def test_g11_residency_accepts_bounded_exact_lifecycle(self) -> None:
         log = "\n".join((
@@ -149,8 +320,11 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             "bytes:900000000/peakBytes:900000000/evictions:128/completed:120/capacity:0/"
             "distance:128/admissions:6784/10/120/heldAdmitted:120/deferred:400/held:128/"
             "staleHeld:0/resetCancelled:0/0/closeDiscarded:0/0/cameraChanges:96/"
-            "readyRequeues:0/permits:general:0/held:0/pendingDebt:8/heldDebt:8/cameraReady:true/"
-            "saturated:true/pending:true/candidateHeld:true/gateFailed:false",
+            "readyRequeues:0/cameraPriority=selected:100/inFlightSuppressed:20/emptyAccepted:5/"
+            "emptyInvalidated:2/emptyDebt:3/permits:general:0/held:0/pendingDebt:8/heldDebt:8/"
+            "cameraReady:true/cameraRegion=ready:29/required:29/resident:26/acceptedEmpty:3/"
+            "missing:0/stale:0/firstStale:-9223372036854775808/saturated:true/pending:true/"
+            "candidateHeld:true/gateFailed:false",
             "MCVulkanRT G8 scene transaction audit periodic: "
             "sectionMeshResidency=count:6784/peak:6784/bytes:900000000/"
             "peakBytes:900000000/upserts:7000/replacements:100/removals:216/"
@@ -191,6 +365,67 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         )
 
 
+class G0CandidateAndMemoryEvidenceTest(unittest.TestCase):
+    def test_candidate_inspection_binds_hash_identity_closure_and_public_spi(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            mods = Path(temporary) / "mods"
+            mods.mkdir()
+            candidate = mods / "candidate.jar"
+            nested: dict[str, bytes] = {}
+            for module in run_mc_smoke.RENDERER_RUNTIME_MODULES:
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w") as archive:
+                    if module == "renderer-core":
+                        archive.writestr(
+                            run_mc_smoke.PUBLIC_BACKEND_SERVICE,
+                            "example.PublicBackendProvider\n",
+                        )
+                nested[module] = buffer.getvalue()
+            with zipfile.ZipFile(candidate, "w") as archive:
+                archive.writestr("fabric.mod.json", json.dumps({"id": "mcvulkanrt", "version": "0.1.0"}))
+                archive.writestr(
+                    "mcvulkanrt-build.properties",
+                    "version=0.1.0\nrevision=0123456789ab\nepochMillis=123\n"
+                    "rendererApiVersion=0.5.2\n",
+                )
+                for module, payload in nested.items():
+                    archive.writestr(f"META-INF/jars/{module}-0.5.2.jar", payload)
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            evidence = run_mc_smoke.inspect_g0_candidate_jar(candidate, digest, mods)
+            self.assertEqual(evidence.sha256, digest)
+            self.assertEqual(evidence.renderer_api_version, "0.5.2")
+            self.assertEqual(evidence.backend_service_registrations, 1)
+
+            duplicate = mods / "duplicate.jar"
+            with zipfile.ZipFile(duplicate, "w") as archive:
+                archive.writestr("fabric.mod.json", json.dumps({"id": "mcvulkanrt"}))
+            with self.assertRaisesRegex(SystemExit, "exactly one deployed mcvulkanrt"):
+                run_mc_smoke.inspect_g0_candidate_jar(candidate, digest, mods)
+
+    def test_nmt_and_histogram_are_hard_evidence(self) -> None:
+        audit = run_mc_smoke.RuntimeAudit(
+            pid=1,
+            command=["java"],
+            java_exe=Path("java.exe"),
+            game_dir=Path("."),
+            interval_seconds=5.0,
+            enabled=False,
+            memory_audit=True,
+            heap_dump_path=None,
+        )
+        audit.enabled = True
+        audit._final_memory_commands = (
+            subprocess.CompletedProcess([], 0, stdout="histogram", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="Native Memory Tracking:\nTotal", stderr=""),
+        )
+        self.assertEqual(audit.memory_evidence_reason(), "")
+        audit._final_memory_commands = (
+            subprocess.CompletedProcess([], 0, stdout="histogram", stderr=""),
+            subprocess.CompletedProcess([], 1, stdout="", stderr="NMT unavailable"),
+        )
+        self.assertEqual(audit.memory_evidence_reason(), "nativeMemorySummaryFailed:1")
+
+
 class _FakeProcess:
     def __init__(self, returncode: int | None = None) -> None:
         self.returncode = returncode
@@ -215,6 +450,11 @@ class _FakeProcess:
 
 
 class SmokeProcessLifecycleTest(unittest.TestCase):
+    def test_locked_launcher_output_never_masks_primary_smoke_result(self) -> None:
+        path = Path("C:/Temp/mcvulkanrt-locked-output.log")
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")):
+            self.assertFalse(run_mc_smoke.remove_launcher_output_if_released(path))
+
     def test_smoke_heap_is_mechanically_capped_at_five_gibibytes(self) -> None:
         for value in ("1", "2G", "5G", "5g", "5120M", "5242880K", "5368709120"):
             run_mc_smoke.validate_smoke_max_heap(value)

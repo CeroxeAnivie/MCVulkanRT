@@ -295,8 +295,7 @@ public final class RtActorRenderStateSelfTest {
                 RtActorBlendMode.OPAQUE, RtActorSamplerDefinition.SOURCE_DEFAULT,
                 0.1F, false, false, true, true, false,
                 false, false, false, 1,
-                true, true, 0, 15, 0.0f, 0.0f,
-                1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f
+                true, true, 0, 15, 0.0f, 0.0f
         );
     }
 

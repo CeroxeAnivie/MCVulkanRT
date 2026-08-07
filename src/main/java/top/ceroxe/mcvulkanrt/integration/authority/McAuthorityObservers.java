@@ -1,13 +1,18 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import org.joml.Matrix3fc;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionfc;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtMovingBlockQuadScratch;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtMovingBlockOwnerKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtOutlineRenderStyle;
 
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelAssetDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelOwnerKind;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderTypeDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSpriteDefinition;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorDirectionalLightingProfile;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
@@ -17,9 +22,11 @@ import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentGateSnaps
 import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
+import top.ceroxe.mcvulkanrt.integration.release.RtReplacementReadinessSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePublication;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -61,6 +68,7 @@ public final class McAuthorityObservers {
         RtAuthorityRegistryReporter.reportAfterDrain(hub.registry());
         RtContentDependencyReporter.reportAfterDrain(hub.registry());
         RtAssetCompilationPipelineSnapshot pipeline = hub.assetPipelineSnapshot();
+        hub.observeReplacementReadiness(pipeline);
         RtAssetCompilerReporter.reportAfterTick(pipeline);
         RtSnapshotReporter.reportAfterTick(hub.snapshotFactorySnapshot());
         // The G7 and G8 reporters observe the same immutable point in this client tick. Reusing
@@ -111,6 +119,16 @@ public final class McAuthorityObservers {
         return pipeline == null ? null : pipeline.scene();
     }
 
+    public static RtReplacementReadinessSnapshot replacementReadinessSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.replacementReadinessSnapshot();
+    }
+
+    public static boolean frameReplacementReady() {
+        RtReplacementReadinessSnapshot snapshot = replacementReadinessSnapshot();
+        return snapshot != null && snapshot.ready();
+    }
+
     public static RtFrameEnvironmentCapture beginFrameEnvironmentCapture() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.beginFrameEnvironmentCapture();
@@ -143,6 +161,13 @@ public final class McAuthorityObservers {
     public static boolean beginActorFrame() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub != null && hub.beginActorFrame();
+    }
+
+    public static boolean beginActorFrame(
+            RtActorDirectionalLightingProfile directionalLightingProfile
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.beginActorFrame(directionalLightingProfile);
     }
 
     public static void endActorFrame() {
@@ -294,14 +319,17 @@ public final class McAuthorityObservers {
             int packedLight,
             int overlay,
             int tint,
+            int outlineColor,
             int flags,
             Matrix4fc rootTransform,
+            Matrix4fc textureTransform,
             Matrix4fc decalTransform
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? -1 : hub.beginActorModelSubmission(
                 kind, ownerKey, resourceGeneration, modelId, renderTypeId, spriteId,
-                occurrence, packedLight, overlay, tint, flags, rootTransform, decalTransform
+                occurrence, packedLight, overlay, tint, outlineColor, flags,
+                rootTransform, textureTransform, decalTransform
         );
     }
 
@@ -338,13 +366,18 @@ public final class McAuthorityObservers {
         if (hub != null) hub.beginTransientFramePayload(cameraX, cameraY, cameraZ);
     }
 
+    public static boolean bindTransientFrameResourceGeneration(long resourceGeneration) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.bindTransientFrameResourceGeneration(resourceGeneration);
+    }
+
     public static void recordTransient(RtTransientKind kind, int amount) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub != null) hub.recordTransient(kind, amount);
     }
 
     public static void recordTransientParticle(
-            boolean translucent, int atlasLocationHash,
+            boolean translucent, int spriteId,
             float x, float y, float z,
             float rotationX, float rotationY, float rotationZ, float rotationW,
             float scale, float u0, float u1, float v0, float v1,
@@ -352,7 +385,7 @@ public final class McAuthorityObservers {
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub != null) hub.recordTransientParticle(
-                translucent, atlasLocationHash, x, y, z,
+                translucent, spriteId, x, y, z,
                 rotationX, rotationY, rotationZ, rotationW,
                 scale, u0, u1, v0, v1, argb, packedLight
         );
@@ -369,17 +402,26 @@ public final class McAuthorityObservers {
     }
 
     public static void recordTransientWorldBorder(
-            double minX, double maxX, double minZ, double maxZ, int tint, double alpha
+            double minX, double maxX, double minZ, double maxZ,
+            int tint, double alpha, double renderDistance, float depthFar, float textureOffset
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
-        if (hub != null) hub.recordTransientWorldBorder(minX, maxX, minZ, maxZ, tint, alpha);
+        if (hub != null) hub.recordTransientWorldBorder(
+                minX, maxX, minZ, maxZ, tint, alpha,
+                renderDistance, depthFar, textureOffset
+        );
     }
 
     public static void recordTransientFire(
-            Matrix4fc transform, Quaternionfc rotation, float width, float height, int packedLight
+            Matrix4fc transform, Matrix3fc normalTransform, Quaternionfc rotation,
+            float width, float height, int packedLight
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
-        if (hub != null) hub.recordTransientFire(transform, rotation, width, height, packedLight);
+        if (hub != null) {
+            hub.recordTransientFire(
+                    transform, normalTransform, rotation, width, height, packedLight
+            );
+        }
     }
 
     public static void recordTransientLeash(
@@ -411,34 +453,49 @@ public final class McAuthorityObservers {
         );
     }
 
-    public static void recordTransientMovingBlock(
-            Matrix4fc transform, long blockPos, long seedPos, int blockStateId,
-            int packedLight, int outlineColor,
-            int grassTint, int foliageTint, int dryFoliageTint, int waterTint,
-            float down, float up, float north, float south, float west, float east
+    public static boolean beginTransientMovingBlock(
+            RtMovingBlockOwnerKind ownerKind,
+            long ownerKey,
+            long blockPos,
+            long seedPos,
+            int blockStateId,
+            Matrix4fc transform
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
-        if (hub != null) hub.recordTransientMovingBlock(
-                transform, blockPos, seedPos, blockStateId, packedLight, outlineColor,
-                grassTint, foliageTint, dryFoliageTint, waterTint,
-                down, up, north, south, west, east
+        return hub != null && hub.beginTransientMovingBlock(
+                ownerKind, ownerKey, blockPos, seedPos, blockStateId, transform
         );
     }
 
-    public static void recordTransientBlockBreaking(long blockPos, int blockStateId, int progress) {
+    public static boolean recordTransientMovingBlockQuad(RtMovingBlockQuadScratch quad) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
-        if (hub != null) hub.recordTransientBlockBreaking(blockPos, blockStateId, progress);
+        return hub != null && hub.recordTransientMovingBlockQuad(quad);
+    }
+
+    public static void endTransientMovingBlock(boolean commit) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.endTransientMovingBlock(commit);
+    }
+
+    public static void recordTransientBlockBreaking(
+            long blockPos, long modelSeed, int blockStateId, int progress,
+            float offsetX, float offsetY, float offsetZ
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.recordTransientBlockBreaking(
+                blockPos, modelSeed, blockStateId, progress, offsetX, offsetY, offsetZ
+        );
     }
 
     public static void recordTransientBlockOutlineEdge(
             Matrix4fc transform,
             double x0, double y0, double z0,
             double x1, double y1, double z1,
-            int color, float width, boolean afterTerrain
+            int color, float width, RtOutlineRenderStyle style, boolean afterTerrain
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub != null) hub.recordTransientBlockOutlineEdge(
-                transform, x0, y0, z0, x1, y1, z1, color, width, afterTerrain
+                transform, x0, y0, z0, x1, y1, z1, color, width, style, afterTerrain
         );
     }
 
@@ -522,6 +579,21 @@ public final class McAuthorityObservers {
         return hub == null ? null : hub.transientStateSnapshot();
     }
 
+    public static RtFramePrimitivePublication framePrimitivePublication(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.framePrimitivePublication(environmentRevision);
+    }
+
+    public static void framePrimitiveSubmitted(long publicationId) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.framePrimitiveSubmitted(publicationId);
+    }
+
+    public static void framePrimitiveDiscarded(long publicationId) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.framePrimitiveDiscarded(publicationId);
+    }
+
     public static void markTransientStateFailure() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub == null) {
@@ -539,6 +611,11 @@ public final class McAuthorityObservers {
     public static long acceptedDynamicEnvironmentRevision() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? 0L : hub.acceptedDynamicEnvironmentRevision();
+    }
+
+    public static long acceptedDynamicEnvironmentLevelEpoch() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? 0L : hub.acceptedDynamicEnvironmentLevelEpoch();
     }
 
     public static long acceptedSceneResetCount() {

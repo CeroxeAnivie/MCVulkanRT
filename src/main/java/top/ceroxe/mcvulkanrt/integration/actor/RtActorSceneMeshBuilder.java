@@ -31,7 +31,6 @@ final class RtActorSceneMeshBuilder {
         float[] uvs = new float[Math.multiplyExact(vertices, 2)];
         int[] indices = new int[Math.multiplyExact(triangles, 3)];
         long[] materialIds = new long[triangles];
-        RtActorRenderTypeDefinition renderType = frame.renderType(frame.renderTypeId(submission));
         int vertexBase = 0;
         int indexCursor = 0;
         int triangleCursor = 0;
@@ -46,7 +45,7 @@ final class RtActorSceneMeshBuilder {
             int matrixOffset = partOffset * 12;
             writeVertices(
                     sourcePositions, sourceNormals, sourceUvs, localTransforms, matrixOffset,
-                    renderType, positions, normals, uvs, vertexBase
+                    positions, normals, uvs, vertexBase
             );
             for (int sourceIndex : sourceIndices) indices[indexCursor++] = vertexBase + sourceIndex;
             int partTriangles = sourceIndices.length / 3;
@@ -68,7 +67,6 @@ final class RtActorSceneMeshBuilder {
             float[] sourceUvs,
             float[] matrix,
             int matrixOffset,
-            RtActorRenderTypeDefinition renderType,
             float[] positions,
             float[] normals,
             float[] uvs,
@@ -122,16 +120,8 @@ final class RtActorSceneMeshBuilder {
             normals[target3 + 2] = transformedZ * inverseLength;
             int source2 = vertex * 2;
             int target2 = (vertexBase + vertex) * 2;
-            float u = sourceUvs[source2], v = sourceUvs[source2 + 1];
-            if (renderType.applyTextureMatrix()) {
-                uvs[target2] = renderType.textureM00() * u
-                        + renderType.textureM10() * v + renderType.textureM30();
-                uvs[target2 + 1] = renderType.textureM01() * u
-                        + renderType.textureM11() * v + renderType.textureM31();
-            } else {
-                uvs[target2] = u;
-                uvs[target2 + 1] = v;
-            }
+            uvs[target2] = sourceUvs[source2];
+            uvs[target2 + 1] = sourceUvs[source2 + 1];
         }
     }
 }

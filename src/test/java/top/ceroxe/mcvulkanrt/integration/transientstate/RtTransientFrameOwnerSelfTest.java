@@ -17,6 +17,9 @@ public final class RtTransientFrameOwnerSelfTest {
         verifyLifecycleAndBudgets();
         verifyParticlePayload();
         verifyVanillaParticleScaleDomain();
+        verifyMovingBlockFinalQuadTransaction();
+        verifyMovingBlockFinalQuadHotPath();
+        verifyOutlinePipelineIdentity();
         verifyDebugGizmoPayload();
         verifyDebugGizmoHotPath();
         verifyPayloadHotPath();
@@ -62,7 +65,7 @@ public final class RtTransientFrameOwnerSelfTest {
 
     private static void recordPayloadFrame(RtTransientFrameOwner owner) {
         check(owner.beginFrame(), "typed transient performance frame was rejected");
-        owner.beginFramePayload(0.0D, 64.0D, 0.0D);
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         owner.recordParticle(
                 false, 1, 0.0F, 0.0F, 0.0F,
                 0.0F, 0.0F, 0.0F, 1.0F,
@@ -85,7 +88,7 @@ public final class RtTransientFrameOwnerSelfTest {
         owner.observeLevelTransition(1L);
         owner.applyLevelTransition(1L, 1L, true);
         check(owner.beginFrame(), "particle payload frame was rejected");
-        owner.beginFramePayload(10.25D, 64.5D, -7.75D);
+        bindFrame(owner, 1L, 1L, 10.25D, 64.5D, -7.75D);
         owner.recordParticle(
                 true, 0x13572468,
                 1.0F, 2.0F, 3.0F,
@@ -97,9 +100,16 @@ public final class RtTransientFrameOwnerSelfTest {
                 true, 7, -9, 60, 75,
                 0.25F, -0.5F, 0x00A00070, 0.75F, 12
         );
-        owner.recordWorldBorder(-100.0D, 100.0D, -80.0D, 80.0D, 0x80402010, 0.5D);
+        owner.recordWorldBorder(
+                -100.0D, 100.0D, -80.0D, 80.0D, 0x80402010, 0.5D,
+                192.0D, 128.0F, 0.25F
+        );
         Matrix4f transform = new Matrix4f().translation(1.0F, 2.0F, 3.0F);
-        owner.recordFire(transform, new Quaternionf(0.0F, 0.0F, 0.0F, 1.0F), 0.75F, 1.8F, 0x00D00090);
+        owner.recordFire(
+                transform, new org.joml.Matrix3f(),
+                new Quaternionf(0.0F, 0.0F, 0.0F, 1.0F),
+                0.75F, 1.8F, 0x00D00090
+        );
         owner.recordLeash(
                 transform,
                 0.1D, 0.2D, 0.3D,
@@ -121,7 +131,7 @@ public final class RtTransientFrameOwnerSelfTest {
         RtTransientGateSnapshot gate = owner.snapshot();
         check(particle.cameraX() == 10.25D && particle.cameraY() == 64.5D
                         && particle.cameraZ() == -7.75D
-                        && particle.translucent() && particle.atlasLocationHash() == 0x13572468
+                        && particle.translucent() && particle.spriteId() == 0x13572468
                         && particle.relativeX() == 1.0F && particle.relativeY() == 2.0F
                         && particle.relativeZ() == 3.0F && particle.rotationW() == 0.9F
                         && particle.scale() == 0.5F && particle.u0() == 0.125F
@@ -136,7 +146,9 @@ public final class RtTransientFrameOwnerSelfTest {
                 "weather payload lost kind, column bounds, animation UV, light, or frame metadata");
         check(border != null && border.minX() == -100.0D && border.maxX() == 100.0D
                         && border.minZ() == -80.0D && border.maxZ() == 80.0D
-                        && border.tint() == 0x80402010 && border.alpha() == 0.5D,
+                        && border.tint() == 0x80402010 && border.alpha() == 0.5D
+                        && border.renderDistance() == 192.0D && border.depthFar() == 128.0F
+                        && border.textureOffset() == 0.25F,
                 "world-border payload lost plane or appearance semantics");
         check(fire.transform()[12] == 1.0F && fire.transform()[13] == 2.0F
                         && fire.transform()[14] == 3.0F && fire.rotationW() == 1.0F
@@ -179,7 +191,7 @@ public final class RtTransientFrameOwnerSelfTest {
         owner.observeLevelTransition(1L);
         owner.applyLevelTransition(1L, 1L, true);
         check(owner.beginFrame(), "vanilla particle-scale frame was rejected");
-        owner.beginFramePayload(0.0D, 64.0D, 0.0D);
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         owner.recordParticle(
                 false, 1, 0.0F, 0.0F, 0.0F,
                 0.0F, 0.0F, 0.0F, 1.0F,
@@ -202,11 +214,143 @@ public final class RtTransientFrameOwnerSelfTest {
         owner.close();
     }
 
+    /**
+     * Oracle for the exact value domain written by {@code VertexConsumer.putBakedQuad}: vertices
+     * have already received transformed position, resolved AO/tint color, emission-adjusted light
+     * and the active overlay. The owner must publish all of one block or none of it.
+     */
+    private static void verifyMovingBlockFinalQuadTransaction() {
+        RtTransientFrameOwner owner = new RtTransientFrameOwner();
+        owner.observeLevelTransition(1L);
+        owner.applyLevelTransition(1L, 1L, true);
+        check(owner.beginFrame(), "moving-block frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        check(owner.beginMovingBlock(0x1234L, 0x5678L, 42),
+                "moving-block final transaction was rejected");
+        RtMovingBlockQuadScratch quad = movingBlockQuad(0.25F);
+        check(owner.recordMovingBlockQuad(quad), "final moving-block quad was rejected");
+        owner.endMovingBlock(true);
+        owner.endFrame();
+
+        RtMovingBlockPayloadSnapshot block = owner.movingBlockSnapshot(0);
+        RtMovingBlockQuadSnapshot captured = owner.movingBlockQuadSnapshot(0);
+        RtTransientGateSnapshot gate = owner.snapshot();
+        check(block.blockPosition() == 0x1234L && block.seedPosition() == 0x5678L
+                        && block.blockStateId() == 42 && block.firstQuad() == 0
+                        && block.quadCount() == 1,
+                "moving-block identity or final-quad range was not committed atomically");
+        check(captured.positions()[0] == 0.25F && captured.positions()[11] == 11.25F
+                        && captured.normal()[2] == 1.0F && captured.uvs()[7] == 0.875F
+                        && captured.colors()[3] == 0x80402010 && captured.lights()[2] == 0x00D00090
+                        && captured.spriteId() == 17 && captured.layer() == 2
+                        && captured.direction() == 5 && captured.overlay() == 0x000A000B,
+                "moving-block final vertex semantics diverged from the vanilla output oracle");
+        check(!gate.gateFailed() && gate.currentCount(RtTransientKind.MOVING_BLOCK) == 1L
+                        && (gate.payloadKindMask()
+                        & (1L << RtTransientKind.MOVING_BLOCK.ordinal())) != 0L,
+                "moving-block final transaction did not publish one typed owner record");
+        owner.close();
+
+        RtTransientFrameOwner rolledBack = new RtTransientFrameOwner();
+        rolledBack.observeLevelTransition(1L);
+        rolledBack.applyLevelTransition(1L, 1L, true);
+        check(rolledBack.beginFrame(), "rollback fixture frame was rejected");
+        bindFrame(rolledBack, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        check(rolledBack.beginMovingBlock(1L, 2L, 3), "rollback fixture did not open");
+        check(rolledBack.recordMovingBlockQuad(movingBlockQuad(1.0F)),
+                "rollback fixture quad was rejected");
+        rolledBack.endMovingBlock(false);
+        rolledBack.endFrame();
+        check(!rolledBack.snapshot().gateFailed()
+                        && rolledBack.snapshot().currentCount(RtTransientKind.MOVING_BLOCK) == 0L
+                        && (rolledBack.snapshot().payloadKindMask()
+                        & (1L << RtTransientKind.MOVING_BLOCK.ordinal())) == 0L,
+                "aborted moving-block transaction published a partial owner record");
+        rolledBack.close();
+    }
+
+    private static void verifyMovingBlockFinalQuadHotPath() {
+        RtTransientFrameOwner owner = new RtTransientFrameOwner();
+        owner.observeLevelTransition(1L);
+        owner.applyLevelTransition(1L, 1L, true);
+        RtMovingBlockQuadScratch quad = movingBlockQuad(0.0F);
+        recordMovingBlockFrame(owner, quad); // Allocate and initialize the bounded owner once.
+        ThreadMXBean allocation = allocationBean();
+        long threadId = Thread.currentThread().threadId();
+        long before = allocation == null ? 0L : allocation.getThreadAllocatedBytes(threadId);
+        long started = System.nanoTime();
+        int frames = 100_000;
+        for (int frame = 0; frame < frames; frame++) recordMovingBlockFrame(owner, quad);
+        long elapsed = System.nanoTime() - started;
+        long allocated = allocation == null ? 0L
+                : allocation.getThreadAllocatedBytes(threadId) - before;
+        check(frames * 1_000_000_000L / elapsed >= 300_000L,
+                "moving-block final payload throughput below gate");
+        check(allocation == null || allocated / frames == 0L,
+                "moving-block final payload allocated on the steady frame path");
+        check(!owner.snapshot().gateFailed() && owner.snapshot().framesPublished() == frames + 1L,
+                "moving-block final payload hot path failed or lost frames");
+        owner.close();
+    }
+
+    private static void verifyOutlinePipelineIdentity() {
+        RtTransientFrameOwner owner = new RtTransientFrameOwner();
+        owner.observeLevelTransition(1L);
+        owner.applyLevelTransition(1L, 1L, true);
+        check(owner.beginFrame(), "outline pipeline frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        owner.recordBlockOutlineEdge(
+                new Matrix4f().translation(1.0F, 2.0F, 3.0F),
+                0.0D, 1.0D, 2.0D, 3.0D, 4.0D, 5.0D,
+                0x80402010, 2.5F, RtOutlineRenderStyle.SECONDARY, true
+        );
+        owner.endFrame();
+        RtOutlineEdgeSnapshot edge = owner.blockOutlineSnapshot(0);
+        check(edge.x0() == 1.0F && edge.z1() == 8.0F
+                        && edge.style() == RtOutlineRenderStyle.SECONDARY
+                        && edge.afterTerrain(),
+                "outline secondary pipeline or post-terrain phase was lost");
+        owner.close();
+    }
+
+    private static void recordMovingBlockFrame(
+            RtTransientFrameOwner owner, RtMovingBlockQuadScratch quad
+    ) {
+        check(owner.beginFrame(), "moving-block performance frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        check(owner.beginMovingBlock(11L, 12L, 13), "moving-block performance transaction rejected");
+        check(owner.recordMovingBlockQuad(quad), "moving-block performance quad rejected");
+        owner.endMovingBlock(true);
+        owner.endFrame();
+    }
+
+    private static RtMovingBlockQuadScratch movingBlockQuad(float positionOffset) {
+        RtMovingBlockQuadScratch quad = new RtMovingBlockQuadScratch();
+        for (int vertex = 0; vertex < 4; vertex++) {
+            int position = vertex * 3;
+            quad.positions[position] = positionOffset + position;
+            quad.positions[position + 1] = positionOffset + position + 1;
+            quad.positions[position + 2] = positionOffset + position + 2;
+            int uv = vertex * 2;
+            quad.uvs[uv] = vertex * 0.125F;
+            quad.uvs[uv + 1] = 0.5F + vertex * 0.125F;
+            quad.colors[vertex] = vertex == 3 ? 0x80402010 : -1;
+            quad.lights[vertex] = vertex == 2 ? 0x00D00090 : 0x00F000F0;
+        }
+        quad.normal[2] = 1.0F;
+        quad.spriteId = 17;
+        quad.layer = 2;
+        quad.direction = 5;
+        quad.overlay = 0x000A000B;
+        return quad;
+    }
+
     private static void verifyDebugGizmoPayload() {
         RtTransientFrameOwner owner = new RtTransientFrameOwner();
         owner.observeLevelTransition(1L);
         owner.applyLevelTransition(1L, 1L, true);
         check(owner.beginFrame(), "debug gizmo payload frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         check(owner.beginDebugGizmo(
                 RtDebugGizmoPrimitiveKind.LINE, false, true,
                 0x80402010, 2.5F, false, 0.0D, 2, 0
@@ -277,6 +421,7 @@ public final class RtTransientFrameOwnerSelfTest {
 
     private static void recordDebugPoint(RtTransientFrameOwner owner) {
         check(owner.beginFrame(), "debug point frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         check(owner.beginDebugGizmo(
                 RtDebugGizmoPrimitiveKind.POINT, true, false,
                 -1, 1.0F, false, 0.0D, 1, 0
@@ -292,6 +437,7 @@ public final class RtTransientFrameOwnerSelfTest {
         owner.observeLevelTransition(1L);
         owner.applyLevelTransition(1L, 1L, true);
         check(owner.beginFrame(), "active, converged owner rejected a frame");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         owner.record(RtTransientKind.PARTICLE_QUAD, 10);
         owner.endFrame();
         RtTransientGateSnapshot first = owner.snapshot();
@@ -299,6 +445,7 @@ public final class RtTransientFrameOwnerSelfTest {
                 "published frame did not retain bounded aggregate evidence");
 
         check(owner.beginFrame(), "second frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         owner.record(RtTransientKind.WORLD_BORDER, 2);
         owner.endFrame();
         RtTransientGateSnapshot overflow = owner.snapshot();
@@ -309,6 +456,7 @@ public final class RtTransientFrameOwnerSelfTest {
                 "budget overflow was not saturated and failed closed");
 
         check(owner.beginFrame(), "third frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
         owner.observeLevelTransition(2L);
         check(owner.snapshot().framesAborted() == 1L && !owner.snapshot().frameOpen(),
                 "level transition did not abort the open frame");
@@ -325,11 +473,14 @@ public final class RtTransientFrameOwnerSelfTest {
         exact.applyLevelTransition(1L, 7L, true);
         check(exact.beginFrame(), "environment fixture frame was rejected");
         exact.beginFramePayload(10.25D, 64.5D, -7.75D);
+        check(exact.bindFrameResourceGeneration(11L),
+                "matching transient resource generation was rejected");
         check(exact.bindFrameEnvironment(31L, 7L, 10.25D, 64.5D, -7.75D),
                 "matching transient environment was rejected");
         exact.endFrame();
         RtTransientGateSnapshot bound = exact.snapshot();
         check(bound.environmentRevision() == 31L && bound.environmentLevelEpoch() == 7L
+                        && bound.resourceGeneration() == 11L
                         && !bound.gateFailed(),
                 "transient environment identity was not published exactly");
 
@@ -338,6 +489,8 @@ public final class RtTransientFrameOwnerSelfTest {
         mismatch.applyLevelTransition(1L, 7L, true);
         check(mismatch.beginFrame(), "mismatch fixture frame was rejected");
         mismatch.beginFramePayload(10.25D, 64.5D, -7.75D);
+        check(mismatch.bindFrameResourceGeneration(11L),
+                "mismatch fixture resource generation was rejected");
         check(!mismatch.bindFrameEnvironment(31L, 7L, 10.25D, 64.5D, -7.5D)
                         && mismatch.snapshot().firstFailureCode()
                         == RtTransientFailureCode.ENVIRONMENT_CAUSALITY,
@@ -390,6 +543,23 @@ public final class RtTransientFrameOwnerSelfTest {
             Thread.currentThread().interrupt();
             throw new AssertionError("contender interrupted", exception);
         }
+    }
+
+    private static void bindFrame(
+            RtTransientFrameOwner owner,
+            long environmentRevision,
+            long levelEpoch,
+            double cameraX,
+            double cameraY,
+            double cameraZ
+    ) {
+        owner.beginFramePayload(cameraX, cameraY, cameraZ);
+        check(owner.bindFrameResourceGeneration(1L),
+                "transient test resource generation was rejected");
+        check(owner.bindFrameEnvironment(
+                        environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
+                ),
+                "transient test environment was rejected");
     }
 
     private static void check(boolean condition, String message) {

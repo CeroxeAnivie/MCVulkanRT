@@ -2,14 +2,20 @@ package top.ceroxe.mcvulkanrt.integration.semantic;
 
 import top.ceroxe.rt.renderer.api.CameraState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
+import top.ceroxe.rt.renderer.api.DirectionalDiffuseState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
+import top.ceroxe.rt.renderer.api.FramePrimitiveBatch;
+import top.ceroxe.rt.renderer.api.InstanceRenderState;
 import top.ceroxe.rt.renderer.api.LightmapState;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.MeshAsset;
+import top.ceroxe.rt.renderer.api.PrimitiveInstance;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
 import top.ceroxe.rt.renderer.api.SceneInstance;
 import top.ceroxe.rt.renderer.api.SceneLight;
+import top.ceroxe.rt.renderer.api.SurfaceOverlayState;
 import top.ceroxe.rt.renderer.api.TextureAsset;
+import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,8 +58,8 @@ final class RtRendererPublicApiProbe {
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.BASELINE_MISMATCH);
         }
         try {
-            verifyPublished031Contract();
-            return RtRendererCapabilityMatrix.audited031();
+            verifyPublished052Contract();
+            return RtRendererCapabilityMatrix.audited052();
         } catch (LinkageError linkageFailure) {
             return RtRendererCapabilityMatrix.unavailable(
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.LINKAGE_FAILURE);
@@ -63,7 +69,7 @@ final class RtRendererPublicApiProbe {
         }
     }
 
-    private static void verifyPublished031Contract() {
+    private static void verifyPublished052Contract() {
         TextureAsset texture = TextureAsset.color(1L, 1, 1,
                 new byte[]{(byte) 0xff, (byte) 0x80, 0x40, (byte) 0xff});
         MaterialAsset masked = MaterialAsset.builder(2L)
@@ -78,6 +84,14 @@ final class RtRendererPublicApiProbe {
                 .transmission(0.75F)
                 .indexOfRefraction(1.33F)
                 .doubleSided(true)
+                .build();
+        SurfaceOverlayState overlay = SurfaceOverlayState.depthBias(
+                0.01F, SurfaceOverlayState.CompositionMode.MULTIPLY);
+        MaterialAsset unlitOverlay = MaterialAsset.builder(7L)
+                .baseColorTexture(texture)
+                .blendMode(MaterialAsset.BlendMode.TRANSLUCENT)
+                .shadingModel(MaterialAsset.ShadingModel.UNLIT)
+                .surfaceOverlay(overlay)
                 .build();
         MeshAsset mesh = MeshAsset.builder(
                         4L,
@@ -94,6 +108,24 @@ final class RtRendererPublicApiProbe {
                 .mobility(SceneInstance.Mobility.DYNAMIC)
                 .lightmapCoordinates(15, SceneInstance.MAX_LIGHT_COORDINATE)
                 .build();
+        DirectionalDiffuseState directionalDiffuse = DirectionalDiffuseState.builder()
+                .coordinateSpace(DirectionalDiffuseState.CoordinateSpace.WORLD)
+                .firstDirection(0.2F, 1.0F, -0.7F)
+                .firstIntensity(0.6F)
+                .secondDirection(-0.2F, 1.0F, 0.7F)
+                .secondIntensity(0.6F)
+                .ambient(0.4F)
+                .backFacePolicy(DirectionalDiffuseState.BackFacePolicy.FLIP_ON_BACK_FACE)
+                .build();
+        InstanceRenderState primitiveRenderState = InstanceRenderState.builder()
+                .surfaceMask(0x01)
+                .overlayReceiverMask(0x01)
+                .directionalDiffuse(directionalDiffuse)
+                .build();
+        PrimitiveInstance primitive = PrimitiveInstance.builder(mesh.id())
+                .renderState(primitiveRenderState)
+                .build();
+        FramePrimitiveBatch primitiveBatch = FramePrimitiveBatch.of(java.util.List.of(primitive));
         SceneLight light = SceneLight.directional(6L, 0.0F, -1.0F, 0.0F).build();
         EnvironmentState.Medium medium = EnvironmentState.Medium.builder()
                 .extinction(0.2F, 0.1F, 0.05F)
@@ -122,7 +154,9 @@ final class RtRendererPublicApiProbe {
                 .environment(environment)
                 .lightmap(lightmap)
                 .fog(fog)
+                .primitiveBatch(primitiveBatch)
                 .build();
+        VulkanFrameInterop.FramePollResult notReady = VulkanFrameInterop.FrameNotReady.INSTANCE;
 
         int expectedPackedLight = 15 | SceneInstance.MAX_LIGHT_COORDINATE << 16;
         require(texture.rgba8().isReadOnly(), "TextureAsset did not retain immutable pixels");
@@ -131,16 +165,34 @@ final class RtRendererPublicApiProbe {
         require(translucent.blendMode() == MaterialAsset.BlendMode.TRANSLUCENT
                         && translucent.transmission() == 0.75F,
                 "transmission material contract diverged");
+        require(unlitOverlay.shadingModel() == MaterialAsset.ShadingModel.UNLIT
+                        && unlitOverlay.surfaceOverlay().equals(overlay)
+                        && overlay.enabled()
+                        && overlay.compositionMode()
+                        == SurfaceOverlayState.CompositionMode.MULTIPLY,
+                "surface-overlay/unlit contract diverged");
         require(mesh.vertexCount() == 3 && mesh.triangleMaterialIds().get(0) == masked.id(),
                 "MeshAsset attribute/material contract diverged");
         require(instance.packedLight() == expectedPackedLight,
                 "SceneInstance packed-light contract diverged");
+        require(primitiveBatch.size() == 1
+                        && primitiveBatch.primitives().getFirst().renderState()
+                        .equals(primitiveRenderState)
+                        && primitiveRenderState.directionalDiffuse().equals(directionalDiffuse)
+                        && directionalDiffuse.coordinateSpace()
+                        == DirectionalDiffuseState.CoordinateSpace.WORLD
+                        && directionalDiffuse.backFacePolicy()
+                        == DirectionalDiffuseState.BackFacePolicy.FLIP_ON_BACK_FACE,
+                "frame-primitive/render-state contract diverged");
         require(light.type() == SceneLight.Type.DIRECTIONAL,
                 "SceneLight contract diverged");
         require(frame.environment().cameraMedium().equals(medium)
                         && frame.lightmap().revision() == 1L
-                        && frame.fog().opacity() == 0.5F,
+                        && frame.fog().opacity() == 0.5F
+                        && frame.primitiveBatch().equals(primitiveBatch),
                 "RenderFrameRequest environment contract diverged");
+        require(notReady == VulkanFrameInterop.FrameNotReady.INSTANCE,
+                "Vulkan frame-interop result contract diverged");
     }
 
     private static void require(boolean condition, String message) {

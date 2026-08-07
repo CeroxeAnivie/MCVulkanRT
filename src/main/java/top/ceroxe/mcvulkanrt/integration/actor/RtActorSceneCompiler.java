@@ -3,10 +3,13 @@ package top.ceroxe.mcvulkanrt.integration.actor;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import top.ceroxe.mcvulkanrt.integration.asset.RtStableAssetIdLedger;
 import top.ceroxe.rt.renderer.api.AffineTransform;
+import top.ceroxe.rt.renderer.api.InstanceRenderState;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.MeshAsset;
+import top.ceroxe.rt.renderer.api.OutlineStyle;
 import top.ceroxe.rt.renderer.api.SceneInstance;
 import top.ceroxe.rt.renderer.api.TextureAsset;
+import top.ceroxe.rt.renderer.api.UvTransform;
 
 import java.util.Arrays;
 
@@ -61,6 +64,8 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
     private long instanceRemovals;
     private long transformOnlyUpdates;
     private long lightOnlyUpdates;
+    private long uvOnlyUpdates;
+    private long outlineOnlyUpdates;
     private long poseUpdates;
     private long acceptedBatches;
     private RtActorSceneCompilerStatus lastStatus = RtActorSceneCompilerStatus.NO_CHANGES;
@@ -220,10 +225,12 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
     public RtActorSceneCompilerSnapshot snapshot() {
         return new RtActorSceneCompilerSnapshot(
                 resourceGeneration, identities.size(), identities.activeCount(),
+                identities.retainedObjectMaskOwnerCount(),
                 identities.retirementCount(), framesOffered, framesReady, framesUnchanged,
                 framesPendingMaterial, framesBlocked, meshUpserts, instanceUpserts,
                 meshRemovals, instanceRemovals, transformOnlyUpdates, lightOnlyUpdates,
-                poseUpdates, acceptedBatches, prepared != null, closed, lastStatus,
+                uvOnlyUpdates, outlineOnlyUpdates, poseUpdates, acceptedBatches,
+                prepared != null, closed, lastStatus,
                 materials.snapshot()
         );
     }
@@ -279,13 +286,19 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
                 );
                 return false;
             }
-            // Vanilla evaluates both default and PER_FACE_LIGHTING cardinal terms from the final
-            // transformed normal. API 0.3.1 cannot express that equation at instance scope; doing
-            // it in vertex color would turn a root-only rotation into a mesh shading upload.
-            if (!renderType.emissive() && !renderType.noCardinalLighting()) {
+            if (renderType.applyTextureMatrix() != frame.hasTextureTransform(submission)) {
                 framesBlocked++;
                 finish(
-                        RtActorSceneCompilerStatus.BLOCKED_CARDINAL_LIGHTING,
+                        RtActorSceneCompilerStatus.INVALID_GEOMETRY,
+                        frame.environmentRevision(), frame.environmentLevelEpoch(), null, null
+                );
+                return false;
+            }
+            if (frame.outlineColor(submission) != 0
+                    && frame.outlineColor(submission) >>> 24 == 0) {
+                framesBlocked++;
+                finish(
+                        RtActorSceneCompilerStatus.INVALID_GEOMETRY,
                         frame.environmentRevision(), frame.environmentLevelEpoch(), null, null
                 );
                 return false;
@@ -358,6 +371,11 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
                     || !RtActorAffineMath.same(entry.root, 0, rootWorld, 0, 12);
             boolean materialChanged = !entry.active || entry.materialId != material.id();
             boolean lightChanged = !entry.active || entry.packedLight != frame.packedLight(submission);
+            boolean uvChanged = !entry.active || textureTransformChanged(frame, submission, entry);
+            boolean outlineChanged = !entry.active
+                    || entry.outlineColor != frame.outlineColor(submission);
+            boolean directionalLightingChanged = !entry.active
+                    || entry.directionalLightingProfile != frame.directionalLightingProfile();
             long meshId = RtStableAssetIdLedger.actorMesh(entry.ordinal);
             long instanceId = RtStableAssetIdLedger.actorInstance(entry.ordinal);
             if (!entry.active || poseChanged || materialChanged) {
@@ -369,16 +387,24 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
                 commitPose(frame, submission, entry, localTransforms);
                 poseUpdates++;
             }
-            if (!entry.active || poseChanged || materialChanged || rootChanged || lightChanged) {
+            if (!entry.active || poseChanged || materialChanged || rootChanged
+                    || lightChanged || directionalLightingChanged || uvChanged || outlineChanged) {
                 if (instances == null) instances = new SceneInstance[submissionCount];
                 instances[instanceCount++] = SceneInstance.builder(instanceId, meshId)
                         .transform(new AffineTransform(rootWorld))
                         .mobility(SceneInstance.Mobility.DYNAMIC)
                         .packedLight(frame.packedLight(submission))
+                        .renderState(renderState(frame, submission, entry, renderType))
                         .build();
                 if (entry.active && !poseChanged && !materialChanged) {
                     if (rootChanged) transformOnlyUpdates++;
-                    if (lightChanged && !rootChanged) lightOnlyUpdates++;
+                    if ((lightChanged || directionalLightingChanged) && !rootChanged) {
+                        lightOnlyUpdates++;
+                    }
+                    if (uvChanged && !rootChanged && !lightChanged) uvOnlyUpdates++;
+                    if (outlineChanged && !rootChanged && !lightChanged && !uvChanged) {
+                        outlineOnlyUpdates++;
+                    }
                 }
             }
             if (!acceptedMaterialIds.contains(material.id())
@@ -398,6 +424,9 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
             System.arraycopy(rootWorld, 0, entry.root, 0, 12);
             entry.materialId = material.id();
             entry.packedLight = frame.packedLight(submission);
+            entry.outlineColor = frame.outlineColor(submission);
+            entry.directionalLightingProfile = frame.directionalLightingProfile();
+            commitTextureTransform(frame, submission, entry);
         }
         int retirementCount = identities.retirementCount();
         long[] removedMeshes = retirementCount == 0 ? NO_IDS : new long[retirementCount];
@@ -467,6 +496,72 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
             )) return true;
         }
         return false;
+    }
+
+    private static boolean textureTransformChanged(
+            RtActorPublishedFrame frame,
+            int submission,
+            RtActorSceneIdentityTable.Entry entry
+    ) {
+        for (int element = 0; element < 6; element++) {
+            if (Float.compare(
+                    entry.textureTransform[element],
+                    frame.textureTransformElement(submission, element)
+            ) != 0) return true;
+        }
+        return false;
+    }
+
+    private static void commitTextureTransform(
+            RtActorPublishedFrame frame,
+            int submission,
+            RtActorSceneIdentityTable.Entry entry
+    ) {
+        for (int element = 0; element < 6; element++) {
+            entry.textureTransform[element] = frame.textureTransformElement(submission, element);
+        }
+    }
+
+    private static InstanceRenderState renderState(
+            RtActorPublishedFrame frame,
+            int submission,
+            RtActorSceneIdentityTable.Entry entry,
+            RtActorRenderTypeDefinition renderType
+    ) {
+        boolean transformedUv = frame.hasTextureTransform(submission);
+        int outlineColor = frame.outlineColor(submission);
+        boolean directionalLighting = !renderType.emissive() && !renderType.noCardinalLighting();
+        if (!transformedUv && outlineColor == 0 && !directionalLighting) {
+            return InstanceRenderState.defaults();
+        }
+        InstanceRenderState.Builder builder = InstanceRenderState.builder();
+        if (transformedUv) {
+            builder.uvTransform(UvTransform.of(
+                    frame.textureTransformElement(submission, 0),
+                    frame.textureTransformElement(submission, 1),
+                    frame.textureTransformElement(submission, 2),
+                    frame.textureTransformElement(submission, 3),
+                    frame.textureTransformElement(submission, 4),
+                    frame.textureTransformElement(submission, 5)
+            ));
+        }
+        if (outlineColor != 0) {
+            builder.objectMask(entry.objectMask).outline(OutlineStyle.of(
+                    argbToRgba8(outlineColor), 1.0F
+            ));
+        }
+        if (directionalLighting) {
+            builder.directionalDiffuse(frame.directionalLightingProfile().state(
+                    renderType.perFaceLighting()
+            ));
+        }
+        return builder.build();
+    }
+
+    static int argbToRgba8(int argb) {
+        return (argb & 0xff00ff00)
+                | (argb >>> 16 & 0x000000ff)
+                | (argb << 16 & 0x00ff0000);
     }
 
     private float[] captureLocalTransforms(RtActorPublishedFrame frame, int submission) {

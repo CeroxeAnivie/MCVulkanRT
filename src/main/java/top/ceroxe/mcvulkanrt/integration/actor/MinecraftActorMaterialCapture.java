@@ -27,8 +27,12 @@ final class MinecraftActorMaterialCapture {
     private static final String PRIMARY_SAMPLER = "Sampler0";
     private static final IdentityHashMap<RenderType, Integer> RENDER_TYPE_IDS =
             new IdentityHashMap<>();
+    private static final RtActorRenderTypeSemanticTable RENDER_TYPE_SEMANTICS =
+            new RtActorRenderTypeSemanticTable();
     private static final IdentityHashMap<TextureAtlasSprite, Integer> SPRITE_IDS =
             new IdentityHashMap<>();
+    private static final RtActorSpriteDefinition[] SPRITE_DEFINITIONS =
+            new RtActorSpriteDefinition[CAPACITY];
     private static long resourceGeneration;
     private static int nextRenderTypeId;
     private static int nextSpriteId;
@@ -41,7 +45,9 @@ final class MinecraftActorMaterialCapture {
         if (generation == resourceGeneration) return;
         resourceGeneration = generation;
         RENDER_TYPE_IDS.clear();
+        RENDER_TYPE_SEMANTICS.clear();
         SPRITE_IDS.clear();
+        java.util.Arrays.fill(SPRITE_DEFINITIONS, 0, nextSpriteId, null);
         nextRenderTypeId = 0;
         nextSpriteId = 0;
     }
@@ -50,17 +56,78 @@ final class MinecraftActorMaterialCapture {
         Objects.requireNonNull(renderType, "renderType");
         Integer known = RENDER_TYPE_IDS.get(renderType);
         if (known != null) return known;
+        RenderTypeAccessor type = (RenderTypeAccessor) renderType;
+        String name = Objects.requireNonNull(type.mcvulkanrt$name(), "renderType.name");
+        RenderSetup setup = Objects.requireNonNull(type.mcvulkanrt$state(), "renderType.state");
+        RenderSetupAccessor state = (RenderSetupAccessor) (Object) setup;
+        RenderPipeline pipeline = Objects.requireNonNull(
+                state.mcvulkanrt$pipeline(), "renderType.pipeline"
+        );
+        Map<String, Object> bindings = state.mcvulkanrt$textures();
+        Object primary = bindings.get(PRIMARY_SAMPLER);
+        Identifier primaryLocation = primary == null ? null
+                : ((TextureBindingAccessor) primary).mcvulkanrt$location();
+        GpuSampler sampler = resolveSampler(primary, primaryLocation);
+        int semanticId = RENDER_TYPE_SEMANTICS.find(
+                name, pipeline, primaryLocation,
+                sampler != null,
+                sampler == null ? -1 : sampler.getAddressModeU().ordinal(),
+                sampler == null ? -1 : sampler.getAddressModeV().ordinal(),
+                sampler == null ? -1 : sampler.getMinFilter().ordinal(),
+                sampler == null ? -1 : sampler.getMagFilter().ordinal(),
+                sampler == null ? 0 : sampler.getMaxAnisotropy(),
+                state.mcvulkanrt$useLightmap(), state.mcvulkanrt$useOverlay(), bindings.size()
+        );
+        if (semanticId >= 0) return semanticId;
         if (nextRenderTypeId == CAPACITY) {
             throw new IllegalStateException("actor render-type identity capacity exhausted");
         }
         int id = nextRenderTypeId;
-        RtActorRenderTypeDefinition definition = freeze(renderType, id);
+        RtActorSamplerDefinition samplerDefinition = samplerDefinition(sampler);
+        RtActorRenderTypeDefinition definition = freeze(
+                id, name, pipeline, primaryLocation, samplerDefinition, state, bindings.size()
+        );
         if (!McAuthorityObservers.registerActorRenderType(definition)) {
             throw new IllegalStateException("actor render-type definition was rejected");
         }
+        RENDER_TYPE_SEMANTICS.insert(
+                name, pipeline, primaryLocation,
+                sampler != null,
+                sampler == null ? -1 : sampler.getAddressModeU().ordinal(),
+                sampler == null ? -1 : sampler.getAddressModeV().ordinal(),
+                sampler == null ? -1 : sampler.getMinFilter().ordinal(),
+                sampler == null ? -1 : sampler.getMagFilter().ordinal(),
+                sampler == null ? 0 : sampler.getMaxAnisotropy(),
+                state.mcvulkanrt$useLightmap(), state.mcvulkanrt$useOverlay(), bindings.size(), id
+        );
+        // Retain at most the first host object for one semantic identity. Fresh per-frame
+        // RenderTypes find the canonical semantic entry and are never added to this strong map.
         RENDER_TYPE_IDS.put(renderType, id);
         nextRenderTypeId++;
         return id;
+    }
+
+    static Matrix4f textureTransform(RenderType renderType) {
+        Objects.requireNonNull(renderType, "renderType");
+        RenderSetupAccessor state = (RenderSetupAccessor) (Object)
+                ((RenderTypeAccessor) renderType).mcvulkanrt$state();
+        ShaderDefines defines = state.mcvulkanrt$pipeline().getShaderDefines();
+        if (!hasDefine(defines, "APPLY_TEXTURE_MATRIX")) return null;
+        Matrix4f matrix = Objects.requireNonNull(
+                state.mcvulkanrt$textureTransform(), "renderType.textureTransform"
+        ).createMatrix();
+        if (!matrix.isFinite()) {
+            throw new IllegalStateException("actor texture transform is not finite");
+        }
+        return matrix;
+    }
+
+    static int retainedRenderTypeIdentityCount() {
+        return RENDER_TYPE_IDS.size();
+    }
+
+    static int renderTypeSemanticCount() {
+        return RENDER_TYPE_SEMANTICS.size();
     }
 
     static int spriteId(TextureAtlasSprite sprite) {
@@ -84,48 +151,38 @@ final class MinecraftActorMaterialCapture {
         if (!McAuthorityObservers.registerActorSprite(definition)) {
             throw new IllegalStateException("actor sprite definition was rejected");
         }
+        SPRITE_DEFINITIONS[id] = definition;
         SPRITE_IDS.put(sprite, id);
         nextSpriteId++;
         return id;
     }
 
-    private static RtActorRenderTypeDefinition freeze(RenderType renderType, int id) {
-        RenderTypeAccessor type = (RenderTypeAccessor) renderType;
-        RenderSetup setup = Objects.requireNonNull(type.mcvulkanrt$state(), "renderType.state");
-        RenderSetupAccessor state = (RenderSetupAccessor) (Object) setup;
-        RenderPipeline pipeline = Objects.requireNonNull(
-                state.mcvulkanrt$pipeline(), "renderType.pipeline"
-        );
+    static RtActorSpriteDefinition spriteDefinition(int spriteId) {
+        if (spriteId < 0 || spriteId >= nextSpriteId) return null;
+        RtActorSpriteDefinition definition = SPRITE_DEFINITIONS[spriteId];
+        return definition != null && definition.resourceGeneration() == resourceGeneration
+                ? definition : null;
+    }
+
+    private static RtActorRenderTypeDefinition freeze(
+            int id,
+            String name,
+            RenderPipeline pipeline,
+            Identifier primaryLocation,
+            RtActorSamplerDefinition samplerDefinition,
+            RenderSetupAccessor state,
+            int textureBindingCount
+    ) {
         ColorTargetState color = pipeline.getColorTargetState();
         DepthStencilState depth = pipeline.getDepthStencilState();
         ShaderDefines defines = Objects.requireNonNull(
                 pipeline.getShaderDefines(), "pipeline.shaderDefines"
         );
-        Matrix4f texture = Objects.requireNonNull(
-                state.mcvulkanrt$textureTransform(), "renderType.textureTransform"
-        ).createMatrix();
-        Map<String, Object> bindings = state.mcvulkanrt$textures();
-        Object primary = bindings.get(PRIMARY_SAMPLER);
-        Identifier primaryLocation = primary == null ? null
-                : ((TextureBindingAccessor) primary).mcvulkanrt$location();
-        GpuSampler sampler = primary == null ? null
-                : ((TextureBindingAccessor) primary).mcvulkanrt$sampler().get();
-        if (sampler == null && primaryLocation != null) {
-            sampler = Minecraft.getInstance().getTextureManager()
-                    .getTexture(primaryLocation).getSampler();
-        }
-        RtActorSamplerDefinition samplerDefinition = sampler == null
-                ? RtActorSamplerDefinition.SOURCE_DEFAULT
-                : new RtActorSamplerDefinition(
-                true, sampler.getAddressModeU().ordinal(), sampler.getAddressModeV().ordinal(),
-                sampler.getMinFilter().ordinal(), sampler.getMagFilter().ordinal(),
-                sampler.getMaxAnisotropy()
-        );
         boolean dissolve = hasDefine(defines, "DISSOLVE");
         float alphaCutoutThreshold = alphaCutoutThreshold(defines);
         return new RtActorRenderTypeDefinition(
                 resourceGeneration, id,
-                Objects.requireNonNull(type.mcvulkanrt$name(), "renderType.name"),
+                name,
                 pipeline.getLocation().toString(),
                 primaryLocation == null ? null : primaryLocation.toString(),
                 RtActorBlendMode.classify(color == null ? null : color.blendFunction()),
@@ -137,14 +194,31 @@ final class MinecraftActorMaterialCapture {
                 hasDefine(defines, "PER_FACE_LIGHTING"),
                 hasDefine(defines, "NO_CARDINAL_LIGHTING"),
                 hasDefine(defines, "APPLY_TEXTURE_MATRIX"),
-                bindings.size(),
+                textureBindingCount,
                 pipeline.isCull(), depth != null && depth.writeDepth(),
                 depth == null ? -1 : depth.depthTest().ordinal(),
                 color == null ? 0 : color.writeMask(),
                 depth == null ? 0.0F : depth.depthBiasScaleFactor(),
-                depth == null ? 0.0F : depth.depthBiasConstant(),
-                texture.m00(), texture.m10(), texture.m30(),
-                texture.m01(), texture.m11(), texture.m31()
+                depth == null ? 0.0F : depth.depthBiasConstant()
+        );
+    }
+
+    private static GpuSampler resolveSampler(Object primary, Identifier primaryLocation) {
+        GpuSampler sampler = primary == null ? null
+                : ((TextureBindingAccessor) primary).mcvulkanrt$sampler().get();
+        if (sampler == null && primaryLocation != null) {
+            sampler = Minecraft.getInstance().getTextureManager()
+                    .getTexture(primaryLocation).getSampler();
+        }
+        return sampler;
+    }
+
+    private static RtActorSamplerDefinition samplerDefinition(GpuSampler sampler) {
+        return sampler == null ? RtActorSamplerDefinition.SOURCE_DEFAULT
+                : new RtActorSamplerDefinition(
+                true, sampler.getAddressModeU().ordinal(), sampler.getAddressModeV().ordinal(),
+                sampler.getMinFilter().ordinal(), sampler.getMagFilter().ordinal(),
+                sampler.getMaxAnisotropy()
         );
     }
 

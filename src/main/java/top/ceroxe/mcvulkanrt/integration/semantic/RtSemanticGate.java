@@ -4,11 +4,22 @@ import java.util.Objects;
 
 /** Stateless G6 classifier over the closed feature inventory and audited capability matrix. */
 public final class RtSemanticGate {
+    private static final RtSemanticFeature[] FEATURES = RtSemanticFeature.values();
+    private static final RtSnapshotCapability[] SNAPSHOT_CAPABILITIES =
+            RtSnapshotCapability.values();
+    private static final RtRendererCapability[] RENDERER_CAPABILITIES =
+            RtRendererCapability.values();
+
     private RtSemanticGate() {
     }
 
-    public static RtSemanticGateReport audited031() {
+    public static RtSemanticGateReport audited052() {
         return AuditedHolder.REPORT;
+    }
+
+    /** Audited 0.5.2 renderer capabilities paired with the completed G11 input owners. */
+    public static RtSemanticGateReport auditedG11() {
+        return AuditedG11Holder.REPORT;
     }
 
     public static RtSemanticGateReport production() {
@@ -25,8 +36,8 @@ public final class RtSemanticGate {
     ) {
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(snapshots, "snapshots");
-        RtSemanticClassification[] entries = new RtSemanticClassification[RtSemanticFeature.values().length];
-        for (RtSemanticFeature feature : RtSemanticFeature.values()) {
+        RtSemanticClassification[] entries = new RtSemanticClassification[FEATURES.length];
+        for (RtSemanticFeature feature : FEATURES) {
             entries[feature.ordinal()] = classify(feature, capabilities, snapshots);
         }
         return audit(capabilities, snapshots, entries);
@@ -40,7 +51,7 @@ public final class RtSemanticGate {
         Objects.requireNonNull(capabilities, "capabilities");
         Objects.requireNonNull(snapshots, "snapshots");
         Objects.requireNonNull(candidates, "candidates");
-        RtSemanticClassification[] slots = new RtSemanticClassification[RtSemanticFeature.values().length];
+        RtSemanticClassification[] slots = new RtSemanticClassification[FEATURES.length];
         int duplicates = 0;
         for (RtSemanticClassification candidate : candidates) {
             if (candidate == null) continue;
@@ -87,7 +98,7 @@ public final class RtSemanticGate {
             long requiredMask,
             RtSnapshotCapabilityMatrix snapshots
     ) {
-        for (RtSnapshotCapability required : RtSnapshotCapability.values()) {
+        for (RtSnapshotCapability required : SNAPSHOT_CAPABILITIES) {
             if ((requiredMask & required.bit()) == 0L || snapshots.supports(required)) continue;
             return switch (required) {
                 case ANIMATION_CLOCK -> RtSemanticBlockReason.INPUT_ANIMATION_CLOCK;
@@ -114,6 +125,10 @@ public final class RtSemanticGate {
     }
 
     private static RtSemanticBlockReason baselineBlocker(RtRendererCapabilityMatrix capabilities) {
+        if (capabilities.probeStatus() == RtRendererCapabilityMatrix.ProbeStatus.PASSED
+                && capabilities.unknownMask() != 0L) {
+            return RtSemanticBlockReason.API_CAPABILITY_UNKNOWN;
+        }
         return switch (capabilities.probeStatus()) {
             case PASSED -> RtSemanticBlockReason.NONE;
             case METADATA_MISSING, BASELINE_MISMATCH -> RtSemanticBlockReason.API_BASELINE_MISMATCH;
@@ -126,7 +141,7 @@ public final class RtSemanticGate {
             long requiredMask,
             RtRendererCapabilityMatrix capabilities
     ) {
-        for (RtRendererCapability capability : RtRendererCapability.values()) {
+        for (RtRendererCapability capability : RENDERER_CAPABILITIES) {
             if ((requiredMask & capability.bit()) != 0L && !capabilities.supports(capability)) {
                 RtSemanticBlockReason reason = capability.missingReason();
                 if (reason == RtSemanticBlockReason.NONE) {
@@ -140,11 +155,16 @@ public final class RtSemanticGate {
 
     private static final class AuditedHolder {
         private static final RtSemanticGateReport REPORT =
-                evaluate(RtRendererCapabilityMatrix.audited031());
+                evaluate(RtRendererCapabilityMatrix.audited052());
+    }
+
+    private static final class AuditedG11Holder {
+        private static final RtSemanticGateReport REPORT = evaluate(
+                RtRendererCapabilityMatrix.audited052(), RtSnapshotCapabilityMatrix.g11());
     }
 
     private static final class ProductionHolder {
-        private static final RtSemanticGateReport REPORT =
-                evaluate(RtRendererPublicApiProbe.probeProduction());
+        private static final RtSemanticGateReport REPORT = evaluate(
+                RtRendererPublicApiProbe.probeProduction(), RtSnapshotCapabilityMatrix.g11());
     }
 }

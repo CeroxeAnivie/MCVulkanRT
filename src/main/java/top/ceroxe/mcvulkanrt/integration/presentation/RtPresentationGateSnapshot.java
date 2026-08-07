@@ -18,6 +18,8 @@ public record RtPresentationGateSnapshot(
         long framesRetiredForPresentFailure,
         long surfaceBlitMisses,
         long readinessBlitSkips,
+        long targetMismatchFrames,
+        long historyTextureCreations,
         long contextWaits,
         long contextWaitMaximumNanos,
         long lastFrameSequence,
@@ -35,7 +37,11 @@ public record RtPresentationGateSnapshot(
         String lastFailureType,
         String lastFailureMessage,
         boolean closed,
-        boolean gateFailed
+        boolean gateFailed,
+        long worldCompositions,
+        long repeatedWorldCompositions,
+        long postWorldPresentationReplays,
+        boolean historyReady
 ) {
     public RtPresentationGateSnapshot {
         Objects.requireNonNull(lastFailureCode, "lastFailureCode");

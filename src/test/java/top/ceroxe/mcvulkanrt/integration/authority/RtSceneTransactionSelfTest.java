@@ -19,6 +19,7 @@ import top.ceroxe.mcvulkanrt.integration.scene.RtSceneGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneLatencyHistogramSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtScenePipelineJfrSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneResidencyLimits;
+import top.ceroxe.mcvulkanrt.integration.scene.RtSceneSectionResidencyObserver;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTextureUpdateQueueSelfTestCases;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
@@ -735,6 +736,28 @@ public final class RtSceneTransactionSelfTest {
             RtSceneTransactionAssembler scene = new RtSceneTransactionAssembler(
                     gateway, stamp -> true, 8, 8, 2
             );
+            long[] acceptedIdentitylessEmpty = {0L};
+            scene.installSectionResidencyObserver(new RtSceneSectionResidencyObserver() {
+                @Override
+                public void acceptedResult(RtAssetBuildResult result) {
+                    if (result.empty() && !result.hasAssetIdentity()) {
+                        acceptedIdentitylessEmpty[0]++;
+                    }
+                }
+
+                @Override
+                public void acceptedRetirement(
+                        long sectionKey,
+                        long levelEpoch,
+                        long recordGeneration,
+                        RtSectionAssetIds ids
+                ) {
+                }
+
+                @Override
+                public void acceptedReset() {
+                }
+            });
             try {
                 check(scene.offer(RtAssetBuildResultTestFactory.empty(
                                 owner, stamp(resources, 1L, 1L), resources, null)),
@@ -750,7 +773,8 @@ public final class RtSceneTransactionSelfTest {
                 scene.tick(false);
                 check(gateway.lastTransaction().upserts().meshes().size() == 2
                                 && scene.snapshot().pendingResults() == 0
-                                && scene.snapshot().openResultLeases() == 2,
+                                && scene.snapshot().openResultLeases() == 2
+                                && acceptedIdentitylessEmpty[0] == 2L,
                         "identityless EMPTY results fragmented the bounded scene-change batch");
                 gateway.lastTicket().acceptExact();
                 scene.tick(false);

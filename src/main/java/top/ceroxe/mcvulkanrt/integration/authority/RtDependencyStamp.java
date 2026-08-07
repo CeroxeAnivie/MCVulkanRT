@@ -139,6 +139,29 @@ public final class RtDependencyStamp {
         return biomeRevisions[index];
     }
 
+    // The dependency factory emits the center at the stable middle slot of the 3x3x3 vector.
+    // These scalar accessors let post-Provider residency retain exact content identity without
+    // retaining the full 27-neighbor arrays for every resident Section.
+    long centerRecordGeneration() {
+        return recordGenerations[NEIGHBOR_COUNT / 2];
+    }
+
+    long centerGeometryRevision() {
+        return geometryRevisions[NEIGHBOR_COUNT / 2];
+    }
+
+    long centerShadingRevision() {
+        return shadingRevisions[NEIGHBOR_COUNT / 2];
+    }
+
+    long centerLightRevision() {
+        return lightRevisions[NEIGHBOR_COUNT / 2];
+    }
+
+    long centerBiomeRevision() {
+        return biomeRevisions[NEIGHBOR_COUNT / 2];
+    }
+
     @Override
     public String toString() {
         return "RtDependencyStamp[levelEpoch=" + levelEpoch

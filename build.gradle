@@ -177,6 +177,77 @@ tasks.named('test') {
     failOnNoDiscoveredTests = false
 }
 
+tasks.register('rtRendererReferenceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G0 build identity, public API/SPI, tri-state capability, and fault gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtRendererReferenceSelfTest'
+}
+
+tasks.register('verifyG0RuntimeClosure') {
+    group = 'verification'
+    description = 'Verifies the resolved RTRenderer 0.5.2 runtime closure and final nested candidate JAR.'
+    dependsOn tasks.named('remapJar')
+    doLast {
+        def expectedVersion = project.rt_renderer_version.toString()
+        def expectedModules = ['renderer-api', 'renderer-core', 'renderer-nvidia'] as Set
+        def rendererArtifacts = rtRendererRuntime.resolvedConfiguration.resolvedArtifacts
+                .findAll { artifact -> artifact.moduleVersion.id.group == 'top.ceroxe.rt' }
+        def resolvedModules = rendererArtifacts.collect { artifact -> artifact.name } as Set
+        if (resolvedModules != expectedModules) {
+            throw new GradleException(
+                    "G0 RTRenderer runtime closure mismatch: expected=${expectedModules.sort()} "
+                            + "actual=${resolvedModules.sort()}")
+        }
+        rendererArtifacts.each { artifact ->
+            if (artifact.moduleVersion.id.version != expectedVersion) {
+                throw new GradleException(
+                        "G0 mixed RTRenderer versions: ${artifact.name}="
+                                + artifact.moduleVersion.id.version + " expected=${expectedVersion}")
+            }
+        }
+
+        def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
+        def archive = new java.util.zip.ZipFile(candidate)
+        try {
+            expectedModules.each { module ->
+                def nested = "META-INF/jars/${module}-${expectedVersion}.jar"
+                if (archive.getEntry(nested) == null) {
+                    throw new GradleException("G0 final candidate is missing nested runtime artifact: ${nested}")
+                }
+            }
+        } finally {
+            archive.close()
+        }
+
+        def sha256 = { File file ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            file.withInputStream { stream ->
+                byte[] buffer = new byte[1024 * 1024]
+                int read
+                while ((read = stream.read(buffer)) >= 0) {
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().collect { byte value -> String.format('%02x', value & 0xff) }.join()
+        }
+        rendererArtifacts.sort { left, right -> left.name <=> right.name }.each { artifact ->
+            logger.lifecycle(
+                    "G0_RUNTIME_ARTIFACT module=${artifact.name} version=${expectedVersion} "
+                            + "sha256=${sha256(artifact.file)}")
+        }
+        logger.lifecycle("G0_CANDIDATE_JAR path=${candidate} sha256=${sha256(candidate)}")
+    }
+}
+
+tasks.register('g0Check') {
+    group = 'verification'
+    description = 'Runs only the cumulative G0 mechanical gate before its independent Minecraft smoke.'
+    dependsOn tasks.named('rtRendererReferenceSelfTest')
+    dependsOn tasks.named('verifyG0RuntimeClosure')
+}
+
 tasks.register('rtRendererLifecycleSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the host-only G1 lifecycle, concurrency, teardown, and throughput gate.'
@@ -297,6 +368,14 @@ tasks.register('rtFrameEnvironmentSelfTest', JavaExec) {
     systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
 }
 
+tasks.register('rtFinalProjectionTranslatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 lossless final-projection translation and fail-closed warp oracle.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.environment.RtFinalProjectionTranslatorSelfTest'
+}
+
 tasks.register('rtActorRenderStateSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G11 actor generation, offscreen, atomicity and hot-path performance gate.'
@@ -330,7 +409,57 @@ tasks.register('rtTransientFrameOwnerSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientFrameOwnerSelfTest'
 }
 
+tasks.register('rtTransientSceneCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 transient geometry Oracle and atomic scene-acceptance gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompilerSelfTest'
+}
+
+tasks.register('rtTransientHostPreparationSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 API-neutral transient preflight, Oracle and rollback gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientHostPreparationSelfTest'
+}
+
+tasks.register('rtFramePrimitiveGeometryOracleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 CFR-derived breaking, shadow and moving-block geometry Oracle.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitiveGeometryOracleSelfTest'
+}
+
+tasks.register('rtFramePrimitiveTransactionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 frame-primitive rollback, history and residency transaction gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitiveTransactionSelfTest'
+}
+
+tasks.register('rtFramePrimitivePerformanceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 mixed 0x31 allocation, latency and retained-owner gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePerformanceSelfTest'
+}
+
+tasks.register('rtReplacementReadinessGateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G12 initial-cutover, world-transition and post-cutover stability gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.release.RtReplacementReadinessGateSelfTest'
+}
+
 tasks.named('check') {
+    dependsOn tasks.named('rtRendererReferenceSelfTest')
+    dependsOn tasks.named('verifyG0RuntimeClosure')
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('mcAuthorityObserverSelfTest')
     dependsOn tasks.named('rtAuthorityRegistrySelfTest')
@@ -346,4 +475,10 @@ tasks.named('check') {
     dependsOn tasks.named('rtActorSceneCompilerSelfTest')
     dependsOn tasks.named('rtAssetResourceReloadSelfTest')
     dependsOn tasks.named('rtTransientFrameOwnerSelfTest')
+    dependsOn tasks.named('rtTransientSceneCompilerSelfTest')
+    dependsOn tasks.named('rtTransientHostPreparationSelfTest')
+    dependsOn tasks.named('rtFramePrimitiveGeometryOracleSelfTest')
+    dependsOn tasks.named('rtFramePrimitiveTransactionSelfTest')
+    dependsOn tasks.named('rtFramePrimitivePerformanceSelfTest')
+    dependsOn tasks.named('rtReplacementReadinessGateSelfTest')
 }

@@ -47,6 +47,8 @@ public record RtActorGateSnapshot(
         long modelAssetPrimitiveBytes,
         long modelMaterialResourceGeneration,
         int modelRenderTypeCount,
+        int modelHostRenderTypeIdentityCount,
+        int modelCanonicalRenderTypeCount,
         int modelSpriteCount,
         long modelMaterialRetainedBytes,
         long modelFramesOffered,
