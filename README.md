@@ -6,20 +6,21 @@ renderer 宿主项目。当前仓库已经删除旧 Minecraft bridge 实现，�
 
 ## 当前状态
 
-- 当前重新验收已闭合到 `G1`；`G2-G12` 保持冻结/未重验。
-- G0 reference/artifact/public API+SPI/runtime-isolation 与 G1
-  lifecycle/single-writer scope：累计 `PASS`。
-- 当前候选 revision：`d1f19f0dab8c`；JAR SHA-256：
-  `8C65D84100866CCAB96ADAFB5F1F2A10786DFEE4CE47F32D164D960DCA5737D4`。
+- 当前重新验收已闭合到 `G2`；`G3-G12` 保持冻结/未重验。
+- G0 reference/artifact/public API+SPI/runtime-isolation、G1 lifecycle/single-writer 与
+  G2 bounded authority observer scope：同一候选累计 `PASS`。
+- 当前候选 revision：`da49bd92a7aa`；JAR SHA-256：
+  `52742CFBFAE06BA4EAA10E8001C55BE3868763B23498B40EECAB3A7C317174AF`。
 - RTRenderer 公开基线：Maven Central `0.5.2`；27 项能力为
   `22 SUPPORTED / 5 UNSUPPORTED / 0 UNKNOWN`，公共 Provider 为 `1/1` API-major compatible。
-- G1 已用同一候选完成 `-Xmx5G`、40 秒、自动 Quick Play 进世界的日志、JFR、NMT 与
-  class histogram 直接审计；G2+ runtime marker/retained type 均为 0，lifecycle 最终债务
-  为 0，MCVulkanRT 未进入 JFR top allocation/execution。
-- 历史 G2-G12 实现与报告仍保留，供后续逐 Gate 审查；它们不是当前 PASS 证据，不得
+- 同一候选完成 `-Xmx5G`、自动 Quick Play 进世界的日志、JFR、NMT 与 class histogram
+  直接审计。G2 正常关闭时 `826607/826607`、debt/failure 全为 0；G1 随后
+  `READY -> CLOSED`、`cleanup=true`。G3+ runtime marker 和 retained owner 均为 0。
+- G2 active drain 的定长无分配统计为 P95 `0.25 ms`、max `1.2599 ms`、second-max
+  `0.3915 ms`；MCVulkanRT 未进入活动窗 JFR top allocation/execution。
+- 历史 G3-G12 实现与报告仍保留，供后续逐 Gate 审查；它们不是当前 PASS 证据，不得
   拼接成 G0-G12 联合结论。
-- 下一步只能是 G2 bounded Minecraft authority observers，并必须在同一新候选上累计
-  复验 G0+G1+G2。
+- 下一步只能是 G3 membership registry/ABA，并必须在同一新候选上累计复验 G0-G3。
 - RT replacement、GPU dispatch、presentation 和最终性能仍为 `BLOCKED/NOT_REVALIDATED`。
 
 完整证据和能力矩阵见
