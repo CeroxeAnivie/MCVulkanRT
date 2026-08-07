@@ -22,6 +22,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public static final String G1_RUNTIME_ISOLATION_MARKER =
             "MCVulkanRT G1 runtime isolation: profile=LIFECYCLE_ONLY, "
                     + "rendererOwnerInstalled=true, minecraftHooksInstalled=false";
+    public static final String G2_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G2 runtime isolation: profile=AUTHORITY_ONLY, "
+                    + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+                    + "downstreamOwnersInstalled=false";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
     private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
@@ -32,26 +36,33 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         profile.initialize(
                 RtRendererReferenceReporter::reportInstalled,
                 this::installLifecycleOnlyRuntime,
+                this::installAuthorityOnlyRuntime,
                 this::installProductionRuntime
         );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
             LOGGER.info(G0_RUNTIME_ISOLATION_MARKER);
         } else if (profile == RtClientRuntimeProfile.G1_LIFECYCLE_ONLY) {
             LOGGER.info(G1_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
+            LOGGER.info(G2_RUNTIME_ISOLATION_MARKER);
         }
     }
 
     private void installLifecycleOnlyRuntime() {
-        installRendererRuntime(false);
+        installRendererRuntime(RuntimeTopology.LIFECYCLE_ONLY);
+    }
+
+    private void installAuthorityOnlyRuntime() {
+        installRendererRuntime(RuntimeTopology.AUTHORITY_ONLY);
     }
 
     private void installProductionRuntime() {
-        installRendererRuntime(true);
+        installRendererRuntime(RuntimeTopology.PRODUCTION);
     }
 
-    private void installRendererRuntime(boolean installDownstreamOwners) {
+    private void installRendererRuntime(RuntimeTopology topology) {
         RtRendererLifecycle lifecycle = RtRendererLifecycle.production();
-        RuntimeOwner owner = new RuntimeOwner(lifecycle, installDownstreamOwners);
+        RuntimeOwner owner = new RuntimeOwner(lifecycle, topology);
         if (!ACTIVE.compareAndSet(null, owner)) {
             throw new IllegalStateException("MCVulkanRT client lifecycle was initialized twice");
         }
@@ -60,17 +71,16 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 .name("mcvulkanrt-renderer-shutdown")
                 .unstarted(MCVulkanRTClient::shutdownRenderer);
         try {
-            if (installDownstreamOwners) {
+            if (topology == RuntimeTopology.AUTHORITY_ONLY) {
+                McAuthorityFabricBindings.installObserverOnly();
+            } else if (topology == RuntimeTopology.PRODUCTION) {
                 McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
                 RtFrameRuntime.install(
                         RtFrameGateway.lifecycle(lifecycle), RtPresentationRuntime::accept);
                 RtPresentationRuntime.install();
             }
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-                if (installDownstreamOwners) McAuthorityObserverReporter.reportFinal();
-                shutdownRenderer();
-            });
+            ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdownRenderer());
             // RendererBootstrap may need the client-owned Vulkan device and surface. Starting from
             // onInitializeClient races Minecraft graphics construction and turns a recoverable
             // startup ordering issue into a terminal OPEN_FAILED epoch. CLIENT_STARTED is the
@@ -91,7 +101,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         RuntimeException failure = null;
         RuntimeOwner owner = ACTIVE.get();
         if (owner == null) return;
-        if (owner.downstreamOwnersInstalled()) {
+        if (owner.topology() == RuntimeTopology.PRODUCTION) {
             // G10 owns leases transferred by G9, so teardown follows the ownership chain backwards.
             try {
                 RtPresentationRuntime.close();
@@ -100,6 +110,13 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             }
             try {
                 RtFrameRuntime.close();
+            } catch (RuntimeException closeFailure) {
+                failure = accumulate(failure, closeFailure);
+            }
+        }
+        if (owner.topology().installsAuthorityObservers()) {
+            try {
+                owner.reportAuthorityFinalOnce();
             } catch (RuntimeException closeFailure) {
                 failure = accumulate(failure, closeFailure);
             }
@@ -134,9 +151,49 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         }
     }
 
-    private record RuntimeOwner(
-            RtRendererLifecycle lifecycle,
-            boolean downstreamOwnersInstalled
-    ) {
+    private enum RuntimeTopology {
+        LIFECYCLE_ONLY(false),
+        AUTHORITY_ONLY(true),
+        PRODUCTION(true);
+
+        private final boolean authorityObservers;
+
+        RuntimeTopology(boolean authorityObservers) {
+            this.authorityObservers = authorityObservers;
+        }
+
+        boolean installsAuthorityObservers() {
+            return authorityObservers;
+        }
+    }
+
+    private static final class RuntimeOwner {
+        private final RtRendererLifecycle lifecycle;
+        private final RuntimeTopology topology;
+        private final java.util.concurrent.atomic.AtomicBoolean authorityFinalReported =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        private RuntimeOwner(RtRendererLifecycle lifecycle, RuntimeTopology topology) {
+            this.lifecycle = lifecycle;
+            this.topology = topology;
+        }
+
+        RtRendererLifecycle lifecycle() {
+            return lifecycle;
+        }
+
+        RuntimeTopology topology() {
+            return topology;
+        }
+
+        void reportAuthorityFinalOnce() {
+            if (!authorityFinalReported.compareAndSet(false, true)) return;
+            try {
+                McAuthorityObserverReporter.reportFinal();
+            } catch (RuntimeException failure) {
+                authorityFinalReported.set(false);
+                throw failure;
+            }
+        }
     }
 }

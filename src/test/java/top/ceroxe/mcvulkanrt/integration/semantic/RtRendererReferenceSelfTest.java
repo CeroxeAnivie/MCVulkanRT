@@ -78,44 +78,64 @@ public final class RtRendererReferenceSelfTest {
             System.setProperty(property, "g0");
             check(RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G0_REFERENCE_ONLY,
                     "the explicit G0 stage did not select the isolated runtime");
-            check(!RtClientRuntimeProfile.current().installsMinecraftHooks(),
+            check(!RtClientRuntimeProfile.current().installsAuthorityHooks(),
                     "the G0 profile allowed Minecraft Mixins");
 
             AtomicInteger referenceAudits = new AtomicInteger();
             AtomicInteger lifecycleStarts = new AtomicInteger();
+            AtomicInteger authorityStarts = new AtomicInteger();
             AtomicInteger downstreamStarts = new AtomicInteger();
             RtClientRuntimeProfile.G0_REFERENCE_ONLY.initialize(
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
+                    authorityStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
             check(referenceAudits.get() == 1 && lifecycleStarts.get() == 0
-                            && downstreamStarts.get() == 0,
+                            && authorityStarts.get() == 0 && downstreamStarts.get() == 0,
                     "G0 initialized a downstream runtime owner");
 
             System.setProperty(property, "g1");
             check(RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G1_LIFECYCLE_ONLY,
                     "the explicit G1 stage did not select the lifecycle-only runtime");
-            check(!RtClientRuntimeProfile.current().installsMinecraftHooks(),
+            check(!RtClientRuntimeProfile.current().installsAuthorityHooks(),
                     "the G1 profile allowed G2+ Minecraft Mixins");
             RtClientRuntimeProfile.G1_LIFECYCLE_ONLY.initialize(
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
+                    authorityStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
             check(referenceAudits.get() == 2 && lifecycleStarts.get() == 1
-                            && downstreamStarts.get() == 0,
+                            && authorityStarts.get() == 0 && downstreamStarts.get() == 0,
                     "G1 did not isolate the lifecycle owner from production downstream owners");
+
+            System.setProperty(property, "g2");
+            check(RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G2_AUTHORITY_ONLY,
+                    "the explicit G2 stage did not select the authority-only runtime");
+            check(RtClientRuntimeProfile.current().installsAuthorityHooks()
+                            && !RtClientRuntimeProfile.current().installsProductionHooks(),
+                    "the G2 profile did not isolate raw authority hooks from production hooks");
+            RtClientRuntimeProfile.G2_AUTHORITY_ONLY.initialize(
+                    referenceAudits::incrementAndGet,
+                    lifecycleStarts::incrementAndGet,
+                    authorityStarts::incrementAndGet,
+                    downstreamStarts::incrementAndGet);
+            check(referenceAudits.get() == 3 && lifecycleStarts.get() == 1
+                            && authorityStarts.get() == 1 && downstreamStarts.get() == 0,
+                    "G2 did not isolate authority observers from G3+ owners");
 
             RtClientRuntimeProfile.PRODUCTION.initialize(
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
+                    authorityStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
-            check(referenceAudits.get() == 3 && lifecycleStarts.get() == 1
-                            && downstreamStarts.get() == 1,
+            check(referenceAudits.get() == 4 && lifecycleStarts.get() == 1
+                            && authorityStarts.get() == 1 && downstreamStarts.get() == 1,
                     "production startup did not retain the complete initialization path");
-            check(RtClientRuntimeProfile.PRODUCTION.installsMinecraftHooks(),
+            check(RtClientRuntimeProfile.PRODUCTION.installsAuthorityHooks()
+                            && RtClientRuntimeProfile.PRODUCTION.installsProductionHooks(),
                     "the production profile disabled Minecraft Mixins");
 
-            for (String invalid : new String[]{"", "G0", "G1", "g2", "production"}) {
+            for (String invalid : new String[]{"", "G0", "G1", "G2", "g3", "production"}) {
                 System.setProperty(property, invalid);
                 try {
                     RtClientRuntimeProfile.current();

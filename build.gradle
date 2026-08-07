@@ -280,6 +280,22 @@ tasks.register('mcAuthorityObserverSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverSelfTest'
 }
 
+tasks.register('rtMixinRuntimeGateSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Proves cumulative G0-G2 Mixin runtime isolation and duplicate-hook exclusion.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.mixin.RtMixinRuntimeGateSelfTest'
+}
+
+tasks.register('g2Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2 mechanical gate before the G2 Minecraft smoke.'
+    dependsOn tasks.named('g1Check')
+    dependsOn tasks.named('mcAuthorityObserverSelfTest')
+    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
+}
+
 tasks.register('rtAuthorityRegistrySelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G3 registry convergence, ABA, fault, diagnostic, and joint G2-G3 performance gate.'

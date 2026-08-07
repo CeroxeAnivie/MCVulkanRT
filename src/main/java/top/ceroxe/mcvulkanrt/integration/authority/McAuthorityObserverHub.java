@@ -215,6 +215,10 @@ public final class McAuthorityObserverHub {
         return audit.gateFailed(queue);
     }
 
+    boolean downstreamOwnersInstalled() {
+        return registry != null;
+    }
+
     RtAuthorityRegistry registry() {
         return registry;
     }

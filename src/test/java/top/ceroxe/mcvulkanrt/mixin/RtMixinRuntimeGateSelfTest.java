@@ -1,0 +1,79 @@
+package top.ceroxe.mcvulkanrt.mixin;
+
+import top.ceroxe.mcvulkanrt.RtClientRuntimeProfile;
+
+import java.util.Set;
+
+/** Proves that each isolated runtime transforms exactly the classes whose owners it installs. */
+public final class RtMixinRuntimeGateSelfTest {
+    private static final Set<String> G2_SHARED = Set.of(
+            "BlockEntityMixin",
+            "ClientChunkCacheMixin",
+            "ClientChunkCacheStorageMixin",
+            "ClientLevelEntityCallbacksMixin",
+            "ClientPacketListenerMixin",
+            "LevelChunkMixin",
+            "ParticleEngineMixin"
+    );
+    private static final Set<String> G2_ONLY = Set.of(
+            "G2AuthorityBlockEntityRenderDispatcherMixin",
+            "G2AuthorityClientLevelMixin",
+            "G2AuthorityEntityRenderDispatcherMixin",
+            "G2AuthorityGameRendererMixin",
+            "G2AuthorityLevelExtractorMixin",
+            "G2AuthorityModelManagerMixin"
+    );
+    private static final Set<String> PRODUCTION_ONLY_SAMPLES = Set.of(
+            "GameRendererMixin",
+            "HudMixin",
+            "LevelExtractorMixin",
+            "VulkanGpuSurfaceMixin"
+    );
+
+    private RtMixinRuntimeGateSelfTest() {
+    }
+
+    public static void main(String[] args) {
+        for (String mixin : union(G2_SHARED, G2_ONLY, PRODUCTION_ONLY_SAMPLES)) {
+            require(!allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, mixin),
+                    "G0 allowed " + mixin);
+            require(!allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, mixin),
+                    "G1 allowed " + mixin);
+        }
+        for (String mixin : G2_SHARED) {
+            require(allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
+                    "G2 rejected shared authority mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
+                    "production rejected shared authority mixin " + mixin);
+        }
+        for (String mixin : G2_ONLY) {
+            require(allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
+                    "G2 rejected isolated authority mixin " + mixin);
+            require(!allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
+                    "production allowed duplicate G2-only mixin " + mixin);
+        }
+        for (String mixin : PRODUCTION_ONLY_SAMPLES) {
+            require(!allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
+                    "G2 allowed production mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
+                    "production rejected " + mixin);
+        }
+        System.out.printf("G2_MIXIN_PROFILE_PASS shared=%d isolated=%d%n",
+                G2_SHARED.size(), G2_ONLY.size());
+    }
+
+    private static boolean allowed(RtClientRuntimeProfile profile, String simpleName) {
+        return RtMixinRuntimeGate.allowsMixin(profile, "top.ceroxe.mcvulkanrt.mixin." + simpleName);
+    }
+
+    @SafeVarargs
+    private static Set<String> union(Set<String>... groups) {
+        java.util.HashSet<String> result = new java.util.HashSet<>();
+        for (Set<String> group : groups) result.addAll(group);
+        return Set.copyOf(result);
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}
