@@ -4,7 +4,11 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.CA
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.FRAME_ENVIRONMENT;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.FRAME_FOG;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.FRAME_LIGHTMAP;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.FRAME_PRIMITIVE_BATCH;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.VULKAN_FRAME_INTEROP_EXTENSION;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.INSTANCE_PACKED_LIGHT;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.INSTANCE_RENDER_STATE;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.MATERIAL_ASSET;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.MATERIAL_BLEND_MODES;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.MATERIAL_EMISSIVE;
@@ -14,6 +18,8 @@ import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.ME
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.MESH_VERTEX_ATTRIBUTES;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.SCENE_INSTANCE;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.SCENE_LIGHT;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.SURFACE_OVERLAY_DEPTH;
+import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.SURFACE_OVERLAY_MULTIPLY;
 import static top.ceroxe.mcvulkanrt.integration.semantic.RtRendererCapability.TEXTURE_ASSET;
 
 /** Reusable mapping policies keep the feature inventory declarative instead of growing a giant enum. */
@@ -215,6 +221,14 @@ final class RtSemanticPolicies {
                 SCENE_INSTANCE, INSTANCE_PACKED_LIGHT);
     }
 
+    static RtSemanticPolicy entityDirectionalLighting() {
+        return policyWithInput(RtGenericMapping.INSTANCE_DIRECTIONAL_LIGHTING,
+                RtUpdateGranularity.INSTANCE_APPEARANCE,
+                RtSemanticCostClass.INSTANCE_APPEARANCE,
+                snapshots(RtSnapshotCapability.ENTITY_RENDER_STATE),
+                SCENE_INSTANCE, INSTANCE_RENDER_STATE, INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING);
+    }
+
     static RtSemanticPolicy blockEntityLight() {
         return policyWithInput(RtGenericMapping.INSTANCE_PACKED_LIGHT,
                 RtUpdateGranularity.INSTANCE_APPEARANCE,
@@ -298,13 +312,52 @@ final class RtSemanticPolicies {
                 MATERIAL_ASSET, MESH_GEOMETRY, MESH_TRIANGLE_MATERIALS, SCENE_INSTANCE);
     }
 
-    static RtSemanticPolicy transientState() {
+    static RtSemanticPolicy transientSceneState() {
         return policyWithInput(RtGenericMapping.TRANSIENT_MESH_INSTANCE,
                 RtUpdateGranularity.TRANSIENT_FRAME_LIFETIME,
                 RtSemanticCostClass.TRANSIENT_MESH_INSTANCE_CHURN,
                 snapshots(RtSnapshotCapability.TRANSIENT_RENDER_STATE),
                 TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
                 MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS, SCENE_INSTANCE);
+    }
+
+    static RtSemanticPolicy framePrimitiveState() {
+        return policyWithInput(RtGenericMapping.FRAME_PRIMITIVE_BATCH,
+                RtUpdateGranularity.TRANSIENT_FRAME_LIFETIME,
+                RtSemanticCostClass.TRANSIENT_MESH_INSTANCE_CHURN,
+                snapshots(RtSnapshotCapability.TRANSIENT_RENDER_STATE),
+                TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
+                MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS,
+                FRAME_PRIMITIVE_BATCH, INSTANCE_RENDER_STATE);
+    }
+
+    static RtSemanticPolicy surfaceFramePrimitiveState() {
+        return policyWithInput(RtGenericMapping.FRAME_PRIMITIVE_BATCH,
+                RtUpdateGranularity.TRANSIENT_FRAME_LIFETIME,
+                RtSemanticCostClass.TRANSIENT_MESH_INSTANCE_CHURN,
+                snapshots(RtSnapshotCapability.TRANSIENT_RENDER_STATE),
+                TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
+                MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS,
+                FRAME_PRIMITIVE_BATCH, INSTANCE_RENDER_STATE, SURFACE_OVERLAY_DEPTH);
+    }
+
+    static RtSemanticPolicy breakingOverlayState() {
+        return policyWithInput(RtGenericMapping.FRAME_PRIMITIVE_BATCH,
+                RtUpdateGranularity.TRANSIENT_FRAME_LIFETIME,
+                RtSemanticCostClass.TRANSIENT_MESH_INSTANCE_CHURN,
+                snapshots(RtSnapshotCapability.TRANSIENT_RENDER_STATE),
+                TEXTURE_ASSET, MATERIAL_ASSET, MESH_GEOMETRY,
+                MESH_VERTEX_ATTRIBUTES, MESH_TRIANGLE_MATERIALS,
+                FRAME_PRIMITIVE_BATCH, INSTANCE_RENDER_STATE,
+                SURFACE_OVERLAY_DEPTH, SURFACE_OVERLAY_MULTIPLY);
+    }
+
+    static RtSemanticPolicy postRtPresentationState() {
+        return policyWithInput(RtGenericMapping.POST_RT_PRESENTATION,
+                RtUpdateGranularity.TRANSIENT_FRAME_LIFETIME,
+                RtSemanticCostClass.FRAME_CONSTANTS,
+                snapshots(RtSnapshotCapability.TRANSIENT_RENDER_STATE),
+                VULKAN_FRAME_INTEROP_EXTENSION);
     }
 
     static RtSemanticPolicy cloudState() {

@@ -19,5 +19,9 @@ final class RtEntityOutlinePayloadBuffer {
     }
 
     int size() { return size; }
+    RtEntityOutlineSnapshot snapshot(int index) {
+        if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
+        return new RtEntityOutlineSnapshot(entityIds[index], colors[index]);
+    }
     long payloadBytes() { return size * 2L * Integer.BYTES; }
 }

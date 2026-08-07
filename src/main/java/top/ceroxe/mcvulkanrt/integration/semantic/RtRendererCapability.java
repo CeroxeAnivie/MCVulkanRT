@@ -17,15 +17,22 @@ public enum RtRendererCapability {
     FRAME_FOG(true, RtSemanticBlockReason.API_FRAME_FOG),
     FRAME_ENVIRONMENT(true, RtSemanticBlockReason.API_FRAME_ENVIRONMENT),
     CAMERA_MEDIUM(true, RtSemanticBlockReason.API_CAMERA_MEDIUM),
+    FRAME_PRIMITIVE_BATCH(true, RtSemanticBlockReason.API_FRAME_PRIMITIVE_BATCH),
+    INSTANCE_RENDER_STATE(true, RtSemanticBlockReason.API_INSTANCE_RENDER_STATE),
+    SURFACE_OVERLAY_DEPTH(true, RtSemanticBlockReason.API_SURFACE_OVERLAY_DEPTH),
+    SURFACE_OVERLAY_MULTIPLY(true, RtSemanticBlockReason.API_SURFACE_OVERLAY_MULTIPLY),
+    INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING(
+            true, RtSemanticBlockReason.API_INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING),
+    VULKAN_FRAME_INTEROP_EXTENSION(true, RtSemanticBlockReason.API_VULKAN_FRAME_INTEROP_EXTENSION),
 
+    INSTANCE_DOMINANT_AXIS_LIGHTING(false, RtSemanticBlockReason.NONE),
     TEXTURE_SUBRESOURCE_PATCH(false, RtSemanticBlockReason.NONE),
     SPRITE_ANIMATION_INDIRECTION(false, RtSemanticBlockReason.NONE),
-    MESH_ATTRIBUTE_PATCH_WITHOUT_BLAS(false, RtSemanticBlockReason.NONE),
     INSTANCE_CUSTOM_PAYLOAD(false, RtSemanticBlockReason.NONE),
     SKINNING_BUFFER(false, RtSemanticBlockReason.NONE),
-    TRANSIENT_BATCH(false, RtSemanticBlockReason.NONE),
-    DELTA_REFERENCE_VALIDATION(false, RtSemanticBlockReason.NONE),
-    DELTA_ACCELERATION_ACTIVE_MAP(false, RtSemanticBlockReason.NONE);
+    TRANSIENT_BATCH(false, RtSemanticBlockReason.NONE);
+
+    private static final long KNOWN_MASK = (1L << values().length) - 1L;
 
     private final boolean correctnessCapability;
     private final RtSemanticBlockReason missingReason;
@@ -57,6 +64,6 @@ public enum RtRendererCapability {
     }
 
     static long knownMask() {
-        return (1L << values().length) - 1L;
+        return KNOWN_MASK;
     }
 }

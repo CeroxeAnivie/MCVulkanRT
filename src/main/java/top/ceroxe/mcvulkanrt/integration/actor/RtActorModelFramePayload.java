@@ -49,8 +49,10 @@ final class RtActorModelFramePayload {
             int packedLight,
             int overlay,
             int tint,
+            int outlineColor,
             int flags,
             Matrix4fc rootTransform,
+            Matrix4fc textureTransform,
             Matrix4fc decalTransform
     ) {
         if (submissionCount == MAX_SUBMISSIONS) return -1;
@@ -74,10 +76,17 @@ final class RtActorModelFramePayload {
         page.packedLights[slot] = packedLight;
         page.overlays[slot] = overlay;
         page.tints[slot] = tint;
+        page.outlineColors[slot] = outlineColor;
         page.flags[slot] = flags;
         page.firstParts[slot] = partCount;
         page.partCounts[slot] = 0;
         page.rootTransforms.write(slot, rootTransform);
+        page.textureTransformPresent[slot] = 0;
+        page.writeIdentityTextureTransform(slot);
+        if (textureTransform != null) {
+            page.textureTransformPresent[slot] = 1;
+            page.writeTextureTransform(slot, textureTransform);
+        }
         page.decalPresent[slot] = 0;
         if (decalTransform != null) {
             page.decalPresent[slot] = 1;
@@ -123,7 +132,11 @@ final class RtActorModelFramePayload {
 
     RtActorModelOwnerKind ownerKind(int submission) {
         SubmissionPage page = submission(submission);
-        return RtActorModelOwnerKind.values()[page.ownerKinds[submission & SUBMISSION_PAGE_MASK]];
+        return switch (page.ownerKinds[submission & SUBMISSION_PAGE_MASK]) {
+            case 0 -> RtActorModelOwnerKind.ENTITY;
+            case 1 -> RtActorModelOwnerKind.BLOCK_ENTITY;
+            default -> throw new IllegalStateException("actor payload contains an invalid owner kind");
+        };
     }
 
     long ownerKey(int submission) {
@@ -166,6 +179,10 @@ final class RtActorModelFramePayload {
         return submission(submission).tints[submission & SUBMISSION_PAGE_MASK];
     }
 
+    int outlineColor(int submission) {
+        return submission(submission).outlineColors[submission & SUBMISSION_PAGE_MASK];
+    }
+
     int flags(int submission) {
         return submission(submission).flags[submission & SUBMISSION_PAGE_MASK];
     }
@@ -180,6 +197,17 @@ final class RtActorModelFramePayload {
 
     boolean hasDecal(int submission) {
         return submission(submission).decalPresent[submission & SUBMISSION_PAGE_MASK] != 0;
+    }
+
+    boolean hasTextureTransform(int submission) {
+        SubmissionPage page = submission(submission);
+        return page.textureTransformPresent[submission & SUBMISSION_PAGE_MASK] != 0;
+    }
+
+    float textureTransformElement(int submission, int element) {
+        if (element < 0 || element >= 6) throw new IndexOutOfBoundsException("texture element");
+        SubmissionPage page = submission(submission);
+        return page.textureTransforms[(submission & SUBMISSION_PAGE_MASK) * 6 + element];
     }
 
     float decalElement(int submission, int element) {
@@ -265,12 +293,39 @@ final class RtActorModelFramePayload {
         final int[] packedLights = new int[SUBMISSION_PAGE_SIZE];
         final int[] overlays = new int[SUBMISSION_PAGE_SIZE];
         final int[] tints = new int[SUBMISSION_PAGE_SIZE];
+        final int[] outlineColors = new int[SUBMISSION_PAGE_SIZE];
         final int[] flags = new int[SUBMISSION_PAGE_SIZE];
         final int[] firstParts = new int[SUBMISSION_PAGE_SIZE];
         final int[] partCounts = new int[SUBMISSION_PAGE_SIZE];
+        final byte[] textureTransformPresent = new byte[SUBMISSION_PAGE_SIZE];
+        final float[] textureTransforms = new float[SUBMISSION_PAGE_SIZE * 6];
         final byte[] decalPresent = new byte[SUBMISSION_PAGE_SIZE];
         final RtActorMatrixStore rootTransforms = new RtActorMatrixStore(SUBMISSION_PAGE_SIZE);
         float[] decalTransforms;
+
+        void writeIdentityTextureTransform(int slot) {
+            int offset = slot * 6;
+            textureTransforms[offset] = 1.0F;
+            textureTransforms[offset + 1] = 0.0F;
+            textureTransforms[offset + 2] = 0.0F;
+            textureTransforms[offset + 3] = 0.0F;
+            textureTransforms[offset + 4] = 1.0F;
+            textureTransforms[offset + 5] = 0.0F;
+        }
+
+        void writeTextureTransform(int slot, Matrix4fc matrix) {
+            if (!matrix.isFinite()) {
+                throw new IllegalArgumentException("texture transform must be finite");
+            }
+            int offset = slot * 6;
+            // Vanilla computes (TextureMat * vec4(u, v, 0, 1)).xy.
+            textureTransforms[offset] = matrix.m00();
+            textureTransforms[offset + 1] = matrix.m10();
+            textureTransforms[offset + 2] = matrix.m30();
+            textureTransforms[offset + 3] = matrix.m01();
+            textureTransforms[offset + 4] = matrix.m11();
+            textureTransforms[offset + 5] = matrix.m31();
+        }
 
         void writeDecal(int slot, Matrix4fc matrix) {
             if (!matrix.isFinite()) throw new IllegalArgumentException("decal transform must be finite");
@@ -295,8 +350,8 @@ final class RtActorModelFramePayload {
         }
 
         long primitiveBytes() {
-            return SUBMISSION_PAGE_SIZE * (2L * Byte.BYTES + 3L * Long.BYTES
-                    + 10L * Integer.BYTES + 16L * Float.BYTES)
+            return SUBMISSION_PAGE_SIZE * (3L * Byte.BYTES + 3L * Long.BYTES
+                    + 11L * Integer.BYTES + 22L * Float.BYTES)
                     + (decalTransforms == null ? 0L : (long) decalTransforms.length * Float.BYTES);
         }
     }

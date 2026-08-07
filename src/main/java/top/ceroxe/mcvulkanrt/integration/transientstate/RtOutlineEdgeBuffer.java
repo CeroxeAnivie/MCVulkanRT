@@ -5,9 +5,11 @@ import org.joml.Matrix4fc;
 /** Camera-relative final line segments for block/debug outline phases. */
 final class RtOutlineEdgeBuffer {
     private static final int CAPACITY = RtTransientKind.BLOCK_OUTLINE.maximumPerFrame();
+    private static final RtOutlineRenderStyle[] STYLES = RtOutlineRenderStyle.values();
     private final float[] endpoints = new float[CAPACITY * 6];
     private final float[] widths = new float[CAPACITY];
     private final int[] colors = new int[CAPACITY];
+    private final byte[] styles = new byte[CAPACITY];
     private final byte[] afterTerrain = new byte[CAPACITY];
     private int size;
 
@@ -17,10 +19,10 @@ final class RtOutlineEdgeBuffer {
             Matrix4fc pose,
             double x0, double y0, double z0,
             double x1, double y1, double z1,
-            int color, float width, boolean afterTerrain
+            int color, float width, RtOutlineRenderStyle style, boolean afterTerrain
     ) {
         if (size == CAPACITY) return false;
-        if (pose == null || !pose.isFinite() || !finite(x0, y0, z0, x1, y1, z1)
+        if (pose == null || style == null || !pose.isFinite() || !finite(x0, y0, z0, x1, y1, z1)
                 || !Float.isFinite(width) || width <= 0.0F) {
             throw new IllegalArgumentException("invalid outline-edge payload");
         }
@@ -37,6 +39,7 @@ final class RtOutlineEdgeBuffer {
             }
         }
         colors[size] = color;
+        styles[size] = (byte) style.ordinal();
         widths[size] = width;
         this.afterTerrain[size] = (byte) (afterTerrain ? 1 : 0);
         size++;
@@ -44,6 +47,16 @@ final class RtOutlineEdgeBuffer {
     }
 
     int size() { return size; }
+    RtOutlineEdgeSnapshot snapshot(int index) {
+        if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
+        int offset = index * 6;
+        return new RtOutlineEdgeSnapshot(
+                endpoints[offset], endpoints[offset + 1], endpoints[offset + 2],
+                endpoints[offset + 3], endpoints[offset + 4], endpoints[offset + 5],
+                colors[index], widths[index], STYLES[styles[index]],
+                afterTerrain[index] != 0
+        );
+    }
     long payloadBytes() { return size * (6L * Float.BYTES + Float.BYTES + Integer.BYTES + Byte.BYTES); }
 
     private static float transformX(Matrix4fc m, double x, double y, double z) {

@@ -55,6 +55,22 @@ final class RtLeashPayloadBuffer {
 
     int size() { return size; }
 
+    float transform(int index, int component) { return transforms.value(index, component); }
+    double offsetX(int index) { return vectors[index * 9]; }
+    double offsetY(int index) { return vectors[index * 9 + 1]; }
+    double offsetZ(int index) { return vectors[index * 9 + 2]; }
+    double startX(int index) { return vectors[index * 9 + 3]; }
+    double startY(int index) { return vectors[index * 9 + 4]; }
+    double startZ(int index) { return vectors[index * 9 + 5]; }
+    double endX(int index) { return vectors[index * 9 + 6]; }
+    double endY(int index) { return vectors[index * 9 + 7]; }
+    double endZ(int index) { return vectors[index * 9 + 8]; }
+    int startBlockLight(int index) { return Byte.toUnsignedInt(blockStart[index]); }
+    int endBlockLight(int index) { return Byte.toUnsignedInt(blockEnd[index]); }
+    int startSkyLight(int index) { return Byte.toUnsignedInt(skyStart[index]); }
+    int endSkyLight(int index) { return Byte.toUnsignedInt(skyEnd[index]); }
+    boolean slack(int index) { return slack[index] != 0; }
+
     RtLeashPayloadSnapshot snapshot(int index) {
         if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
         int vector = index * 9;

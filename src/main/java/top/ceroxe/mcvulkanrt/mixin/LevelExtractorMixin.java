@@ -11,6 +11,7 @@ import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.client.renderer.state.level.WeatherRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.phys.Vec3;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
@@ -65,7 +66,10 @@ abstract class LevelExtractorMixin {
             float deltaPartialTick,
             CallbackInfo callback
     ) {
-        MinecraftActorRenderStateAdapter.beginFrame();
+        MinecraftActorRenderStateAdapter.beginFrame(
+                level != null && level.dimensionType().cardinalLightType()
+                        == CardinalLighting.Type.NETHER
+        );
         Vec3 cameraPosition = camera.position();
         MinecraftTransientRenderStateAdapter.beginFrame(
                 cameraPosition.x(), cameraPosition.y(), cameraPosition.z()

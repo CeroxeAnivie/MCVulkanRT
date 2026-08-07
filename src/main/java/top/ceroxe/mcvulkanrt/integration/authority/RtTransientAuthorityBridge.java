@@ -3,20 +3,29 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientFrameOwner;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompiler;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompilerStatus;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePublication;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
+import org.joml.Matrix3fc;
 import org.joml.Matrix4fc;
 import org.joml.Quaternionfc;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtMovingBlockQuadScratch;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtMovingBlockOwnerKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtOutlineRenderStyle;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
 
 /** Narrow G3 level-epoch to G11 transient-frame bridge. */
 final class RtTransientAuthorityBridge {
     private final RtTransientFrameOwner owner = new RtTransientFrameOwner();
+    private final RtTransientSceneCompiler sceneCompiler = new RtTransientSceneCompiler();
     private RtSceneTransactionAssembler scene;
 
     void installSceneAssembler(RtSceneTransactionAssembler scene) {
         if (this.scene != null) throw new IllegalStateException("transient scene assembler installed twice");
         this.scene = java.util.Objects.requireNonNull(scene, "scene");
+        scene.installTransientCompiler(sceneCompiler);
     }
 
     void observeLevelTransition(long token) {
@@ -33,6 +42,10 @@ final class RtTransientAuthorityBridge {
 
     void beginFramePayload(double cameraX, double cameraY, double cameraZ) {
         owner.beginFramePayload(cameraX, cameraY, cameraZ);
+    }
+
+    boolean bindFrameResourceGeneration(long resourceGeneration) {
+        return owner.bindFrameResourceGeneration(resourceGeneration);
     }
 
     boolean bindFrameEnvironment(
@@ -52,14 +65,14 @@ final class RtTransientAuthorityBridge {
     }
 
     void recordParticle(
-            boolean translucent, int atlasLocationHash,
+            boolean translucent, int spriteId,
             float x, float y, float z,
             float rotationX, float rotationY, float rotationZ, float rotationW,
             float scale, float u0, float u1, float v0, float v1,
             int argb, int packedLight
     ) {
         owner.recordParticle(
-                translucent, atlasLocationHash, x, y, z,
+                translucent, spriteId, x, y, z,
                 rotationX, rotationY, rotationZ, rotationW,
                 scale, u0, u1, v0, v1, argb, packedLight
         );
@@ -75,15 +88,20 @@ final class RtTransientAuthorityBridge {
     }
 
     void recordWorldBorder(
-            double minX, double maxX, double minZ, double maxZ, int tint, double alpha
+            double minX, double maxX, double minZ, double maxZ,
+            int tint, double alpha, double renderDistance, float depthFar, float textureOffset
     ) {
-        owner.recordWorldBorder(minX, maxX, minZ, maxZ, tint, alpha);
+        owner.recordWorldBorder(
+                minX, maxX, minZ, maxZ, tint, alpha,
+                renderDistance, depthFar, textureOffset
+        );
     }
 
     void recordFire(
-            Matrix4fc transform, Quaternionfc rotation, float width, float height, int packedLight
+            Matrix4fc transform, Matrix3fc normalTransform, Quaternionfc rotation,
+            float width, float height, int packedLight
     ) {
-        owner.recordFire(transform, rotation, width, height, packedLight);
+        owner.recordFire(transform, normalTransform, rotation, width, height, packedLight);
     }
 
     void recordLeash(
@@ -113,31 +131,42 @@ final class RtTransientAuthorityBridge {
         );
     }
 
-    void recordMovingBlock(
-            Matrix4fc transform, long blockPos, long seedPos, int blockStateId,
-            int packedLight, int outlineColor,
-            int grassTint, int foliageTint, int dryFoliageTint, int waterTint,
-            float down, float up, float north, float south, float west, float east
+    boolean beginMovingBlock(
+            RtMovingBlockOwnerKind ownerKind,
+            long ownerKey,
+            long blockPos,
+            long seedPos,
+            int blockStateId,
+            Matrix4fc transform
     ) {
-        owner.recordMovingBlock(
-                transform, blockPos, seedPos, blockStateId, packedLight, outlineColor,
-                grassTint, foliageTint, dryFoliageTint, waterTint,
-                down, up, north, south, west, east
+        return owner.beginMovingBlock(
+                ownerKind, ownerKey, blockPos, seedPos, blockStateId, transform
         );
     }
 
-    void recordBlockBreaking(long blockPos, int blockStateId, int progress) {
-        owner.recordBlockBreaking(blockPos, blockStateId, progress);
+    boolean recordMovingBlockQuad(RtMovingBlockQuadScratch quad) {
+        return owner.recordMovingBlockQuad(quad);
+    }
+
+    void endMovingBlock(boolean commit) { owner.endMovingBlock(commit); }
+
+    void recordBlockBreaking(
+            long blockPos, long modelSeed, int blockStateId, int progress,
+            float offsetX, float offsetY, float offsetZ
+    ) {
+        owner.recordBlockBreaking(
+                blockPos, modelSeed, blockStateId, progress, offsetX, offsetY, offsetZ
+        );
     }
 
     void recordBlockOutlineEdge(
             Matrix4fc transform,
             double x0, double y0, double z0,
             double x1, double y1, double z1,
-            int color, float width, boolean afterTerrain
+            int color, float width, RtOutlineRenderStyle style, boolean afterTerrain
     ) {
         owner.recordBlockOutlineEdge(
-                transform, x0, y0, z0, x1, y1, z1, color, width, afterTerrain
+                transform, x0, y0, z0, x1, y1, z1, color, width, style, afterTerrain
         );
     }
 
@@ -196,10 +225,18 @@ final class RtTransientAuthorityBridge {
         owner.endFrame();
         RtTransientGateSnapshot snapshot = owner.snapshot();
         if (scene != null && snapshot.framesPublished() != 0L && !snapshot.frameOpen()) {
-            scene.transientFrame(
-                    snapshot.environmentRevision(), snapshot.environmentLevelEpoch(),
-                    snapshot.payloadKindMask()
-            );
+            boolean ready = sceneCompiler.publish(owner, snapshot);
+            RtTransientSceneCompilerStatus status = sceneCompiler.lastStatus();
+            if (ready && status == RtTransientSceneCompilerStatus.NO_CHANGES) {
+                scene.transientFrameNoChanges(
+                        snapshot.environmentRevision(), snapshot.environmentLevelEpoch()
+                );
+            } else if (!ready && status != RtTransientSceneCompilerStatus.PENDING_ACCEPTANCE) {
+                scene.transientFrameBlocked(
+                        snapshot.environmentRevision(), snapshot.environmentLevelEpoch(),
+                        status, sceneCompiler.blockerKindMask()
+                );
+            }
         }
         RtTransientStateReporter.reportAfterFrame(snapshot);
     }
@@ -212,11 +249,24 @@ final class RtTransientAuthorityBridge {
         return owner.snapshot();
     }
 
+    RtFramePrimitivePublication framePrimitivePublication(long environmentRevision) {
+        return sceneCompiler.framePrimitivePublication(environmentRevision);
+    }
+
+    void framePrimitiveSubmitted(long publicationId) {
+        sceneCompiler.framePrimitiveSubmitted(publicationId);
+    }
+
+    void framePrimitiveDiscarded(long publicationId) {
+        sceneCompiler.framePrimitiveDiscarded(publicationId);
+    }
+
     void markFailure() {
         owner.markExternalFailure();
     }
 
     void close() {
         owner.close();
+        sceneCompiler.close();
     }
 }

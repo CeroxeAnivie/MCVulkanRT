@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.ChunkPos;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotAuthority;
 
 import java.util.Objects;
@@ -31,6 +33,8 @@ public final class RtAuthorityRegistry
     private final RtEntityMembershipIndex entities;
     private final RtAuthorityReconciliationQueue reconciliation;
     private final RtContentEventBuffer contentEvents = new RtContentEventBuffer();
+    private final RtPendingContentOwnerLedger pendingContentOwners =
+            new RtPendingContentOwnerLedger();
     private final RtReadySectionQueue readySections;
     private final RtContentDependencyTracker content;
     private RtSectionRetirementGate sectionRetirementGate = RtSectionRetirementGate.IMMEDIATE;
@@ -163,6 +167,7 @@ public final class RtAuthorityRegistry
                 );
                 if (type == McAuthorityEventType.SECTION_LIGHT_DIRTY) {
                     content.stageSectionLightDirty(sequence, subject, capturedGeneration);
+                    pendingContentOwners.offerSectionLight(subject);
                 } else if (!contentEvents.offer(
                         sequence, eventType, flags, subject, secondary, payload0, payload1,
                         capturedGeneration
@@ -171,6 +176,8 @@ public final class RtAuthorityRegistry
                             RtContentEventBuffer.DEFAULT_CAPACITY,
                             (long) RtContentEventBuffer.DEFAULT_CAPACITY + 1L
                     );
+                } else {
+                    pendingContentOwners.offer(type, subject);
                 }
                 updateMaximumContentDebt();
             }
@@ -234,8 +241,12 @@ public final class RtAuthorityRegistry
         try {
             int work = contentEvents.depth() == 0
                     ? 0
-                    : contentEvents.drain(content::accept, workLimit, started, timeLimitNanos);
-            if (contentEvents.depth() == 0 && content.flushCommittedSectionLights()) work++;
+                    : contentEvents.drain(this::acceptPendingContentEvent,
+                    workLimit, started, timeLimitNanos);
+            if (contentEvents.depth() == 0 && content.flushCommittedSectionLights()) {
+                pendingContentOwners.completeSectionLights();
+                work++;
+            }
             if (work < workLimit) work += content.processResourceInvalidations(workLimit - work);
             return work;
         } catch (RuntimeException contentFailure) {
@@ -244,13 +255,60 @@ public final class RtAuthorityRegistry
         }
     }
 
+    private void acceptPendingContentEvent(
+            long sequence,
+            int eventType,
+            int flags,
+            long subject,
+            long secondary,
+            long payload0,
+            long payload1,
+            long capturedGeneration
+    ) {
+        McAuthorityEventType type = McAuthorityEventType.fromId(eventType);
+        if (type == null) {
+            health.failInvalid();
+            return;
+        }
+        try {
+            content.accept(
+                    sequence, eventType, flags, subject, secondary,
+                    payload0, payload1, capturedGeneration
+            );
+        } finally {
+            pendingContentOwners.complete(type, subject);
+        }
+    }
+
     int pendingContentEvents() {
         return contentEvents.depth() + content.pendingSectionLights()
                 + (content.resourceInvalidationPending() ? 1 : 0);
     }
 
+    /** Exact owner-local G4 barrier used by G7 preflight/capture validation. */
+    boolean snapshotAdmissionBlocked(long sectionKey) {
+        return reconciliation.hasChunkDebt(ChunkPos.pack(
+                        SectionPos.x(sectionKey), SectionPos.z(sectionKey)
+                ))
+                || pendingContentOwners.blocks(sectionKey)
+                || !sectionContentReady(sectionKey);
+    }
+
+    boolean sectionPresent(long sectionKey) {
+        return chunks.activeSection(sectionKey, levelEpoch) != null;
+    }
+
+    private boolean sectionContentReady(long sectionKey) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
+        return section != null && RtContentReadiness.ready(section, chunks, levelEpoch);
+    }
+
     long pollReadySection() {
         return readySections.poll();
+    }
+
+    long pollPreferredReadySection(long sectionKey) {
+        return readySections.pollPreferred(sectionKey);
     }
 
     boolean requeueReadySection(long sectionKey) {
@@ -305,7 +363,11 @@ public final class RtAuthorityRegistry
             long expectedLastMutationSequence,
             RtDependencyStamp dependencyStamp
     ) {
-        return !snapshotAdmissionBlocked() && content.matchesAssetBuild(
+        // Validation is exact per Section (27-neighbor vector plus resource epochs). A different
+        // Section may still have queued G3/G4 work; that unrelated global debt must not invalidate
+        // an otherwise current build or starve camera-priority cold-start admission.
+        return !snapshotAdmissionBlocked(sectionKey)
+                && content.matchesAssetBuild(
                 sectionKey, expectedLevelEpoch, expectedRecordGeneration,
                 expectedOwnerGeneration, expectedLastMutationSequence, dependencyStamp
         );
@@ -543,6 +605,31 @@ public final class RtAuthorityRegistry
         return content.sectionView(sectionKey);
     }
 
+    /** Allocation-free state read used by the bounded G12 camera-region readiness probe. */
+    boolean readSectionRegionState(
+            long sectionKey,
+            long expectedLevelEpoch,
+            RtSectionRegionState target
+    ) {
+        Objects.requireNonNull(target, "target");
+        RtSectionRecord section = chunks.activeSection(sectionKey, expectedLevelEpoch);
+        if (section == null) {
+            target.clear();
+            return false;
+        }
+        target.present = true;
+        target.empty = section.empty;
+        target.ready = RtContentReadiness.ready(section, chunks, expectedLevelEpoch);
+        target.levelEpoch = section.levelEpoch;
+        target.recordGeneration = section.generation;
+        target.chunkGeneration = section.chunkGeneration;
+        target.geometryInputRevision = section.geometryInputRevision;
+        target.shadingInputRevision = section.shadingInputRevision;
+        target.lightRevision = section.lightRevision;
+        target.biomeTintRevision = section.biomeTintRevision;
+        return true;
+    }
+
     @Override
     public void preflightSectionAuthority(
             long sectionKey,
@@ -550,11 +637,13 @@ public final class RtAuthorityRegistry
     ) {
         Objects.requireNonNull(result, "result");
         result.reset(sectionKey);
-        content.preflightSection(sectionKey, snapshotAdmissionBlocked(), result);
+        // The preflight predicate is Section-local. Outstanding G3/G4 events for other Sections
+        // are handled by the immutable dependency stamp and the exact completion validation.
+        content.preflightSection(sectionKey, snapshotAdmissionBlocked(sectionKey), result);
     }
 
     public RtDependencyStamp captureDependencyStamp(long centerSectionKey) {
-        if (snapshotAdmissionBlocked()) {
+        if (snapshotAdmissionBlocked(centerSectionKey)) {
             content.rejectStampCapture();
             return null;
         }
@@ -682,7 +771,8 @@ public final class RtAuthorityRegistry
         chunks.reset();
         entities.reset();
         reconciliation.clear();
-        contentEvents.clear();
+            contentEvents.clear();
+            pendingContentOwners.clear();
         content.reset(levelEpoch);
     }
 

@@ -15,6 +15,12 @@ public final class RtTransientAuthorityBridgeSelfTest {
         check(!hub.beginTransientFrame(), "transient frame crossed an undrained transition");
         check(hub.drain(64) == 1, "active level transition was not drained");
         check(hub.beginTransientFrame(), "converged active epoch rejected a transient frame");
+        hub.beginTransientFramePayload(0.0D, 64.0D, 0.0D);
+        check(hub.bindTransientFrameResourceGeneration(1L),
+                "transient bridge resource generation was rejected");
+        hub.bindDynamicFrameEnvironment(
+                1L, registry.levelEpoch(), 0.0D, 64.0D, 0.0D
+        );
         hub.recordTransient(RtTransientKind.ENTITY_FIRE, 2);
         hub.endTransientFrame();
         RtTransientGateSnapshot active = hub.transientStateSnapshot();

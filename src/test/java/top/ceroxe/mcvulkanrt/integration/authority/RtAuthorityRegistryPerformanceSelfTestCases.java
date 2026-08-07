@@ -13,6 +13,7 @@ final class RtAuthorityRegistryPerformanceSelfTestCases {
     // a clean compile. Keep thresholds strict and warm the exact G2->G3 path to steady state.
     private static final int WARMUP_EVENTS = 1_000_000;
     private static final int MEASURED_EVENTS = 2_000_000;
+    private static final int CHUNK_BURST_WARMUP_SAMPLES = 3;
     private static final long MINIMUM_EVENTS_PER_SECOND = 1_500_000L;
     private static final long MAXIMUM_BATCH_NANOS = 5_000_000L;
 
@@ -55,10 +56,13 @@ final class RtAuthorityRegistryPerformanceSelfTestCases {
         check(authority.entitySectionMoves() == WARMUP_EVENTS + MEASURED_EVENTS - 1L,
                 "joint performance move accounting mismatch");
         // Entity movement and Chunk admission compile different owner-query/map-growth paths.
-        // Exercise the complete burst once for correctness before the fresh steady-state sample;
-        // otherwise tiered compilation can occupy more than five percent of only 90 batches and
-        // turn the P95 gate into a clean-JVM lottery.
-        chunkBurstSample(false);
+        // Graal may enqueue level-4 compilation near the end of the first full burst, so a
+        // single warmup can still leave compilation and uncommon-trap recovery inside the next
+        // measured sample. Fixed, unmeasured, same-shape samples let that work finish without
+        // retrying until a favorable result or weakening the wall-time gate.
+        for (int sample = 0; sample < CHUNK_BURST_WARMUP_SAMPLES; sample++) {
+            chunkBurstSample(false);
+        }
         ChunkBurstSample chunkBurst = chunkBurstSample(true);
         return new PerformanceSample(
                 MEASURED_EVENTS,

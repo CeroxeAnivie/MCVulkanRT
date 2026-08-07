@@ -49,6 +49,17 @@ final class RtShadowPayloadBuffer {
     }
 
     int size() { return size; }
+    float transform(int index, int component) { return transforms.value(index, component); }
+    float radius(int index) { return values[index * 10]; }
+    float relativeX(int index) { return values[index * 10 + 1]; }
+    float relativeY(int index) { return values[index * 10 + 2]; }
+    float relativeZ(int index) { return values[index * 10 + 3]; }
+    float minX(int index) { return values[index * 10 + 4]; }
+    float minY(int index) { return values[index * 10 + 5]; }
+    float minZ(int index) { return values[index * 10 + 6]; }
+    float maxX(int index) { return values[index * 10 + 7]; }
+    float maxZ(int index) { return values[index * 10 + 8]; }
+    float alpha(int index) { return values[index * 10 + 9]; }
 
     RtShadowPayloadSnapshot snapshot(int index) {
         if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);

@@ -51,7 +51,10 @@ public final class RtFrameEnvironmentSelfTest {
                         && mapped.width() == 1920 && mapped.height() == 1080
                         && mapped.environment().cameraMedium().indexOfRefraction() == 1.333F
                         && mapped.fog().sphericalStart() == -8.0F
-                        && mapped.fog().cylindricalEnd() == 128.0F,
+                        && mapped.fog().cylindricalEnd() == 128.0F
+                        && mapped.depthProjection().known()
+                        && mapped.depthProjection().nearPlane() == 0.05F
+                        && mapped.depthProjection().farPlane() == 1024.0F,
                 "complete environment snapshot lost public frame semantics");
         check(RtFrameEnvironmentMapper.map(snapshot, compiler).lightmap() == mapped.lightmap(),
                 "unchanged lightmap rebuilt its 1 KiB frame table");

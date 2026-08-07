@@ -38,6 +38,22 @@ public final class RtStableAssetIdLedger {
         return generationScoped(6L, generationOrdinal);
     }
 
+    public static long transientTexture(int generationOrdinal) {
+        return generationScoped(7L, generationOrdinal);
+    }
+
+    public static long transientMaterial(int generationOrdinal) {
+        return generationScoped(8L, generationOrdinal);
+    }
+
+    public static long transientMesh(int generationOrdinal) {
+        return generationScoped(9L, generationOrdinal);
+    }
+
+    public static long transientInstance(int generationOrdinal) {
+        return generationScoped(10L, generationOrdinal);
+    }
+
     private static long allocate(Map<String, Long> ids, long namespace, String key) {
         String checkedKey = Objects.requireNonNull(key, "key");
         Long existing = ids.get(checkedKey);

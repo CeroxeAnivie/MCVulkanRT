@@ -6,7 +6,7 @@ public record RtParticleQuadSnapshot(
         double cameraY,
         double cameraZ,
         boolean translucent,
-        int atlasLocationHash,
+        int spriteId,
         float relativeX,
         float relativeY,
         float relativeZ,

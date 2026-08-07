@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.function.Supplier;
+import java.util.function.IntToLongFunction;
 
 /**
  * Bounded single-worker compiler for standalone actor textures.
@@ -33,6 +34,7 @@ public final class RtActorTextureCompiler implements AutoCloseable {
     private final ArrayBlockingQueue<Job> jobs;
     private final ArrayBlockingQueue<Result> completions;
     private final Supplier<RtExternalTextureResourceGeneration> externalSource;
+    private final IntToLongFunction textureIdAllocator;
     private final Thread worker;
 
     private long activeGeneration;
@@ -46,18 +48,47 @@ public final class RtActorTextureCompiler implements AutoCloseable {
     private boolean closed;
 
     public RtActorTextureCompiler() {
-        this(RtAssetResourceCatalog::externalTextures, JOB_CAPACITY);
+        this(
+                RtAssetResourceCatalog::externalTextures, JOB_CAPACITY,
+                RtStableAssetIdLedger::actorTexture, "MCVulkanRT-G11-ActorTexture"
+        );
+    }
+
+    /** Creates an isolated texture owner in the disjoint G12 transient asset namespace. */
+    public static RtActorTextureCompiler forTransientAssets() {
+        return new RtActorTextureCompiler(
+                RtAssetResourceCatalog::externalTextures, JOB_CAPACITY,
+                RtStableAssetIdLedger::transientTexture,
+                "MCVulkanRT-G12-TransientTexture"
+        );
     }
 
     RtActorTextureCompiler(Supplier<RtExternalTextureResourceGeneration> externalSource) {
-        this(externalSource, JOB_CAPACITY);
+        this(
+                externalSource, JOB_CAPACITY,
+                RtStableAssetIdLedger::actorTexture, "MCVulkanRT-G11-ActorTexture"
+        );
     }
 
     RtActorTextureCompiler(
             Supplier<RtExternalTextureResourceGeneration> externalSource,
             int queueCapacity
     ) {
+        this(
+                externalSource, queueCapacity,
+                RtStableAssetIdLedger::actorTexture, "MCVulkanRT-G11-ActorTexture"
+        );
+    }
+
+    private RtActorTextureCompiler(
+            Supplier<RtExternalTextureResourceGeneration> externalSource,
+            int queueCapacity,
+            IntToLongFunction textureIdAllocator,
+            String workerName
+    ) {
         this.externalSource = Objects.requireNonNull(externalSource, "externalSource");
+        this.textureIdAllocator = Objects.requireNonNull(textureIdAllocator, "textureIdAllocator");
+        Objects.requireNonNull(workerName, "workerName");
         if (queueCapacity <= 0 || queueCapacity > JOB_CAPACITY) {
             throw new IllegalArgumentException("actor texture queue capacity is invalid");
         }
@@ -65,7 +96,7 @@ public final class RtActorTextureCompiler implements AutoCloseable {
         completions = new ArrayBlockingQueue<>(queueCapacity);
         worker = Thread.ofPlatform()
                 .daemon(true)
-                .name("MCVulkanRT-G11-ActorTexture")
+                .name(workerName)
                 .unstarted(this::runWorker);
         worker.start();
     }
@@ -117,7 +148,7 @@ public final class RtActorTextureCompiler implements AutoCloseable {
         // Actor identities are bounded to this resource generation and may be atomically reused
         // after reload. Keeping their source strings in the process-lifetime Section ledger would
         // turn long-running skin/resource churn into an unrelated permanent heap leak.
-        long textureId = RtStableAssetIdLedger.actorTexture(entries.size() + 1);
+        long textureId = textureIdAllocator.applyAsLong(entries.size() + 1);
         Entry pending = new Entry(textureId, Status.PENDING, null, 0L);
         entries.put(key, pending);
         Job job = new Job(

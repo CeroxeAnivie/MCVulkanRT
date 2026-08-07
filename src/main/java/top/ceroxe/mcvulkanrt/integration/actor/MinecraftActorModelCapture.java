@@ -6,6 +6,7 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 
@@ -37,6 +38,9 @@ public final class MinecraftActorModelCapture {
     private static boolean blockEntitySubmitOpen;
     private static long blockEntityOwnerKey = Long.MIN_VALUE;
     private static boolean modelSubmitOpen;
+    private static boolean submitEnvelopeOpen;
+    private static RenderType submitEnvelopeSource;
+    private static int submitEnvelopeOutlineColor;
     private static int activeSubmission = -1;
     private static int nextModelId;
     private static int nextCubeId;
@@ -46,7 +50,7 @@ public final class MinecraftActorModelCapture {
 
     public static boolean beginFrame() {
         if (!enterOwnerThread()) return false;
-        if (frameOpen || blockEntitySubmitOpen || modelSubmitOpen) {
+        if (frameOpen || blockEntitySubmitOpen || modelSubmitOpen || submitEnvelopeOpen) {
             fail(new IllegalStateException("actor model capture frame reentered"));
             resetFrameState();
             return false;
@@ -62,7 +66,8 @@ public final class MinecraftActorModelCapture {
 
     public static boolean endFrame() {
         if (!frameOpen) return false;
-        boolean clean = !blockEntitySubmitOpen && !modelSubmitOpen && activeSubmission == -1;
+        boolean clean = !blockEntitySubmitOpen && !modelSubmitOpen
+                && !submitEnvelopeOpen && activeSubmission == -1;
         if (!clean) fail(new IllegalStateException("actor model capture scope leaked"));
         resetFrameState();
         return clean;
@@ -92,11 +97,56 @@ public final class MinecraftActorModelCapture {
         blockEntityOwnerKey = Long.MIN_VALUE;
     }
 
-    public static void attachSubmissionIdentity(
+    /** Exposes only the primitive frame owner key; no render-state reference crosses domains. */
+    public static long currentBlockEntityOwnerKey() {
+        return blockEntitySubmitOpen ? blockEntityOwnerKey : Long.MIN_VALUE;
+    }
+
+    public static void beginSubmitEnvelope(RenderType source, int outlineColor) {
+        if (!frameOpen) return;
+        if (submitEnvelopeOpen || source == null) {
+            fail(new IllegalStateException("actor model submit envelope reentered"));
+            submitEnvelopeOpen = false;
+            submitEnvelopeSource = null;
+            submitEnvelopeOutlineColor = 0;
+            return;
+        }
+        submitEnvelopeOpen = true;
+        submitEnvelopeSource = source;
+        submitEnvelopeOutlineColor = !source.isOutline() && outlineColor != 0
+                && source.outline().isPresent() ? outlineColor : 0;
+    }
+
+    public static void endSubmitEnvelope() {
+        submitEnvelopeOpen = false;
+        submitEnvelopeSource = null;
+        submitEnvelopeOutlineColor = 0;
+    }
+
+    public static void attachSubmissionMetadata(
+            RtActorModelSubmissionIdentityCarrier target,
+            Object state,
+            RenderType renderType,
+            PoseStack.Pose sheetedDecalPose
+    ) {
+        if (!frameOpen || target == null) return;
+        attachSubmissionIdentity(target, state);
+        if (!submitEnvelopeOpen || renderType == null) return;
+        if (renderType == submitEnvelopeSource) {
+            target.mcvulkanrt$setActorOutlineMetadata(
+                    submitEnvelopeSource.isOutline() ? 0 : submitEnvelopeOutlineColor,
+                    false
+            );
+        } else if (sheetedDecalPose == null && renderType.isOutline()
+                && submitEnvelopeOutlineColor != 0) {
+            target.mcvulkanrt$setActorOutlineMetadata(0, true);
+        }
+    }
+
+    private static void attachSubmissionIdentity(
             RtActorModelSubmissionIdentityCarrier target,
             Object state
     ) {
-        if (!frameOpen || target == null) return;
         if (state instanceof EntityRenderState entityState) {
             int entityId = ((RtEntityRenderStateIdentityCarrier) (Object) entityState)
                     .mcvulkanrt$entityId();
@@ -130,12 +180,16 @@ public final class MinecraftActorModelCapture {
         }
         RtActorModelSubmissionIdentityCarrier identity =
                 (RtActorModelSubmissionIdentityCarrier) (Object) submit;
+        if (identity.mcvulkanrt$isSyntheticActorOutline()) return false;
         RtActorModelOwnerKind kind = identity.mcvulkanrt$actorModelOwnerKind();
         long ownerKey = identity.mcvulkanrt$actorModelOwnerKey();
         if (kind == null) return false;
         try {
             int modelId = modelId(submit.model());
             int renderTypeId = MinecraftActorMaterialCapture.renderTypeId(submit.renderType());
+            var textureTransform = MinecraftActorMaterialCapture.textureTransform(
+                    submit.renderType()
+            );
             int spriteId = MinecraftActorMaterialCapture.spriteId(submit.sprite());
             int occurrence = OCCURRENCES.next(
                     kind, ownerKey, modelId, renderTypeId, spriteId
@@ -147,8 +201,10 @@ public final class MinecraftActorModelCapture {
             activeSubmission = McAuthorityObservers.beginActorModelSubmission(
                     kind, ownerKey, resourceGeneration,
                     modelId, renderTypeId, spriteId, occurrence,
-                    submit.lightCoords(), submit.overlayCoords(), submit.tintedColor(), flags,
+                    submit.lightCoords(), submit.overlayCoords(), submit.tintedColor(),
+                    identity.mcvulkanrt$actorOutlineColor(), flags,
                     submit.pose().pose(),
+                    textureTransform,
                     submit.sheetedDecalPose() == null
                             ? null : submit.sheetedDecalPose().pose()
             );
@@ -228,6 +284,9 @@ public final class MinecraftActorModelCapture {
         activeSubmission = -1;
         blockEntitySubmitOpen = false;
         blockEntityOwnerKey = Long.MIN_VALUE;
+        submitEnvelopeOpen = false;
+        submitEnvelopeSource = null;
+        submitEnvelopeOutlineColor = 0;
         frameOpen = false;
     }
 

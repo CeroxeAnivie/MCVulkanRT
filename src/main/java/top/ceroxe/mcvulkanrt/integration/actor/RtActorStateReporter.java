@@ -48,7 +48,7 @@ public final class RtActorStateReporter {
         }
         RtActorStateJfrEvent.emit(phase, snapshot);
         LOGGER.info(
-                "{} {}: verdict={}, frames={}/{}, updates=tick:{}/entityVisible:{}/beVisible:{}, membership=active:{}/{}/activate:{}/retire:{}/pending:{}/stale:{}, visibleFrame={}/{}, model=frame:{}/{}/total:{}/{}/aborted:{}/{}/assets:{}/assetBytes:{}/payloadBytes:{}/generation:{}/{}/materials=generation:{}/renderTypes:{}/sprites:{}/bytes:{}/handoff:{}/{}/pages:{}/{}, rejects=invalid:{}/wrongThread:{}/reentrant:{}/aborted:{}/capacity:{}/{}/{}, transition={}/{}, levelEpoch={}, levelActive={}, frameSequence={}, stateRevision={}, offscreen=entity:{}/be:{}, firstFailure={}/{}, frameOpen={}, closed={}",
+                "{} {}: verdict={}, frames={}/{}, updates=tick:{}/entityVisible:{}/beVisible:{}, membership=active:{}/{}/activate:{}/retire:{}/pending:{}/stale:{}, visibleFrame={}/{}, model=frame:{}/{}/total:{}/{}/aborted:{}/{}/assets:{}/assetBytes:{}/payloadBytes:{}/generation:{}/{}/materials=generation:{}/renderTypes:{}/hostIdentities:{}/canonical:{}/sprites:{}/bytes:{}/handoff:{}/{}/pages:{}/{}, rejects=invalid:{}/wrongThread:{}/reentrant:{}/aborted:{}/capacity:{}/{}/{}, transition={}/{}, levelEpoch={}, levelActive={}, frameSequence={}, stateRevision={}, offscreen=entity:{}/be:{}, firstFailure={}/{}, frameOpen={}, closed={}",
                 RUNTIME_MARKER, phase, verdict(snapshot),
                 snapshot.framesStarted(), snapshot.framesPublished(),
                 snapshot.entityTickUpdates(), snapshot.entityVisibleUpdates(),
@@ -64,6 +64,8 @@ public final class RtActorStateReporter {
                 snapshot.modelPayloadRetainedPrimitiveBytes(),
                 snapshot.modelFrameResourceGeneration(), snapshot.modelResourceGeneration(),
                 snapshot.modelMaterialResourceGeneration(), snapshot.modelRenderTypeCount(),
+                snapshot.modelHostRenderTypeIdentityCount(),
+                snapshot.modelCanonicalRenderTypeCount(),
                 snapshot.modelSpriteCount(), snapshot.modelMaterialRetainedBytes(),
                 snapshot.modelFramesOffered(), snapshot.modelFrameBackpressure(),
                 snapshot.modelSubmissionPageAllocations(), snapshot.modelPartPageAllocations(),

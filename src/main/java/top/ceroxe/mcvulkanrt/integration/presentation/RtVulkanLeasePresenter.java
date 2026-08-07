@@ -1,6 +1,10 @@
 package top.ceroxe.mcvulkanrt.integration.presentation;
 
+import com.mojang.blaze3d.systems.GpuDevice;
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.vulkan.VulkanConst;
 import com.mojang.blaze3d.vulkan.VulkanDevice;
+import com.mojang.blaze3d.vulkan.VulkanGpuTexture;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTakeoverState;
 import top.ceroxe.mcvulkanrt.integration.scene.RtTakeoverHud;
 import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
@@ -17,6 +21,10 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
     private final Map<Long, RtVulkanImportedImage> importedImages = new LinkedHashMap<>();
     private RtVulkanPresentationSession session;
     private GpuFrameLease queuedLease;
+    private GpuTexture historyTexture;
+    private VulkanGpuTexture vulkanHistoryTexture;
+    private VulkanDevice historyDevice;
+    private boolean historyReady;
     private long leasesAccepted;
     private long leasesRejectedForReadiness;
     private long queuedLeasesSuperseded;
@@ -30,6 +38,11 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
     private long framesRetiredForPresentFailure;
     private long surfaceBlitMisses;
     private long readinessBlitSkips;
+    private long targetMismatchFrames;
+    private long historyTextureCreations;
+    private long worldCompositions;
+    private long repeatedWorldCompositions;
+    private long postWorldPresentationReplays;
     private long lastFrameSequence = -1L;
     private long lastRenderedSceneRevision = -1L;
     private long lastPresentedNanos;
@@ -73,14 +86,10 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
         return true;
     }
 
-    synchronized boolean blit(
+    synchronized boolean composeWorld(
+            GpuDevice gpuDevice,
             VulkanDevice minecraftDevice,
-            long swapchainImage,
-            int swapchainFormat,
-            int swapchainWidth,
-            int swapchainHeight,
-            long surfaceAcquireSemaphore,
-            long surfacePresentSemaphore
+            VulkanGpuTexture mainTarget
     ) {
         if (closed || gateFailed) return false;
         if (semanticBlocked) {
@@ -91,56 +100,102 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
         }
         GpuFrameLease presentingLease = null;
         try {
+            Objects.requireNonNull(gpuDevice, "gpuDevice");
             ensureSession(Objects.requireNonNull(minecraftDevice, "minecraftDevice"));
+            Objects.requireNonNull(mainTarget, "mainTarget");
             session.retireCompleted();
+            ensureHistory(gpuDevice, minecraftDevice, mainTarget);
             presentingLease = queuedLease;
-            if (presentingLease == null) {
+            boolean freshFrame = presentingLease != null;
+            GpuFrameLease.FrameDescriptor descriptor = null;
+            if (freshFrame) {
+                descriptor = presentingLease.descriptor();
+                if (!matchesTarget(
+                        descriptor,
+                        VulkanConst.toVk(mainTarget.getFormat()),
+                        mainTarget.getWidth(0),
+                        mainTarget.getHeight(0)
+                )) {
+                    queuedLease = null;
+                    closeWithoutGpuUse(presentingLease);
+                    presentingLease = null;
+                    descriptor = null;
+                    freshFrame = false;
+                    targetMismatchFrames++;
+                }
+            }
+            if (!freshFrame && !historyReady) {
                 surfaceBlitMisses++;
                 publishHud();
                 return false;
             }
-            queuedLease = null;
-            GpuFrameLease.FrameDescriptor descriptor = presentingLease.descriptor();
-            RtVulkanImportedImage imported = importedImages.get(descriptor.resourceId());
-            if (imported == null) {
-                imported = RtVulkanImportedImage.importLease(
-                        minecraftDevice.vkDevice(), presentingLease
-                );
-                RtVulkanImportedImage collision = importedImages.put(descriptor.resourceId(), imported);
-                if (collision != null) {
-                    importedImages.put(descriptor.resourceId(), collision);
-                    imported.close();
-                    throw new IllegalStateException("imported image resource identity collision");
-                }
-                importsCreated++;
-            } else {
-                if (!imported.matches(descriptor)) {
-                    throw new IllegalStateException(
-                            "Provider reused a resourceId with incompatible Vulkan metadata"
+
+            if (freshFrame) {
+                queuedLease = null;
+                RtVulkanImportedImage imported = importedImages.get(descriptor.resourceId());
+                if (imported == null) {
+                    imported = RtVulkanImportedImage.importLease(
+                            minecraftDevice.vkDevice(), presentingLease
                     );
+                    RtVulkanImportedImage collision = importedImages.put(
+                            descriptor.resourceId(), imported
+                    );
+                    if (collision != null) {
+                        importedImages.put(descriptor.resourceId(), collision);
+                        imported.close();
+                        throw new IllegalStateException("imported image resource identity collision");
+                    }
+                    importsCreated++;
+                } else {
+                    if (!imported.matches(descriptor)) {
+                        throw new IllegalStateException(
+                                "Provider reused a resourceId with incompatible Vulkan metadata"
+                        );
+                    }
+                    importsReused++;
                 }
-                importsReused++;
+
+                RtVulkanPresentationSession.SubmitOutcome outcome = session.submit(
+                        presentingLease,
+                        imported,
+                        vulkanHistoryTexture.vkImage(),
+                        VulkanConst.toVk(vulkanHistoryTexture.getFormat()),
+                        vulkanHistoryTexture.getWidth(0),
+                        vulkanHistoryTexture.getHeight(0)
+                );
+                // The session now owns CPU-fence leases or has already released/closed the
+                // external-semaphore fast path. The presenter must not touch it after transfer.
+                presentingLease = null;
+                gpuSubmissions++;
+                if (outcome == RtVulkanPresentationSession.SubmitOutcome.EXTERNAL_SEMAPHORE) {
+                    externalSemaphoreReleases++;
+                }
+                historyReady = true;
+                lastFrameSequence = descriptor.frameSequence();
+                lastRenderedSceneRevision = descriptor.renderedSceneRevision();
+            } else {
+                repeatedWorldCompositions++;
             }
 
-            RtVulkanPresentationSession.SubmitOutcome outcome = session.submit(
-                    presentingLease, imported, swapchainImage, swapchainFormat,
-                    swapchainWidth, swapchainHeight,
-                    surfaceAcquireSemaphore, surfacePresentSemaphore
+            // This copy is appended after LevelRenderer's world commands and before vanilla's
+            // hand/screen/UI commands in the same Minecraft submission. The local history image
+            // decouples Provider lease turnover from display cadence without CPU readback.
+            gpuDevice.createCommandEncoder().copyTextureToTexture(
+                    historyTexture,
+                    mainTarget,
+                    0, 0, 0, 0, 0,
+                    mainTarget.getWidth(0), mainTarget.getHeight(0)
             );
-            // The session now owns CPU-fence leases or has already released/closed the external
-            // semaphore fast path. The presenter must never touch the transferred lease again.
-            presentingLease = null;
-            gpuSubmissions++;
-            if (outcome == RtVulkanPresentationSession.SubmitOutcome.EXTERNAL_SEMAPHORE) {
-                externalSemaphoreReleases++;
+            if (presentationAwaitingSurface) {
+                // The previous composed frame was never paired with a surface present (normally
+                // resize/minimize). It is retired explicitly instead of being counted twice.
+                framesRetiredForPresentFailure++;
             }
+            worldCompositions++;
             gpuSharedPathObserved = true;
-            lastFrameSequence = descriptor.frameSequence();
-            lastRenderedSceneRevision = descriptor.renderedSceneRevision();
             presentationAwaitingSurface = true;
             evictUnusedImports();
             publishHud();
-            RtPresentationReporter.periodic(snapshot());
             return true;
         } catch (Throwable failure) {
             if (presentingLease != null
@@ -155,6 +210,28 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
             publishHud();
             return false;
         }
+    }
+
+    synchronized void compositionUnavailable(String reason) {
+        if (closed || gateFailed) return;
+        fail(
+                RtPresentationFailureCode.UNSUPPORTED_INTEROP,
+                new UnsupportedOperationException(Objects.requireNonNull(reason, "reason"))
+        );
+        publishHud();
+    }
+
+    synchronized void postWorldPresentationReplayed() {
+        if (closed || gateFailed) return;
+        if (postWorldPresentationReplays >= worldCompositions) {
+            fail(
+                    RtPresentationFailureCode.INTERNAL_ERROR,
+                    new IllegalStateException("post-world presentation replay has no composition owner")
+            );
+            return;
+        }
+        postWorldPresentationReplays++;
+        RtPresentationReporter.periodic(snapshot());
     }
 
     synchronized void maintenance() {
@@ -194,6 +271,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 fail(RtPresentationFailureCode.CONSUMER_RELEASE_FAILED, failure);
             }
         }
+        if (blocked && !semanticBlocked) dropHistory();
         semanticBlocked = blocked;
         publishHud();
     }
@@ -208,6 +286,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 gpuSubmissions, externalSemaphoreReleases, cpuReleases,
                 locallyClosedLeases + sessionClosed, framesPresented,
                 framesRetiredForPresentFailure, surfaceBlitMisses, readinessBlitSkips,
+                targetMismatchFrames, historyTextureCreations,
                 session == null ? 0L : session.contextWaits(),
                 session == null ? 0L : session.contextWaitMaximumNanos(),
                 lastFrameSequence, lastRenderedSceneRevision, lastPresentedNanos,
@@ -216,7 +295,9 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 session == null ? 0 : session.pendingCpuCompletionLeases(),
                 queuedLease != null, presentationAwaitingSurface,
                 gpuSharedPathObserved, false, lastFailureCode,
-                lastFailureType, lastFailureMessage, closed, gateFailed
+                lastFailureType, lastFailureMessage, closed, gateFailed,
+                worldCompositions, repeatedWorldCompositions,
+                postWorldPresentationReplays, historyReady
         );
     }
 
@@ -225,6 +306,59 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
             session = new RtVulkanPresentationSession(device);
         } else if (!session.owns(device)) {
             throw new IllegalStateException("Minecraft Vulkan device changed during G10 lifetime");
+        }
+    }
+
+    private void ensureHistory(
+            GpuDevice gpuDevice,
+            VulkanDevice vulkanDevice,
+            VulkanGpuTexture mainTarget
+    ) {
+        boolean matches = vulkanHistoryTexture != null
+                && historyDevice == vulkanDevice
+                && vulkanHistoryTexture.getWidth(0) == mainTarget.getWidth(0)
+                && vulkanHistoryTexture.getHeight(0) == mainTarget.getHeight(0)
+                && vulkanHistoryTexture.getFormat() == mainTarget.getFormat();
+        if (matches) return;
+        dropHistory();
+        GpuTexture created = gpuDevice.createTexture(
+                "MCVulkanRT RT World History",
+                15,
+                mainTarget.getFormat(),
+                mainTarget.getWidth(0),
+                mainTarget.getHeight(0),
+                1,
+                1
+        );
+        if (!(created instanceof VulkanGpuTexture vulkanTexture)) {
+            created.close();
+            throw new UnsupportedOperationException(
+                    "Vulkan backend created a non-Vulkan history texture"
+            );
+        }
+        historyTexture = created;
+        vulkanHistoryTexture = vulkanTexture;
+        historyDevice = vulkanDevice;
+        historyReady = false;
+        historyTextureCreations++;
+        // VulkanGpuTexture records its UNDEFINED -> GENERAL initialization into Minecraft's
+        // shared encoder. Our external-image copy uses a separately submitted command buffer;
+        // submit the initialization first so host call order cannot invert the two queues.
+        // This path runs only on first cutover and resize, never once per frame.
+        vulkanDevice.createCommandEncoder().submit();
+    }
+
+    private void dropHistory() {
+        historyReady = false;
+        historyDevice = null;
+        vulkanHistoryTexture = null;
+        if (historyTexture != null) {
+            historyTexture.close();
+            historyTexture = null;
+        }
+        if (presentationAwaitingSurface) {
+            presentationAwaitingSurface = false;
+            framesRetiredForPresentFailure++;
         }
     }
 
@@ -256,6 +390,19 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
     private void closeWithoutGpuUse(GpuFrameLease lease) {
         lease.close();
         locallyClosedLeases++;
+    }
+
+    static boolean matchesTarget(
+            GpuFrameLease.FrameDescriptor descriptor,
+            int targetFormat,
+            int targetWidth,
+            int targetHeight
+    ) {
+        Objects.requireNonNull(descriptor, "descriptor");
+        return targetWidth > 0 && targetHeight > 0
+                && descriptor.format().value() == targetFormat
+                && descriptor.width() == targetWidth
+                && descriptor.height() == targetHeight;
     }
 
     private void publishHud() {
@@ -322,6 +469,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 imported.close();
                 iterator.remove();
             }
+            dropHistory();
             closed = true;
         } catch (RuntimeException failure) {
             fail(RtPresentationFailureCode.CLOSE_TIMEOUT, failure);

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.integration.asset;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.block.FluidModel;
@@ -10,10 +11,16 @@ import net.minecraft.client.renderer.block.dispatch.multipart.MultiPartModel;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureContents;
 import net.minecraft.client.resources.model.ModelManager;
+import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.random.Weighted;
 import net.minecraft.world.level.block.Block;
@@ -22,8 +29,10 @@ import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import org.joml.Vector3fc;
 import top.ceroxe.mcvulkanrt.mixin.MultiPartModelAccessor;
+import top.ceroxe.mcvulkanrt.mixin.ModelManagerAccessor;
 import top.ceroxe.mcvulkanrt.mixin.SingleVariantAccessor;
 import top.ceroxe.mcvulkanrt.mixin.WeightedVariantsAccessor;
+import top.ceroxe.mcvulkanrt.mixin.TextureAtlasAccessor;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
@@ -33,11 +42,21 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Reload-thread freezer. Every Minecraft-owned value is copied before this method returns. */
 final class RtAssetResourceCatalogBuilder {
     private static final long MAXIMUM_ANIMATION_RETAINED_BYTES = 128L << 20;
+    private static final Identifier RAIN_TEXTURE =
+            Identifier.withDefaultNamespace("textures/environment/rain.png");
+    private static final Identifier SNOW_TEXTURE =
+            Identifier.withDefaultNamespace("textures/environment/snow.png");
+    private static final Identifier WORLD_BORDER_TEXTURE =
+            Identifier.withDefaultNamespace("textures/misc/forcefield.png");
+    private static final Identifier ENTITY_SHADOW_TEXTURE =
+            Identifier.withDefaultNamespace("textures/misc/shadow.png");
     private final ModelManager modelManager;
+    private final ResourceManager resources;
     private final IdentityHashMap<BlockStateModel, RtResolvedModel> models = new IdentityHashMap<>();
     private final IdentityHashMap<BlockStateModel, Boolean> visiting = new IdentityHashMap<>();
     private final IdentityHashMap<BlockStateModelPart, Integer> partIds = new IdentityHashMap<>();
@@ -45,21 +64,31 @@ final class RtAssetResourceCatalogBuilder {
     private final IdentityHashMap<TextureAtlasSprite, FrozenTexture> texturesBySprite =
             new IdentityHashMap<>();
     private final ArrayList<TextureAsset> textures = new ArrayList<>();
+    /** Index-aligned with textures so other semantic domains can reuse the exact frozen asset. */
+    private final ArrayList<String> textureLogicalKeys = new ArrayList<>();
     private final Map<MaterialKey, MaterialAsset> materialsByKey = new HashMap<>();
     private final ArrayList<MaterialAsset> materials = new ArrayList<>();
+    /** Texture IDs retained for frame-time consumers outside the static model/material graph. */
+    private final java.util.HashSet<Long> runtimeTextureOwners = new java.util.HashSet<>();
     private final ArrayList<RtAnimatedTextureTimeline> animatedTextures = new ArrayList<>();
     private final ArrayList<BlockStateModelPart> multipartScratch = new ArrayList<>();
     private long retainedPixelBytes;
     private long animationRetainedPixelBytes;
 
-    private RtAssetResourceCatalogBuilder(ModelManager modelManager) {
+    private RtAssetResourceCatalogBuilder(ModelManager modelManager, ResourceManager resources) {
         this.modelManager = Objects.requireNonNull(modelManager, "modelManager");
+        this.resources = Objects.requireNonNull(resources, "resources");
     }
 
-    static RtAssetResourceGeneration build(ModelManager modelManager, long generation) {
+    static RtAssetResourceGeneration build(
+            ModelManager modelManager,
+            ResourceManager resources,
+            long generation
+    ) {
         if (generation <= 0L) throw new IllegalArgumentException("generation must be positive");
         long started = System.nanoTime();
-        RtAssetResourceCatalogBuilder builder = new RtAssetResourceCatalogBuilder(modelManager);
+        RtAssetResourceCatalogBuilder builder =
+                new RtAssetResourceCatalogBuilder(modelManager, resources);
         return builder.buildGeneration(generation, started);
     }
 
@@ -112,6 +141,36 @@ final class RtAssetResourceCatalogBuilder {
                 throw new IllegalStateException("fluid state registry contains an ID hole at " + stateId);
             }
         }
+        // Particles are selected only at frame extraction time and therefore are not reachable
+        // from the block/fluid model graph above. Freeze their complete atlas identity now, while
+        // the successful reload owns stable SpriteContents; first particle appearance must never
+        // perform PNG I/O or copy live atlas pixels on the render thread.
+        var atlasManager = ((ModelManagerAccessor) (Object) modelManager).mcvulkanrt$atlasManager();
+        // FlameFeatureRenderer resolves these sprites dynamically rather than through the block
+        // model graph, so make their transaction closure explicit as well.
+        markRuntimeTexture(freezeTexture(atlasManager.get(ModelBakery.FIRE_0)));
+        markRuntimeTexture(freezeTexture(atlasManager.get(ModelBakery.FIRE_1)));
+        TextureAtlas particleAtlas = atlasManager.getAtlasOrThrow(AtlasIds.PARTICLES);
+        for (TextureAtlasSprite sprite :
+                ((TextureAtlasAccessor) (Object) particleAtlas).mcvulkanrt$sprites()) {
+            markRuntimeTexture(freezeTexture(sprite));
+        }
+        // These are standalone resources rather than atlas sprites. Freezing them inside the
+        // reload transaction prevents first-weather PNG I/O on the render owner and guarantees
+        // that weather geometry and pixels always share one resource generation.
+        freezeStandaloneTexture(RAIN_TEXTURE);
+        freezeStandaloneTexture(SNOW_TEXTURE);
+        freezeStandaloneTexture(WORLD_BORDER_TEXTURE);
+        // ShadowFeatureRenderer resolves this texture outside both the block-model graph and the
+        // particle atlas. Freezing it at reload makes a future decal transaction generation-safe;
+        // it must never trigger first-use resource I/O on the render owner.
+        freezeStandaloneTexture(ENTITY_SHADOW_TEXTURE);
+        // Breaking overlays are selected by progress at the world-submit boundary, not by the
+        // block model graph. Freeze the exact vanilla stage locations in the same generation so
+        // a future surface-overlay batch never performs first-use I/O or mixes texture epochs.
+        for (int progress = 0; progress < ModelBakery.DESTROY_STAGE_COUNT; progress++) {
+            freezeStandaloneTexture(breakingTextureLocation(progress));
+        }
         long elapsed = Math.max(0L, System.nanoTime() - started);
         return new RtAssetResourceGeneration(
                 generation, stateModels, blockStates,
@@ -120,8 +179,17 @@ final class RtAssetResourceCatalogBuilder {
                 textures.toArray(TextureAsset[]::new),
                 materials.toArray(MaterialAsset[]::new),
                 animatedTextures.toArray(RtAnimatedTextureTimeline[]::new),
+                textureLogicalKeys.toArray(String[]::new),
+                Set.copyOf(runtimeTextureOwners),
                 retainedPixelBytes, elapsed
         );
+    }
+
+    static Identifier breakingTextureLocation(int progress) {
+        if (progress < 0 || progress >= ModelBakery.DESTROY_STAGE_COUNT) {
+            throw new IllegalArgumentException("breaking progress is out of range");
+        }
+        return ModelBakery.BREAKING_LOCATIONS.get(progress);
     }
 
     private RtResolvedFluidModel freezeFluidModel(FluidModel model) {
@@ -252,7 +320,7 @@ final class RtAssetResourceCatalogBuilder {
                     .addressModes(TextureAsset.AddressMode.CLAMP_TO_EDGE,
                             TextureAsset.AddressMode.CLAMP_TO_EDGE)
                     .filter(TextureAsset.Filter.NEAREST)
-                    .pixelsRgba8(rgba8)
+                    .mipChainRgba8(RtSpriteAnimationFreezer.mipLevelCount(contents), rgba8)
                     .build();
             retainedPixelBytes = Math.addExact(retainedPixelBytes, rgba8.length);
         } else {
@@ -269,7 +337,56 @@ final class RtAssetResourceCatalogBuilder {
         FrozenTexture frozen = new FrozenTexture(asset, logicalKey, animation != null);
         texturesBySprite.put(sprite, frozen);
         textures.add(asset);
+        textureLogicalKeys.add(logicalKey);
         return frozen;
+    }
+
+    private void freezeStandaloneTexture(Identifier location) {
+        try (TextureContents contents = TextureContents.load(resources, location)) {
+            NativeImage image = contents.image();
+            int width = image.getWidth();
+            int height = image.getHeight();
+            int pixelBytes = Math.toIntExact(Math.multiplyExact(
+                    Math.multiplyExact((long) width, height), 4L
+            ));
+            byte[] rgba8 = new byte[pixelBytes];
+            int cursor = 0;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int argb = image.getPixel(x, y);
+                    rgba8[cursor++] = (byte) (argb >>> 16);
+                    rgba8[cursor++] = (byte) (argb >>> 8);
+                    rgba8[cursor++] = (byte) argb;
+                    rgba8[cursor++] = (byte) (argb >>> 24);
+                }
+            }
+            String logicalKey = location.toString();
+            TextureAsset texture = TextureAsset.builder(
+                            RtStableAssetIdLedger.texture(logicalKey), width, height
+                    )
+                    .addressModes(
+                            contents.clamp() ? TextureAsset.AddressMode.CLAMP_TO_EDGE
+                                    : TextureAsset.AddressMode.REPEAT,
+                            contents.clamp() ? TextureAsset.AddressMode.CLAMP_TO_EDGE
+                                    : TextureAsset.AddressMode.REPEAT
+                    )
+                    .filter(contents.blur() ? TextureAsset.Filter.LINEAR
+                            : TextureAsset.Filter.NEAREST)
+                    .pixelsRgba8(rgba8)
+                    .build();
+            textures.add(texture);
+            textureLogicalKeys.add(logicalKey);
+            runtimeTextureOwners.add(texture.id());
+            retainedPixelBytes = Math.addExact(retainedPixelBytes, rgba8.length);
+        } catch (Exception failure) {
+            throw new IllegalStateException(
+                    "failed to freeze required standalone texture " + location, failure
+            );
+        }
+    }
+
+    private void markRuntimeTexture(FrozenTexture texture) {
+        runtimeTextureOwners.add(texture.asset.id());
     }
 
     private MaterialAsset freezeMaterial(FrozenTexture texture, ChunkSectionLayer layer, int emission) {

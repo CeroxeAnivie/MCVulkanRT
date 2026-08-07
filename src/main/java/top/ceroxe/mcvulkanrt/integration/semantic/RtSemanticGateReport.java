@@ -6,6 +6,7 @@ import java.util.Objects;
 public final class RtSemanticGateReport {
     private static final long FINGERPRINT_SEED = 0xcbf2_9ce4_8422_2325L;
     private static final long FINGERPRINT_PRIME = 0x0000_0100_0000_01b3L;
+    private static final RtSemanticFeature[] FEATURES = RtSemanticFeature.values();
 
     private final RtRendererCapabilityMatrix capabilityMatrix;
     private final RtSnapshotCapabilityMatrix snapshotCapabilityMatrix;
@@ -34,7 +35,7 @@ public final class RtSemanticGateReport {
         this.snapshotCapabilityMatrix = Objects.requireNonNull(
                 snapshotCapabilityMatrix, "snapshotCapabilityMatrix");
         this.classifications = Objects.requireNonNull(classifications, "classifications").clone();
-        if (this.classifications.length != RtSemanticFeature.values().length) {
+        if (this.classifications.length != FEATURES.length) {
             throw new IllegalArgumentException("classification table must match feature cardinality");
         }
         if (duplicateCount < 0) throw new IllegalArgumentException("duplicateCount must be non-negative");
@@ -51,12 +52,13 @@ public final class RtSemanticGateReport {
         int highCost = 0;
         int debtFeatures = 0;
         int debtOccurrences = 0;
-        long hash = mix(FINGERPRINT_SEED, capabilityMatrix.capabilityMask());
+        long hash = mix(FINGERPRINT_SEED, capabilityMatrix.supportedMask());
+        hash = mix(hash, capabilityMatrix.unsupportedMask());
         hash = mix(hash, capabilityMatrix.probeStatus().ordinal());
         hash = mix(hash, capabilityMatrix.apiVersion().hashCode());
         hash = mix(hash, snapshotCapabilityMatrix.capabilityMask());
 
-        for (RtSemanticFeature feature : RtSemanticFeature.values()) {
+        for (RtSemanticFeature feature : FEATURES) {
             RtSemanticClassification classification = this.classifications[feature.ordinal()];
             hash = mix(hash, feature.ordinal());
             if (classification == null) {
@@ -185,7 +187,8 @@ public final class RtSemanticGateReport {
     /** G6 additionally requires the audited API metadata and public contract probe to be valid. */
     public boolean scopePassed() {
         return classificationComplete()
-                && capabilityMatrix.probeStatus() == RtRendererCapabilityMatrix.ProbeStatus.PASSED;
+                && capabilityMatrix.probeStatus() == RtRendererCapabilityMatrix.ProbeStatus.PASSED
+                && capabilityMatrix.unknownCount() == 0;
     }
 
     public boolean gateFailed() {

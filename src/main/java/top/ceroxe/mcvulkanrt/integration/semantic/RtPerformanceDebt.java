@@ -2,15 +2,17 @@ package top.ceroxe.mcvulkanrt.integration.semantic;
 
 /** Unclosed G6 performance risks that must remain visible through G12. */
 public enum RtPerformanceDebt {
-    APPLY_FULL_SCENE_REFERENCE_SCAN,
-    ACCELERATION_ACTIVE_MAP_COPY,
-    MESH_WRITE_REBUILDS_BLAS,
+    PROVIDER_SCENE_APPLY_UNMEASURED,
+    PROVIDER_ACCELERATION_UPDATE_UNMEASURED,
+    PROVIDER_MESH_UPDATE_UNMEASURED,
     FULL_TEXTURE_GENERATION_UPLOAD,
     NO_SPRITE_ANIMATION_INDIRECTION,
     NO_GENERIC_INSTANCE_PAYLOAD,
     CPU_DEFORM_UPLOAD_BLAS,
     NO_TRANSIENT_BATCH,
     TRANSFORM_REQUIRES_TLAS_UPDATE;
+
+    private static final long KNOWN_MASK = (1L << values().length) - 1L;
 
     public long bit() {
         return 1L << ordinal();
@@ -26,6 +28,6 @@ public enum RtPerformanceDebt {
     }
 
     static long knownMask() {
-        return (1L << values().length) - 1L;
+        return KNOWN_MASK;
     }
 }

@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
-/** Cold-test/consumer view of one fully committed debug gizmo command. */
+/** Cold Oracle view of one presentation-owned, fully committed debug gizmo command. */
 public record RtDebugGizmoSnapshot(
         RtDebugGizmoPrimitiveKind kind,
         boolean opaque,

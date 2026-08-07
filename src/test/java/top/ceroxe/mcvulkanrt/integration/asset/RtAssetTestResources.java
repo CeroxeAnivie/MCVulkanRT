@@ -18,7 +18,32 @@ public final class RtAssetTestResources {
 
     public static RtAssetResourceGeneration cube(long generation, boolean ambientOcclusion, boolean animated) {
         return cube(generation, ambientOcclusion, animated, false,
-                Blocks.STONE.defaultBlockState(), -1);
+                Blocks.STONE.defaultBlockState(), -1, null);
+    }
+
+    /** Adds one exact cross-domain texture key without bypassing generation validation. */
+    public static RtAssetResourceGeneration cubeWithTextureLogicalKey(
+            long generation,
+            String logicalKey
+    ) {
+        if (logicalKey == null || logicalKey.isEmpty()) {
+            throw new IllegalArgumentException("logicalKey");
+        }
+        return cubeWithTextureLogicalKeys(generation, logicalKey);
+    }
+
+    public static RtAssetResourceGeneration cubeWithTextureLogicalKeys(
+            long generation,
+            String... logicalKeys
+    ) {
+        if (logicalKeys == null || logicalKeys.length == 0) {
+            throw new IllegalArgumentException("logicalKeys");
+        }
+        for (String key : logicalKeys) {
+            if (key == null || key.isEmpty()) throw new IllegalArgumentException("logicalKeys");
+        }
+        return cube(generation, false, false, false,
+                Blocks.STONE.defaultBlockState(), -1, logicalKeys.clone());
     }
 
     /** Installs one detached candidate through the same two-phase catalog boundary as a reload. */
@@ -34,12 +59,12 @@ public final class RtAssetTestResources {
 
     public static RtAssetResourceGeneration emissiveCube(long generation, boolean ambientOcclusion) {
         return cube(generation, ambientOcclusion, false, false,
-                Blocks.GLOWSTONE.defaultBlockState(), -1);
+                Blocks.GLOWSTONE.defaultBlockState(), -1, null);
     }
 
     public static RtAssetResourceGeneration tintedCube(long generation, boolean ambientOcclusion) {
         return cube(generation, ambientOcclusion, false, false,
-                Blocks.STONE.defaultBlockState(), 0);
+                Blocks.STONE.defaultBlockState(), 0, null);
     }
 
     public static RtAssetResourceGeneration cubeWithInvisibleAirFallback(
@@ -48,7 +73,7 @@ public final class RtAssetTestResources {
             boolean animated
     ) {
         return cube(generation, ambientOcclusion, animated, true,
-                Blocks.STONE.defaultBlockState(), -1);
+                Blocks.STONE.defaultBlockState(), -1, null);
     }
 
     public static RtAssetResourceGeneration fluid(
@@ -105,7 +130,8 @@ public final class RtAssetTestResources {
             boolean animated,
             boolean airUsesCubeFallback,
             BlockState renderedState,
-            int tintIndex
+            int tintIndex,
+            String[] textureLogicalKeys
     ) {
         BlockState air = Blocks.AIR.defaultBlockState();
         int airId = Block.getId(air);
@@ -125,17 +151,32 @@ public final class RtAssetTestResources {
         if (airUsesCubeFallback) models[airId] = cube;
 
         RtAnimatedTextureTimeline animation = animated ? testAnimation(1L) : null;
-        TextureAsset texture = animation == null
-                ? TextureAsset.color(1L, 1, 1, new byte[]{-1, -1, -1, -1})
-                : animation.initialTexture();
-        MaterialAsset material = MaterialAsset.builder(2L).baseColorTexture(texture).build();
+        int textureCount = textureLogicalKeys == null ? 1 : textureLogicalKeys.length;
+        TextureAsset[] textureAssets = new TextureAsset[textureCount];
+        for (int index = 0; index < textureCount; index++) {
+            textureAssets[index] = index == 0 && animation != null
+                    ? animation.initialTexture()
+                    : TextureAsset.color(index + 1L, 1, 1,
+                    new byte[]{-1, -1, -1, -1});
+        }
+        TextureAsset texture = textureAssets[0];
+        MaterialAsset[] materialAssets = new MaterialAsset[textureCount];
+        for (int index = 0; index < textureCount; index++) {
+            materialAssets[index] = MaterialAsset.builder(index + 2L)
+                    .baseColorTexture(textureAssets[index]).build();
+        }
+        MaterialAsset material = materialAssets[0];
         RtResolvedQuad[][] buckets = new RtResolvedQuad[RtResolvedPart.UNCULLED_BUCKET + 1][];
         for (Direction direction : Direction.values()) {
             buckets[direction.ordinal()] = new RtResolvedQuad[]{
                     quad(direction, material.id(), tintIndex, animated)
             };
         }
-        buckets[RtResolvedPart.UNCULLED_BUCKET] = new RtResolvedQuad[0];
+        RtResolvedQuad[] closureQuads = new RtResolvedQuad[Math.max(0, textureCount - 1)];
+        for (int index = 1; index < textureCount; index++) {
+            closureQuads[index - 1] = quad(Direction.UP, materialAssets[index].id(), -1, false);
+        }
+        buckets[RtResolvedPart.UNCULLED_BUCKET] = closureQuads;
         int maximumFluidStateId = 0;
         for (FluidState state : Fluid.FLUID_STATE_REGISTRY) {
             maximumFluidStateId = Math.max(maximumFluidStateId, Fluid.FLUID_STATE_REGISTRY.getId(state));
@@ -148,10 +189,12 @@ public final class RtAssetTestResources {
                 generation, models, states,
                 new RtResolvedPart[]{new RtResolvedPart(buckets, ambientOcclusion)},
                 tints, fluidModels,
-                new TextureAsset[]{texture}, new MaterialAsset[]{material},
+                textureAssets, materialAssets,
                 animation == null ? new RtAnimatedTextureTimeline[0]
                         : new RtAnimatedTextureTimeline[]{animation},
-                animation == null ? 4L : animation.retainedPixelBytes(), 1L
+                textureLogicalKeys == null ? new String[0] : textureLogicalKeys,
+                animation == null ? textureCount * 4L
+                        : animation.retainedPixelBytes() + (textureCount - 1L) * 4L, 1L
         );
     }
 

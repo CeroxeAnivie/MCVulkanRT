@@ -59,6 +59,18 @@ final class RtSectionResidencyPriority {
         return changes;
     }
 
+    int cameraSectionX() {
+        return cameraSectionX;
+    }
+
+    int cameraSectionY() {
+        return cameraSectionY;
+    }
+
+    int cameraSectionZ() {
+        return cameraSectionZ;
+    }
+
     private static long saturatedSquare(long value) {
         long magnitude = Math.abs(value);
         if (magnitude > 1_000_000_000L) return Long.MAX_VALUE / 3L;

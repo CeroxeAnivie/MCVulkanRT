@@ -24,6 +24,8 @@ public enum RtSnapshotCapability {
     TRANSIENT_RENDER_STATE,
     FRAME_ENVIRONMENT;
 
+    private static final long KNOWN_MASK = (1L << values().length) - 1L;
+
     public long bit() {
         return 1L << ordinal();
     }
@@ -38,6 +40,6 @@ public enum RtSnapshotCapability {
     }
 
     static long knownMask() {
-        return (1L << values().length) - 1L;
+        return KNOWN_MASK;
     }
 }

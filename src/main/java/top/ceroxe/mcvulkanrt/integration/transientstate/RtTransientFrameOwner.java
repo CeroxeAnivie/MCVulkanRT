@@ -3,10 +3,16 @@ package top.ceroxe.mcvulkanrt.integration.transientstate;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 import org.joml.Matrix4fc;
+import org.joml.Matrix3fc;
 import org.joml.Quaternionfc;
 
 /** Single-writer, bounded G11 transient lifetime and budget owner. */
 public final class RtTransientFrameOwner implements RtTransientCaptureSink {
+    private static final org.slf4j.Logger LOGGER =
+            org.slf4j.LoggerFactory.getLogger("MCVulkanRT/G11Transient");
+    private static final org.joml.Matrix4f IDENTITY_TRANSFORM = new org.joml.Matrix4f();
+    private static final RtTransientFailureCode[] FAILURE_CODES = RtTransientFailureCode.values();
+    private static final RtTransientFailureSite[] FAILURE_SITES = RtTransientFailureSite.values();
     private static final long UNBOUND_THREAD = -1L;
 
     private final long[] currentCounts = new long[RtTransientKind.values().length];
@@ -30,11 +36,15 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
     private double worldBorderMaxZ;
     private int worldBorderTint;
     private double worldBorderAlpha;
+    private double worldBorderRenderDistance;
+    private float worldBorderDepthFar;
+    private float worldBorderTextureOffset;
 
     private final AtomicLong ownerThreadId = new AtomicLong(UNBOUND_THREAD);
     private final AtomicLong wrongThreadAccesses = new AtomicLong();
     /** Code and site are published atomically so cold diagnostics can never observe a torn pair. */
     private final AtomicLong firstFailure = new AtomicLong();
+    private boolean particleInvalidReported;
     private volatile long observedTransitionToken;
     private volatile long appliedTransitionToken;
     private volatile long levelEpoch;
@@ -54,6 +64,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
     private long totalPayloadBytes;
     private long environmentRevision;
     private long environmentLevelEpoch;
+    private long resourceGeneration;
     private double frameCameraX;
     private double frameCameraY;
     private double frameCameraZ;
@@ -130,6 +141,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         worldBorderPresent = false;
         environmentRevision = 0L;
         environmentLevelEpoch = 0L;
+        resourceGeneration = 0L;
         frameCameraBound = false;
         frameSequence = next;
         frameOpen = true;
@@ -172,6 +184,20 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         return true;
     }
 
+    /** Binds every transient asset lookup to the exact reload generation active at extraction. */
+    public boolean bindFrameResourceGeneration(long generation) {
+        if (!enterOwnerThread() || !frameOpen) return false;
+        if (generation <= 0L || resourceGeneration != 0L) {
+            fail(
+                    RtTransientFailureCode.ENVIRONMENT_CAUSALITY,
+                    RtTransientFailureSite.FRAME_RESOURCE_GENERATION
+            );
+            return false;
+        }
+        resourceGeneration = generation;
+        return true;
+    }
+
     @Override
     public void record(RtTransientKind kind, int amount) {
         // Thread ownership is the first gate. A bad caller must not mutate even diagnostic
@@ -198,7 +224,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
     @Override
     public void recordParticle(
             boolean translucent,
-            int atlasLocationHash,
+            int spriteId,
             float x,
             float y,
             float z,
@@ -217,7 +243,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         if (!enterOwnerThread() || !frameOpen) return;
         try {
             if (!particleQuads.add(
-                    translucent, atlasLocationHash, x, y, z,
+                    translucent, spriteId, x, y, z,
                     rotationX, rotationY, rotationZ, rotationW,
                     scale, u0, u1, v0, v1, argb, packedLight
             )) {
@@ -228,12 +254,25 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
             currentCounts[RtTransientKind.PARTICLE_QUAD.ordinal()] = particleQuads.size();
             currentPayloadKindMask |= 1L << RtTransientKind.PARTICLE_QUAD.ordinal();
         } catch (IllegalArgumentException failure) {
+            if (!particleInvalidReported) {
+                particleInvalidReported = true;
+                LOGGER.warn(
+                        "MCVulkanRT G11 transient particle payload rejected: mask=0x{}, spriteId={}, packedLight=0x{}",
+                        Integer.toHexString(particleQuads.lastInvalidMask()),
+                        particleQuads.lastInvalidSpriteId(),
+                        Integer.toHexString(particleQuads.lastInvalidPackedLight())
+                );
+            }
             fail(RtTransientFailureCode.INVALID_AMOUNT, RtTransientFailureSite.PARTICLE_QUAD);
         }
     }
 
     public RtParticleQuadSnapshot particleSnapshot(int index) {
         return particleQuads.snapshot(index);
+    }
+
+    RtParticleQuadBuffer particleBuffer() {
+        return particleQuads;
     }
 
     @Override
@@ -259,7 +298,8 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
 
     @Override
     public void recordWorldBorder(
-            double minX, double maxX, double minZ, double maxZ, int tint, double alpha
+            double minX, double maxX, double minZ, double maxZ,
+            int tint, double alpha, double renderDistance, float depthFar, float textureOffset
     ) {
         if (!enterOwnerThread() || !frameOpen) return;
         if (worldBorderPresent) {
@@ -273,6 +313,9 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
             if (!Double.isFinite(minX) || !Double.isFinite(maxX)
                     || !Double.isFinite(minZ) || !Double.isFinite(maxZ)
                     || !Double.isFinite(alpha) || minX > maxX || minZ > maxZ
+                    || !Double.isFinite(renderDistance) || renderDistance <= 0.0D
+                    || !Float.isFinite(depthFar) || depthFar <= 0.0F
+                    || !Float.isFinite(textureOffset)
                     || alpha <= 0.0D || alpha > 1.0D) {
                 throw new IllegalArgumentException("invalid world-border payload");
             }
@@ -282,6 +325,9 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
             worldBorderMaxZ = maxZ;
             worldBorderTint = tint;
             worldBorderAlpha = alpha;
+            worldBorderRenderDistance = renderDistance;
+            worldBorderDepthFar = depthFar;
+            worldBorderTextureOffset = textureOffset;
             worldBorderPresent = true;
             currentCounts[RtTransientKind.WORLD_BORDER.ordinal()] = 1L;
             currentPayloadKindMask |= 1L << RtTransientKind.WORLD_BORDER.ordinal();
@@ -294,24 +340,36 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         return weatherColumns.snapshot(index);
     }
 
+    RtWeatherColumnBuffer weatherBuffer() { return weatherColumns; }
+    double frameCameraX() { return frameCameraX; }
+    double frameCameraY() { return frameCameraY; }
+    double frameCameraZ() { return frameCameraZ; }
+
     public RtWorldBorderSnapshot worldBorderSnapshot() {
         return worldBorderPresent ? new RtWorldBorderSnapshot(
                 worldBorderMinX, worldBorderMaxX, worldBorderMinZ, worldBorderMaxZ,
-                worldBorderTint, worldBorderAlpha
+                worldBorderTint, worldBorderAlpha, worldBorderRenderDistance,
+                worldBorderDepthFar, worldBorderTextureOffset
         ) : null;
     }
 
     public RtFirePayloadSnapshot fireSnapshot(int index) { return fires.snapshot(index); }
+    RtFirePayloadBuffer fireBuffer() { return fires; }
     public RtLeashPayloadSnapshot leashSnapshot(int index) { return leashes.snapshot(index); }
+    RtLeashPayloadBuffer leashBuffer() { return leashes; }
+    RtShadowPayloadBuffer shadowBuffer() { return shadows; }
+    RtMovingBlockPayloadBuffer movingBlockBuffer() { return movingBlocks; }
+    RtBlockBreakingPayloadBuffer blockBreakingBuffer() { return breakingBlocks; }
     public RtShadowPayloadSnapshot shadowSnapshot(int index) { return shadows.snapshot(index); }
 
     @Override
     public void recordFire(
-            Matrix4fc transform, Quaternionfc rotation, float width, float height, int packedLight
+            Matrix4fc transform, Matrix3fc normalTransform, Quaternionfc rotation,
+            float width, float height, int packedLight
     ) {
         if (!enterOwnerThread() || !frameOpen) return;
         try {
-            if (!fires.add(transform, rotation, width, height, packedLight)) {
+            if (!fires.add(transform, normalTransform, rotation, width, height, packedLight)) {
                 overflow(RtTransientKind.ENTITY_FIRE);
                 return;
             }
@@ -370,33 +428,82 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
     }
 
     @Override
-    public void recordMovingBlock(
-            Matrix4fc transform, long blockPos, long seedPos, int blockStateId,
-            int packedLight, int outlineColor,
-            int grassTint, int foliageTint, int dryFoliageTint, int waterTint,
-            float down, float up, float north, float south, float west, float east
+    public boolean beginMovingBlock(
+            RtMovingBlockOwnerKind ownerKind,
+            long ownerKey,
+            long blockPos,
+            long seedPos,
+            int blockStateId,
+            Matrix4fc transform
     ) {
-        if (!enterOwnerThread() || !frameOpen) return;
+        if (!enterOwnerThread() || !frameOpen) return false;
         try {
-            if (!movingBlocks.add(
-                    transform, blockPos, seedPos, blockStateId, packedLight, outlineColor,
-                    grassTint, foliageTint, dryFoliageTint, waterTint,
-                    down, up, north, south, west, east
-            )) {
-                overflow(RtTransientKind.MOVING_BLOCK);
-                return;
+            if (movingBlocks.begin(
+                    ownerKind, ownerKey, blockPos, seedPos, blockStateId, transform
+            )) return true;
+            overflow(RtTransientKind.MOVING_BLOCK);
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            fail(RtTransientFailureCode.INVALID_AMOUNT, RtTransientFailureSite.MOVING_BLOCK);
+        }
+        return false;
+    }
+
+    /** Test/diagnostic convenience for an explicitly identity-transformed moving block. */
+    public boolean beginMovingBlock(long blockPos, long seedPos, int blockStateId) {
+        return beginMovingBlock(
+                RtMovingBlockOwnerKind.BLOCK_ENTITY, blockPos,
+                blockPos, seedPos, blockStateId, IDENTITY_TRANSFORM
+        );
+    }
+
+    /** Test/diagnostic convenience for an explicitly transformed block-position owner. */
+    public boolean beginMovingBlock(
+            long blockPos, long seedPos, int blockStateId, Matrix4fc transform
+    ) {
+        return beginMovingBlock(
+                RtMovingBlockOwnerKind.BLOCK_ENTITY, blockPos,
+                blockPos, seedPos, blockStateId, transform
+        );
+    }
+
+    @Override
+    public boolean recordMovingBlockQuad(RtMovingBlockQuadScratch quad) {
+        if (!enterOwnerThread() || !frameOpen) return false;
+        try {
+            boolean overflowedBefore = movingBlocks.openOverflowed();
+            if (movingBlocks.addQuad(quad)) return true;
+            if (!overflowedBefore) overflow(RtTransientKind.MOVING_BLOCK);
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            fail(RtTransientFailureCode.INVALID_AMOUNT, RtTransientFailureSite.MOVING_BLOCK);
+        }
+        return false;
+    }
+
+    @Override
+    public void endMovingBlock(boolean commit) {
+        if (!enterOwnerThread() || !frameOpen || !movingBlocks.open()) return;
+        try {
+            int countBefore = movingBlocks.size();
+            if (movingBlocks.end(commit && !gateFailed)) {
+                if (movingBlocks.size() != countBefore) {
+                    mappedCount(RtTransientKind.MOVING_BLOCK, movingBlocks.size());
+                }
             }
-            mappedCount(RtTransientKind.MOVING_BLOCK, movingBlocks.size());
-        } catch (IllegalArgumentException failure) {
+        } catch (IllegalStateException failure) {
             fail(RtTransientFailureCode.INVALID_AMOUNT, RtTransientFailureSite.MOVING_BLOCK);
         }
     }
 
     @Override
-    public void recordBlockBreaking(long blockPos, int blockStateId, int progress) {
+    public void recordBlockBreaking(
+            long blockPos, long modelSeed, int blockStateId, int progress,
+            float offsetX, float offsetY, float offsetZ
+    ) {
         if (!enterOwnerThread() || !frameOpen) return;
         try {
-            if (!breakingBlocks.add(blockPos, blockStateId, progress)) {
+            if (!breakingBlocks.add(
+                    blockPos, modelSeed, blockStateId, progress, offsetX, offsetY, offsetZ
+            )) {
                 overflow(RtTransientKind.BLOCK_BREAKING);
                 return;
             }
@@ -406,17 +513,22 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         }
     }
 
+    /** Test/diagnostic convenience for a zero-offset model using the position as its seed. */
+    public void recordBlockBreaking(long blockPos, int blockStateId, int progress) {
+        recordBlockBreaking(blockPos, blockPos, blockStateId, progress, 0.0F, 0.0F, 0.0F);
+    }
+
     @Override
     public void recordBlockOutlineEdge(
             Matrix4fc transform,
             double x0, double y0, double z0,
             double x1, double y1, double z1,
-            int color, float width, boolean afterTerrain
+            int color, float width, RtOutlineRenderStyle style, boolean afterTerrain
     ) {
         if (!enterOwnerThread() || !frameOpen) return;
         try {
             if (!blockOutlineEdges.add(
-                    transform, x0, y0, z0, x1, y1, z1, color, width, afterTerrain
+                    transform, x0, y0, z0, x1, y1, z1, color, width, style, afterTerrain
             )) {
                 overflow(RtTransientKind.BLOCK_OUTLINE);
                 return;
@@ -554,6 +666,30 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         return debugGizmos.snapshot(index);
     }
 
+    public RtMovingBlockPayloadSnapshot movingBlockSnapshot(int index) {
+        return movingBlocks.snapshot(index);
+    }
+
+    public RtMovingBlockQuadSnapshot movingBlockQuadSnapshot(int index) {
+        return movingBlocks.quadSnapshot(index);
+    }
+
+    public RtBlockBreakingPayloadSnapshot blockBreakingSnapshot(int index) {
+        return breakingBlocks.snapshot(index);
+    }
+
+    public RtOutlineEdgeSnapshot blockOutlineSnapshot(int index) {
+        return blockOutlineEdges.snapshot(index);
+    }
+
+    public RtEntityOutlineSnapshot entityOutlineSnapshot(int index) {
+        return entityOutlines.snapshot(index);
+    }
+
+    public RtNameTagSnapshot nameTagSnapshot(int index) {
+        return nameTags.snapshot(index);
+    }
+
     public long currentPayloadBytes() {
         return particleQuads.payloadBytes() + weatherColumns.payloadBytes()
                 + fires.payloadBytes() + leashes.payloadBytes() + shadows.payloadBytes()
@@ -562,7 +698,8 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
                 + entityOutlines.payloadBytes()
                 + nameTags.payloadBytes()
                 + debugGizmos.payloadBytes()
-                + (worldBorderPresent ? 5L * Double.BYTES + Integer.BYTES : 0L);
+                + (worldBorderPresent
+                ? 6L * Double.BYTES + 2L * Float.BYTES + Integer.BYTES : 0L);
     }
 
     private void mappedCount(RtTransientKind kind, int count) {
@@ -586,7 +723,24 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
             debugGizmos.end(false);
             fail(RtTransientFailureCode.REENTRANT_FRAME);
         }
+        if (movingBlocks.open()) {
+            movingBlocks.end(false);
+            fail(RtTransientFailureCode.REENTRANT_FRAME, RtTransientFailureSite.MOVING_BLOCK);
+        }
         if (!currentTransition() || !levelActive) {
+            abortOpenFrame();
+            return;
+        }
+        if (environmentRevision <= 0L || environmentLevelEpoch != levelEpoch) {
+            fail(RtTransientFailureCode.ENVIRONMENT_CAUSALITY, RtTransientFailureSite.FRAME_ENVIRONMENT);
+            abortOpenFrame();
+            return;
+        }
+        if (resourceGeneration <= 0L) {
+            fail(
+                    RtTransientFailureCode.ENVIRONMENT_CAUSALITY,
+                    RtTransientFailureSite.FRAME_RESOURCE_GENERATION
+            );
             abortOpenFrame();
             return;
         }
@@ -611,7 +765,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
                 framesStarted, framesPublished, framesAborted,
                 transitionPendingSkips, inactiveLevelSkips, wrongThreadAccesses.get(),
                 frameSequence, observedTransitionToken, appliedTransitionToken, levelEpoch,
-                environmentRevision, environmentLevelEpoch,
+                environmentRevision, environmentLevelEpoch, resourceGeneration,
                 publishedPayloadKindMask, currentPayloadBytes(), totalPayloadBytes,
                 decodeFailureCode(encodedFailure), decodeFailureSite(encodedFailure),
                 levelActive, frameOpen, closed, gateFailed
@@ -648,6 +802,7 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         if (!frameOpen) return;
         nameTags.abortTag();
         if (debugGizmos.commandOpen()) debugGizmos.end(false);
+        if (movingBlocks.open()) movingBlocks.end(false);
         frameOpen = false;
         framesAborted = incrementSaturated(framesAborted);
     }
@@ -664,11 +819,11 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
     }
 
     private static RtTransientFailureCode decodeFailureCode(long encoded) {
-        return RtTransientFailureCode.values()[(int) encoded];
+        return FAILURE_CODES[(int) encoded];
     }
 
     private static RtTransientFailureSite decodeFailureSite(long encoded) {
-        return RtTransientFailureSite.values()[(int) (encoded >>> Integer.SIZE)];
+        return FAILURE_SITES[(int) (encoded >>> Integer.SIZE)];
     }
 
     private static long encodeFailure(RtTransientFailureCode code, RtTransientFailureSite site) {

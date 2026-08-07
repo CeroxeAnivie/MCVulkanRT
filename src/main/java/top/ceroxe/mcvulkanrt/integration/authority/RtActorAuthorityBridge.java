@@ -8,6 +8,7 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderTypeDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderStateOwner;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSpriteDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorStateReporter;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorDirectionalLightingProfile;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompiler;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
@@ -54,6 +55,10 @@ final class RtActorAuthorityBridge {
 
     boolean beginFrame() {
         return owner.beginFrame();
+    }
+
+    boolean beginFrame(RtActorDirectionalLightingProfile directionalLightingProfile) {
+        return owner.beginFrame(directionalLightingProfile);
     }
 
     void endFrame() {
@@ -202,13 +207,16 @@ final class RtActorAuthorityBridge {
             int packedLight,
             int overlay,
             int tint,
+            int outlineColor,
             int flags,
             Matrix4fc rootTransform,
+            Matrix4fc textureTransform,
             Matrix4fc decalTransform
     ) {
         return owner.beginModelSubmission(
                 kind, ownerKey, resourceGeneration, modelId, renderTypeId, spriteId,
-                occurrence, packedLight, overlay, tint, flags, rootTransform, decalTransform
+                occurrence, packedLight, overlay, tint, outlineColor, flags,
+                rootTransform, textureTransform, decalTransform
         );
     }
 

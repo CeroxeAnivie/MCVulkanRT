@@ -2,20 +2,21 @@ package top.ceroxe.mcvulkanrt.integration.presentation;
 
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.KHRSynchronization2;
-import org.lwjgl.vulkan.KHRSwapchain;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
-import org.lwjgl.vulkan.VkImageBlit;
 import org.lwjgl.vulkan.VkImageCopy;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
 
-/** Records one external-image-to-swapchain copy without owning submission or lease lifetime. */
+/** Records one external-image-to-local-history copy without owning submission or lease lifetime. */
 final class RtVulkanCopyRecorder {
     private static final long TRANSFER_STAGE = VK10.VK_PIPELINE_STAGE_TRANSFER_BIT;
+    private static final long ALL_COMMANDS_STAGE = VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    private static final long ALL_MEMORY_ACCESS = VK10.VK_ACCESS_MEMORY_READ_BIT
+            | VK10.VK_ACCESS_MEMORY_WRITE_BIT;
 
     private RtVulkanCopyRecorder() {
     }
@@ -44,31 +45,29 @@ final class RtVulkanCopyRecorder {
                     VK11.VK_QUEUE_FAMILY_EXTERNAL, consumerQueueFamilyIndex
             );
             imageBarrier(
-                    before, 1, destinationImage, VK10.VK_IMAGE_LAYOUT_UNDEFINED,
-                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0L,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0L, TRANSFER_STAGE,
+                    before, 1, destinationImage, VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ALL_MEMORY_ACCESS,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, ALL_COMMANDS_STAGE, TRANSFER_STAGE,
                     VK10.VK_QUEUE_FAMILY_IGNORED, VK10.VK_QUEUE_FAMILY_IGNORED
             );
             pipelineBarrier(commandBuffer, stack, before);
 
-            if (canCopyDirect(
+            if (!canCopyDirect(
                     source.format(), source.width(), source.height(),
                     destinationFormat, destinationWidth, destinationHeight
             )) {
-                recordCopy(commandBuffer, stack, source, destinationImage);
-            } else {
-                recordBlit(
-                        commandBuffer, stack, source, destinationImage,
-                        destinationWidth, destinationHeight
+                throw new IllegalArgumentException(
+                        "external frame and local history texture must match exactly"
                 );
             }
+            recordCopy(commandBuffer, stack, source, destinationImage);
 
             VkImageMemoryBarrier2.Buffer after = VkImageMemoryBarrier2.calloc(2, stack);
             imageBarrier(
                     after, 0, destinationImage, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, 0L,
-                    TRANSFER_STAGE, 0L,
+                    VK10.VK_IMAGE_LAYOUT_GENERAL,
+                    VK10.VK_ACCESS_TRANSFER_WRITE_BIT, ALL_MEMORY_ACCESS,
+                    TRANSFER_STAGE, ALL_COMMANDS_STAGE,
                     VK10.VK_QUEUE_FAMILY_IGNORED, VK10.VK_QUEUE_FAMILY_IGNORED
             );
             imageBarrier(
@@ -102,35 +101,6 @@ final class RtVulkanCopyRecorder {
                 source.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 destinationImage, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 region
-        );
-    }
-
-    private static void recordBlit(
-            VkCommandBuffer commandBuffer,
-            MemoryStack stack,
-            RtVulkanImportedImage source,
-            long destinationImage,
-            int destinationWidth,
-            int destinationHeight
-    ) {
-        VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
-        region.srcSubresource()
-                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                .mipLevel(0).baseArrayLayer(0).layerCount(1);
-        region.srcOffsets(0).set(0, 0, 0);
-        region.srcOffsets(1).set(source.width(), source.height(), 1);
-        region.dstSubresource()
-                .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                .mipLevel(0).baseArrayLayer(0).layerCount(1);
-        region.dstOffsets(0).set(0, 0, 0);
-        region.dstOffsets(1).set(destinationWidth, destinationHeight, 1);
-        VK10.vkCmdBlitImage(
-                commandBuffer,
-                source.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                destinationImage, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                region,
-                source.width() == destinationWidth && source.height() == destinationHeight
-                        ? VK10.VK_FILTER_NEAREST : VK10.VK_FILTER_LINEAR
         );
     }
 
@@ -185,6 +155,14 @@ final class RtVulkanCopyRecorder {
         return sourceFormat == destinationFormat
                 && sourceWidth == destinationWidth
                 && sourceHeight == destinationHeight;
+    }
+
+    static int destinationInitialLayout() {
+        return VK10.VK_IMAGE_LAYOUT_GENERAL;
+    }
+
+    static int destinationFinalLayout() {
+        return VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
     private static void checkVk(int result, String operation) {

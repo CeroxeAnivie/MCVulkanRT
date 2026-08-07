@@ -37,7 +37,8 @@ final class RtPresentationReporter {
         LOGGER.info(
                 "{} {} accepted={} readinessRejected={} superseded={} queuedRetired={} imports={}/{} submitted={} releaseExternal={} "
                         + "releaseCpu={} closed={} presented={} retired={} queued={} awaitingSurface={} inFlight={} pendingCpu={} "
-                        + "fps={} gpuShared={} readback={} blitMisses={} readinessSkips={} "
+                        + "fps={} gpuShared={} readback={} compositions={} repeated={} postWorldReplays={} historyReady={} "
+                        + "blitMisses={} readinessSkips={} targetMismatch={} historyTextures={} "
                         + "waitCount={} waitMaxNs={} failure={}",
                 RUNTIME_MARKER, phase, value.leasesAccepted(), value.leasesRejectedForReadiness(),
                 value.queuedLeasesSuperseded(),
@@ -49,7 +50,10 @@ final class RtPresentationReporter {
                 value.presentationAwaitingSurface(), value.inFlightSubmissionCount(),
                 value.pendingCpuCompletionLeases(), value.rtFramesPerSecond(),
                 value.gpuSharedPathObserved(), value.cpuReadbackObserved(),
+                value.worldCompositions(), value.repeatedWorldCompositions(),
+                value.postWorldPresentationReplays(), value.historyReady(),
                 value.surfaceBlitMisses(), value.readinessBlitSkips(),
+                value.targetMismatchFrames(), value.historyTextureCreations(),
                 value.contextWaits(), value.contextWaitMaximumNanos(), value.lastFailureCode()
         );
     }

@@ -11,9 +11,11 @@ public final class RtAssetPipelineSelfTestCases {
     }
 
     public static void runAll() {
+        preferredReadyRemovalPreservesIndexedFifoOwnership();
         deferredQueueIsBoundedAndDeterministic();
+        authorityBlockedLedgerIsBoundedAndEventWoken();
         blockedLedgerIsBoundedAndEventWoken();
-        authorityDebtDoesNotHotRetry();
+        authorityDebtDoesNotStarveUnrelatedSections();
         neverPublishedEmptySectionBypassesSnapshotAndWorker();
         emptySectionBecomingNonEmptyLeavesAuthorityFastPath();
         publishedSectionBecomingEmptyStillEmitsRemoval();
@@ -76,6 +78,25 @@ public final class RtAssetPipelineSelfTestCases {
         }
     }
 
+    private static void preferredReadyRemovalPreservesIndexedFifoOwnership() {
+        RtReadySectionQueue queue = new RtReadySectionQueue(3);
+        check(queue.offer(10L) && queue.offer(20L) && queue.offer(30L),
+                "indexed ready FIFO rejected available capacity");
+        check(queue.pollPreferred(20L) == 20L && queue.size() == 2,
+                "preferred ready removal did not detach the exact key");
+        check(queue.offer(20L), "preferred key could not be safely re-enqueued");
+        check(queue.poll() == 10L && queue.poll() == 30L && queue.poll() == 20L,
+                "preferred removal changed FIFO order or confused a re-enqueued key");
+        check(queue.poll() == RtReadySectionQueue.EMPTY && queue.size() == 0,
+                "indexed ready FIFO retained phantom ownership");
+        check(queue.offer(40L) && queue.offer(50L) && queue.offer(60L)
+                        && !queue.offer(70L) && queue.backpressure() == 1L,
+                "indexed ready FIFO did not enforce its fixed capacity");
+        queue.clear();
+        check(queue.size() == 0 && queue.maximumSize() == 3,
+                "indexed ready FIFO cleanup lost peak evidence or retained debt");
+    }
+
     private static void compilerCompletionBackpressureIsRetried() {
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(4L, false, false);
         try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
@@ -125,6 +146,8 @@ public final class RtAssetPipelineSelfTestCases {
                 "equal-deadline ordering or deferral provenance was nondeterministic");
         check(queue.cancel(5L) == 2 && queue.size() == 0,
                 "revision promotion did not cancel the exact delayed key");
+        check(!queue.contains(5L) && !queue.contains(3L),
+                "deferred queue retained a removed key index");
         check(queue.defer(7L, 20L, 0) && queue.defer(8L, 20L, 0)
                         && queue.defer(9L, 20L, 0),
                 "fixed queue rejected admitted capacity");
@@ -154,6 +177,24 @@ public final class RtAssetPipelineSelfTestCases {
         ledger.clear();
         check(ledger.size() == 0 && ledger.maximumSize() == 2,
                 "blocked ledger cleanup lost peak evidence or retained debt");
+    }
+
+    private static void authorityBlockedLedgerIsBoundedAndEventWoken() {
+        RtAuthorityBlockedSectionLedger ledger = new RtAuthorityBlockedSectionLedger(2);
+        check(ledger.block(11L) && ledger.block(12L),
+                "authority-blocked ledger rejected available capacity");
+        check(ledger.block(11L) && ledger.size() == 2 && ledger.coalesced() == 1L,
+                "authority-blocked ledger did not coalesce the same Section");
+        check(ledger.contains(11L) && ledger.wake(11L) && !ledger.contains(11L)
+                        && ledger.wakeups() == 1L,
+                "fresh ready hint did not wake the exact authority-blocked Section");
+        check(ledger.block(13L) && ledger.size() == 2,
+                "woken authority slot was not reusable");
+        check(!ledger.block(14L) && ledger.backpressure() == 1L,
+                "authority-blocked ledger did not enforce fixed capacity");
+        ledger.clear();
+        check(ledger.size() == 0 && ledger.contains(12L) == false,
+                "authority-blocked ledger retained debt after clear");
     }
 
     private static void animatedGeometryCompilesOnceWithoutTimedRecapture() {
@@ -201,7 +242,7 @@ public final class RtAssetPipelineSelfTestCases {
         }
     }
 
-    private static void authorityDebtDoesNotHotRetry() {
+    private static void authorityDebtDoesNotStarveUnrelatedSections() {
         RtAssetResourceGeneration resources = RtAssetTestResources.cube(3L, false, false);
         try (RtAssetCompilerTestFixture fixture = new RtAssetCompilerTestFixture(resources, false, false)) {
             RtAssetCompilationPipeline pipeline = new RtAssetCompilationPipeline(
@@ -212,16 +253,18 @@ public final class RtAssetPipelineSelfTestCases {
                 long rejectedStampsBefore = fixture.registry().contentSnapshot().rejectedStampCaptures();
                 for (int tick = 0; tick < 64; tick++) pipeline.tick();
                 RtAssetCompilationPipelineSnapshot waiting = pipeline.snapshot();
-                check(waiting.preflightAttempts() == 0L
+                check(waiting.preflightAttempts() > 0L
                                 && waiting.preflightAwaitingAuthority() == 0L
                                 && waiting.awaitingAuthorityDebt() == 0
-                                && waiting.readySectionDebt() > 0
+                                && waiting.readySectionDebt() == 0
                                 && waiting.deferredSectionDebt() == 0
+                                && !waiting.gateFailed()
                                 && fixture.registry().contentSnapshot().rejectedStampCaptures()
                                 == rejectedStampsBefore,
-                        "ordered G4 debt was converted into timed capture backpressure");
+                        "unrelated ready Sections were starved by ordered G4 debt: " + waiting);
+                long attemptsBeforeDrain = waiting.preflightAttempts();
                 for (int tick = 0; tick < 256; tick++) pipeline.tick();
-                check(pipeline.snapshot().preflightAttempts() == 0L,
+                check(pipeline.snapshot().preflightAttempts() == attemptsBeforeDrain,
                         "ordered G4 debt entered a preflight hot-retry loop");
 
                 fixture.flushAuthority();

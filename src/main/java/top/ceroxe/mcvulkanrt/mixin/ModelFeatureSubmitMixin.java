@@ -19,6 +19,8 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelSubmissionIdentityCar
 abstract class ModelFeatureSubmitMixin implements RtActorModelSubmissionIdentityCarrier {
     @Unique private RtActorModelOwnerKind mcvulkanrt$ownerKind;
     @Unique private long mcvulkanrt$ownerKey = Long.MIN_VALUE;
+    @Unique private int mcvulkanrt$outlineColor;
+    @Unique private boolean mcvulkanrt$syntheticOutline;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void mcvulkanrt$afterConstruct(
@@ -33,7 +35,9 @@ abstract class ModelFeatureSubmitMixin implements RtActorModelSubmissionIdentity
             PoseStack.Pose sheetedDecalPose,
             CallbackInfo callback
     ) {
-        MinecraftActorModelCapture.attachSubmissionIdentity(this, state);
+        MinecraftActorModelCapture.attachSubmissionMetadata(
+                this, state, renderType, sheetedDecalPose
+        );
     }
 
     @Override
@@ -54,5 +58,24 @@ abstract class ModelFeatureSubmitMixin implements RtActorModelSubmissionIdentity
     @Override
     public long mcvulkanrt$actorModelOwnerKey() {
         return mcvulkanrt$ownerKey;
+    }
+
+    @Override
+    public void mcvulkanrt$setActorOutlineMetadata(
+            int outlineColor,
+            boolean syntheticOutline
+    ) {
+        mcvulkanrt$outlineColor = outlineColor;
+        mcvulkanrt$syntheticOutline = syntheticOutline;
+    }
+
+    @Override
+    public int mcvulkanrt$actorOutlineColor() {
+        return mcvulkanrt$outlineColor;
+    }
+
+    @Override
+    public boolean mcvulkanrt$isSyntheticActorOutline() {
+        return mcvulkanrt$syntheticOutline;
     }
 }

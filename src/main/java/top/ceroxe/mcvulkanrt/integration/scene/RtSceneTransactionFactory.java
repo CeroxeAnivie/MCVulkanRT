@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtSectionAssetIds;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneDelta;
 
 /** Dependency-ordered transaction construction, isolated from admission and acceptance state. */
 final class RtSceneTransactionFactory {
@@ -28,6 +29,7 @@ final class RtSceneTransactionFactory {
             TextureAsset[] textureUpdates,
             long textureUpdateGeneration,
             RtActorSceneDelta actorDelta,
+            RtTransientSceneDelta transientDelta,
             RtSceneRetirementLedger retirements,
             int maximumChanges
     ) {
@@ -115,6 +117,34 @@ final class RtSceneTransactionFactory {
                 materials++;
             }
         }
+        if (transientDelta != null) {
+            if (transientDelta.resourceGeneration() != resourceGeneration
+                    && resourceGeneration != 0L) {
+                throw new IllegalStateException(
+                        "transient and persistent assets crossed resource generations"
+                );
+            }
+            if (actorDelta != null
+                    && (actorDelta.environmentRevision()
+                    != transientDelta.environmentRevision()
+                    || actorDelta.environmentLevelEpoch()
+                    != transientDelta.environmentLevelEpoch())) {
+                throw new IllegalStateException(
+                        "actor and transient assets crossed environment revisions"
+                );
+            }
+            if (resourceGeneration == 0L) {
+                resourceGeneration = transientDelta.resourceGeneration();
+            }
+            for (int index = 0; index < transientDelta.textureCount(); index++) {
+                builder.upsert(transientDelta.texture(index));
+                textures++;
+            }
+            for (int index = 0; index < transientDelta.materialCount(); index++) {
+                builder.upsert(transientDelta.material(index));
+                materials++;
+            }
+        }
 
         for (RtAssetBuildResult result : results) {
             if (result.empty()) {
@@ -173,6 +203,44 @@ final class RtSceneTransactionFactory {
                 }
             }
         }
+        if (transientDelta != null) {
+            for (int index = 0; index < transientDelta.meshCount(); index++) {
+                long id = transientDelta.mesh(index).id();
+                if (!meshUpserts.add(id) || meshRemovals.contains(id)) {
+                    throw new IllegalStateException("duplicate transient mesh identity in one batch");
+                }
+                builder.upsert(transientDelta.mesh(index));
+                meshes++;
+            }
+            for (int index = 0; index < transientDelta.instanceCount(); index++) {
+                long id = transientDelta.instance(index).id();
+                if (!instanceUpserts.add(id) || instanceRemovals.contains(id)) {
+                    throw new IllegalStateException(
+                            "duplicate transient instance identity in one batch"
+                    );
+                }
+                builder.upsert(transientDelta.instance(index));
+                instances++;
+            }
+            if (!reset) {
+                for (int index = 0; index < transientDelta.removedInstanceCount(); index++) {
+                    long id = transientDelta.removedInstanceId(index);
+                    if (!instanceRemovals.add(id) || instanceUpserts.contains(id)) {
+                        throw new IllegalStateException("conflicting transient instance removal");
+                    }
+                    builder.removeInstance(id);
+                    removedInstanceCount++;
+                }
+                for (int index = 0; index < transientDelta.removedMeshCount(); index++) {
+                    long id = transientDelta.removedMeshId(index);
+                    if (!meshRemovals.add(id) || meshUpserts.contains(id)) {
+                        throw new IllegalStateException("conflicting transient mesh removal");
+                    }
+                    builder.removeMesh(id);
+                    removedMeshCount++;
+                }
+            }
+        }
 
         int preparedRetirements;
         if (reset) {
@@ -192,7 +260,8 @@ final class RtSceneTransactionFactory {
         return new Built(
                 new RtSceneTransactionBatch(
                         transaction, results, textureUpdates, textureUpdateGeneration,
-                        resourceGeneration, publishesSectionResourceClosure, actorDelta, reset,
+                        resourceGeneration, publishesSectionResourceClosure, actorDelta,
+                        transientDelta, reset,
                         reset ? resetSequence : 0L, elapsed
                 ),
                 textures, materials, meshes, instances,

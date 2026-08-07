@@ -5,12 +5,14 @@ package top.ceroxe.mcvulkanrt.integration.transientstate;
  *
  * <p>Backing arrays are allocated only when a debug gizmo is actually submitted. They are then
  * retained and cursor-reused, so normal gameplay pays no resident-buffer cost and debug-heavy
- * steady frames allocate nothing.</p>
+ * steady frames allocate nothing. Text codepoints are presentation Oracle evidence, not frozen
+ * font-atlas glyph quads and not RT scene geometry.</p>
  */
 final class RtDebugGizmoPayloadBuffer {
     private static final int MAX_COMMANDS = RtTransientKind.DEBUG_GIZMO.maximumPerFrame();
     private static final int MAX_VERTICES = 1 << 16;
     private static final int MAX_GLYPHS = 1 << 16;
+    private static final RtDebugGizmoPrimitiveKind[] KINDS = RtDebugGizmoPrimitiveKind.values();
 
     private byte[] kinds;
     private byte[] flags;
@@ -135,7 +137,7 @@ final class RtDebugGizmoPayloadBuffer {
         int[] glyphCopy = new int[glyphCounts[index]];
         System.arraycopy(codepoints, firstGlyphs[index], glyphCopy, 0, glyphCopy.length);
         return new RtDebugGizmoSnapshot(
-                RtDebugGizmoPrimitiveKind.values()[kinds[index]],
+                KINDS[kinds[index]],
                 (flags[index] & 1) != 0,
                 (flags[index] & 2) != 0,
                 colors[index], scalars[index], (flags[index] & 4) != 0,

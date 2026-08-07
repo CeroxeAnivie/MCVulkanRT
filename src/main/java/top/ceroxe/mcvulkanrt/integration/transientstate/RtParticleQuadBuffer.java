@@ -6,13 +6,13 @@ package top.ceroxe.mcvulkanrt.integration.transientstate;
  * <p>Coordinates remain camera-relative exactly as extracted by vanilla; the frame camera origin
  * is stored once beside the bank so G12 can reconstruct direct world coordinates without adding
  * three doubles to every particle. The published bank is never modified until the following
- * frame begins, which is sufficient for the same-render-thread G11→G9 commit boundary.</p>
+ * frame begins, which is sufficient for the same-render-thread G11-to-G12 commit boundary.</p>
  */
 final class RtParticleQuadBuffer {
     private static final int CAPACITY = RtTransientKind.PARTICLE_QUAD.maximumPerFrame();
 
     private final byte[] layerFlags = new byte[CAPACITY];
-    private final int[] atlasLocationHashes = new int[CAPACITY];
+    private final int[] spriteIds = new int[CAPACITY];
     private final float[] x = new float[CAPACITY];
     private final float[] y = new float[CAPACITY];
     private final float[] z = new float[CAPACITY];
@@ -32,6 +32,9 @@ final class RtParticleQuadBuffer {
     private double cameraY;
     private double cameraZ;
     private int size;
+    private int lastInvalidMask;
+    private int lastInvalidSpriteId;
+    private int lastInvalidPackedLight;
 
     void begin(double cameraX, double cameraY, double cameraZ) {
         if (!Double.isFinite(cameraX) || !Double.isFinite(cameraY) || !Double.isFinite(cameraZ)) {
@@ -41,6 +44,7 @@ final class RtParticleQuadBuffer {
         this.cameraY = cameraY;
         this.cameraZ = cameraZ;
         size = 0;
+        lastInvalidMask = 0;
     }
 
     void clear() {
@@ -49,7 +53,7 @@ final class RtParticleQuadBuffer {
 
     boolean add(
             boolean translucent,
-            int atlasLocationHash,
+            int spriteId,
             float x,
             float y,
             float z,
@@ -69,17 +73,30 @@ final class RtParticleQuadBuffer {
         // Do not require a positive scale. Vanilla's final stream intentionally publishes zero
         // for the first sample of clamped fade-in curves and negative values for the first part
         // of the firework-overlay sine curve; both are consumed by QuadParticleRenderState.
-        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
-                || !Float.isFinite(rotationX) || !Float.isFinite(rotationY)
-                || !Float.isFinite(rotationZ) || !Float.isFinite(rotationW)
-                || !Float.isFinite(scale) || !Float.isFinite(u0) || !Float.isFinite(u1)
-                || !Float.isFinite(v0) || !Float.isFinite(v1)
-                || atlasLocationHash == 0 || !validPackedLight(packedLight)) {
+        int invalidMask = 0;
+        if (!Float.isFinite(x)) invalidMask |= 1;
+        if (!Float.isFinite(y)) invalidMask |= 1 << 1;
+        if (!Float.isFinite(z)) invalidMask |= 1 << 2;
+        if (!Float.isFinite(rotationX)) invalidMask |= 1 << 3;
+        if (!Float.isFinite(rotationY)) invalidMask |= 1 << 4;
+        if (!Float.isFinite(rotationZ)) invalidMask |= 1 << 5;
+        if (!Float.isFinite(rotationW)) invalidMask |= 1 << 6;
+        if (!Float.isFinite(scale)) invalidMask |= 1 << 7;
+        if (!Float.isFinite(u0)) invalidMask |= 1 << 8;
+        if (!Float.isFinite(u1)) invalidMask |= 1 << 9;
+        if (!Float.isFinite(v0)) invalidMask |= 1 << 10;
+        if (!Float.isFinite(v1)) invalidMask |= 1 << 11;
+        if (spriteId < 0) invalidMask |= 1 << 12;
+        if (!validPackedLight(packedLight)) invalidMask |= 1 << 13;
+        if (invalidMask != 0) {
+            lastInvalidMask = invalidMask;
+            lastInvalidSpriteId = spriteId;
+            lastInvalidPackedLight = packedLight;
             throw new IllegalArgumentException("invalid quad-particle payload");
         }
         int index = size++;
         layerFlags[index] = (byte) (translucent ? 1 : 0);
-        atlasLocationHashes[index] = atlasLocationHash;
+        spriteIds[index] = spriteId;
         this.x[index] = x;
         this.y[index] = y;
         this.z[index] = z;
@@ -101,11 +118,35 @@ final class RtParticleQuadBuffer {
         return size;
     }
 
+    double cameraX() { return cameraX; }
+    double cameraY() { return cameraY; }
+    double cameraZ() { return cameraZ; }
+    boolean translucent(int index) { return (layerFlags[index] & 1) != 0; }
+    int spriteId(int index) { return spriteIds[index]; }
+    float x(int index) { return x[index]; }
+    float y(int index) { return y[index]; }
+    float z(int index) { return z[index]; }
+    float rotationX(int index) { return rotationX[index]; }
+    float rotationY(int index) { return rotationY[index]; }
+    float rotationZ(int index) { return rotationZ[index]; }
+    float rotationW(int index) { return rotationW[index]; }
+    float scale(int index) { return scale[index]; }
+    float u0(int index) { return u0[index]; }
+    float u1(int index) { return u1[index]; }
+    float v0(int index) { return v0[index]; }
+    float v1(int index) { return v1[index]; }
+    int argb(int index) { return argb[index]; }
+    int packedLight(int index) { return packedLight[index]; }
+
+    int lastInvalidMask() { return lastInvalidMask; }
+    int lastInvalidSpriteId() { return lastInvalidSpriteId; }
+    int lastInvalidPackedLight() { return lastInvalidPackedLight; }
+
     RtParticleQuadSnapshot snapshot(int index) {
         if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
         return new RtParticleQuadSnapshot(
                 cameraX, cameraY, cameraZ,
-                (layerFlags[index] & 1) != 0, atlasLocationHashes[index],
+                (layerFlags[index] & 1) != 0, spriteIds[index],
                 x[index], y[index], z[index],
                 rotationX[index], rotationY[index], rotationZ[index], rotationW[index],
                 scale[index], u0[index], u1[index], v0[index], v1[index],

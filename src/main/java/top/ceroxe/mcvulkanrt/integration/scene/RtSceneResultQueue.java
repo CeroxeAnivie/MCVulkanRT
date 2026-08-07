@@ -47,8 +47,13 @@ final class RtSceneResultQueue {
         return true;
     }
 
-    Drain drainCurrent(Predicate<RtSnapshotTaskStamp> validity, int limit) {
+    Drain drainCurrent(
+            Predicate<RtSnapshotTaskStamp> validity,
+            RtSceneSectionResidencyObserver localAcceptanceObserver,
+            int limit
+    ) {
         Objects.requireNonNull(validity, "validity");
+        Objects.requireNonNull(localAcceptanceObserver, "localAcceptanceObserver");
         long stale = staleBeforeDrain;
         long released = releasedBeforeDrain;
         staleBeforeDrain = 0L;
@@ -76,9 +81,20 @@ final class RtSceneResultQueue {
                 released++;
                 if (failure == null) stale++;
             } else if (localNoOp) {
-                result.close();
-                released++;
-                locallyAccepted++;
+                // No Provider transaction exists for an identity-less EMPTY result, but exact
+                // current authority still needs a terminal acceptance observation. Notify the
+                // residency owner before releasing the result lease so camera-core coverage can
+                // retain its immutable stamp instead of recompiling the same zero-triangle
+                // Section forever.
+                try {
+                    localAcceptanceObserver.acceptedResult(result);
+                    locallyAccepted++;
+                } catch (Throwable caught) {
+                    failure = caught;
+                } finally {
+                    result.close();
+                    released++;
+                }
             } else {
                 drained[count++] = result;
             }

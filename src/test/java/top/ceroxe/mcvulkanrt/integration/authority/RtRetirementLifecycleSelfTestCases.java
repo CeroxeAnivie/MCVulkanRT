@@ -11,6 +11,8 @@ import static top.ceroxe.mcvulkanrt.integration.authority.McAuthorityTestSupport
 
 /** Cumulative G3-G4 ownership, ABA, reclamation, and long-traverse retirement checks. */
 final class RtRetirementLifecycleSelfTestCases {
+    private static final int PERFORMANCE_WARMUP_SAMPLES = 3;
+
     private RtRetirementLifecycleSelfTestCases() {
     }
 
@@ -37,16 +39,17 @@ final class RtRetirementLifecycleSelfTestCases {
         long maximumAllocated = 0L;
         ThreadMXBean bean = allocationBean();
         long threadId = Thread.currentThread().threadId();
-        for (int sample = 0; sample < samples; sample++) {
+        for (int iteration = 0; iteration < PERFORMANCE_WARMUP_SAMPLES + samples; iteration++) {
+            int sample = iteration - PERFORMANCE_WARMUP_SAMPLES;
             Fixture fixture = new Fixture();
             fixture.level(true);
             for (int index = 0; index < chunksPerSample; index++) {
-                long key = ChunkPos.pack(index, sample);
+                long key = ChunkPos.pack(index, iteration);
                 fixture.world.putChunk(key, -4, sectionsPerChunk);
                 fixture.chunk(McAuthorityEventType.CHUNK_ADD_HINT, key, 0L);
             }
             for (int index = 0; index < chunksPerSample; index++) {
-                long key = ChunkPos.pack(index, sample);
+                long key = ChunkPos.pack(index, iteration);
                 fixture.world.removeChunk(key);
                 fixture.chunk(McAuthorityEventType.CHUNK_REMOVED, key, 0L);
             }
@@ -54,13 +57,16 @@ final class RtRetirementLifecycleSelfTestCases {
             long started = System.nanoTime();
             int confirmed = fixture.registry.confirmPendingRetirements(Integer.MAX_VALUE);
             int reclaimed = fixture.registry.reclaimAcknowledgedRetirements(Integer.MAX_VALUE);
-            elapsed[sample] = System.nanoTime() - started;
+            long elapsedNanos = System.nanoTime() - started;
             long allocated = bean == null ? -1L
                     : bean.getThreadAllocatedBytes(threadId) - allocatedBefore;
-            if (allocated > maximumAllocated) maximumAllocated = allocated;
             check(confirmed == recordsPerSample && reclaimed == recordsPerSample,
                     "retirement performance sample lost lifecycle records");
             assertNoDebt(fixture.registry, "retirement performance");
+            if (sample >= 0) {
+                elapsed[sample] = elapsedNanos;
+                if (allocated > maximumAllocated) maximumAllocated = allocated;
+            }
         }
         Arrays.sort(elapsed);
         long p95 = elapsed[(samples * 95 + 99) / 100 - 1];
