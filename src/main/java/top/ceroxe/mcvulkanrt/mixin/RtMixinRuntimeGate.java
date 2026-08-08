@@ -27,6 +27,13 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "G2AuthorityLevelExtractorMixin",
             "G2AuthorityModelManagerMixin"
     );
+    /**
+     * G3 still needs the authoritative world-transition input. This hook only emits the
+     * LEVEL_CHANGED fact; it does not install a frame, actor, transient, or production owner.
+     */
+    private static final Set<String> G3_REGISTRY_LIFECYCLE_MIXINS = Set.of(
+            "G2AuthorityLevelExtractorMixin"
+    );
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -50,6 +57,10 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
         if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);
+        }
+        if (profile == RtClientRuntimeProfile.G3_REGISTRY_ONLY) {
+            return SHARED_AUTHORITY_MIXINS.contains(simpleName)
+                    || G3_REGISTRY_LIFECYCLE_MIXINS.contains(simpleName);
         }
         if (!profile.installsProductionHooks()) return false;
         return !G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);

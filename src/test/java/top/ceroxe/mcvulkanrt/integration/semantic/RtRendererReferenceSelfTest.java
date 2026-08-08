@@ -84,14 +84,17 @@ public final class RtRendererReferenceSelfTest {
             AtomicInteger referenceAudits = new AtomicInteger();
             AtomicInteger lifecycleStarts = new AtomicInteger();
             AtomicInteger authorityStarts = new AtomicInteger();
+            AtomicInteger registryStarts = new AtomicInteger();
             AtomicInteger downstreamStarts = new AtomicInteger();
             RtClientRuntimeProfile.G0_REFERENCE_ONLY.initialize(
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
                     authorityStarts::incrementAndGet,
+                    registryStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
             check(referenceAudits.get() == 1 && lifecycleStarts.get() == 0
-                            && authorityStarts.get() == 0 && downstreamStarts.get() == 0,
+                            && authorityStarts.get() == 0 && registryStarts.get() == 0
+                            && downstreamStarts.get() == 0,
                     "G0 initialized a downstream runtime owner");
 
             System.setProperty(property, "g1");
@@ -103,9 +106,11 @@ public final class RtRendererReferenceSelfTest {
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
                     authorityStarts::incrementAndGet,
+                    registryStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
             check(referenceAudits.get() == 2 && lifecycleStarts.get() == 1
-                            && authorityStarts.get() == 0 && downstreamStarts.get() == 0,
+                            && authorityStarts.get() == 0 && registryStarts.get() == 0
+                            && downstreamStarts.get() == 0,
                     "G1 did not isolate the lifecycle owner from production downstream owners");
 
             System.setProperty(property, "g2");
@@ -118,24 +123,45 @@ public final class RtRendererReferenceSelfTest {
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
                     authorityStarts::incrementAndGet,
+                    registryStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
             check(referenceAudits.get() == 3 && lifecycleStarts.get() == 1
-                            && authorityStarts.get() == 1 && downstreamStarts.get() == 0,
+                            && authorityStarts.get() == 1 && registryStarts.get() == 0
+                            && downstreamStarts.get() == 0,
                     "G2 did not isolate authority observers from G3+ owners");
+
+            System.setProperty(property, "g3");
+            check(RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G3_REGISTRY_ONLY,
+                    "the explicit G3 stage did not select the registry-only runtime");
+            check(RtClientRuntimeProfile.current().installsAuthorityHooks()
+                            && !RtClientRuntimeProfile.current().installsProductionHooks(),
+                    "the G3 profile did not retain authority hooks without production hooks");
+            RtClientRuntimeProfile.G3_REGISTRY_ONLY.initialize(
+                    referenceAudits::incrementAndGet,
+                    lifecycleStarts::incrementAndGet,
+                    authorityStarts::incrementAndGet,
+                    registryStarts::incrementAndGet,
+                    downstreamStarts::incrementAndGet);
+            check(referenceAudits.get() == 4 && lifecycleStarts.get() == 1
+                            && authorityStarts.get() == 1 && registryStarts.get() == 1
+                            && downstreamStarts.get() == 0,
+                    "G3 did not isolate registry ownership from G4+ owners");
 
             RtClientRuntimeProfile.PRODUCTION.initialize(
                     referenceAudits::incrementAndGet,
                     lifecycleStarts::incrementAndGet,
                     authorityStarts::incrementAndGet,
+                    registryStarts::incrementAndGet,
                     downstreamStarts::incrementAndGet);
-            check(referenceAudits.get() == 4 && lifecycleStarts.get() == 1
-                            && authorityStarts.get() == 1 && downstreamStarts.get() == 1,
+            check(referenceAudits.get() == 5 && lifecycleStarts.get() == 1
+                            && authorityStarts.get() == 1 && registryStarts.get() == 1
+                            && downstreamStarts.get() == 1,
                     "production startup did not retain the complete initialization path");
             check(RtClientRuntimeProfile.PRODUCTION.installsAuthorityHooks()
                             && RtClientRuntimeProfile.PRODUCTION.installsProductionHooks(),
                     "the production profile disabled Minecraft Mixins");
 
-            for (String invalid : new String[]{"", "G0", "G1", "G2", "g3", "production"}) {
+            for (String invalid : new String[]{"", "G0", "G1", "G2", "production"}) {
                 System.setProperty(property, invalid);
                 try {
                     RtClientRuntimeProfile.current();

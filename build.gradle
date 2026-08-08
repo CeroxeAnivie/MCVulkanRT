@@ -309,6 +309,13 @@ tasks.register('rtAuthorityRegistrySelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('g3Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2+G3 mechanical gate before the G3 Minecraft smoke.'
+    dependsOn tasks.named('g2Check')
+    dependsOn tasks.named('rtAuthorityRegistrySelfTest')
+}
+
 tasks.register('rtContentDependencySelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G4 content, light-ticket, dependency-fanout, stamp, and throughput gate.'

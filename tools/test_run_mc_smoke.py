@@ -54,6 +54,41 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         ):
             self.assertIn(marker, run_mc_smoke.G10_EXPECTED_MARKERS)
 
+    def test_g3_is_cumulative_and_excludes_g4_plus_owners(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g3"),
+            run_mc_smoke.G3_EXPECTED_MARKERS,
+        )
+        self.assertIn(run_mc_smoke.G0_REFERENCE_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
+        self.assertIn(run_mc_smoke.G2_AUTHORITY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
+        self.assertIn(run_mc_smoke.G3_REGISTRY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
+        self.assertEqual(
+            run_mc_smoke.g3_runtime_isolation_reason(
+                run_mc_smoke.G3_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        self.assertNotIn(run_mc_smoke.G4_DEPENDENCY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
+
+    def test_g3_registry_parser_requires_terminal_zero_debt(self) -> None:
+        line = (
+            "MCVulkanRT G3 authority registry client-stopping: verdict=PASS, "
+            "levelEpoch=2, levelActive=false, lastSequence=12, lastGeneration=9, "
+            "membershipEvents=12, stale=0, invalid=0, wrongThread=0, capacityRejected=0, "
+            "reconcileFailures=0, pending=0/0/0, peakPending=1/1/1/1, reconcilePasses=3, "
+            "reconcileWork=12, maxReconcileWork=8, maxReconcileNanos=120, "
+            "secondMaxReconcileNanos=80, p95ReconcileNanos=100, chunks=0/0, sections=0/0, "
+            "entities=0/0, blockEntities=0/0, retiring=0, tombstones=0, "
+            "retirementAck=2/stale:0, reclamation=tokens:2/records:2/debt:0/peak:2, "
+            "chunkRefreshes=0, chunkReplacements=0, coalescedChunkPackets=0, "
+            "entityReplacements=0, entityMoves=0, blockEntityReplacements=0, firstFailure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g3_registry_smoke_reason(line), "")
+        self.assertEqual(
+            run_mc_smoke.g3_registry_smoke_reason(line.replace("debt:0", "debt:1")),
+            "registryTerminalInvariantMissing:reclamation=tokens:[0-9]+/records:[0-9]+/debt:0/peak:[0-9]+",
+        )
+
     def test_g0_runtime_reference_parser_is_exact_and_candidate_bound(self) -> None:
         expected = run_mc_smoke.G0CandidateEvidence(
             path=Path("candidate.jar"),
@@ -415,12 +450,18 @@ class G0CandidateAndMemoryEvidenceTest(unittest.TestCase):
         )
         audit.enabled = True
         audit._final_memory_commands = (
-            subprocess.CompletedProcess([], 0, stdout="histogram", stderr=""),
-            subprocess.CompletedProcess([], 0, stdout="Native Memory Tracking:\nTotal", stderr=""),
+            subprocess.CompletedProcess(
+                [], 0, stdout="num #instances #bytes class name\n1: 1 16 example.Type\n", stderr=""
+            ),
+            subprocess.CompletedProcess(
+                [], 0, stdout="Native Memory Tracking:\nTotal: reserved=1KB, committed=1KB\n", stderr=""
+            ),
         )
         self.assertEqual(audit.memory_evidence_reason(), "")
         audit._final_memory_commands = (
-            subprocess.CompletedProcess([], 0, stdout="histogram", stderr=""),
+            subprocess.CompletedProcess(
+                [], 0, stdout="num #instances #bytes class name\n1: 1 16 example.Type\n", stderr=""
+            ),
             subprocess.CompletedProcess([], 1, stdout="", stderr="NMT unavailable"),
         )
         self.assertEqual(audit.memory_evidence_reason(), "nativeMemorySummaryFailed:1")
@@ -447,6 +488,89 @@ class _FakeProcess:
         del timeout
         assert self.returncode is not None
         return self.returncode
+
+
+class _DeadlineSmokeAudit:
+    def __init__(self, *args, **kwargs) -> None:
+        del args, kwargs
+
+    def sample(self, force: bool = False) -> None:
+        del force
+
+    def sample_if_due(self) -> None:
+        pass
+
+    def write_memory_audit(self, output_path):
+        del output_path
+        return None
+
+    def final_memory_report(self) -> None:
+        pass
+
+    def summary_lines(self) -> list[str]:
+        return []
+
+
+class SmokeHarnessResultTest(unittest.TestCase):
+    def test_deadline_success_ignores_child_termination_code(self) -> None:
+        # A bounded smoke deliberately terminates the client after collecting evidence.  The
+        # child's exit code is therefore not the Gate verdict; the evidence path must still
+        # return success when every required marker and invariant is present.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            jfr_path = root / "smoke.jfr"
+            jfr_path.write_bytes(b"jfr")
+            process = _FakeProcess(returncode=1)
+            process.pid = 1234
+            with mock.patch.object(run_mc_smoke, "RuntimeAudit", _DeadlineSmokeAudit), \
+                 mock.patch.object(run_mc_smoke, "read_fresh_log", return_value=""), \
+                 mock.patch.object(run_mc_smoke, "dump_jfr_recording"), \
+                 mock.patch.object(run_mc_smoke, "requires_takeover_evidence", return_value=False), \
+                 mock.patch.object(run_mc_smoke, "finish_launched_process", return_value=(1, True)):
+                result = run_mc_smoke.watch_process(
+                    process=process,
+                    command=[],
+                    java_exe=root / "java.exe",
+                    log_path=root / "logs" / "latest.log",
+                    start_time=0.0,
+                    timeout_seconds=1.0,
+                    expected_markers=(),
+                    output_path=root / "launcher.log",
+                    keep_natives=True,
+                    natives_dir=root / "natives",
+                    detach_after_markers=False,
+                    observation_only=False,
+                    terminate_launched_client=True,
+                    runtime_audit_enabled=False,
+                    runtime_audit_interval=1.0,
+                    memory_audit=False,
+                    memory_audit_output=None,
+                    memory_audit_heap_dump=None,
+                    smoke_screenshot_path=None,
+                    expected_screenshot_width=0,
+                    expected_screenshot_height=0,
+                    smoke_world_dir=None,
+                    cleanup_smoke_world=False,
+                    require_sustained_visual_stability=False,
+                    sustained_min_current_fps=0.0,
+                    sustained_min_low_fps=0.0,
+                    sustained_min_presentation_fps=0.0,
+                    sustained_max_current_frame_millis=0.0,
+                    sustained_max_observed_frame_millis=0.0,
+                    sustained_max_frame_readbacks=0,
+                    require_fast_rt_warmup=False,
+                    warmup_max_seconds=0.0,
+                    warmup_min_current_fps=0.0,
+                    warmup_max_current_frame_millis=0.0,
+                    warmup_frame_time_min_world_frames=0,
+                    gate_stage="other",
+                    g0_candidate_evidence=None,
+                    require_world_entry=False,
+                    world_username="",
+                    jfr_name="SmokeHarnessResultTest",
+                    jfr_path=jfr_path,
+                )
+            self.assertEqual(result, 0)
 
 
 class SmokeProcessLifecycleTest(unittest.TestCase):

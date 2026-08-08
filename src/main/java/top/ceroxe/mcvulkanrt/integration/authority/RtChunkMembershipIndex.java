@@ -313,6 +313,18 @@ final class RtChunkMembershipIndex {
         int oldSectionCount = record.sectionCount;
         boolean wasActive = record.state == RtAuthorityRecordState.ACTIVE
                 && record.levelEpoch == levelEpoch;
+        if (record.state == RtAuthorityRecordState.RETIRING && record.levelEpoch == levelEpoch) {
+            if (!lifecycle.releaseRetirement(
+                    RtAuthorityRecordKind.CHUNK,
+                    record.chunkKey,
+                    record.levelEpoch,
+                    record.retiredGeneration,
+                    record.generation
+            )) {
+                health.failReconciliation();
+                return 0;
+            }
+        }
         if (wasActive) {
             lifecycle.generationSuperseded(
                     RtAuthorityRecordKind.CHUNK,

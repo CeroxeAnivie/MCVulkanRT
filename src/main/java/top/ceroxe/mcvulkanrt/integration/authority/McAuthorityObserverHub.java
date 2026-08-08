@@ -50,44 +50,59 @@ public final class McAuthorityObserverHub {
     private final RtActorAuthorityBridge actorBridge;
     private final RtTransientAuthorityBridge transientBridge;
     private final RtReplacementReadinessGate replacementReadiness;
+    private final Topology topology;
     private final McAuthorityEventConsumer consumer = this::accept;
 
     public McAuthorityObserverHub(RtSceneApplyGateway sceneGateway) {
         this(
                 McAuthorityEventQueue.DEFAULT_CAPACITY,
                 new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
+                Topology.FULL,
                 true,
                 sceneGateway
         );
     }
 
     public McAuthorityObserverHub(int capacity) {
-        this(capacity, null, false, null);
+        this(capacity, null, Topology.OBSERVER_ONLY, false, null);
     }
 
     McAuthorityObserverHub(int capacity, RtAuthorityRegistry registry) {
-        this(capacity, registry, false, null);
+        this(capacity, registry, Topology.FULL, false, null);
+    }
+
+    static McAuthorityObserverHub registryOnly(int capacity) {
+        return new McAuthorityObserverHub(
+                capacity,
+                RtAuthorityRegistry.membershipOnly(new MinecraftAuthorityWorldView()),
+                Topology.REGISTRY_ONLY,
+                false,
+                null
+        );
     }
 
     private McAuthorityObserverHub(
             int capacity,
             RtAuthorityRegistry registry,
+            Topology topology,
             boolean installProductionSnapshots,
             RtSceneApplyGateway sceneGateway
     ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
+        this.topology = java.util.Objects.requireNonNull(topology, "topology");
         // Replacement readiness belongs to the full snapshot/frame pipeline, not to raw
         // authority membership. Binding it to registry presence leaks a G12 owner into isolated
         // G2-G7 profiles and makes their retained-owner evidence structurally false.
         this.replacementReadiness = installProductionSnapshots
                 ? new RtReplacementReadinessGate()
                 : null;
-        this.frameEnvironment = registry == null ? null : new RtFrameEnvironmentOwner();
-        this.actorBridge = registry == null ? null : new RtActorAuthorityBridge(registry);
-        this.transientBridge = registry == null ? null : new RtTransientAuthorityBridge();
-        if (registry != null) {
+        boolean installRegistryOwners = topology == Topology.FULL;
+        this.frameEnvironment = installRegistryOwners ? new RtFrameEnvironmentOwner() : null;
+        this.actorBridge = installRegistryOwners ? new RtActorAuthorityBridge(registry) : null;
+        this.transientBridge = installRegistryOwners ? new RtTransientAuthorityBridge() : null;
+        if (installRegistryOwners) {
             registry.installActorStateLifecycle(actorBridge::generationSuperseded);
         }
         if (installProductionSnapshots) {
@@ -188,7 +203,9 @@ public final class McAuthorityObserverHub {
         int drained = drain(Math.min(queue.capacity(), drainLimit));
         if (registry != null) {
             registry.reconcilePending(reconciliationWork, reconciliationNanos);
-            registry.processPendingContentEvents(contentWork, contentNanos);
+            if (topology == Topology.FULL) {
+                registry.processPendingContentEvents(contentWork, contentNanos);
+            }
             registry.confirmPendingRetirements(retirementWork);
             registry.reclaimAcknowledgedRetirements(retirementWork);
             if (assetPipeline != null) assetPipeline.tick(assetNanos);
@@ -221,7 +238,17 @@ public final class McAuthorityObserverHub {
     }
 
     boolean downstreamOwnersInstalled() {
+        return topology == Topology.FULL;
+    }
+
+    boolean registryInstalled() {
         return registry != null;
+    }
+
+    private enum Topology {
+        OBSERVER_ONLY,
+        REGISTRY_ONLY,
+        FULL
     }
 
     RtAuthorityRegistry registry() {

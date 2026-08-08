@@ -37,6 +37,25 @@ public final class McAuthorityFabricBindings {
         install(null, false);
     }
 
+    public static void installRegistryOnly() {
+        installRegistryOnlyInternal();
+    }
+
+    private static void installRegistryOnlyInternal() {
+        if (!INSTALLED.compareAndSet(false, true)) {
+            throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
+        }
+        McAuthorityObservers.activateRegistryOnly();
+        try {
+            registerAuthorityCallbacks();
+            McAuthorityObserverReporter.reportInstalled();
+            RtAuthorityRegistryReporter.reportInstalled();
+        } catch (Throwable registrationFailure) {
+            McAuthorityObservers.markInstallationFailure();
+            throw registrationFailure;
+        }
+    }
+
     private static void install(RtSceneApplyGateway sceneGateway, boolean installDownstreamOwners) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
@@ -48,6 +67,26 @@ public final class McAuthorityFabricBindings {
             McAuthorityObservers.activateObserverOnly();
         }
         try {
+            registerAuthorityCallbacks();
+            if (installDownstreamOwners) {
+                RtAuthorityRegistryReporter.reportInstalled();
+                RtContentDependencyReporter.reportInstalled();
+                RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
+                RtSemanticReporter.reportInstalled();
+                RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
+                RtSceneReporter.reportInstalled(McAuthorityObservers.sceneSnapshot());
+                RtFrameEnvironmentReporter.reportInstalled(McAuthorityObservers.frameEnvironmentSnapshot());
+                RtActorStateReporter.reportInstalled(McAuthorityObservers.actorStateSnapshot());
+                RtTransientStateReporter.reportInstalled(McAuthorityObservers.transientStateSnapshot());
+                RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
+            }
+        } catch (Throwable registrationFailure) {
+            McAuthorityObservers.markInstallationFailure();
+            throw registrationFailure;
+        }
+    }
+
+    private static void registerAuthorityCallbacks() {
             // Fabric's CHUNK_LOAD fires after every successful packet application, including an
             // in-place refresh. Its current TAIL injection also fires with null when vanilla
             // rejects an out-of-range packet, which is explicitly not an applied authority fact.
@@ -81,22 +120,6 @@ public final class McAuthorityFabricBindings {
                 emitBlockEntity(McAuthorityEventType.BLOCK_ENTITY_REMOVED, blockEntity);
             });
             ClientTickEvents.END_CLIENT_TICK.register(client -> McAuthorityObservers.drainAtClientTick());
-            McAuthorityObserverReporter.reportInstalled();
-            if (!installDownstreamOwners) return;
-            RtAuthorityRegistryReporter.reportInstalled();
-            RtContentDependencyReporter.reportInstalled();
-            RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
-            RtSemanticReporter.reportInstalled();
-            RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
-            RtSceneReporter.reportInstalled(McAuthorityObservers.sceneSnapshot());
-            RtFrameEnvironmentReporter.reportInstalled(McAuthorityObservers.frameEnvironmentSnapshot());
-            RtActorStateReporter.reportInstalled(McAuthorityObservers.actorStateSnapshot());
-            RtTransientStateReporter.reportInstalled(McAuthorityObservers.transientStateSnapshot());
-            RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
-        } catch (Throwable registrationFailure) {
-            McAuthorityObservers.markInstallationFailure();
-            throw registrationFailure;
-        }
     }
 
     private static void emitEntity(McAuthorityEventType type, Entity entity) {
