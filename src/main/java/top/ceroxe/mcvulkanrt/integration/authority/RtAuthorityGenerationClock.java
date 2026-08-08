@@ -7,7 +7,7 @@ final class RtAuthorityGenerationClock {
     long next(RtAuthorityRegistryHealth health) {
         if (lastGeneration == Long.MAX_VALUE) {
             health.failInvalid();
-            return Long.MIN_VALUE;
+            throw new IllegalStateException("G3 authority generation exhausted");
         }
         return ++lastGeneration;
     }

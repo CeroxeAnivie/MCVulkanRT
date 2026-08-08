@@ -1,5 +1,7 @@
 # G3 成员 Registry 与 ABA 门
 
+> 历史快照：本文件保留早期 G3 实现的 host/smoke 记录，不能作为当前候选结论。当前 G0-G3 联合证据、候选 hash、JFR/NMT/内存路径和 `firstFailure=NONE` 契约见 [`G0_G3_CUMULATIVE_ACCEPTANCE.md`](G0_G3_CUMULATIVE_ACCEPTANCE.md)。
+
 审计日期：2026-07-26
 审计仓库：`<local-root>\code\MCVulkanRT`
 权威指南：`MCVulkanRT_MC_26_2_RENDER_AUTHORITY.md`

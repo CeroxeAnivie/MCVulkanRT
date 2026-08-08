@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Field;
 import java.util.Arrays;
 
 import static top.ceroxe.mcvulkanrt.integration.authority.McAuthorityTestSupport.check;
@@ -23,6 +24,8 @@ final class RtRetirementLifecycleSelfTestCases {
         batchedTraverseReturnsEveryRetirementResource();
         worldResetClearsUnconfirmedDebt();
         shutdownDrainsBeyondTickBudgetAndResetsEveryGate();
+        queuedReconciliationBlocksRetirementConfirmation();
+        generationOverflowFailsClosed();
     }
 
     static void runContentCases() {
@@ -111,6 +114,41 @@ final class RtRetirementLifecycleSelfTestCases {
         check(fixture.registry.reclaimAcknowledgedRetirements(32) == 7,
                 "bounded tombstone reclamation did not consume every token");
         assertNoDebt(fixture.registry, "all-kind retirement");
+    }
+
+    private static void queuedReconciliationBlocksRetirementConfirmation() {
+        Fixture fixture = new Fixture();
+        long chunkKey = ChunkPos.pack(8, 9);
+        fixture.level(true);
+        fixture.world.putChunk(chunkKey, 0, 1);
+        fixture.chunk(McAuthorityEventType.CHUNK_ADD_HINT, chunkKey, 0L);
+        fixture.world.removeChunk(chunkKey);
+        fixture.event(McAuthorityEventType.CHUNK_REMOVED, 0, chunkKey, 0L, 0L, 0L);
+        check(fixture.registry.pendingReconciliations() != 0,
+                "queued removal did not retain G3 reconciliation debt");
+        check(fixture.registry.confirmPendingRetirements(16) == 0,
+                "retirement confirmation crossed a queued G3 reconciliation barrier");
+        fixture.reconcileOnly();
+        check(fixture.registry.confirmPendingRetirements(16) == 2,
+                "retirement did not become confirmable after reconciliation converged");
+    }
+
+    private static void generationOverflowFailsClosed() {
+        RtAuthorityGenerationClock clock = new RtAuthorityGenerationClock();
+        RtAuthorityRegistryHealth health = new RtAuthorityRegistryHealth();
+        try {
+            Field lastGeneration = RtAuthorityGenerationClock.class.getDeclaredField("lastGeneration");
+            lastGeneration.setAccessible(true);
+            lastGeneration.setLong(clock, Long.MAX_VALUE);
+        } catch (ReflectiveOperationException reflectionFailure) {
+            throw new AssertionError("generation overflow fixture could not be prepared", reflectionFailure);
+        }
+        try {
+            clock.next(health);
+            throw new AssertionError("generation overflow continued with a wrapped sentinel");
+        } catch (IllegalStateException expected) {
+            check(health.failed(), "generation overflow did not permanently fail the registry health");
+        }
     }
 
     private static void frameMaintenanceRetainsAndThenClearsRetirementDebt() {

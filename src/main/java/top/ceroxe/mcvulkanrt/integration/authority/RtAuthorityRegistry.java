@@ -27,14 +27,14 @@ public final class RtAuthorityRegistry
 
     private final RtAuthorityGenerationClock generations = new RtAuthorityGenerationClock();
     private final RtAuthorityRegistryHealth health = new RtAuthorityRegistryHealth();
+    private final boolean contentEnabled;
     private final RtAuthorityLatencyHistogram reconciliationLatency =
             new RtAuthorityLatencyHistogram();
     private final RtChunkMembershipIndex chunks;
     private final RtEntityMembershipIndex entities;
     private final RtAuthorityReconciliationQueue reconciliation;
-    private final RtContentEventBuffer contentEvents = new RtContentEventBuffer();
-    private final RtPendingContentOwnerLedger pendingContentOwners =
-            new RtPendingContentOwnerLedger();
+    private final RtContentEventBuffer contentEvents;
+    private final RtPendingContentOwnerLedger pendingContentOwners;
     private final RtReadySectionQueue readySections;
     private final RtContentDependencyTracker content;
     private RtSectionRetirementGate sectionRetirementGate = RtSectionRetirementGate.IMMEDIATE;
@@ -55,17 +55,34 @@ public final class RtAuthorityRegistry
     private boolean levelActive;
 
     RtAuthorityRegistry(RtAuthorityWorldView worldView) {
-        this(worldView, RtAuthorityRegistryLimits.PRODUCTION);
+        this(worldView, RtAuthorityRegistryLimits.PRODUCTION, true);
     }
 
     RtAuthorityRegistry(RtAuthorityWorldView worldView, RtAuthorityRegistryLimits limits) {
+        this(worldView, limits, true);
+    }
+
+    static RtAuthorityRegistry membershipOnly(RtAuthorityWorldView worldView) {
+        return new RtAuthorityRegistry(worldView, RtAuthorityRegistryLimits.PRODUCTION, false);
+    }
+
+    private RtAuthorityRegistry(
+            RtAuthorityWorldView worldView,
+            RtAuthorityRegistryLimits limits,
+            boolean contentEnabled
+    ) {
         Objects.requireNonNull(worldView, "worldView");
         Objects.requireNonNull(limits, "limits");
+        this.contentEnabled = contentEnabled;
         this.chunks = new RtChunkMembershipIndex(generations, health, worldView, this, limits);
         this.entities = new RtEntityMembershipIndex(generations, health, this, limits.entities());
         this.reconciliation = new RtAuthorityReconciliationQueue(health, limits);
-        this.readySections = new RtReadySectionQueue(limits.sections());
-        this.content = new RtContentDependencyTracker(chunks, health, readySections);
+        this.readySections = contentEnabled ? new RtReadySectionQueue(limits.sections()) : null;
+        this.content = contentEnabled
+                ? new RtContentDependencyTracker(chunks, health, readySections)
+                : null;
+        this.contentEvents = contentEnabled ? new RtContentEventBuffer() : null;
+        this.pendingContentOwners = contentEnabled ? new RtPendingContentOwnerLedger() : null;
     }
 
     void installSectionRetirementGate(RtSectionRetirementGate gate) {
@@ -161,7 +178,7 @@ public final class RtAuthorityRegistry
                     default -> health.failInvalid();
                 }
             }
-            if (contentEvent) {
+            if (contentEvent && contentEnabled) {
                 long capturedGeneration = RtAuthorityEventRouting.captureGeneration(
                         type, subject, chunks, reconciliation, levelEpoch
                 );
@@ -180,6 +197,10 @@ public final class RtAuthorityRegistry
                     pendingContentOwners.offer(type, subject);
                 }
                 updateMaximumContentDebt();
+            } else if (contentEvent) {
+                // G3 owns membership only. A later-stage content event is intentionally ignored
+                // here so it cannot allocate or mutate a hidden G4 ledger.
+                ignoredNonMembershipEvents++;
             }
         } catch (RuntimeException reconciliationFailure) {
             // An owner query or packed-coordinate decode failure must not crash Minecraft or
@@ -233,6 +254,7 @@ public final class RtAuthorityRegistry
     }
 
     int processPendingContentEvents(int workLimit, long timeLimitNanos) {
+        if (!contentEnabled) return 0;
         if (workLimit < 0) throw new IllegalArgumentException("content work limit must be non-negative");
         if (timeLimitNanos <= 0L) throw new IllegalArgumentException("content time limit must be positive");
         // G4 may consume only generations produced by a complete G3 reconciliation frontier.
@@ -281,12 +303,14 @@ public final class RtAuthorityRegistry
     }
 
     int pendingContentEvents() {
+        if (!contentEnabled) return 0;
         return contentEvents.depth() + content.pendingSectionLights()
                 + (content.resourceInvalidationPending() ? 1 : 0);
     }
 
     /** Exact owner-local G4 barrier used by G7 preflight/capture validation. */
     boolean snapshotAdmissionBlocked(long sectionKey) {
+        if (!contentEnabled) return true;
         return reconciliation.hasChunkDebt(ChunkPos.pack(
                         SectionPos.x(sectionKey), SectionPos.z(sectionKey)
                 ))
@@ -304,31 +328,31 @@ public final class RtAuthorityRegistry
     }
 
     long pollReadySection() {
-        return readySections.poll();
+        return readySections == null ? 0L : readySections.poll();
     }
 
     long pollPreferredReadySection(long sectionKey) {
-        return readySections.pollPreferred(sectionKey);
+        return readySections == null ? 0L : readySections.pollPreferred(sectionKey);
     }
 
     boolean requeueReadySection(long sectionKey) {
-        return readySections.offer(sectionKey);
+        return readySections != null && readySections.offer(sectionKey);
     }
 
     int readySectionDebt() {
-        return readySections.size();
+        return readySections == null ? 0 : readySections.size();
     }
 
     int maximumReadySectionDebt() {
-        return readySections.maximumSize();
+        return readySections == null ? 0 : readySections.maximumSize();
     }
 
     long readySectionBackpressure() {
-        return readySections.backpressure();
+        return readySections == null ? 0L : readySections.backpressure();
     }
 
     int readySectionCapacity() {
-        return readySections.capacity();
+        return readySections == null ? 0 : readySections.capacity();
     }
 
     boolean matchesActiveSectionGeneration(
@@ -348,7 +372,7 @@ public final class RtAuthorityRegistry
             long expectedAssetResourceGeneration,
             long expectedRenderConfigEpoch
     ) {
-        return content.matchesBlockedSectionRevision(
+        return contentEnabled && content.matchesBlockedSectionRevision(
                 sectionKey, expectedLevelEpoch, expectedRecordGeneration,
                 expectedGeometryInputRevision, expectedAssetResourceGeneration,
                 expectedRenderConfigEpoch
@@ -366,7 +390,7 @@ public final class RtAuthorityRegistry
         // Validation is exact per Section (27-neighbor vector plus resource epochs). A different
         // Section may still have queued G3/G4 work; that unrelated global debt must not invalidate
         // an otherwise current build or starve camera-priority cold-start admission.
-        return !snapshotAdmissionBlocked(sectionKey)
+        return contentEnabled && !snapshotAdmissionBlocked(sectionKey)
                 && content.matchesAssetBuild(
                 sectionKey, expectedLevelEpoch, expectedRecordGeneration,
                 expectedOwnerGeneration, expectedLastMutationSequence, dependencyStamp
@@ -383,9 +407,12 @@ public final class RtAuthorityRegistry
             );
             return 0;
         }
-        // Earlier G4 input can still carry an old generation. Confirmation is legal only after
-        // that ordered input has either applied or been rejected as stale.
-        if (limit == 0 || pendingContentEvents() != 0) return 0;
+        // Confirmation is a global ownership barrier: no G3 reconciliation entry or G4 content
+        // entry may still refer to the retiring generation. Checking only content events loses
+        // retirement debt when a replacement arrives while an older Chunk reconciliation is
+        // queued, which is the ABA/resource-leak failure this gate is meant to prevent.
+        if (limit == 0 || reconciliation.totalDebt() != 0 || pendingContentEvents() != 0
+                || (contentEnabled && content.pendingPacketFrontiers() != 0)) return 0;
         int confirmed = chunks.confirmRetirements(limit);
         if (confirmed < limit) confirmed += entities.confirmRetirements(limit - confirmed);
         health.retirementAcknowledgements += confirmed;
@@ -420,7 +447,7 @@ public final class RtAuthorityRegistry
         int work = 1;
         int packetFrontierReservation = -1;
         boolean packetFrontierCommitted = false;
-        if (packetCount > 0) {
+        if (contentEnabled && packetCount > 0) {
             health.beginEvent(sequence, McAuthorityEventType.CHUNK_PACKET_APPLIED.id(), key, levelEpoch);
             packetFrontierReservation = content.reservePacketFrontier();
             if (packetFrontierReservation < 0) return work;
@@ -446,18 +473,20 @@ public final class RtAuthorityRegistry
                     ));
                 }
                 RtChunkRecord current = chunks.activeChunk(key, levelEpoch);
-                content.commitPacketFrontier(
-                        packetFrontierReservation,
-                        key,
-                        packetCount,
-                        current == null ? 0L : current.generation
-                );
+                if (contentEnabled) {
+                    content.commitPacketFrontier(
+                            packetFrontierReservation,
+                            key,
+                            packetCount,
+                            current == null ? 0L : current.generation
+                    );
+                }
                 packetFrontierCommitted = true;
                 if (packetCount > 1) health.coalescedChunkPacketEvents += packetCount - 1L;
             }
             return work;
         } finally {
-            if (packetFrontierReservation >= 0 && !packetFrontierCommitted) {
+            if (contentEnabled && packetFrontierReservation >= 0 && !packetFrontierCommitted) {
                 content.cancelPacketFrontier(packetFrontierReservation);
             }
         }
@@ -531,7 +560,7 @@ public final class RtAuthorityRegistry
             long expectedLevelEpoch,
             long generation
     ) {
-        if (!content.releaseMembership(kind, key, expectedLevelEpoch, generation)) {
+        if (contentEnabled && !content.releaseMembership(kind, key, expectedLevelEpoch, generation)) {
             health.failReconciliation();
         }
         actorStateLifecycle.generationSuperseded(kind, key, expectedLevelEpoch, generation);
@@ -553,7 +582,7 @@ public final class RtAuthorityRegistry
                 && !sectionRetirementGate.release(key, expectedLevelEpoch, retiredGeneration)) {
             return false;
         }
-        if (!content.releaseMembership(kind, key, expectedLevelEpoch, retiredGeneration)) {
+        if (contentEnabled && !content.releaseMembership(kind, key, expectedLevelEpoch, retiredGeneration)) {
             health.failReconciliation();
             return false;
         }
@@ -598,11 +627,11 @@ public final class RtAuthorityRegistry
     }
 
     public RtChunkContentView chunkContentView(long chunkKey) {
-        return content.chunkView(chunkKey);
+        return contentEnabled ? content.chunkView(chunkKey) : null;
     }
 
     public RtSectionContentView sectionContentView(long sectionKey) {
-        return content.sectionView(sectionKey);
+        return contentEnabled ? content.sectionView(sectionKey) : null;
     }
 
     /** Allocation-free state read used by the bounded G12 camera-region readiness probe. */
@@ -639,28 +668,31 @@ public final class RtAuthorityRegistry
         result.reset(sectionKey);
         // The preflight predicate is Section-local. Outstanding G3/G4 events for other Sections
         // are handled by the immutable dependency stamp and the exact completion validation.
-        content.preflightSection(sectionKey, snapshotAdmissionBlocked(sectionKey), result);
+        if (contentEnabled) {
+            content.preflightSection(sectionKey, snapshotAdmissionBlocked(sectionKey), result);
+        }
     }
 
     public RtDependencyStamp captureDependencyStamp(long centerSectionKey) {
         if (snapshotAdmissionBlocked(centerSectionKey)) {
-            content.rejectStampCapture();
+            if (contentEnabled) content.rejectStampCapture();
             return null;
         }
-        return content.captureStamp(centerSectionKey);
+        return contentEnabled ? content.captureStamp(centerSectionKey) : null;
     }
 
     @Override
     public boolean snapshotAdmissionBlocked() {
-        return reconciliation.totalDebt() != 0 || pendingContentEvents() != 0
+        return !contentEnabled || reconciliation.totalDebt() != 0 || pendingContentEvents() != 0
                 || content.pendingPacketFrontiers() != 0;
     }
 
     public boolean validateDependencyStamp(RtDependencyStamp stamp) {
-        return content.validateStamp(stamp);
+        return contentEnabled && content.validateStamp(stamp);
     }
 
     public RtContentTrackerSnapshot contentSnapshot() {
+        if (!contentEnabled) return null;
         return content.snapshot(
                 pendingContentEvents(),
                 maximumContentDebt,
@@ -771,7 +803,8 @@ public final class RtAuthorityRegistry
         chunks.reset();
         entities.reset();
         reconciliation.clear();
-            contentEvents.clear();
+        if (!contentEnabled) return;
+        contentEvents.clear();
             pendingContentOwners.clear();
         content.reset(levelEpoch);
     }

@@ -281,6 +281,18 @@ final class RtBlockEntityMembershipIndex {
             }
             record = new RtBlockEntityRecord(blockPos);
             records.put(blockPos, record);
+        } else if (record.state == RtAuthorityRecordState.RETIRING
+                && record.levelEpoch == levelEpoch) {
+            if (!lifecycle.releaseRetirement(
+                    RtAuthorityRecordKind.BLOCK_ENTITY,
+                    record.blockPos,
+                    record.levelEpoch,
+                    record.retiredGeneration,
+                    record.generation
+            )) {
+                health.failReconciliation();
+                return;
+            }
         } else if (record.state == RtAuthorityRecordState.ACTIVE
                 && record.levelEpoch == levelEpoch) {
             lifecycle.generationSuperseded(

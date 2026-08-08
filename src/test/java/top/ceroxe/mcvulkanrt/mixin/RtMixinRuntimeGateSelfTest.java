@@ -43,6 +43,8 @@ public final class RtMixinRuntimeGateSelfTest {
         for (String mixin : G2_SHARED) {
             require(allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
                     "G2 rejected shared authority mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),
+                    "G3 rejected shared authority mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production rejected shared authority mixin " + mixin);
         }
@@ -51,12 +53,21 @@ public final class RtMixinRuntimeGateSelfTest {
                     "G2 rejected isolated authority mixin " + mixin);
             require(!allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production allowed duplicate G2-only mixin " + mixin);
+            if (mixin.equals("G2AuthorityLevelExtractorMixin")) {
+                require(allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),
+                        "G3 rejected the required world-transition input hook");
+            } else {
+                require(!allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),
+                        "G3 allowed G2-only downstream mixin " + mixin);
+            }
         }
         for (String mixin : PRODUCTION_ONLY_SAMPLES) {
             require(!allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
                     "G2 allowed production mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production rejected " + mixin);
+            require(!allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),
+                    "G3 allowed production mixin " + mixin);
         }
         System.out.printf("G2_MIXIN_PROFILE_PASS shared=%d isolated=%d%n",
                 G2_SHARED.size(), G2_ONLY.size());

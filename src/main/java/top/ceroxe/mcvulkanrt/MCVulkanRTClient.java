@@ -5,7 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityFabricBindings;
-import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverReporter;
+import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateway;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
@@ -26,6 +26,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             "MCVulkanRT G2 runtime isolation: profile=AUTHORITY_ONLY, "
                     + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
                     + "downstreamOwnersInstalled=false";
+    public static final String G3_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G3 runtime isolation: profile=REGISTRY_ONLY, "
+                    + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+                    + "registryInstalled=true, downstreamOwnersInstalled=false";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
     private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
@@ -37,6 +41,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 RtRendererReferenceReporter::reportInstalled,
                 this::installLifecycleOnlyRuntime,
                 this::installAuthorityOnlyRuntime,
+                this::installRegistryOnlyRuntime,
                 this::installProductionRuntime
         );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
@@ -45,6 +50,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             LOGGER.info(G1_RUNTIME_ISOLATION_MARKER);
         } else if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
             LOGGER.info(G2_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G3_REGISTRY_ONLY) {
+            LOGGER.info(G3_RUNTIME_ISOLATION_MARKER);
         }
     }
 
@@ -54,6 +61,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     private void installAuthorityOnlyRuntime() {
         installRendererRuntime(RuntimeTopology.AUTHORITY_ONLY);
+    }
+
+    private void installRegistryOnlyRuntime() {
+        installRendererRuntime(RuntimeTopology.REGISTRY_ONLY);
     }
 
     private void installProductionRuntime() {
@@ -73,6 +84,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         try {
             if (topology == RuntimeTopology.AUTHORITY_ONLY) {
                 McAuthorityFabricBindings.installObserverOnly();
+            } else if (topology == RuntimeTopology.REGISTRY_ONLY) {
+                McAuthorityFabricBindings.installRegistryOnly();
             } else if (topology == RuntimeTopology.PRODUCTION) {
                 McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
                 RtFrameRuntime.install(
@@ -154,6 +167,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     private enum RuntimeTopology {
         LIFECYCLE_ONLY(false),
         AUTHORITY_ONLY(true),
+        REGISTRY_ONLY(true),
         PRODUCTION(true);
 
         private final boolean authorityObservers;
@@ -189,7 +203,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         void reportAuthorityFinalOnce() {
             if (!authorityFinalReported.compareAndSet(false, true)) return;
             try {
-                McAuthorityObserverReporter.reportFinal();
+                McAuthorityObservers.reportFinal();
             } catch (RuntimeException failure) {
                 authorityFinalReported.set(false);
                 throw failure;

@@ -97,14 +97,16 @@ final class McAuthorityObserverAuditSelfTestCases {
     }
 
     private static void registryOnlyTopologyExcludesReplacementOwner() {
-        McAuthorityObserverHub hub = new McAuthorityObserverHub(
-                64, new RtAuthorityRegistry(new MinecraftAuthorityWorldView())
-        );
+        McAuthorityObserverHub hub = McAuthorityObserverHub.registryOnly(64);
         check(hub.registrySnapshot() != null,
                 "registry-only topology did not install its declared authority owner");
         check(hub.snapshotFactorySnapshot() == null
                         && hub.assetPipelineSnapshot() == null
-                        && hub.replacementReadinessSnapshot() == null,
+                        && hub.replacementReadinessSnapshot() == null
+                        && hub.frameEnvironmentSnapshot() == null
+                        && hub.actorStateSnapshot() == null
+                        && hub.transientStateSnapshot() == null
+                        && !hub.downstreamOwnersInstalled(),
                 "registry-only topology leaked snapshot, asset, or replacement ownership");
     }
 

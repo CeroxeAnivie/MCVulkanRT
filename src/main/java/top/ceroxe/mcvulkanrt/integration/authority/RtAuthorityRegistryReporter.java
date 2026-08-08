@@ -120,8 +120,18 @@ final class RtAuthorityRegistryReporter {
                 snapshot.entityReplacements(),
                 snapshot.entitySectionMoves(),
                 snapshot.blockEntityReplacements(),
-                snapshot.firstFailure()
+                firstFailureText(snapshot)
         );
+    }
+
+    /**
+     * Keep the external diagnostic vocabulary stable: a clean registry has a concrete NONE value,
+     * rather than Java's null spelling. This lets the smoke gate distinguish clean state from a
+     * missing field without weakening the parser or hiding an actual failure object.
+     */
+    private static String firstFailureText(RtAuthorityRegistrySnapshot snapshot) {
+        RtAuthorityFailure failure = snapshot.firstFailure();
+        return failure == null ? "NONE" : failure.toString();
     }
 
     private static int pending(RtAuthorityRegistrySnapshot snapshot) {

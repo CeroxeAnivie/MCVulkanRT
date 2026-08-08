@@ -51,6 +51,18 @@ final class RtEntityMembershipIndex {
             }
             record = new RtEntityRecord(entityId);
             records.put(entityId, record);
+        } else if (record.state == RtAuthorityRecordState.RETIRING
+                && record.levelEpoch == levelEpoch) {
+            if (!lifecycle.releaseRetirement(
+                    RtAuthorityRecordKind.ENTITY,
+                    Integer.toUnsignedLong(record.entityId),
+                    record.levelEpoch,
+                    record.retiredGeneration,
+                    record.generation
+            )) {
+                health.failReconciliation();
+                return;
+            }
         } else if (record.state == RtAuthorityRecordState.ACTIVE && record.levelEpoch == levelEpoch) {
             health.entityReplacements++;
             lifecycle.generationSuperseded(

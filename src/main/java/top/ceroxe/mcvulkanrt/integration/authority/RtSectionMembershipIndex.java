@@ -272,6 +272,18 @@ final class RtSectionMembershipIndex {
             records.put(sectionKey, record);
             assignGeneration = true;
         }
+        if (record.state == RtAuthorityRecordState.RETIRING && record.levelEpoch == levelEpoch) {
+            if (!lifecycle.releaseRetirement(
+                    RtAuthorityRecordKind.SECTION,
+                    record.sectionKey,
+                    record.levelEpoch,
+                    record.retiredGeneration,
+                    record.generation
+            )) {
+                health.failReconciliation();
+                return;
+            }
+        }
         if (assignGeneration && record.state == RtAuthorityRecordState.ACTIVE
                 && record.levelEpoch == levelEpoch) {
             lifecycle.generationSuperseded(
