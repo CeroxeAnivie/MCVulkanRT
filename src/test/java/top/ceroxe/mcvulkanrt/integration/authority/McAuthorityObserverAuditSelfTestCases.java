@@ -12,6 +12,7 @@ final class McAuthorityObserverAuditSelfTestCases {
         cleanDrainProducesCompleteSnapshot();
         registryOnlyTopologyExcludesReplacementOwner();
         contentDependencyTopologyExcludesG5PlusOwners();
+        snapshotTopologyExcludesG6PlusOwners();
         activeDrainLatencyTracksP95AndTwoLargestSamples();
         tickDrainBudgetRetainsAndThenClearsDebt();
         frameDrainBudgetRetainsAndThenClearsDebt();
@@ -124,6 +125,26 @@ final class McAuthorityObserverAuditSelfTestCases {
                         && hub.transientStateSnapshot() == null
                         && !hub.downstreamOwnersInstalled(),
                 "G4-only topology leaked a G5+ owner");
+    }
+
+    private static void snapshotTopologyExcludesG6PlusOwners() {
+        McAuthorityObserverHub hub = McAuthorityObserverHub.snapshotOnly(64, new RtSnapshotTestSource());
+        check(hub.registrySnapshot() != null && hub.contentSnapshot() != null
+                        && hub.snapshotFactorySnapshot() != null
+                        && hub.snapshotCaptureAuditSnapshot() != null
+                        && hub.snapshotFactoryInstalled() && hub.snapshotCaptureAuditInstalled(),
+                "G5-only topology did not install its declared snapshot owners");
+        check(hub.assetPipelineSnapshot() == null
+                        && hub.replacementReadinessSnapshot() == null
+                        && hub.frameEnvironmentSnapshot() == null
+                        && hub.actorStateSnapshot() == null
+                        && hub.transientStateSnapshot() == null
+                        && !hub.downstreamOwnersInstalled(),
+                "G5-only topology leaked a G6+ owner");
+        hub.drainAndResetForShutdown();
+        check(hub.snapshotFactorySnapshot().closed()
+                        && hub.snapshotFactorySnapshot().activeLeases() == 0,
+                "G5-only topology did not close its fixed snapshot owner");
     }
 
     private static void activeDrainLatencyTracksP95AndTwoLargestSamples() {

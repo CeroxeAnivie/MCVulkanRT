@@ -69,6 +69,25 @@ final class RtAuthorityRegistryTestDriver {
         event(type, 0, blockPos, typeId, 0L, 0L, 0L);
     }
 
+    void stageChunk(McAuthorityEventType type, long chunkKey) {
+        emit(type, 0, chunkKey, 0L,
+                type == McAuthorityEventType.CHUNK_PACKET_APPLIED ? ++ticket : 0L,
+                0L, 0L);
+    }
+
+    void stageBlockEntity(McAuthorityEventType type, long blockPos, int typeId) {
+        emit(type, 0, blockPos, typeId, 0L, 0L, 0L);
+    }
+
+    void reconcileAll() {
+        while (registry.pendingReconciliations() != 0) {
+            registry.reconcilePending(Integer.MAX_VALUE);
+        }
+        while (registry.pendingContentEvents() != 0) {
+            registry.processPendingContentEvents(Integer.MAX_VALUE, Long.MAX_VALUE);
+        }
+    }
+
     long nextSequence() {
         return sequence;
     }
@@ -76,6 +95,19 @@ final class RtAuthorityRegistryTestDriver {
     private long ticket;
 
     private void event(
+            McAuthorityEventType type,
+            int flags,
+            long subject,
+            long secondary,
+            long payload0,
+            long payload1,
+            long payload2
+    ) {
+        emit(type, flags, subject, secondary, payload0, payload1, payload2);
+        reconcileAll();
+    }
+
+    private void emit(
             McAuthorityEventType type,
             int flags,
             long subject,
@@ -99,11 +131,5 @@ final class RtAuthorityRegistryTestDriver {
                 McAuthorityObservers.UNUSED,
                 McAuthorityObservers.UNUSED
         );
-        while (registry.pendingReconciliations() != 0) {
-            registry.reconcilePending(Integer.MAX_VALUE);
-        }
-        while (registry.pendingContentEvents() != 0) {
-            registry.processPendingContentEvents(Integer.MAX_VALUE, Long.MAX_VALUE);
-        }
     }
 }

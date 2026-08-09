@@ -4,6 +4,7 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorStateReporter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneReporter;
 import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentReporter;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
@@ -103,15 +104,21 @@ public final class McAuthorityObserverReporter {
         if (hub.contentDependencyInstalled()) {
             RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
         }
+        if (hub.snapshotFactoryInstalled()) {
+            RtSnapshotFactorySnapshot factory = McAuthorityObservers.snapshotFactorySnapshot();
+            RtSnapshotReporter.reportFinal(factory);
+            RtSnapshotCaptureAuditReporter.reportFinal(
+                    McAuthorityObservers.snapshotCaptureAuditSnapshot(), factory
+            );
+            RtAssetResourceReloadReporter.reportFinal(RtAssetResourceCatalog.snapshot());
+        }
         if (!hub.downstreamOwnersInstalled()) return;
         RtAssetCompilationPipelineSnapshot pipeline = McAuthorityObservers.assetPipelineSnapshot();
         RtAssetCompilerReporter.reportFinal(pipeline);
-        RtSnapshotReporter.reportFinal(McAuthorityObservers.snapshotFactorySnapshot());
         RtSceneReporter.reportFinal(pipeline == null ? null : pipeline.scene());
         RtFrameEnvironmentReporter.reportFinal(McAuthorityObservers.frameEnvironmentSnapshot());
         RtActorStateReporter.reportFinal(McAuthorityObservers.actorStateSnapshot());
         RtTransientStateReporter.reportFinal(McAuthorityObservers.transientStateSnapshot());
-        RtAssetResourceReloadReporter.reportFinal(RtAssetResourceCatalog.snapshot());
     }
 
     private static void report(String phase, McAuthorityObserverSnapshot snapshot) {

@@ -140,6 +140,12 @@ final class RtChunkMembershipIndex {
         sections.reconcileEmptiness(sectionKey, levelEpoch, chunk.generation, sequence, emptiness);
     }
 
+    boolean hasActiveBlockEntityOwner(long blockPos, long levelEpoch) {
+        RtChunkRecord chunk = records.get(RtBlockEntityMembershipIndex.chunkKey(blockPos));
+        return chunk != null && chunk.state == RtAuthorityRecordState.ACTIVE
+                && chunk.levelEpoch == levelEpoch;
+    }
+
     void reconcileBlockEntity(
             McAuthorityEventType eventType,
             long blockPos,
@@ -150,8 +156,7 @@ final class RtChunkMembershipIndex {
         RtChunkRecord chunk = records.get(chunkKey);
         if (chunk == null || chunk.state != RtAuthorityRecordState.ACTIVE
                 || chunk.levelEpoch != levelEpoch) {
-            health.stale(RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK);
-            return;
+            throw new IllegalStateException("BlockEntity reconciliation requires an active owner Chunk");
         }
         blockEntities.reconcileEvent(
                 eventType, blockPos, levelEpoch, chunk.generation, sequence, worldView

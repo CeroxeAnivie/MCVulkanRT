@@ -1,5 +1,37 @@
 # G5 不可变 Snapshot 门
 
+## 2026-08-09 累计重验结论
+
+当前权威结论见 `G0_G5_CUMULATIVE_ACCEPTANCE.md`。本轮以 RTRenderer API `0.5.2`、
+`SNAPSHOT_ONLY` 隔离拓扑和真实 Minecraft 数据重新验收，不再复用下方 2026-07-27
+“factory 已安装但没有 live capture”的旧结论。
+
+最终候选 JAR SHA-256 为
+`0DE946DA107AF2342F5A9BC90A8D7782C8137A3845592C96B1FBC613FE40907F`。自动进入
+render distance 32 的复用世界后运行完整 40 秒，G4 debt 从峰值 `60,267` 收敛为零；G5 从
+G4 ready owner 捕获并关闭 `64/64` 个真实 Section，`attempts=captured=released=latencySamples=64`，
+active lease、invalid/source/wrong-thread/backpressure/stale、release failure 均为零。
+
+这里的 64 个样本是交接与所有权证据，不是全世界编译完成证据。auditor 达标后停止抽取；其余
+Section eligibility 继续由固定容量、按 key 合并的 ready owner 持有，并在 registry shutdown 清理，
+相关 retained 成本已由 histogram/NMT 覆盖。全 RD32 持续收敛速度和终态 ready debt 必须由 G7
+单独证明，不能从 G5 target 外推。
+
+真实复制性能必须与 synthetic source 分开解释：本轮 live P95 固定直方图上界为 `5 ms`，
+max/second-max 为 `6.8243/6.7837 ms`；synthetic 累计门为 `15,743 captures/s`、
+`2,016 B/capture`、P95 `250 us`、max/second-max `394/353.9 us`。live 复制没有进入主导 JFR allocation/
+execution top，且 `activeSlowFrameCandidates=0`、`activeVisibleStalls=0`，但这些证据不能外推为
+G7 冷启动吞吐或 G12 最终 FPS。
+
+最终 peak working set 为 `3,708 MiB`，Java heap committed `2,269,184 KiB`，live histogram
+`1,233,262,576 B`，NMT committed `2,764,371 KiB`。上一候选的 `4,278 MiB` 与
+`2,850,816 KiB` heap commit 没有复现；两次 G5 的 MCVulkanRT 命名 retained bytes 分别为
+`18,473,712/18,473,624 B`，证明高峰来自 G1/JVM 自适应 commit，而不是 G5 owner、lease 或
+逐 capture 留存增长。128-slot pool + trace 的固定 primitive payload 是 `43,100,160 B`，必须
+单列，不能因 primitive array 在 histogram 中没有宿主类名而漏报。
+
+以下内容保留为历史设计与旧候选证据；其中数值若与本节冲突，以本节和累计验收报告为准。
+
 审计日期：2026-07-27
 审计仓库：`<local-root>\code\MCVulkanRT`
 权威指南：`MCVulkanRT_MC_26_2_RENDER_AUTHORITY.md`

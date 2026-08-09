@@ -14,8 +14,9 @@ final class RtSectionSnapshotPool {
     static final int SECTION_VOLUME = SECTION_EDGE * SECTION_EDGE * SECTION_EDGE;
     static final int MODEL_TINTS = RtAssetResourceGeneration.MAX_TINTS_PER_BLOCK;
     static final int MAX_BLOCK_ENTITIES = SECTION_VOLUME;
-    // RD32 contains close to 90k Section owners. A 128-slot batch lets the all-air fast path
-    // retire that initial authority set promptly while retaining a small, hard 27 MiB pool bound.
+    // RD32 contains close to 90k Section owners. Keep concurrent immutable ownership hard-bounded
+    // while allowing the downstream worker lane to overlap captures. All-air admission acquires no
+    // slot; bytesPerSlot()/boundedPoolBytes remain the authority as the primitive schema evolves.
     static final int DEFAULT_CAPACITY = 128;
     static final int MAX_CAPACITY = 256;
 

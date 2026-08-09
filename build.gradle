@@ -343,6 +343,13 @@ tasks.register('rtSnapshotFactorySelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('g5Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5 mechanical gate before the G5 Minecraft smoke.'
+    dependsOn tasks.named('g4Check')
+    dependsOn tasks.named('rtSnapshotFactorySelfTest')
+}
+
 tasks.register('rtSemanticGateSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G6 exhaustive classification, fault, public-API boundary, and cold-path performance gate.'

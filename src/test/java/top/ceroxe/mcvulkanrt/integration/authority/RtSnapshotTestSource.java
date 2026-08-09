@@ -16,6 +16,8 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
     boolean maximumBlockEntities;
     boolean invalidModelTint;
     RuntimeException sectionFailure;
+    Error sectionError;
+    Error actorError;
     Runnable afterSectionCopy;
     RtEntitySnapshotData entityData;
     RtBlockEntitySnapshotData blockEntityData;
@@ -27,6 +29,7 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
             RtSectionCaptureTarget target
     ) {
         sectionCaptures++;
+        if (sectionError != null) throw sectionError;
         if (sectionFailure != null) throw sectionFailure;
         for (int z = -2; z <= 17; z++) {
             for (int y = -2; y <= 17; y++) {
@@ -81,6 +84,7 @@ final class RtSnapshotTestSource implements RtSnapshotSource {
 
     @Override
     public RtEntitySnapshotData captureEntity(int entityId) {
+        if (actorError != null) throw actorError;
         return entityData;
     }
 

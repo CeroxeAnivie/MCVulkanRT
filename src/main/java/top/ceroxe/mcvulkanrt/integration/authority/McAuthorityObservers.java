@@ -66,6 +66,11 @@ public final class McAuthorityObservers {
                 McAuthorityEventQueue.DEFAULT_CAPACITY));
     }
 
+    public static McAuthorityObserverHub activateSnapshotOnly() {
+        return activate(McAuthorityObserverHub.snapshotOnly(
+                McAuthorityEventQueue.DEFAULT_CAPACITY));
+    }
+
     private static McAuthorityObserverHub activate(McAuthorityObserverHub hub) {
         if (!ACTIVE.compareAndSet(null, hub)) {
             throw new IllegalStateException("Minecraft authority observers were initialized twice");
@@ -88,11 +93,20 @@ public final class McAuthorityObservers {
         if (hub.contentDependencyInstalled()) {
             RtContentDependencyReporter.reportAfterDrain(hub.registry());
         }
+        if (hub.snapshotFactoryInstalled()) {
+            RtSnapshotFactorySnapshot factory = hub.snapshotFactorySnapshot();
+            RtSnapshotCaptureAuditSnapshot captureAudit = hub.snapshotCaptureAuditSnapshot();
+            RtSnapshotReporter.reportAfterTick(
+                    factory, captureAudit != null && captureAudit.targetReached()
+            );
+            RtSnapshotCaptureAuditReporter.reportAfterTick(
+                    captureAudit, factory
+            );
+        }
         if (!hub.downstreamOwnersInstalled()) return drained;
         RtAssetCompilationPipelineSnapshot pipeline = hub.assetPipelineSnapshot();
         hub.observeReplacementReadiness(pipeline);
         RtAssetCompilerReporter.reportAfterTick(pipeline);
-        RtSnapshotReporter.reportAfterTick(hub.snapshotFactorySnapshot());
         // The G7 and G8 reporters observe the same immutable point in this client tick. Reusing
         // it avoids constructing a second full pipeline/compiler/scene snapshot on every frame.
         RtSceneReporter.reportAfterTick(pipeline == null ? null : pipeline.scene());
@@ -129,6 +143,11 @@ public final class McAuthorityObservers {
     public static RtSnapshotFactorySnapshot snapshotFactorySnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.snapshotFactorySnapshot();
+    }
+
+    public static RtSnapshotCaptureAuditSnapshot snapshotCaptureAuditSnapshot() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.snapshotCaptureAuditSnapshot();
     }
 
     public static RtAssetCompilationPipelineSnapshot assetPipelineSnapshot() {

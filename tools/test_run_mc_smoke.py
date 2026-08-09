@@ -114,12 +114,105 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
                       run_mc_smoke.g4_content_dependency_smoke_reason(
                           line.replace("tickets=0/peak:1", "tickets=1/peak:1")))
 
+    def test_g5_is_cumulative_and_requires_real_capture_without_g6_owners(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g5"),
+            run_mc_smoke.G5_EXPECTED_MARKERS,
+        )
+        for marker in (
+            run_mc_smoke.G0_REFERENCE_MARKER,
+            run_mc_smoke.G2_AUTHORITY_MARKER,
+            run_mc_smoke.G3_REGISTRY_MARKER,
+            run_mc_smoke.G4_DEPENDENCY_MARKER,
+            run_mc_smoke.G5_SNAPSHOT_MARKER,
+            run_mc_smoke.G5_LIVE_CAPTURE_AUDIT_MARKER,
+            run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.G5_EXPECTED_MARKERS)
+        self.assertEqual(
+            run_mc_smoke.g5_runtime_isolation_reason(
+                run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        for marker in run_mc_smoke.G5_FORBIDDEN_DOWNSTREAM_MARKERS:
+            self.assertTrue(run_mc_smoke.g5_runtime_isolation_reason(
+                run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER + "\n" + marker
+            ).startswith("g5ForbiddenDownstreamMarker:"))
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g5"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g5", None))
+
+    def test_g5_snapshot_parser_requires_capture_and_release_conservation(self) -> None:
+        factory = (
+            "MCVulkanRT G5 immutable snapshot factory target-reached: verdict=PASS, closed=false, "
+            "attempts=64, captured=64, notReady=0, backpressure=0, stale=0, "
+            "invalidSource=0, sourceFailures=0, wrongThread=0, closedAttempts=0, "
+            "releases=64, releaseFailures=0, leases=0/peak:1, latencySamples=64, "
+            "p95UpperBoundNanos=250000, maxNanos=700000, secondMaxNanos=600000, "
+            "poolBytes=6751488, traceBytes=4325376, totalPayloadBytes=11076864, "
+            "trace=128/capacity:65536/overwritten:0"
+        )
+        audit = (
+            "MCVulkanRT G5 live snapshot audit target-reached: verdict=PASS, target=64/64, "
+            "readyHints=64/duplicates:0, preflight=empty:0/notReady:0/blocked:0, "
+            "capture=attempts:64/captured:64/notReady:0/backpressure:0/stale:0, "
+            "failures=invalid:0/source:0/wrongThread:0/closed:0, "
+            "leases=active:0/released:64/releaseFailures:0, "
+            "factoryLatency=samples:64/p95UpperBoundNanos:250000/"
+            "maxNanos:700000/secondMaxNanos:600000, checksum=1, "
+            "factoryClosed=false, closedCleanly=true"
+        )
+        log = factory + "\n" + audit
+        self.assertEqual(run_mc_smoke.g5_snapshot_smoke_reason(log), "")
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(
+                log + "\n" + factory.replace("target-reached", "client-stopping")
+            ),
+            "",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(log.replace("released:64", "released:0")),
+            "liveSnapshotAuditInvariantMissing:leases=active:0/released:([1-9][0-9]*)/releaseFailures:0",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(log.replace("target=64/64", "target=63/64")),
+            "liveSnapshotAuditTargetNotReached",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(
+                log.replace("factory target-reached", "factory first-capture")
+            ),
+            "snapshotFactoryTargetEvidenceMissing",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(
+                log.replace("factoryLatency=samples:64", "factoryLatency=samples:63")
+            ),
+            "snapshotFactoryFinalConservationFailed",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(
+                log.replace("attempts=64, captured=64", "attempts=65, captured=64")
+            ),
+            "snapshotFactoryFinalConservationFailed",
+        )
+        self.assertEqual(
+            run_mc_smoke.g5_snapshot_smoke_reason(
+                log.replace(
+                    "captured:64/notReady:0/backpressure:0/stale:0",
+                    "captured:64/notReady:1/backpressure:0/stale:0",
+                )
+            ),
+            "liveSnapshotAuditCaptureConservationFailed",
+        )
+
     def test_g3_registry_parser_requires_terminal_zero_debt(self) -> None:
         line = (
             "MCVulkanRT G3 authority registry client-stopping: verdict=PASS, "
             "levelEpoch=2, levelActive=false, lastSequence=12, lastGeneration=9, "
             "membershipEvents=12, stale=0, invalid=0, wrongThread=0, capacityRejected=0, "
-            "reconcileFailures=0, pending=0/0/0, peakPending=1/1/1/1, reconcilePasses=3, "
+            "reconcileFailures=0, pending=0/0/0, peakPending=1/1/1/1, "
+            "beOwnerWait=attempts:2/recovered:1/expired:0/maxDeferrals:2, reconcilePasses=3, "
             "reconcileWork=12, maxReconcileWork=8, maxReconcileNanos=120, "
             "secondMaxReconcileNanos=80, p95ReconcileNanos=100, chunks=0/0, sections=0/0, "
             "entities=0/0, blockEntities=0/0, retiring=0, tombstones=0, "
@@ -247,6 +340,19 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
                 "CodexSmoke joined the game",
                 "CodexSmoke",
             ),
+        )
+
+    def test_isolated_gate_duration_starts_at_managed_world_entry(self) -> None:
+        for stage in ("g0", "g3", "g4", "g5"):
+            self.assertTrue(run_mc_smoke.uses_isolated_world_smoke_window(stage, True))
+            self.assertEqual(
+                run_mc_smoke.initial_smoke_deadline(100.0, 40.0, stage, True),
+                100.0 + run_mc_smoke.ISOLATED_WORLD_STARTUP_TIMEOUT_SECONDS,
+            )
+        self.assertFalse(run_mc_smoke.uses_isolated_world_smoke_window("production", True))
+        self.assertEqual(
+            run_mc_smoke.initial_smoke_deadline(100.0, 40.0, "production", True),
+            140.0,
         )
 
     def test_g0_runtime_isolation_rejects_every_downstream_gate_marker(self) -> None:

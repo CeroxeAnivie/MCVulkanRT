@@ -520,7 +520,18 @@ public final class RtAuthorityRegistry
     }
 
     @Override
-    public void reconcileBlockEntity(long key, byte flags, long sequence) {
+    public boolean reconcileBlockEntity(long key, byte flags, long sequence) {
+        boolean sawAdd = (flags & RtAuthorityReconciliationQueue.SAW_ADD) != 0;
+        if (!chunks.hasActiveBlockEntityOwner(key, levelEpoch)) {
+            // Fabric LOAD is allowed to lead CHUNK_LOAD. Keep only ADD-bearing work in the
+            // original bounded/coalescing owner. A later REMOVE cancels a not-yet-published
+            // admission, while a standalone remove without an owner remains precisely stale.
+            if ((flags & RtAuthorityReconciliationQueue.LATEST_ADD) != 0) return false;
+            if (sawAdd && (flags & RtAuthorityReconciliationQueue.SAW_REMOVE) != 0) return true;
+            health.beginEvent(sequence, McAuthorityEventType.BLOCK_ENTITY_REMOVED.id(), key, levelEpoch);
+            health.stale(RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK);
+            return true;
+        }
         if ((flags & RtAuthorityReconciliationQueue.SAW_REMOVE) != 0) {
             health.beginEvent(sequence, McAuthorityEventType.BLOCK_ENTITY_REMOVED.id(), key, levelEpoch);
             chunks.reconcileBlockEntity(
@@ -533,6 +544,16 @@ public final class RtAuthorityRegistry
                     McAuthorityEventType.BLOCK_ENTITY_ADDED, key, levelEpoch, sequence
             );
         }
+        return true;
+    }
+
+    @Override
+    public void expireBlockEntityWithoutChunk(long key, byte flags, long sequence) {
+        int eventType = (flags & RtAuthorityReconciliationQueue.SAW_ADD) != 0
+                ? McAuthorityEventType.BLOCK_ENTITY_ADDED.id()
+                : McAuthorityEventType.BLOCK_ENTITY_REMOVED.id();
+        health.beginEvent(sequence, eventType, key, levelEpoch);
+        health.stale(RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK);
     }
 
     /**
@@ -775,6 +796,10 @@ public final class RtAuthorityRegistry
                 reconciliation.maximumSectionDebt(),
                 reconciliation.maximumBlockEntityDebt(),
                 reconciliation.maximumTotalDebt(),
+                reconciliation.blockEntityOwnerWaitAttempts(),
+                reconciliation.blockEntityOwnerRecoveries(),
+                reconciliation.blockEntityOwnerExpirations(),
+                reconciliation.maximumBlockEntityOwnerDeferrals(),
                 chunks.chunkSize(),
                 chunks.activeChunks(),
                 chunks.sectionSize(),

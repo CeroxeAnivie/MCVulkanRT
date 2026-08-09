@@ -20,6 +20,9 @@ final class RtAuthorityRegistryFaultSelfTestCases {
         ownerQueryExceptionFailsWithoutEscapingDrain();
         wrongThreadFailsPermanentlyAndIdentifiesThreads();
         staleSequenceIsRejectedWithoutMutatingCurrentState();
+        blockEntityLoadBeforeChunkPublicationConverges();
+        blockEntityLoadCancelledBeforeChunkPublicationClearsDebt();
+        orphanBlockEntityDebtIsBoundedAndClearedOnTransition();
         blockEntityWithoutChunkStaleIsClassified();
     }
 
@@ -331,6 +334,43 @@ final class RtAuthorityRegistryFaultSelfTestCases {
                 "stale sequence had incorrect failure semantics");
     }
 
+    private static void blockEntityLoadBeforeChunkPublicationConverges() {
+        FakeAuthorityWorldView world = new FakeAuthorityWorldView();
+        RtAuthorityRegistry registry = new RtAuthorityRegistry(world);
+        RtAuthorityRegistryTestDriver events = new RtAuthorityRegistryTestDriver(registry);
+        events.level(true);
+        long chunkKey = ChunkPos.pack(0, 0);
+        long blockPos = BlockPos.asLong(1, 2, 3);
+
+        events.stageBlockEntity(McAuthorityEventType.BLOCK_ENTITY_ADDED, blockPos, 7);
+        check(registry.reconcilePending(1) == 1 && registry.pendingReconciliations() == 1,
+                "early BlockEntity LOAD did not remain bounded reconciliation debt");
+        RtAuthorityRegistrySnapshot waiting = registry.snapshot();
+        check(waiting.staleEvents() == 0L
+                        && waiting.blockEntityOwnerWaitAttempts() == 1L
+                        && waiting.blockEntityOwnerRecoveries() == 0L
+                        && waiting.blockEntityOwnerExpirations() == 0L,
+                "legal early BlockEntity LOAD was misclassified before Chunk publication");
+
+        world.putChunk(chunkKey, 0, 8);
+        world.putBlockEntity(blockPos, 7);
+        events.stageChunk(McAuthorityEventType.CHUNK_ADD_HINT, chunkKey);
+        events.stageChunk(McAuthorityEventType.CHUNK_PACKET_APPLIED, chunkKey);
+        events.reconcileAll();
+
+        RtAuthorityRecordView blockEntity = required(
+                registry, RtAuthorityRecordKind.BLOCK_ENTITY, blockPos
+        );
+        RtAuthorityRegistrySnapshot recovered = registry.snapshot();
+        check(blockEntity.state() == RtAuthorityRecordState.ACTIVE
+                        && blockEntity.typeId() == 7
+                        && recovered.pendingBlockEntities() == 0
+                        && recovered.staleEvents() == 0L
+                        && recovered.blockEntityOwnerRecoveries() == 1L
+                        && recovered.blockEntityOwnerExpirations() == 0L,
+                "BlockEntity LOAD did not converge after owning Chunk publication");
+    }
+
     private static void blockEntityWithoutChunkStaleIsClassified() {
         RtAuthorityRegistry registry = new RtAuthorityRegistry(new FakeAuthorityWorldView());
         RtAuthorityRegistryTestDriver events = new RtAuthorityRegistryTestDriver(registry);
@@ -345,7 +385,54 @@ final class RtAuthorityRegistryFaultSelfTestCases {
                         == RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK
                         && stale.firstStaleEventType()
                         == McAuthorityEventType.BLOCK_ENTITY_ADDED.id()
-                        && stale.firstStaleSubject() == blockPos,
+                        && stale.firstStaleSubject() == blockPos
+                        && stale.pendingBlockEntities() == 0
+                        && stale.blockEntityOwnerWaitAttempts()
+                        == RtAuthorityReconciliationQueue.MAX_BLOCK_ENTITY_OWNER_DEFERRALS
+                        && stale.blockEntityOwnerRecoveries() == 0L
+                        && stale.blockEntityOwnerExpirations() == 1L
+                        && stale.maximumBlockEntityOwnerDeferrals()
+                        == RtAuthorityReconciliationQueue.MAX_BLOCK_ENTITY_OWNER_DEFERRALS - 1,
                 "orphan BlockEntity stale reason was not exact");
+    }
+
+    private static void blockEntityLoadCancelledBeforeChunkPublicationClearsDebt() {
+        RtAuthorityRegistry registry = new RtAuthorityRegistry(new FakeAuthorityWorldView());
+        RtAuthorityRegistryTestDriver events = new RtAuthorityRegistryTestDriver(registry);
+        events.level(true);
+        long blockPos = BlockPos.asLong(1, 2, 3);
+        events.stageBlockEntity(McAuthorityEventType.BLOCK_ENTITY_ADDED, blockPos, 7);
+        registry.reconcilePending(1);
+        events.stageBlockEntity(McAuthorityEventType.BLOCK_ENTITY_REMOVED, blockPos, 7);
+        events.reconcileAll();
+
+        RtAuthorityRegistrySnapshot snapshot = registry.snapshot();
+        check(snapshot.pendingBlockEntities() == 0
+                        && snapshot.staleEvents() == 0L
+                        && snapshot.blockEntityOwnerExpirations() == 0L,
+                "cancelled pre-publication BlockEntity admission remained debt or became stale");
+    }
+
+    private static void orphanBlockEntityDebtIsBoundedAndClearedOnTransition() {
+        RtAuthorityRegistry registry = new RtAuthorityRegistry(
+                new FakeAuthorityWorldView(), new RtAuthorityRegistryLimits(1, 1, 1, 1)
+        );
+        RtAuthorityRegistryTestDriver events = new RtAuthorityRegistryTestDriver(registry);
+        events.level(true);
+        events.stageBlockEntity(
+                McAuthorityEventType.BLOCK_ENTITY_ADDED, BlockPos.asLong(1, 2, 3), 7
+        );
+        events.stageBlockEntity(
+                McAuthorityEventType.BLOCK_ENTITY_ADDED, BlockPos.asLong(17, 2, 3), 7
+        );
+        RtAuthorityRegistrySnapshot bounded = registry.snapshot();
+        check(bounded.pendingBlockEntities() == 1
+                        && bounded.capacityRejections() == 1L
+                        && bounded.gateFailed(),
+                "orphan BlockEntity owner debt exceeded its configured bound");
+
+        events.level(false);
+        check(registry.snapshot().pendingBlockEntities() == 0,
+                "world transition retained orphan BlockEntity owner debt");
     }
 }

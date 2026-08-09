@@ -40,6 +40,8 @@ public final class RtSnapshotFactorySelfTest {
         postCopyAuthorityFailureReleasesLease();
         poolBackpressureAndLeaseAbaAreClosed();
         actorSnapshotsValidateIdentityAndPrimitiveShape();
+        isolatedLiveCaptureAuditClosesEveryLease();
+        fatalErrorsPropagateAfterOwnedLeaseCleanup();
         wrongThreadIsTerminalAndTraceable();
         traceOverwriteAndShutdownAreExact();
         PerformanceSample performance = performanceAndAllocationGate();
@@ -309,6 +311,44 @@ public final class RtSnapshotFactorySelfTest {
         RtSnapshotFactory invalidEpoch = new RtSnapshotFactory(registry, source, () -> -1L, 1, 16);
         check(invalidEpoch.captureEntity(17).status() == RtSnapshotCaptureStatus.INVALID_SOURCE,
                 "negative actor origin epoch was not rejected before publication");
+
+        source.actorError = new AssertionError("injected fatal actor failure");
+        expectThrows(AssertionError.class, () -> factory.captureEntity(17),
+                "G5 swallowed a fatal actor source error as a recoverable rejection");
+    }
+
+    private static void isolatedLiveCaptureAuditClosesEveryLease() {
+        RtContentDependencySelfTest.Fixture fixture = readyFixture();
+        RtSnapshotFactory factory = new RtSnapshotFactory(
+                fixture.registry, new RtSnapshotTestSource(), () -> 0L, 1, 16
+        );
+        RtSnapshotCaptureAuditor audit = new RtSnapshotCaptureAuditor(
+                fixture.registry, factory, 1
+        );
+        audit.maintain();
+        RtSnapshotCaptureAuditSnapshot evidence = audit.snapshot();
+        RtSnapshotFactorySnapshot snapshots = factory.snapshot();
+        check(evidence.targetReached() && evidence.captured() == 1L
+                        && evidence.captureAttempts() == 1L && !evidence.gateFailed(),
+                "isolated G5 live-chain audit did not capture one ready Section: " + evidence);
+        check(snapshots.captured() == 1L && snapshots.released() == 1L
+                        && snapshots.activeLeases() == 0 && !snapshots.gateFailed(),
+                "isolated G5 live-chain audit leaked or lost its snapshot lease: " + snapshots);
+    }
+
+    private static void fatalErrorsPropagateAfterOwnedLeaseCleanup() {
+        RtContentDependencySelfTest.Fixture fixture = readyFixture();
+        RtSnapshotTestSource source = new RtSnapshotTestSource();
+        source.sectionError = new AssertionError("injected fatal Section failure");
+        RtSnapshotFactory factory = new RtSnapshotFactory(
+                fixture.registry, source, () -> 0L, 1, 16
+        );
+        expectThrows(AssertionError.class,
+                () -> factory.captureSection(SectionPos.asLong(0, 0, 0)),
+                "G5 swallowed a fatal Section source error as SOURCE_FAILURE");
+        RtSnapshotFactorySnapshot after = factory.snapshot();
+        check(after.activeLeases() == 0 && after.released() == 1L,
+                "fatal Section source error leaked its acquired pool slot: " + after);
     }
 
     private static void wrongThreadIsTerminalAndTraceable() throws InterruptedException {
@@ -420,7 +460,9 @@ public final class RtSnapshotFactorySelfTest {
         RtContentDependencySelfTest.Fixture fixture = new RtContentDependencySelfTest.Fixture();
         fixture.activateLevel();
         long chunkKey = ChunkPos.pack(0, 0);
+        long sectionKey = SectionPos.asLong(0, 0, 0);
         fixture.world.putChunk(chunkKey, -2, 5);
+        fixture.world.setSectionEmpty(sectionKey, false);
         fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, chunkKey, 0L, 0L, 0L);
         long ticket = fixture.nextTicket();
         fixture.fullPacket(chunkKey, ticket);
@@ -428,8 +470,14 @@ public final class RtSnapshotFactorySelfTest {
         fixture.lightApplied(chunkKey, ticket, true);
         fixture.commitBoundary();
         fixture.flush();
-        check(fixture.registry.sectionContentView(SectionPos.asLong(0, 0, 0)).ready(),
+        check(fixture.registry.sectionContentView(sectionKey).ready(),
                 "G5 fixture did not reach G4 ready");
+        // Exercise the production G4 admission path after the initial light/content batch has
+        // converged; direct queue insertion would hide regressions in authority fanout.
+        fixture.blockChanged(new BlockPos(1, 1, 1));
+        fixture.flush();
+        check(fixture.registry.readySectionDebt() > 0,
+                "G5 fixture bypassed the G4 ready owner");
         return fixture;
     }
 

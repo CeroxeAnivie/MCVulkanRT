@@ -40,6 +40,22 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "G4AuthorityLevelExtractorMixin",
             "G4AuthorityModelManagerMixin"
     );
+    /** G5 owns exact resource freezing plus G4's level/light inputs, but no G6+ render hooks. */
+    private static final Set<String> G5_SNAPSHOT_MIXINS = Set.of(
+            "G4AuthorityClientLevelMixin",
+            "G4AuthorityLevelExtractorMixin",
+            "MinecraftMixin",
+            "ModelManagerMixin",
+            "ModelManagerAccessor",
+            "MultiPartModelAccessor",
+            "SingleVariantAccessor",
+            "WeightedVariantsAccessor",
+            "TextureAtlasAccessor",
+            "SpriteAnimatedTextureAccessor",
+            "SpriteAnimationFrameAccessor",
+            "SpriteContentsAccessor",
+            "SpriteContentsAnimationMixin"
+    );
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -71,6 +87,10 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
         if (profile == RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G4_CONTENT_DEPENDENCY_MIXINS.contains(simpleName);
+        }
+        if (profile == RtClientRuntimeProfile.G5_SNAPSHOT_ONLY) {
+            return SHARED_AUTHORITY_MIXINS.contains(simpleName)
+                    || G5_SNAPSHOT_MIXINS.contains(simpleName);
         }
         if (!profile.installsProductionHooks()) return false;
         // Production already has the richer LevelExtractor/ModelManager hooks. Letting an

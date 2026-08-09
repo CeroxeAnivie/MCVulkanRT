@@ -28,6 +28,19 @@ public final class RtMixinRuntimeGateSelfTest {
             "G4AuthorityLevelExtractorMixin",
             "G4AuthorityModelManagerMixin"
     );
+    private static final Set<String> G5_RESOURCE = Set.of(
+            "MinecraftMixin",
+            "ModelManagerMixin",
+            "ModelManagerAccessor",
+            "MultiPartModelAccessor",
+            "SingleVariantAccessor",
+            "WeightedVariantsAccessor",
+            "TextureAtlasAccessor",
+            "SpriteAnimatedTextureAccessor",
+            "SpriteAnimationFrameAccessor",
+            "SpriteContentsAccessor",
+            "SpriteContentsAnimationMixin"
+    );
     private static final Set<String> PRODUCTION_ONLY_SAMPLES = Set.of(
             "GameRendererMixin",
             "HudMixin",
@@ -39,7 +52,8 @@ public final class RtMixinRuntimeGateSelfTest {
     }
 
     public static void main(String[] args) {
-        for (String mixin : union(G2_SHARED, G2_ONLY, G4_ONLY, PRODUCTION_ONLY_SAMPLES)) {
+        for (String mixin : union(
+                G2_SHARED, G2_ONLY, G4_ONLY, G5_RESOURCE, PRODUCTION_ONLY_SAMPLES)) {
             require(!allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, mixin),
                     "G0 allowed " + mixin);
             require(!allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, mixin),
@@ -52,10 +66,25 @@ public final class RtMixinRuntimeGateSelfTest {
                     "G3 allowed a G4 content input mixin " + mixin);
             require(!allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production allowed duplicate G4 mixin " + mixin);
+            boolean requiredByG5 = !mixin.equals("G4AuthorityModelManagerMixin");
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin) == requiredByG5,
+                    "G5 selected the wrong isolated G4 input hook " + mixin);
+        }
+        for (String mixin : G5_RESOURCE) {
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin),
+                    "G5 rejected required resource snapshot mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
+                    "production rejected shared G5 resource mixin " + mixin);
+            require(!allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
+                    "G4 allowed G5 resource owner " + mixin);
+            require(!allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),
+                    "G3 allowed G5 resource owner " + mixin);
         }
         for (String mixin : G2_SHARED) {
             require(allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
                     "G4 rejected shared authority mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin),
+                    "G5 rejected shared authority mixin " + mixin);
         }
         for (String mixin : G2_SHARED) {
             require(allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
