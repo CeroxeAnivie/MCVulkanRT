@@ -58,6 +58,28 @@ public final class McAuthorityFabricBindings {
         }
     }
 
+    /** Installs G5 live immutable capture without semantic, compiler, scene, or frame owners. */
+    public static void installSnapshotOnly() {
+        if (!INSTALLED.compareAndSet(false, true)) {
+            throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
+        }
+        McAuthorityObservers.activateSnapshotOnly();
+        try {
+            registerAuthorityCallbacks();
+            McAuthorityObserverReporter.reportInstalled();
+            RtAuthorityRegistryReporter.reportInstalled();
+            RtContentDependencyReporter.reportInstalled();
+            RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
+            RtSnapshotCaptureAuditReporter.reportInstalled(
+                    McAuthorityObservers.snapshotCaptureAuditSnapshot()
+            );
+            RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
+        } catch (Throwable registrationFailure) {
+            McAuthorityObservers.markInstallationFailure();
+            throw registrationFailure;
+        }
+    }
+
     private static void installRegistryOnlyInternal() {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");

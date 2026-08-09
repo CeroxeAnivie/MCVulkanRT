@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Selects the exact client-owned runtime surface enabled for a process. */
 public enum RtClientRuntimeProfile {
     PRODUCTION,
+    G5_SNAPSHOT_ONLY,
     G4_CONTENT_DEPENDENCY_ONLY,
     G3_REGISTRY_ONLY,
     G2_AUTHORITY_ONLY,
@@ -27,6 +28,7 @@ public enum RtClientRuntimeProfile {
             case "g2" -> G2_AUTHORITY_ONLY;
             case "g3" -> G3_REGISTRY_ONLY;
             case "g4" -> G4_CONTENT_DEPENDENCY_ONLY;
+            case "g5" -> G5_SNAPSHOT_ONLY;
             default -> throw new IllegalArgumentException(
                     "Unsupported MCVulkanRT smoke gate stage: " + stage);
         };
@@ -43,6 +45,7 @@ public enum RtClientRuntimeProfile {
             Runnable authorityOnlyRuntime,
             Runnable registryOnlyRuntime,
             Runnable contentDependencyOnlyRuntime,
+            Runnable snapshotOnlyRuntime,
             Runnable productionRuntime
     ) {
         Objects.requireNonNull(referenceAudit, "referenceAudit").run();
@@ -50,6 +53,7 @@ public enum RtClientRuntimeProfile {
         Objects.requireNonNull(authorityOnlyRuntime, "authorityOnlyRuntime");
         Objects.requireNonNull(registryOnlyRuntime, "registryOnlyRuntime");
         Objects.requireNonNull(contentDependencyOnlyRuntime, "contentDependencyOnlyRuntime");
+        Objects.requireNonNull(snapshotOnlyRuntime, "snapshotOnlyRuntime");
         Objects.requireNonNull(productionRuntime, "productionRuntime");
         switch (this) {
             case G0_REFERENCE_ONLY -> {
@@ -59,13 +63,15 @@ public enum RtClientRuntimeProfile {
             case G2_AUTHORITY_ONLY -> authorityOnlyRuntime.run();
             case G3_REGISTRY_ONLY -> registryOnlyRuntime.run();
             case G4_CONTENT_DEPENDENCY_ONLY -> contentDependencyOnlyRuntime.run();
+            case G5_SNAPSHOT_ONLY -> snapshotOnlyRuntime.run();
             case PRODUCTION -> productionRuntime.run();
         }
     }
 
     public boolean installsAuthorityHooks() {
         return this == G2_AUTHORITY_ONLY || this == G3_REGISTRY_ONLY
-                || this == G4_CONTENT_DEPENDENCY_ONLY || this == PRODUCTION;
+                || this == G4_CONTENT_DEPENDENCY_ONLY || this == G5_SNAPSHOT_ONLY
+                || this == PRODUCTION;
     }
 
     public boolean installsProductionHooks() {

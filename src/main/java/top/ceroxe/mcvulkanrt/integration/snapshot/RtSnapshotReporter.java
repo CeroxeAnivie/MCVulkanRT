@@ -11,6 +11,7 @@ public final class RtSnapshotReporter {
     private static long lastReportNanos;
     private static long lastReportedCaptured;
     private static boolean failureReported;
+    private static boolean targetReported;
 
     private RtSnapshotReporter() {
     }
@@ -20,6 +21,7 @@ public final class RtSnapshotReporter {
         lastReportNanos = System.nanoTime();
         lastReportedCaptured = 0L;
         failureReported = false;
+        targetReported = false;
         LOGGER.info(
                 "{} installed: owner=single-client-thread, liveReads=synchronous-only, poolCapacity={}, bytesPerSlot={}, boundedPoolBytes={}, traceCapacity={}, boundedTraceBytes={}, boundedTotalPayloadBytes={}, backpressure=non-blocking, workerLiveMinecraftRefs=false",
                 RUNTIME_MARKER,
@@ -30,13 +32,21 @@ public final class RtSnapshotReporter {
     }
 
     /** Bounded-rate export for forced smoke termination, which may never run client stopping. */
-    public static void reportAfterTick(RtSnapshotFactorySnapshot snapshot) {
+    public static void reportAfterTick(
+            RtSnapshotFactorySnapshot snapshot,
+            boolean isolatedCaptureTargetReached
+    ) {
         if (snapshot == null || snapshot.attempts() == 0L) return;
         long now = System.nanoTime();
         boolean firstCapture = lastReportedCaptured == 0L && snapshot.captured() != 0L;
         if (snapshot.gateFailed() && !failureReported) {
             failureReported = true;
             report("failure", snapshot);
+        } else if (isolatedCaptureTargetReached && !targetReported) {
+            // The first-capture sample is intentionally early and can be a cold outlier. Export
+            // the completed isolated run once so smoke evidence reflects all captured snapshots.
+            targetReported = true;
+            report("target-reached", snapshot);
         } else if (firstCapture || now - lastReportNanos >= PERIODIC_NANOS) {
             report(firstCapture ? "first-capture" : "periodic", snapshot);
         }

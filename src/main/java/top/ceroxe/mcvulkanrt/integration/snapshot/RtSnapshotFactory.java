@@ -115,7 +115,7 @@ public final class RtSnapshotFactory {
             }
             originEpoch = epochSource.originEpoch();
             assetResources = assetResourceSource.current();
-        } catch (Throwable authorityFailure) {
+        } catch (RuntimeException authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.SECTION, ticket, sectionKey, null,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE,

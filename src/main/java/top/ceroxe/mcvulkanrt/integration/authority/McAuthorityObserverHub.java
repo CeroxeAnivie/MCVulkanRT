@@ -17,6 +17,7 @@ import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.snapshot.MinecraftSnapshotSource;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
+import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotSource;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentCapture;
 import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentGateSnapshot;
@@ -45,6 +46,7 @@ public final class McAuthorityObserverHub {
     private final McAuthorityObserverAudit audit;
     private final RtAuthorityRegistry registry;
     private final RtSnapshotFactory snapshotFactory;
+    private final RtSnapshotCaptureAuditor snapshotCaptureAudit;
     private final RtAssetCompilationPipeline assetPipeline;
     private final RtFrameEnvironmentOwner frameEnvironment;
     private final RtActorAuthorityBridge actorBridge;
@@ -91,12 +93,38 @@ public final class McAuthorityObserverHub {
         );
     }
 
+    static McAuthorityObserverHub snapshotOnly(int capacity) {
+        return snapshotOnly(capacity, new MinecraftSnapshotSource());
+    }
+
+    static McAuthorityObserverHub snapshotOnly(int capacity, RtSnapshotSource snapshotSource) {
+        return new McAuthorityObserverHub(
+                capacity,
+                new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
+                Topology.SNAPSHOT_ONLY,
+                false,
+                null,
+                java.util.Objects.requireNonNull(snapshotSource, "snapshotSource")
+        );
+    }
+
     private McAuthorityObserverHub(
             int capacity,
             RtAuthorityRegistry registry,
             Topology topology,
             boolean installProductionSnapshots,
             RtSceneApplyGateway sceneGateway
+    ) {
+        this(capacity, registry, topology, installProductionSnapshots, sceneGateway, null);
+    }
+
+    private McAuthorityObserverHub(
+            int capacity,
+            RtAuthorityRegistry registry,
+            Topology topology,
+            boolean installProductionSnapshots,
+            RtSceneApplyGateway sceneGateway,
+            RtSnapshotSource isolatedSnapshotSource
     ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
@@ -117,6 +145,7 @@ public final class McAuthorityObserverHub {
         }
         if (installProductionSnapshots) {
             snapshotFactory = new RtSnapshotFactory(registry, new MinecraftSnapshotSource());
+            snapshotCaptureAudit = null;
             RtSectionResidencyPolicy residency = RtSectionResidencyPolicy.enabled(registry);
             assetPipeline = new RtAssetCompilationPipeline(
                     registry, snapshotFactory, RtAssetResourceCatalog::current, null,
@@ -125,8 +154,16 @@ public final class McAuthorityObserverHub {
             );
             actorBridge.installSceneAssembler(assetPipeline.sceneAssembler());
             transientBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+        } else if (topology == Topology.SNAPSHOT_ONLY) {
+            snapshotFactory = new RtSnapshotFactory(
+                    registry,
+                    java.util.Objects.requireNonNull(isolatedSnapshotSource, "isolatedSnapshotSource")
+            );
+            snapshotCaptureAudit = new RtSnapshotCaptureAuditor(registry, snapshotFactory);
+            assetPipeline = null;
         } else {
             snapshotFactory = null;
+            snapshotCaptureAudit = null;
             assetPipeline = null;
         }
     }
@@ -178,7 +215,7 @@ public final class McAuthorityObserverHub {
     int drainAvailableBounded() {
         // Keep one client tick below the measured G2 latency budget. The much larger queue is
         // an overflow absorption reserve, not permission to consume an entire frame at once.
-        return maintain(
+        int drained = maintain(
                 MAX_DRAIN_PER_TICK,
                 RtAuthorityRegistry.MAX_RECONCILIATION_WORK_PER_TICK,
                 RtAuthorityRegistry.MAX_RECONCILIATION_NANOS_PER_TICK,
@@ -187,6 +224,10 @@ public final class McAuthorityObserverHub {
                 RtAuthorityRegistry.MAX_RETIREMENT_MAINTENANCE_PER_TICK,
                 RtAssetCompilationPipeline.MAX_ADMISSION_NANOS_PER_TICK
         );
+        // G5's isolated evidence consumer runs only at the client-tick owner boundary. Limiting
+        // it to one full capture avoids doubling live 20^3 reads at render-frame maintenance.
+        if (snapshotCaptureAudit != null) snapshotCaptureAudit.maintain();
+        return drained;
     }
 
     int maintainAtRenderFrame() {
@@ -213,7 +254,8 @@ public final class McAuthorityObserverHub {
         int drained = drain(Math.min(queue.capacity(), drainLimit));
         if (registry != null) {
             registry.reconcilePending(reconciliationWork, reconciliationNanos);
-            if (topology == Topology.CONTENT_DEPENDENCY_ONLY || topology == Topology.FULL) {
+            if (topology == Topology.CONTENT_DEPENDENCY_ONLY
+                    || topology == Topology.SNAPSHOT_ONLY || topology == Topology.FULL) {
                 registry.processPendingContentEvents(contentWork, contentNanos);
             }
             registry.confirmPendingRetirements(retirementWork);
@@ -252,7 +294,16 @@ public final class McAuthorityObserverHub {
     }
 
     boolean contentDependencyInstalled() {
-        return topology == Topology.CONTENT_DEPENDENCY_ONLY || topology == Topology.FULL;
+        return topology == Topology.CONTENT_DEPENDENCY_ONLY
+                || topology == Topology.SNAPSHOT_ONLY || topology == Topology.FULL;
+    }
+
+    boolean snapshotFactoryInstalled() {
+        return snapshotFactory != null;
+    }
+
+    boolean snapshotCaptureAuditInstalled() {
+        return snapshotCaptureAudit != null;
     }
 
     boolean registryInstalled() {
@@ -263,6 +314,7 @@ public final class McAuthorityObserverHub {
         OBSERVER_ONLY,
         REGISTRY_ONLY,
         CONTENT_DEPENDENCY_ONLY,
+        SNAPSHOT_ONLY,
         FULL
     }
 
@@ -284,6 +336,10 @@ public final class McAuthorityObserverHub {
 
     RtSnapshotFactorySnapshot snapshotFactorySnapshot() {
         return snapshotFactory == null ? null : snapshotFactory.snapshot();
+    }
+
+    RtSnapshotCaptureAuditSnapshot snapshotCaptureAuditSnapshot() {
+        return snapshotCaptureAudit == null ? null : snapshotCaptureAudit.snapshot();
     }
 
     RtAssetCompilationPipelineSnapshot assetPipelineSnapshot() {

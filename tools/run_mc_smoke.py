@@ -92,6 +92,14 @@ G4_RUNTIME_ISOLATION_MARKER = (
 )
 G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
 G5_SNAPSHOT_MARKER = "MCVulkanRT G5 immutable snapshot factory installed:"
+G5_LIVE_CAPTURE_AUDIT_MARKER = "MCVulkanRT G5 live snapshot audit installed:"
+G5_RUNTIME_ISOLATION_MARKER = (
+    "MCVulkanRT G5 runtime isolation: profile=SNAPSHOT_ONLY, "
+    "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+    "registryInstalled=true, contentDependencyInstalled=true, "
+    "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
+    "downstreamOwnersInstalled=false"
+)
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -101,6 +109,11 @@ MINECRAFT_VULKAN_BACKEND_MARKER = "backendName=Vulkan"
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
+ISOLATED_WORLD_WINDOW_STAGES = frozenset({"g0", "g3", "g4", "g5"})
+# Startup and resource reload are not part of the requested in-world observation interval. This
+# cap prevents a broken auto-entry path from waiting forever while still allowing a full 40 s
+# evidence window after the managed player has actually joined.
+ISOLATED_WORLD_STARTUP_TIMEOUT_SECONDS = 90.0
 REQUIRED_MINECRAFT_SMOKE_WIDTH = 2560
 REQUIRED_MINECRAFT_SMOKE_HEIGHT = 1440
 PRODUCTION_SUSTAINED_MIN_FPS = 500.0
@@ -154,6 +167,15 @@ G4_EXPECTED_MARKERS = (
     G4_DEPENDENCY_MARKER,
     G4_RUNTIME_ISOLATION_MARKER,
 )
+G5_EXPECTED_MARKERS = (
+    G0_REFERENCE_MARKER,
+    G2_AUTHORITY_MARKER,
+    G3_REGISTRY_MARKER,
+    G4_DEPENDENCY_MARKER,
+    G5_SNAPSHOT_MARKER,
+    G5_LIVE_CAPTURE_AUDIT_MARKER,
+    G5_RUNTIME_ISOLATION_MARKER,
+)
 G0_FORBIDDEN_DOWNSTREAM_MARKERS = (
     G2_AUTHORITY_MARKER,
     G3_REGISTRY_MARKER,
@@ -188,6 +210,14 @@ G4_FORBIDDEN_DOWNSTREAM_MARKERS = (
     G10_VULKAN_PRESENTATION_MARKER,
     G11_FRAME_ENVIRONMENT_MARKER,
     G11_RESOURCE_RELOAD_MARKER,
+)
+G5_FORBIDDEN_DOWNSTREAM_MARKERS = (
+    G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+    G7_HOST_ASSET_COMPILATION_MARKER,
+    G8_SCENE_TRANSACTION_MARKER,
+    G9_FRAME_ADMISSION_MARKER,
+    G10_VULKAN_PRESENTATION_MARKER,
+    G11_FRAME_ENVIRONMENT_MARKER,
 )
 G11_ENVIRONMENT_EXPECTED_MARKERS = (
     *G10_EXPECTED_MARKERS,
@@ -240,6 +270,7 @@ G0_MAX_RETAINED_HEAP_BYTES = 64 * 1024
 G1_MAX_RETAINED_HEAP_BYTES = 256 * 1024
 G3_MAX_RETAINED_HEAP_BYTES = 16 * 1024 * 1024
 G4_MAX_RETAINED_HEAP_BYTES = 32 * 1024 * 1024
+G5_MAX_RETAINED_HEAP_BYTES = 48 * 1024 * 1024
 G0_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
     "RtRendererLifecycle",
     "McAuthorityObserverHub",
@@ -265,6 +296,14 @@ G3_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
 )
 G4_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
     "RtSnapshotFactory",
+    "RtAssetCompilationPipeline",
+    "RtReplacementReadinessGate",
+    "RtFrameEnvironmentOwner",
+    "RtActorAuthorityBridge",
+    "RtTransientAuthorityBridge",
+)
+G5_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
+    "RtSemanticGate",
     "RtAssetCompilationPipeline",
     "RtReplacementReadinessGate",
     "RtFrameEnvironmentOwner",
@@ -725,6 +764,22 @@ def world_entry_smoke_reason(log_text: str, username: str) -> str:
     return ""
 
 
+def uses_isolated_world_smoke_window(gate_stage: str, require_world_entry: bool) -> bool:
+    """Make the requested duration describe useful in-world evidence, not JVM bootstrap."""
+    return require_world_entry and gate_stage in ISOLATED_WORLD_WINDOW_STAGES
+
+
+def initial_smoke_deadline(
+    start_time: float,
+    timeout_seconds: float,
+    gate_stage: str,
+    require_world_entry: bool,
+) -> float:
+    if uses_isolated_world_smoke_window(gate_stage, require_world_entry):
+        return start_time + ISOLATED_WORLD_STARTUP_TIMEOUT_SECONDS
+    return start_time + timeout_seconds
+
+
 def g0_runtime_isolation_reason(log_text: str) -> str:
     if log_text.count(G0_RUNTIME_ISOLATION_MARKER) != 1:
         return "runtimeIsolationMarkerCountInvalid"
@@ -755,6 +810,7 @@ def g3_registry_smoke_reason(log_text: str) -> str:
         r"wrongThread=0",
         r"capacityRejected=0",
         r"reconcileFailures=0",
+        r"beOwnerWait=attempts:[0-9]+/recovered:[0-9]+/expired:0/maxDeferrals:[0-9]+",
         r"firstFailure=NONE",
     )
     for pattern in required_zero:
@@ -785,6 +841,15 @@ def g4_runtime_isolation_reason(log_text: str) -> str:
     return ""
 
 
+def g5_runtime_isolation_reason(log_text: str) -> str:
+    if log_text.count(G5_RUNTIME_ISOLATION_MARKER) != 1:
+        return "g5RuntimeIsolationMarkerCount:" + str(log_text.count(G5_RUNTIME_ISOLATION_MARKER))
+    leaked = [marker for marker in G5_FORBIDDEN_DOWNSTREAM_MARKERS if marker in log_text]
+    if leaked:
+        return "g5ForbiddenDownstreamMarker:" + leaked[0]
+    return ""
+
+
 def g4_content_dependency_smoke_reason(log_text: str) -> str:
     """Validate the final G4 tracker snapshot, including every ordered-debt owner."""
     lines = [line for line in log_text.splitlines()
@@ -806,6 +871,91 @@ def g4_content_dependency_smoke_reason(log_text: str) -> str:
     for pattern in required_zero:
         if re.search(pattern, line) is None:
             return "contentDependencyTerminalInvariantMissing:" + pattern
+    return ""
+
+
+def g5_snapshot_smoke_reason(log_text: str) -> str:
+    """Require a completed real-world G4-ready -> G5-capture -> close transaction."""
+    factory_lines = [line for line in log_text.splitlines()
+                     if "MCVulkanRT G5 immutable snapshot factory" in line
+                     and " target-reached:" in line]
+    if not factory_lines:
+        return "snapshotFactoryTargetEvidenceMissing"
+    # The factory is quiescent after the isolated auditor reaches its target, but a later
+    # periodic or client-stopping report may still be emitted. Select the explicit completion
+    # edge instead of letting a valid shutdown line overwrite the completed transaction.
+    factory = factory_lines[-1]
+    if "verdict=PASS" not in factory:
+        return "snapshotFactoryVerdictNotPass"
+    for pattern in (
+        r"attempts=([1-9][0-9]*)",
+        r"captured=([1-9][0-9]*)",
+        r"notReady=0",
+        r"backpressure=0",
+        r"stale=0",
+        r"invalidSource=0",
+        r"sourceFailures=0",
+        r"wrongThread=0",
+        r"closedAttempts=0",
+        r"releaseFailures=0",
+        r"leases=0/peak:[1-9][0-9]*",
+        r"latencySamples=([1-9][0-9]*)",
+        r"p95UpperBoundNanos=[0-9]+",
+        r"maxNanos=[0-9]+",
+        r"secondMaxNanos=[0-9]+",
+    ):
+        if re.search(pattern, factory) is None:
+            return "snapshotFactoryInvariantMissing:" + pattern
+
+    audit_lines = [line for line in log_text.splitlines()
+                   if "MCVulkanRT G5 live snapshot audit" in line
+                   and " installed:" not in line]
+    if not audit_lines:
+        return "liveSnapshotAuditTerminalEvidenceMissing"
+    audit = audit_lines[-1]
+    if "verdict=PASS" not in audit:
+        return "liveSnapshotAuditVerdictNotPass"
+    target = re.search(r"target=([0-9]+)/([0-9]+)", audit)
+    capture = re.search(
+        r"capture=attempts:([0-9]+)/captured:([0-9]+)/notReady:([0-9]+)/"
+        r"backpressure:([0-9]+)/stale:([0-9]+)",
+        audit,
+    )
+    if target is None or int(target.group(1)) == 0 or target.group(1) != target.group(2):
+        return "liveSnapshotAuditTargetNotReached"
+    if (capture is None or capture.group(1) != target.group(1)
+            or capture.group(2) != target.group(1)
+            or capture.groups()[2:] != ("0", "0", "0")):
+        return "liveSnapshotAuditCaptureConservationFailed"
+    factory_attempts = re.search(r"attempts=([0-9]+)", factory)
+    factory_captured = re.search(r"captured=([0-9]+)", factory)
+    factory_released = re.search(r"releases=([0-9]+)", factory)
+    factory_latency = re.search(
+        r"latencySamples=([0-9]+), p95UpperBoundNanos=([0-9]+), "
+        r"maxNanos=([0-9]+), secondMaxNanos=([0-9]+)",
+        factory,
+    )
+    audit_latency = re.search(
+        r"factoryLatency=samples:([0-9]+)/p95UpperBoundNanos:([0-9]+)/"
+        r"maxNanos:([0-9]+)/secondMaxNanos:([0-9]+)",
+        audit,
+    )
+    if (factory_attempts is None or factory_captured is None or factory_released is None
+            or factory_latency is None or audit_latency is None):
+        return "snapshotFactoryFinalLatencyEvidenceMissing"
+    if (factory_attempts.group(1) != target.group(1)
+            or factory_captured.group(1) != target.group(1)
+            or factory_released.group(1) != target.group(1)
+            or factory_latency.group(1) != target.group(1)
+            or factory_latency.groups() != audit_latency.groups()):
+        return "snapshotFactoryFinalConservationFailed"
+    for pattern in (
+        r"failures=invalid:0/source:0/wrongThread:0/closed:0",
+        r"leases=active:0/released:([1-9][0-9]*)/releaseFailures:0",
+        r"closedCleanly=true",
+    ):
+        if re.search(pattern, audit) is None:
+            return "liveSnapshotAuditInvariantMissing:" + pattern
     return ""
 
 
@@ -841,6 +991,22 @@ def g4_retained_heap_reason(histogram_output: str | None) -> str:
     return ""
 
 
+def g5_retained_heap_reason(histogram_output: str | None) -> str:
+    if not histogram_output:
+        return "classHistogramMissing"
+    for fragment in G5_FORBIDDEN_RETAINED_TYPE_FRAGMENTS:
+        if fragment in histogram_output:
+            return "g5ForbiddenRetainedType:" + fragment
+    retained = 0
+    for line in histogram_output.splitlines():
+        match = re.match(r"\s*\d+:\s+\d+\s+(\d+)\s+(.+)$", line)
+        if match and "top.ceroxe.mcvulkanrt" in match.group(2):
+            retained += int(match.group(1))
+    if retained > G5_MAX_RETAINED_HEAP_BYTES:
+        return f"g5RetainedHeapBytes:{retained}>{G5_MAX_RETAINED_HEAP_BYTES}"
+    return ""
+
+
 def g0_retained_heap_reason(histogram_output: str | None) -> str:
     if histogram_output is None:
         return "classHistogramUnavailable"
@@ -867,7 +1033,7 @@ def g0_retained_heap_reason(histogram_output: str | None) -> str:
 def render_distance_for_stage(stage: str) -> int:
     if stage == "g0":
         return G0_RENDER_DISTANCE_CHUNKS
-    if stage in {"g3", "g4", "g10", "g11-environment", "production"}:
+    if stage in {"g3", "g4", "g5", "g10", "g11-environment", "production"}:
         return REQUIRED_RT_RENDER_DISTANCE_CHUNKS
     raise ValueError(f"unsupported smoke gate stage: {stage}")
 
@@ -1069,6 +1235,8 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
         return G3_EXPECTED_MARKERS
     if stage == "g4":
         return G4_EXPECTED_MARKERS
+    if stage == "g5":
+        return G5_EXPECTED_MARKERS
     if stage == "g10":
         return G10_EXPECTED_MARKERS
     if stage == "g11-environment":
@@ -1080,14 +1248,14 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
 
 def requires_takeover_evidence(stage: str) -> bool:
     """Keep final visual cutover evidence owned by the G12 production gate."""
-    if stage not in {"g0", "g3", "g4", "g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g3", "g4", "g5", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production"
 
 
 def requires_nvidia_device_evidence(stage: str, override: bool | None) -> bool:
     """Default the Provider device identity gate to production, while preserving explicit overrides."""
-    if stage not in {"g0", "g3", "g4", "g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g3", "g4", "g5", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production" if override is None else override
 
@@ -1225,6 +1393,11 @@ def validate_g4_smoke_contract(args: argparse.Namespace) -> None:
     validate_g3_smoke_contract(args)
 
 
+def validate_g5_smoke_contract(args: argparse.Namespace) -> None:
+    """Run G5 on the same isolated real-world contract without enabling G6+ workloads."""
+    validate_g4_smoke_contract(args)
+
+
 def main() -> int:
     force_utf8_stdio()
     args = parse_args()
@@ -1241,6 +1414,8 @@ def main() -> int:
         validate_g3_smoke_contract(args)
     elif args.gate_stage == "g4":
         validate_g4_smoke_contract(args)
+    elif args.gate_stage == "g5":
+        validate_g5_smoke_contract(args)
     if args.disable_render_replacement and args.enable_render_replacement:
         fail("--disable-render-replacement and --enable-render-replacement are mutually exclusive")
     if args.disable_render_replacement and args.require_render_replacement:
@@ -1329,7 +1504,7 @@ def main() -> int:
             args.candidate_sha256,
             version_dir / "mods",
         )
-        if args.gate_stage in {"g0", "g3", "g4"} else None
+        if args.gate_stage in {"g0", "g3", "g4", "g5"} else None
     )
 
     with metadata_path.open("r", encoding="utf-8") as handle:
@@ -1475,7 +1650,7 @@ def main() -> int:
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         *(
             [f"-Dmcvulkanrt.smoke.gateStage={args.gate_stage}"]
-            if args.gate_stage in {"g0", "g3", "g4"}
+            if args.gate_stage in {"g0", "g3", "g4", "g5"}
             else []
         ),
         *(["-XX:NativeMemoryTracking=summary"] if args.memory_audit else []),
@@ -1728,11 +1903,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument(
         "--gate-stage",
-        choices=("g0", "g3", "g4", "g10", "g11-environment", "production"),
+        choices=("g0", "g3", "g4", "g5", "g10", "g11-environment", "production"),
         default=DEFAULT_GATE_STAGE,
         help=(
             "Select the cumulative evidence contract. g0 requires packaged build/API/SPI identity only; "
             "g4 requires G0-G3 plus the isolated content/light/dependency owner; "
+            "g5 additionally requires bounded real Minecraft immutable captures with zero lease debt; "
             "g10 requires G0 plus G2-G10 host/presentation evidence; "
             "g11-environment additionally requires an in-world atomic environment publication; "
             "production additionally requires the native runtime/BLAS/TLAS identity markers reserved for G12."
@@ -2474,7 +2650,7 @@ def should_auto_create_smoke_world(args: argparse.Namespace) -> bool:
     if args.quick_play_singleplayer.strip():
         return False
     return (
-        args.gate_stage in {"g0", "g3", "g10", "g11-environment", "production"}
+        args.gate_stage in {"g0", "g3", "g5", "g10", "g11-environment", "production"}
         or args.smoke_dynamic_view
         or args.smoke_residency_traverse
         or args.smoke_block_mutation
@@ -2795,12 +2971,14 @@ def watch_process(
 ) -> int:
     found: set[str] = set()
     markers_reported = False
-    # A routine smoke is a bounded diagnostic transaction.  Startup, world
-    # warmup, observation, JFR dump, and owned-process cleanup must all fit the
-    # caller's 20..120 second budget; otherwise a WARMUP deadlock can occupy the
-    # desktop for the old extra 90-second startup grace period.
+    # The requested duration is the useful in-world evidence window for isolated Gates. JVM
+    # bootstrap has a separate hard cap, so slow resource reload cannot silently reduce a 40 s
+    # Gate to ten seconds while a failed auto-entry still remains bounded.
     active_window_started_at: float | None = None
-    deadline = start_time + timeout_seconds
+    isolated_world_window = uses_isolated_world_smoke_window(gate_stage, require_world_entry)
+    deadline = initial_smoke_deadline(
+        start_time, timeout_seconds, gate_stage, require_world_entry
+    )
     runtime_audit = RuntimeAudit(
         pid=process.pid,
         command=command,
@@ -2825,33 +3003,35 @@ def watch_process(
         reasons: list[tuple[str, str]] = []
         if not jfr_started:
             reasons.append(("jfr_smoke_log", jfr_error or "requiredJfrDidNotStart"))
-        if gate_stage in {"g0", "g3", "g4"}:
+        if gate_stage in {"g0", "g3", "g4", "g5"}:
             reference_reason = g0_runtime_reference_reason(log_text, g0_candidate_evidence)
             if reference_reason:
                 reasons.append((f"{gate_stage}_reference_smoke_log", reference_reason))
-            isolation_reason = (
-                g0_runtime_isolation_reason(log_text)
-                if gate_stage == "g0" else (
-                    g3_runtime_isolation_reason(log_text)
-                    if gate_stage == "g3" else g4_runtime_isolation_reason(log_text)
-                )
-            )
+            if gate_stage == "g0":
+                isolation_reason = g0_runtime_isolation_reason(log_text)
+            elif gate_stage == "g3":
+                isolation_reason = g3_runtime_isolation_reason(log_text)
+            elif gate_stage == "g4":
+                isolation_reason = g4_runtime_isolation_reason(log_text)
+            else:
+                isolation_reason = g5_runtime_isolation_reason(log_text)
             if isolation_reason:
                 reasons.append((f"{gate_stage}_runtime_isolation", isolation_reason))
             memory_reason = runtime_audit.memory_evidence_reason()
             if memory_reason:
                 reasons.append((f"{gate_stage}_memory_evidence", memory_reason))
-            if gate_stage in {"g3", "g4"}:
+            if gate_stage in {"g3", "g4", "g5"}:
                 process_memory_reason = runtime_audit.process_memory_evidence_reason()
                 if process_memory_reason:
                     reasons.append(("g3_process_memory_evidence", process_memory_reason))
-            retained_heap_reason = (
-                g0_retained_heap_reason(runtime_audit.class_histogram_output())
-                if gate_stage == "g0" else (
-                    g3_retained_heap_reason(runtime_audit.class_histogram_output())
-                    if gate_stage == "g3" else g4_retained_heap_reason(runtime_audit.class_histogram_output())
-                )
-            )
+            if gate_stage == "g0":
+                retained_heap_reason = g0_retained_heap_reason(runtime_audit.class_histogram_output())
+            elif gate_stage == "g3":
+                retained_heap_reason = g3_retained_heap_reason(runtime_audit.class_histogram_output())
+            elif gate_stage == "g4":
+                retained_heap_reason = g4_retained_heap_reason(runtime_audit.class_histogram_output())
+            else:
+                retained_heap_reason = g5_retained_heap_reason(runtime_audit.class_histogram_output())
             if retained_heap_reason:
                 reasons.append((f"{gate_stage}_retained_heap", retained_heap_reason))
             if memory_audit_artifact is None:
@@ -2867,6 +3047,16 @@ def watch_process(
             content_reason = g4_content_dependency_smoke_reason(log_text)
             if content_reason:
                 reasons.append(("g4_content_dependency_smoke_log", content_reason))
+        if gate_stage == "g5":
+            registry_reason = g3_registry_smoke_reason(log_text)
+            if registry_reason:
+                reasons.append(("g5_registry_smoke_log", registry_reason))
+            content_reason = g4_content_dependency_smoke_reason(log_text)
+            if content_reason:
+                reasons.append(("g5_content_dependency_smoke_log", content_reason))
+            snapshot_reason = g5_snapshot_smoke_reason(log_text)
+            if snapshot_reason:
+                reasons.append(("g5_snapshot_smoke_log", snapshot_reason))
         if require_world_entry:
             world_reason = world_entry_smoke_reason(log_text, world_username)
             if world_reason:
@@ -2957,12 +3147,22 @@ def watch_process(
             runtime_audit.sample_if_due()
             log_text = read_fresh_log(log_path, start_time)
             found.update(markers_in_log(log_text, expected_markers))
-            if active_window_started_at is None and RT_RENDER_REPLACEMENT_MARKER in log_text:
+            world_entry_complete = (
+                isolated_world_window
+                and world_entry_smoke_reason(log_text, world_username) == ""
+            )
+            active_edge_observed = world_entry_complete or (
+                not isolated_world_window and RT_RENDER_REPLACEMENT_MARKER in log_text
+            )
+            if active_window_started_at is None and active_edge_observed:
                 active_window_started_at = time.time()
+                if isolated_world_window:
+                    deadline = active_window_started_at + timeout_seconds
                 print(
                     "active_smoke_window_started="
                     f"elapsedSeconds={active_window_started_at - start_time:.1f}, "
-                    f"remainingSeconds={max(0.0, deadline - active_window_started_at):.1f}"
+                    f"remainingSeconds={max(0.0, deadline - active_window_started_at):.1f}, "
+                    f"edge={'worldEntry' if isolated_world_window else 'rtReplacement'}"
                 )
             if observation_only:
                 if process.poll() is not None:
@@ -2984,7 +3184,7 @@ def watch_process(
             if return_code is not None:
                 runtime_audit.sample(force=True)
                 failure_reasons = smoke_failure_reasons(log_text)
-                if gate_stage in {"g0", "g3"}:
+                if gate_stage in ISOLATED_WORLD_WINDOW_STAGES:
                     failure_reasons.append((f"{gate_stage}_full_window", "processExitedBefore40Seconds"))
                 print_smoke_failures(failure_reasons)
                 print_result(

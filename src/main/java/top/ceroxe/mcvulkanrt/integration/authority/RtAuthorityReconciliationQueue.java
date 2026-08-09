@@ -14,9 +14,18 @@ final class RtAuthorityReconciliationQueue {
     static final byte SAW_ADD = 1;
     static final byte SAW_REMOVE = 1 << 1;
     static final byte SAW_PACKET = 1 << 2;
+    static final byte LATEST_ADD = 1 << 3;
+    static final byte LATEST_REMOVE = 1 << 4;
+    private static final byte LATEST_BLOCK_ENTITY_MASK = LATEST_ADD | LATEST_REMOVE;
 
     private static final int INITIAL_CHUNK_CAPACITY = 1 << 13;
     private static final int INITIAL_CHILD_CAPACITY = 1 << 14;
+    /**
+     * Fabric may publish a BlockEntity LOAD callback shortly before the owning Chunk LOAD.
+     * Two maintenance calls may run per rendered frame, so this bound deliberately permits a
+     * long scheduling gap while still making a genuinely orphaned callback retire deterministically.
+     */
+    static final int MAX_BLOCK_ENTITY_OWNER_DEFERRALS = 1 << 8;
 
     private final Long2ByteOpenHashMap chunkFlags = new Long2ByteOpenHashMap(INITIAL_CHUNK_CAPACITY);
     private final Long2IntOpenHashMap chunkPacketCounts = new Long2IntOpenHashMap(INITIAL_CHUNK_CAPACITY);
@@ -24,12 +33,18 @@ final class RtAuthorityReconciliationQueue {
     private final Long2LongOpenHashMap sectionSequences = new Long2LongOpenHashMap(INITIAL_CHILD_CAPACITY);
     private final Long2ByteOpenHashMap blockEntityFlags = new Long2ByteOpenHashMap(INITIAL_CHILD_CAPACITY);
     private final Long2LongOpenHashMap blockEntitySequences = new Long2LongOpenHashMap(INITIAL_CHILD_CAPACITY);
+    private final Long2IntOpenHashMap blockEntityOwnerDeferrals =
+            new Long2IntOpenHashMap(INITIAL_CHILD_CAPACITY);
     private final RtAuthorityRegistryHealth health;
     private final RtAuthorityRegistryLimits limits;
     private int maximumChunkDebt;
     private int maximumSectionDebt;
     private int maximumBlockEntityDebt;
     private int maximumTotalDebt;
+    private long blockEntityOwnerWaitAttempts;
+    private long blockEntityOwnerRecoveries;
+    private long blockEntityOwnerExpirations;
+    private int maximumBlockEntityOwnerDeferrals;
 
     RtAuthorityReconciliationQueue(
             RtAuthorityRegistryHealth health,
@@ -75,16 +90,21 @@ final class RtAuthorityReconciliationQueue {
 
     void stageBlockEntity(McAuthorityEventType type, long key, long sequence) {
         byte flag = switch (type) {
-            case BLOCK_ENTITY_ADDED -> SAW_ADD;
-            case BLOCK_ENTITY_REMOVED -> SAW_REMOVE;
+            case BLOCK_ENTITY_ADDED -> SAW_ADD | LATEST_ADD;
+            case BLOCK_ENTITY_REMOVED -> SAW_REMOVE | LATEST_REMOVE;
             default -> throw new IllegalArgumentException("not a BlockEntity reconciliation event");
         };
-        if (!blockEntityFlags.containsKey(key) && blockEntityFlags.size() >= limits.blockEntities()) {
+        boolean exists = blockEntityFlags.containsKey(key);
+        if (!exists && blockEntityFlags.size() >= limits.blockEntities()) {
             health.failCapacity(limits.blockEntities(), blockEntityFlags.size() + 1L);
             return;
         }
-        blockEntityFlags.put(key, (byte) (blockEntityFlags.get(key) | flag));
+        byte history = (byte) (blockEntityFlags.get(key) & ~LATEST_BLOCK_ENTITY_MASK);
+        blockEntityFlags.put(key, (byte) (history | flag));
         blockEntitySequences.put(key, sequence);
+        // A later callback is new ordering evidence. It must not inherit the timeout age of an
+        // earlier LOAD that was waiting for its owner, while the key and storage stay bounded.
+        if (exists) blockEntityOwnerDeferrals.remove(key);
         updatePeaks();
     }
 
@@ -107,6 +127,7 @@ final class RtAuthorityReconciliationQueue {
         sectionSequences.clear();
         blockEntityFlags.clear();
         blockEntitySequences.clear();
+        blockEntityOwnerDeferrals.clear();
     }
 
     int chunkDebt() {
@@ -143,6 +164,22 @@ final class RtAuthorityReconciliationQueue {
 
     int maximumTotalDebt() {
         return maximumTotalDebt;
+    }
+
+    long blockEntityOwnerWaitAttempts() {
+        return blockEntityOwnerWaitAttempts;
+    }
+
+    long blockEntityOwnerRecoveries() {
+        return blockEntityOwnerRecoveries;
+    }
+
+    long blockEntityOwnerExpirations() {
+        return blockEntityOwnerExpirations;
+    }
+
+    int maximumBlockEntityOwnerDeferrals() {
+        return maximumBlockEntityOwnerDeferrals;
     }
 
     private int drainChunks(
@@ -200,9 +237,30 @@ final class RtAuthorityReconciliationQueue {
             Long2ByteMap.Entry entry = iterator.next();
             long key = entry.getLongKey();
             byte flags = entry.getByteValue();
-            iterator.remove();
-            long sequence = blockEntitySequences.remove(key);
-            handler.reconcileBlockEntity(key, flags, sequence);
+            long sequence = blockEntitySequences.get(key);
+            int priorDeferrals = blockEntityOwnerDeferrals.get(key);
+            boolean consumed = handler.reconcileBlockEntity(key, flags, sequence);
+            if (consumed) {
+                iterator.remove();
+                blockEntitySequences.remove(key);
+                blockEntityOwnerDeferrals.remove(key);
+                if (priorDeferrals != 0) blockEntityOwnerRecoveries++;
+            } else {
+                int deferrals = priorDeferrals + 1;
+                blockEntityOwnerWaitAttempts++;
+                if (deferrals >= MAX_BLOCK_ENTITY_OWNER_DEFERRALS) {
+                    handler.expireBlockEntityWithoutChunk(key, flags, sequence);
+                    iterator.remove();
+                    blockEntitySequences.remove(key);
+                    blockEntityOwnerDeferrals.remove(key);
+                    blockEntityOwnerExpirations++;
+                } else {
+                    blockEntityOwnerDeferrals.put(key, deferrals);
+                    if (deferrals > maximumBlockEntityOwnerDeferrals) {
+                        maximumBlockEntityOwnerDeferrals = deferrals;
+                    }
+                }
+            }
             work++;
         }
         return work;
@@ -227,6 +285,9 @@ final class RtAuthorityReconciliationQueue {
 
         void reconcileSection(long key, long sequence);
 
-        void reconcileBlockEntity(long key, byte flags, long sequence);
+        /** Returns false only while an ADD is waiting for its owning Chunk publication. */
+        boolean reconcileBlockEntity(long key, byte flags, long sequence);
+
+        void expireBlockEntityWithoutChunk(long key, byte flags, long sequence);
     }
 }

@@ -51,7 +51,7 @@ final class RtActorSnapshotCapturer {
             contentBefore = authority.contentSnapshot();
             originEpoch = epochSource.originEpoch();
             assetResources = assetResourceSource.current();
-        } catch (Throwable authorityFailure) {
+        } catch (RuntimeException authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, null,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -83,7 +83,7 @@ final class RtActorSnapshotCapturer {
                     RtAuthorityRecordKind.ENTITY, ticket, key, before,
                     RtSnapshotCaptureStatus.INVALID_SOURCE, started
             );
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, before,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -104,11 +104,13 @@ final class RtActorSnapshotCapturer {
         RtContentTrackerSnapshot contentAfter;
         RtAuthorityRecordView after;
         long originEpochAfter;
+        RtAssetResourceGeneration assetResourcesAfter;
         try {
             contentAfter = authority.contentSnapshot();
             after = authority.recordView(RtAuthorityRecordKind.ENTITY, key);
             originEpochAfter = epochSource.originEpoch();
-        } catch (Throwable authorityFailure) {
+            assetResourcesAfter = assetResourceSource.current();
+        } catch (RuntimeException authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, before,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -121,7 +123,7 @@ final class RtActorSnapshotCapturer {
                     RtSnapshotCaptureStatus.STALE, started
             );
         }
-        if (assetResourceSource.current() != assetResources) {
+        if (assetResourcesAfter != assetResources) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.ENTITY, ticket, key, after,
                     RtSnapshotCaptureStatus.STALE, started
@@ -151,7 +153,7 @@ final class RtActorSnapshotCapturer {
             contentBefore = authority.contentSnapshot();
             originEpoch = epochSource.originEpoch();
             assetResources = assetResourceSource.current();
-        } catch (Throwable authorityFailure) {
+        } catch (RuntimeException authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, null,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -183,7 +185,7 @@ final class RtActorSnapshotCapturer {
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, before,
                     RtSnapshotCaptureStatus.INVALID_SOURCE, started
             );
-        } catch (Throwable failure) {
+        } catch (RuntimeException failure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, before,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -204,11 +206,13 @@ final class RtActorSnapshotCapturer {
         RtContentTrackerSnapshot contentAfter;
         RtAuthorityRecordView after;
         long originEpochAfter;
+        RtAssetResourceGeneration assetResourcesAfter;
         try {
             contentAfter = authority.contentSnapshot();
             after = authority.recordView(RtAuthorityRecordKind.BLOCK_ENTITY, blockPos);
             originEpochAfter = epochSource.originEpoch();
-        } catch (Throwable authorityFailure) {
+            assetResourcesAfter = assetResourceSource.current();
+        } catch (RuntimeException authorityFailure) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, before,
                     RtSnapshotCaptureStatus.SOURCE_FAILURE, started
@@ -221,7 +225,7 @@ final class RtActorSnapshotCapturer {
                     RtSnapshotCaptureStatus.STALE, started
             );
         }
-        if (assetResourceSource.current() != assetResources) {
+        if (assetResourcesAfter != assetResources) {
             return diagnostics.rejected(
                     RtAuthorityRecordKind.BLOCK_ENTITY, ticket, blockPos, after,
                     RtSnapshotCaptureStatus.STALE, started
