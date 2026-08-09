@@ -19,13 +19,13 @@ public record RtSnapshotCapabilityMatrix(long capabilityMask) {
             RtSnapshotCapability.ENTITY_IDENTITY_TRANSFORM_BOUNDS,
             RtSnapshotCapability.ENTITY_PACKED_LIGHT,
             RtSnapshotCapability.BLOCK_ENTITY_COMMON_STATE,
-            RtSnapshotCapability.BLOCK_ENTITY_PACKED_LIGHT,
+            RtSnapshotCapability.BLOCK_ENTITY_PACKED_LIGHT
+    );
+    private static final long G11_CAPABILITIES = G5_CAPABILITIES | RtSnapshotCapability.mask(
             // G11 freezes the target-26.2 frame schedule and RGBA8 phases into a bounded
             // resource-generation clock. Geometry snapshots only retain stable material IDs.
             RtSnapshotCapability.ANIMATION_CLOCK,
-            RtSnapshotCapability.FRAME_ENVIRONMENT
-    );
-    private static final long G11_CAPABILITIES = G5_CAPABILITIES | RtSnapshotCapability.mask(
+            RtSnapshotCapability.FRAME_ENVIRONMENT,
             RtSnapshotCapability.ENTITY_RENDER_STATE,
             RtSnapshotCapability.BLOCK_ENTITY_RENDER_STATE,
             RtSnapshotCapability.TRANSIENT_RENDER_STATE

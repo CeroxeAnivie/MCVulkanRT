@@ -206,6 +206,87 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             "liveSnapshotAuditCaptureConservationFailed",
         )
 
+    def test_g6_is_cumulative_and_excludes_g7_plus_owners(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g6"),
+            run_mc_smoke.G6_EXPECTED_MARKERS,
+        )
+        for marker in (
+            run_mc_smoke.G0_REFERENCE_MARKER,
+            run_mc_smoke.G2_AUTHORITY_MARKER,
+            run_mc_smoke.G3_REGISTRY_MARKER,
+            run_mc_smoke.G4_DEPENDENCY_MARKER,
+            run_mc_smoke.G5_SNAPSHOT_MARKER,
+            run_mc_smoke.G5_LIVE_CAPTURE_AUDIT_MARKER,
+            run_mc_smoke.G6_SEMANTIC_EXPRESSIBILITY_MARKER,
+            run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.G6_EXPECTED_MARKERS)
+        self.assertEqual(
+            run_mc_smoke.g6_runtime_isolation_reason(
+                run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        for marker in run_mc_smoke.G6_FORBIDDEN_DOWNSTREAM_MARKERS:
+            self.assertTrue(run_mc_smoke.g6_runtime_isolation_reason(
+                run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER + "\n" + marker
+            ).startswith("g6ForbiddenDownstreamMarker:"))
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g6"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g6", None))
+        self.assertEqual(
+            run_mc_smoke.render_distance_for_stage("g6"),
+            run_mc_smoke.REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
+        )
+
+    def test_g6_semantic_parser_requires_closed_and_conserved_ledgers(self) -> None:
+        report = (
+            "MCVulkanRT G6 semantic expressibility installed: scopeVerdict=PASS, "
+            "replacementReady=false, apiVersion=0.5.2, apiProbe=PASSED, "
+            "apiCapabilities=supported:0x7fffff/unsupported:0x1f00000/unknown:0x0, "
+            "snapshotCapabilityMask=7fff, features=68, classified=68, supported=33, "
+            "blocked=35, unknown=0, missing=0, duplicate=0, "
+            "blockedBy=api:0/input:35/owner:0, highCostFeatures=39, debtFeatures=55, "
+            "debtOccurrences=148, fingerprint=f812024a4f2074fd"
+        )
+        blockers = (
+            "MCVulkanRT G6 semantic expressibility blocker: "
+            "reason=INPUT_ANIMATION_CLOCK, features=5\n"
+            "MCVulkanRT G6 semantic expressibility blocker: "
+            "reason=INPUT_FRAME_ENVIRONMENT, features=30"
+        )
+        debts = (
+            "MCVulkanRT G6 semantic expressibility performanceDebt: "
+            "debt=FULL_TEXTURE_UPLOAD, features=100\n"
+            "MCVulkanRT G6 semantic expressibility performanceDebt: "
+            "debt=FULL_SCENE_APPLY, features=48"
+        )
+        log = report + "\n" + blockers + "\n" + debts
+        self.assertEqual(run_mc_smoke.g6_semantic_smoke_reason(log), "")
+        self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
+            log.replace("fingerprint=f812024a4f2074fd", "fingerprint=1")
+        ).startswith("semanticFingerprintMismatch:"))
+        self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
+            log.replace("features=30", "features=29", 1)
+        ).startswith("semanticBlockerAggregateMismatch:"))
+        self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
+            log.replace("features=48", "features=47", 1)
+        ).startswith("semanticDebtAggregateMismatch:"))
+        self.assertEqual(
+            run_mc_smoke.g6_semantic_smoke_reason(
+                log.replace("blockedBy=api:0/input:35/owner:0", "blockedBy=api:1/input:34/owner:0")
+            ),
+            "semanticBlockerAttributionInvalid",
+        )
+
+    def test_g6_retained_heap_allows_classifier_but_rejects_g7_owner(self) -> None:
+        allowed = " 1: 10 1024 top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticClassification"
+        self.assertEqual(run_mc_smoke.g6_retained_heap_reason(allowed), "")
+        forbidden = allowed + "\n 2: 1 128 top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilationPipeline"
+        self.assertTrue(run_mc_smoke.g6_retained_heap_reason(forbidden).startswith(
+            "g6ForbiddenRetainedType:"
+        ))
+
     def test_g3_registry_parser_requires_terminal_zero_debt(self) -> None:
         line = (
             "MCVulkanRT G3 authority registry client-stopping: verdict=PASS, "

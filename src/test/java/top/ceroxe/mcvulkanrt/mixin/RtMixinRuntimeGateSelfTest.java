@@ -69,10 +69,14 @@ public final class RtMixinRuntimeGateSelfTest {
             boolean requiredByG5 = !mixin.equals("G4AuthorityModelManagerMixin");
             require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin) == requiredByG5,
                     "G5 selected the wrong isolated G4 input hook " + mixin);
+            require(allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin) == requiredByG5,
+                    "G6 selected the wrong isolated G4 input hook " + mixin);
         }
         for (String mixin : G5_RESOURCE) {
             require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin),
                     "G5 rejected required resource snapshot mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin),
+                    "G6 rejected required resource snapshot mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production rejected shared G5 resource mixin " + mixin);
             require(!allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
@@ -85,6 +89,8 @@ public final class RtMixinRuntimeGateSelfTest {
                     "G4 rejected shared authority mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin),
                     "G5 rejected shared authority mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin),
+                    "G6 rejected shared authority mixin " + mixin);
         }
         for (String mixin : G2_SHARED) {
             require(allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, mixin),
@@ -114,6 +120,8 @@ public final class RtMixinRuntimeGateSelfTest {
                     "G2 allowed production mixin " + mixin);
             require(!allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
                     "G4 allowed production mixin " + mixin);
+            require(!allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin),
+                    "G6 allowed production mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production rejected " + mixin);
             require(!allowed(RtClientRuntimeProfile.G3_REGISTRY_ONLY, mixin),

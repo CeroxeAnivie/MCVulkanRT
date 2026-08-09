@@ -88,7 +88,8 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G4_CONTENT_DEPENDENCY_MIXINS.contains(simpleName);
         }
-        if (profile == RtClientRuntimeProfile.G5_SNAPSHOT_ONLY) {
+        if (profile == RtClientRuntimeProfile.G5_SNAPSHOT_ONLY
+                || profile == RtClientRuntimeProfile.G6_SEMANTIC_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G5_SNAPSHOT_MIXINS.contains(simpleName);
         }

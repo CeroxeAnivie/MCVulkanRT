@@ -41,6 +41,12 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                     + "registryInstalled=true, contentDependencyInstalled=true, "
                     + "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
                     + "downstreamOwnersInstalled=false";
+    public static final String G6_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G6 runtime isolation: profile=SEMANTIC_ONLY, "
+                    + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+                    + "registryInstalled=true, contentDependencyInstalled=true, "
+                    + "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
+                    + "semanticGateInstalled=true, downstreamOwnersInstalled=false";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
     private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
@@ -55,6 +61,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 this::installRegistryOnlyRuntime,
                 this::installContentDependencyOnlyRuntime,
                 this::installSnapshotOnlyRuntime,
+                this::installSemanticOnlyRuntime,
                 this::installProductionRuntime
         );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
@@ -69,6 +76,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             LOGGER.info(G4_RUNTIME_ISOLATION_MARKER);
         } else if (profile == RtClientRuntimeProfile.G5_SNAPSHOT_ONLY) {
             LOGGER.info(G5_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G6_SEMANTIC_ONLY) {
+            LOGGER.info(G6_RUNTIME_ISOLATION_MARKER);
         }
     }
 
@@ -90,6 +99,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     private void installSnapshotOnlyRuntime() {
         installRendererRuntime(RuntimeTopology.SNAPSHOT_ONLY);
+    }
+
+    private void installSemanticOnlyRuntime() {
+        installRendererRuntime(RuntimeTopology.SEMANTIC_ONLY);
     }
 
     private void installProductionRuntime() {
@@ -115,6 +128,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 McAuthorityFabricBindings.installContentDependencyOnly();
             } else if (topology == RuntimeTopology.SNAPSHOT_ONLY) {
                 McAuthorityFabricBindings.installSnapshotOnly();
+            } else if (topology == RuntimeTopology.SEMANTIC_ONLY) {
+                McAuthorityFabricBindings.installSemanticOnly();
             } else if (topology == RuntimeTopology.PRODUCTION) {
                 McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
                 RtFrameRuntime.install(
@@ -199,6 +214,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         REGISTRY_ONLY(true),
         CONTENT_DEPENDENCY_ONLY(true),
         SNAPSHOT_ONLY(true),
+        SEMANTIC_ONLY(true),
         PRODUCTION(true);
 
         private final boolean authorityObservers;

@@ -11,6 +11,12 @@ public final class RtSemanticReporter {
     private RtSemanticReporter() {
     }
 
+    /** Reports the isolated G6 surface without borrowing any G11-owned input. */
+    public static void reportG6Installed() {
+        report(RtSemanticGate.runtimeG6());
+    }
+
+    /** Reports the production surface after G11 has established every semantic input owner. */
     public static void reportInstalled() {
         report(RtSemanticGate.production());
     }
@@ -44,6 +50,9 @@ public final class RtSemanticReporter {
                 Long.toUnsignedString(report.fingerprint(), 16)
         );
         for (RtSemanticBlockReason reason : RtSemanticBlockReason.values()) {
+            // NONE belongs to SUPPORTED classifications. Exporting it with the blocker label
+            // makes the aggregate ledger exceed blockedCount even though the table is correct.
+            if (reason == RtSemanticBlockReason.NONE) continue;
             int count = report.blockedReasonCount(reason);
             if (count > 0) LOGGER.info("{} blocker: reason={}, features={}", RUNTIME_MARKER, reason, count);
         }

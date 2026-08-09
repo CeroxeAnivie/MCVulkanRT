@@ -358,6 +358,13 @@ tasks.register('rtSemanticGateSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGateSelfTest'
 }
 
+tasks.register('g6Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5+G6 mechanical gate before the G6 Minecraft smoke.'
+    dependsOn tasks.named('g5Check')
+    dependsOn tasks.named('rtSemanticGateSelfTest')
+}
+
 tasks.register('rtAssetCompilerSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G7 deterministic asset, ownership, fault, backpressure, and performance gate.'

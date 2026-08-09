@@ -109,13 +109,16 @@ final class RtSemanticContractSelfTestCases {
         supported(report, RtSemanticFeature.BLOCK_ENTITY_COMMON_STATE,
                 RtGenericMapping.MESH_INSTANCE);
 
-        supported(report, RtSemanticFeature.FLUID_CAMERA_MEDIUM,
+        blocked(report, RtSemanticFeature.FLUID_CAMERA_MEDIUM,
+                RtSemanticBlockReason.INPUT_FRAME_ENVIRONMENT,
                 RtGenericMapping.CAMERA_MEDIUM);
         supported(report, RtSemanticFeature.BLOCK_AMBIENT_OCCLUSION,
                 RtGenericMapping.MESH_VERTEX_SHADING);
-        supported(report, RtSemanticFeature.ANIMATION_BLOCK_SPRITE,
+        blocked(report, RtSemanticFeature.ANIMATION_BLOCK_SPRITE,
+                RtSemanticBlockReason.INPUT_ANIMATION_CLOCK,
                 RtGenericMapping.TEXTURE_MATERIAL);
-        supported(report, RtSemanticFeature.ANIMATION_FLUID_SPRITE,
+        blocked(report, RtSemanticFeature.ANIMATION_FLUID_SPRITE,
+                RtSemanticBlockReason.INPUT_ANIMATION_CLOCK,
                 RtGenericMapping.TEXTURE_MATERIAL);
         blocked(report, RtSemanticFeature.ANIMATION_ENTITY_POSE,
                 RtSemanticBlockReason.INPUT_ENTITY_RENDER_STATE,
@@ -132,7 +135,8 @@ final class RtSemanticContractSelfTestCases {
         blocked(report, RtSemanticFeature.ENTITY_NAME_TAG,
                 RtSemanticBlockReason.INPUT_TRANSIENT_RENDER_STATE,
                 RtGenericMapping.POST_RT_PRESENTATION);
-        supported(report, RtSemanticFeature.ENVIRONMENT_DISTANCE_FOG,
+        blocked(report, RtSemanticFeature.ENVIRONMENT_DISTANCE_FOG,
+                RtSemanticBlockReason.INPUT_FRAME_ENVIRONMENT,
                 RtGenericMapping.FRAME_FOG);
 
         check(report.blockedByApiCount() == 0 && report.blockedByOwnerCount() == 0,

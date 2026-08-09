@@ -60,6 +60,15 @@ public final class McAuthorityFabricBindings {
 
     /** Installs G5 live immutable capture without semantic, compiler, scene, or frame owners. */
     public static void installSnapshotOnly() {
+        installSnapshotLayer(false);
+    }
+
+    /** Installs G6 classification over the exact G5 input surface, without G7+ owners. */
+    public static void installSemanticOnly() {
+        installSnapshotLayer(true);
+    }
+
+    private static void installSnapshotLayer(boolean installSemanticGate) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
@@ -74,6 +83,7 @@ public final class McAuthorityFabricBindings {
                     McAuthorityObservers.snapshotCaptureAuditSnapshot()
             );
             RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
+            if (installSemanticGate) RtSemanticReporter.reportG6Installed();
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;
