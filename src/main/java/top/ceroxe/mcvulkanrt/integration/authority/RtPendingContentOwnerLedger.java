@@ -63,8 +63,10 @@ final class RtPendingContentOwnerLedger {
         pendingSectionLights.put(sectionKey, 1);
     }
 
-    void completeSectionLights() {
-        pendingSectionLights.clear();
+    void completeSectionLight(long sectionKey) {
+        if (pendingSectionLights.remove(sectionKey) == 0) {
+            throw new IllegalStateException("pending Section-light owner underflow");
+        }
     }
 
     boolean blocks(long sectionKey) {

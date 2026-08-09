@@ -30,6 +30,11 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             "MCVulkanRT G3 runtime isolation: profile=REGISTRY_ONLY, "
                     + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
                     + "registryInstalled=true, downstreamOwnersInstalled=false";
+    public static final String G4_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G4 runtime isolation: profile=CONTENT_DEPENDENCY_ONLY, "
+                    + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+                    + "registryInstalled=true, contentDependencyInstalled=true, "
+                    + "downstreamOwnersInstalled=false";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
     private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
@@ -42,6 +47,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 this::installLifecycleOnlyRuntime,
                 this::installAuthorityOnlyRuntime,
                 this::installRegistryOnlyRuntime,
+                this::installContentDependencyOnlyRuntime,
                 this::installProductionRuntime
         );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
@@ -52,6 +58,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             LOGGER.info(G2_RUNTIME_ISOLATION_MARKER);
         } else if (profile == RtClientRuntimeProfile.G3_REGISTRY_ONLY) {
             LOGGER.info(G3_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY) {
+            LOGGER.info(G4_RUNTIME_ISOLATION_MARKER);
         }
     }
 
@@ -65,6 +73,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     private void installRegistryOnlyRuntime() {
         installRendererRuntime(RuntimeTopology.REGISTRY_ONLY);
+    }
+
+    private void installContentDependencyOnlyRuntime() {
+        installRendererRuntime(RuntimeTopology.CONTENT_DEPENDENCY_ONLY);
     }
 
     private void installProductionRuntime() {
@@ -86,6 +98,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 McAuthorityFabricBindings.installObserverOnly();
             } else if (topology == RuntimeTopology.REGISTRY_ONLY) {
                 McAuthorityFabricBindings.installRegistryOnly();
+            } else if (topology == RuntimeTopology.CONTENT_DEPENDENCY_ONLY) {
+                McAuthorityFabricBindings.installContentDependencyOnly();
             } else if (topology == RuntimeTopology.PRODUCTION) {
                 McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
                 RtFrameRuntime.install(
@@ -168,6 +182,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         LIFECYCLE_ONLY(false),
         AUTHORITY_ONLY(true),
         REGISTRY_ONLY(true),
+        CONTENT_DEPENDENCY_ONLY(true),
         PRODUCTION(true);
 
         private final boolean authorityObservers;

@@ -326,6 +326,13 @@ tasks.register('rtContentDependencySelfTest', JavaExec) {
     maxHeapSize = '1g'
 }
 
+tasks.register('g4Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2+G3+G4 mechanical gate before the G4 Minecraft smoke.'
+    dependsOn tasks.named('g3Check')
+    dependsOn tasks.named('rtContentDependencySelfTest')
+}
+
 tasks.register('rtSnapshotFactorySelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G5 immutable snapshot, fault, bounded-memory, and cumulative G4-G5 performance gate.'

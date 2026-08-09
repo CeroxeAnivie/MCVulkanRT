@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Selects the exact client-owned runtime surface enabled for a process. */
 public enum RtClientRuntimeProfile {
     PRODUCTION,
+    G4_CONTENT_DEPENDENCY_ONLY,
     G3_REGISTRY_ONLY,
     G2_AUTHORITY_ONLY,
     G1_LIFECYCLE_ONLY,
@@ -25,6 +26,7 @@ public enum RtClientRuntimeProfile {
             case "g1" -> G1_LIFECYCLE_ONLY;
             case "g2" -> G2_AUTHORITY_ONLY;
             case "g3" -> G3_REGISTRY_ONLY;
+            case "g4" -> G4_CONTENT_DEPENDENCY_ONLY;
             default -> throw new IllegalArgumentException(
                     "Unsupported MCVulkanRT smoke gate stage: " + stage);
         };
@@ -40,12 +42,14 @@ public enum RtClientRuntimeProfile {
             Runnable lifecycleOnlyRuntime,
             Runnable authorityOnlyRuntime,
             Runnable registryOnlyRuntime,
+            Runnable contentDependencyOnlyRuntime,
             Runnable productionRuntime
     ) {
         Objects.requireNonNull(referenceAudit, "referenceAudit").run();
         Objects.requireNonNull(lifecycleOnlyRuntime, "lifecycleOnlyRuntime");
         Objects.requireNonNull(authorityOnlyRuntime, "authorityOnlyRuntime");
         Objects.requireNonNull(registryOnlyRuntime, "registryOnlyRuntime");
+        Objects.requireNonNull(contentDependencyOnlyRuntime, "contentDependencyOnlyRuntime");
         Objects.requireNonNull(productionRuntime, "productionRuntime");
         switch (this) {
             case G0_REFERENCE_ONLY -> {
@@ -54,12 +58,14 @@ public enum RtClientRuntimeProfile {
             case G1_LIFECYCLE_ONLY -> lifecycleOnlyRuntime.run();
             case G2_AUTHORITY_ONLY -> authorityOnlyRuntime.run();
             case G3_REGISTRY_ONLY -> registryOnlyRuntime.run();
+            case G4_CONTENT_DEPENDENCY_ONLY -> contentDependencyOnlyRuntime.run();
             case PRODUCTION -> productionRuntime.run();
         }
     }
 
     public boolean installsAuthorityHooks() {
-        return this == G2_AUTHORITY_ONLY || this == G3_REGISTRY_ONLY || this == PRODUCTION;
+        return this == G2_AUTHORITY_ONLY || this == G3_REGISTRY_ONLY
+                || this == G4_CONTENT_DEPENDENCY_ONLY || this == PRODUCTION;
     }
 
     public boolean installsProductionHooks() {

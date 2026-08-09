@@ -11,6 +11,7 @@ final class McAuthorityObserverAuditSelfTestCases {
     static void runAll() throws InterruptedException {
         cleanDrainProducesCompleteSnapshot();
         registryOnlyTopologyExcludesReplacementOwner();
+        contentDependencyTopologyExcludesG5PlusOwners();
         activeDrainLatencyTracksP95AndTwoLargestSamples();
         tickDrainBudgetRetainsAndThenClearsDebt();
         frameDrainBudgetRetainsAndThenClearsDebt();
@@ -108,6 +109,21 @@ final class McAuthorityObserverAuditSelfTestCases {
                         && hub.transientStateSnapshot() == null
                         && !hub.downstreamOwnersInstalled(),
                 "registry-only topology leaked snapshot, asset, or replacement ownership");
+    }
+
+    private static void contentDependencyTopologyExcludesG5PlusOwners() {
+        McAuthorityObserverHub hub = McAuthorityObserverHub.contentDependencyOnly(64);
+        check(hub.registrySnapshot() != null && hub.contentSnapshot() != null
+                        && hub.contentDependencyInstalled(),
+                "G4-only topology did not install its declared content owner");
+        check(hub.snapshotFactorySnapshot() == null
+                        && hub.assetPipelineSnapshot() == null
+                        && hub.replacementReadinessSnapshot() == null
+                        && hub.frameEnvironmentSnapshot() == null
+                        && hub.actorStateSnapshot() == null
+                        && hub.transientStateSnapshot() == null
+                        && !hub.downstreamOwnersInstalled(),
+                "G4-only topology leaked a G5+ owner");
     }
 
     private static void activeDrainLatencyTracksP95AndTwoLargestSamples() {

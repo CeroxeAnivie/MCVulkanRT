@@ -9,7 +9,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class RtContentDependencyReporter {
     static final String RUNTIME_MARKER = "MCVulkanRT G4 content dependency tracker";
 
-    private static final long REPORT_INTERVAL_NANOS = 30_000_000_000L;
+    // G4's real smoke window is 40 seconds and startup debt can begin after world entry. A
+    // bounded five-second sample keeps terminal convergence observable without putting formatting
+    // on the mutation path; later gates still consume this same immutable snapshot interface.
+    private static final long REPORT_INTERVAL_NANOS = 5_000_000_000L;
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G4");
     private static final AtomicBoolean FAILURE_REPORTED = new AtomicBoolean();
     private static long lastReportNanos;

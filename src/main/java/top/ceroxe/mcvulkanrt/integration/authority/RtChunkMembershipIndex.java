@@ -150,7 +150,7 @@ final class RtChunkMembershipIndex {
         RtChunkRecord chunk = records.get(chunkKey);
         if (chunk == null || chunk.state != RtAuthorityRecordState.ACTIVE
                 || chunk.levelEpoch != levelEpoch) {
-            health.stale();
+            health.stale(RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK);
             return;
         }
         blockEntities.reconcileEvent(

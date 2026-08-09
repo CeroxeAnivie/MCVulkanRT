@@ -91,7 +91,7 @@ final class RtEntityMembershipIndex {
     ) {
         RtEntityRecord record = records.get(entityId);
         if (!matchesActive(record, levelEpoch, uuidMost, uuidLeast)) {
-            health.stale();
+            health.stale(RtAuthorityStaleReason.ENTITY_TRACKING_END_MISMATCH);
             return;
         }
         record.retiredGeneration = record.generation;
@@ -116,7 +116,7 @@ final class RtEntityMembershipIndex {
     ) {
         RtEntityRecord record = records.get(entityId);
         if (!matchesActive(record, levelEpoch, uuidMost, uuidLeast)) {
-            health.stale();
+            health.stale(RtAuthorityStaleReason.ENTITY_SECTION_MISMATCH);
             return;
         }
         if (record.sectionKey != sectionKey) health.entitySectionMoves++;

@@ -1,19 +1,35 @@
 package top.ceroxe.mcvulkanrt.integration.authority;
 
-import it.unimi.dsi.fastutil.longs.LongIterator;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
 
-/** Owns G4 revision assignment and bounded Section fanout scratch storage. */
+import java.util.function.LongConsumer;
+
+/** Owns G4 revision assignment and one bounded maintain call's fanout transaction. */
 final class RtDependencyFanout {
+    private static final int INITIAL_SOURCE_CAPACITY = 1 << 10;
+    private static final int INITIAL_TARGET_CAPACITY = 1 << 11;
+
     private final RtChunkMembershipIndex chunks;
     private final RtAuthorityRegistryHealth health;
     private final RtReadySectionQueue readySections;
     private final RtAuthorityRevisionClock revisions = new RtAuthorityRevisionClock();
-    private final LongOpenHashSet sourceScratch = new LongOpenHashSet(1 << 10);
-    private final LongOpenHashSet targetScratch = new LongOpenHashSet(1 << 11);
+    private final LongOpenHashSet sourceScratch = new LongOpenHashSet(INITIAL_SOURCE_CAPACITY);
+    private final LongOpenHashSet geometryTargets = new LongOpenHashSet(INITIAL_TARGET_CAPACITY);
+    private final LongOpenHashSet shadingTargets = new LongOpenHashSet(INITIAL_TARGET_CAPACITY);
+    private final LongOpenHashSet dependencyClosureShadingTargets =
+            new LongOpenHashSet(INITIAL_TARGET_CAPACITY);
+    private final LongOpenHashSet lightTargets = new LongOpenHashSet(INITIAL_TARGET_CAPACITY);
+    private final LongOpenHashSet biomeTargets = new LongOpenHashSet(INITIAL_TARGET_CAPACITY);
+    private final LongConsumer lightSourceCollector = this::addLightNeighborhoodForBatch;
+    private final LongConsumer geometryApplier = this::applyGeometryTarget;
+    private final LongConsumer biomeApplier = this::applyBiomeTarget;
+    private final LongConsumer lightApplier = this::applyLightTarget;
+    private final LongConsumer shadingApplier = this::applyShadingTarget;
+    private boolean batchActive;
+    private long batchLevelEpoch;
     private long geometryFanoutSections;
     private long shadingFanoutSections;
     private long lightFanoutSections;
@@ -32,19 +48,63 @@ final class RtDependencyFanout {
         this.readySections = readySections;
     }
 
+    void beginBatch() {
+        if (batchActive) throw new IllegalStateException("G4 fanout batch is already active");
+        clearBatch();
+        batchActive = true;
+    }
+
+    /**
+     * Publishes each domain at most once per Section for one single-writer maintain call.
+     *
+     * <p>All source events have already passed their generation/ticket checks. No legal reader can
+     * observe their intermediate state before this method returns, so repeated per-event revision
+     * bumps would add ready-queue pressure without preserving any Minecraft-visible fact.</p>
+     */
+    void commitBatch(long levelEpoch) {
+        requireBatch();
+        batchLevelEpoch = levelEpoch;
+        try {
+            geometryTargets.forEach(geometryApplier);
+            biomeTargets.forEach(biomeApplier);
+            lightTargets.forEach(lightApplier);
+            shadingTargets.forEach(shadingApplier);
+            recordFanout(Math.max(
+                    Math.max(geometryTargets.size(), biomeTargets.size()),
+                    Math.max(lightTargets.size(), shadingTargets.size())
+            ));
+        } finally {
+            batchLevelEpoch = 0L;
+            clearBatch();
+            batchActive = false;
+        }
+    }
+
+    /** Discards only unpublished fanout scratch; ticket and owner failure remains fail-closed. */
+    void discardBatch() {
+        clearBatch();
+        batchActive = false;
+    }
+
     void reset() {
-        sourceScratch.clear();
-        targetScratch.clear();
+        discardBatch();
     }
 
     void initializeFullChunk(RtChunkRecord chunk, long levelEpoch) {
-        sourceScratch.clear();
-        addChunkSections(chunk, sourceScratch);
-        bumpGeometryAndShadingNeighborhood(sourceScratch, levelEpoch);
-        bumpBiomeColumns(chunk.chunkKey, levelEpoch);
+        requireBatch();
+        int chunkX = ChunkPos.getX(chunk.chunkKey);
+        int chunkZ = ChunkPos.getZ(chunk.chunkKey);
+        for (int index = 0; index < chunk.sectionCount; index++) {
+            addGeometryAndShadingNeighborhood(
+                    SectionPos.asLong(chunkX, chunk.minimumSectionY + index, chunkZ),
+                    levelEpoch
+            );
+        }
+        addBiomeColumns(chunk.chunkKey, levelEpoch);
     }
 
     boolean blockChanged(long blockPos, long capturedGeneration, long levelEpoch) {
+        requireBatch();
         int sourceX = SectionPos.blockToSectionCoord(BlockPos.getX(blockPos));
         int sourceY = SectionPos.blockToSectionCoord(BlockPos.getY(blockPos));
         int sourceZ = SectionPos.blockToSectionCoord(BlockPos.getZ(blockPos));
@@ -58,23 +118,18 @@ final class RtDependencyFanout {
         int maximumY = SectionPos.blockToSectionCoord(BlockPos.getY(blockPos) + 1);
         int minimumZ = SectionPos.blockToSectionCoord(BlockPos.getZ(blockPos) - 1);
         int maximumZ = SectionPos.blockToSectionCoord(BlockPos.getZ(blockPos) + 1);
-        long affected = 0L;
         for (int z = minimumZ; z <= maximumZ; z++) {
             for (int y = minimumY; y <= maximumY; y++) {
                 for (int x = minimumX; x <= maximumX; x++) {
-                    RtSectionRecord target = chunks.activeSection(SectionPos.asLong(x, y, z), levelEpoch);
-                    if (target == null) continue;
-                    bumpGeometry(target);
-                    bumpShading(target);
-                    affected++;
+                    addGeometryAndShadingTarget(SectionPos.asLong(x, y, z), levelEpoch);
                 }
             }
         }
-        recordFanout(affected);
         return true;
     }
 
     boolean blockEntityChanged(long blockPos, long capturedGeneration, long levelEpoch) {
+        requireBatch();
         long sectionKey = SectionPos.asLong(
                 SectionPos.blockToSectionCoord(BlockPos.getX(blockPos)),
                 SectionPos.blockToSectionCoord(BlockPos.getY(blockPos)),
@@ -82,21 +137,22 @@ final class RtDependencyFanout {
         );
         RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
         if (!matches(section, capturedGeneration)) return false;
-        bumpGeometry(section);
-        bumpShading(section);
-        recordFanout(1L);
+        geometryTargets.add(sectionKey);
+        shadingTargets.add(sectionKey);
         return true;
     }
 
     boolean biomeChanged(long chunkKey, long capturedGeneration, long levelEpoch) {
+        requireBatch();
         RtChunkRecord chunk = chunks.activeChunk(chunkKey, levelEpoch);
         if (chunk == null || capturedGeneration < 0L
                 || capturedGeneration > 0L && chunk.generation != capturedGeneration) return false;
-        bumpBiomeColumns(chunkKey, levelEpoch);
+        addBiomeColumns(chunkKey, levelEpoch);
         return true;
     }
 
     LongOpenHashSet beginLightSources() {
+        requireBatch();
         sourceScratch.clear();
         return sourceScratch;
     }
@@ -117,19 +173,9 @@ final class RtDependencyFanout {
     }
 
     void commitLightSources(LongOpenHashSet sources, long levelEpoch) {
-        if (sources.isEmpty()) return;
-        collectNeighborhood(sources, targetScratch);
-        LongIterator iterator = targetScratch.iterator();
-        long affected = 0L;
-        while (iterator.hasNext()) {
-            RtSectionRecord target = chunks.activeSection(iterator.nextLong(), levelEpoch);
-            if (target == null) continue;
-            target.lightRevision = revisions.next(health);
-            bumpShading(target, true);
-            affected++;
-        }
-        lightFanoutSections += affected;
-        recordFanout(affected);
+        requireBatch();
+        batchLevelEpoch = levelEpoch;
+        sources.forEach(lightSourceCollector);
     }
 
     long lastRevision() {
@@ -165,61 +211,114 @@ final class RtDependencyFanout {
     }
 
     void resourceChanged(RtSectionRecord section) {
-        bumpGeometry(section);
-        bumpShading(section, true);
+        requireBatch();
+        geometryTargets.add(section.sectionKey);
+        shadingTargets.add(section.sectionKey);
+        dependencyClosureShadingTargets.add(section.sectionKey);
     }
 
-    private void bumpGeometryAndShadingNeighborhood(LongOpenHashSet sources, long levelEpoch) {
-        collectNeighborhood(sources, targetScratch);
-        LongIterator iterator = targetScratch.iterator();
-        long affected = 0L;
-        while (iterator.hasNext()) {
-            RtSectionRecord target = chunks.activeSection(iterator.nextLong(), levelEpoch);
-            if (target == null) continue;
-            bumpGeometry(target);
-            bumpShading(target);
-            affected++;
+    private void addGeometryAndShadingNeighborhood(long source, long levelEpoch) {
+        int sourceX = SectionPos.x(source);
+        int sourceY = SectionPos.y(source);
+        int sourceZ = SectionPos.z(source);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    addGeometryAndShadingTarget(
+                            SectionPos.asLong(sourceX + dx, sourceY + dy, sourceZ + dz),
+                            levelEpoch
+                    );
+                }
+            }
         }
-        recordFanout(affected);
     }
 
-    private void bumpBiomeColumns(long chunkKey, long levelEpoch) {
+    private void addGeometryAndShadingTarget(long sectionKey, long levelEpoch) {
+        if (chunks.activeSection(sectionKey, levelEpoch) == null) return;
+        geometryTargets.add(sectionKey);
+        shadingTargets.add(sectionKey);
+    }
+
+    private void addLightNeighborhoodForBatch(long source) {
+        int sourceX = SectionPos.x(source);
+        int sourceY = SectionPos.y(source);
+        int sourceZ = SectionPos.z(source);
+        for (int dz = -1; dz <= 1; dz++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    long sectionKey = SectionPos.asLong(
+                            sourceX + dx, sourceY + dy, sourceZ + dz
+                    );
+                    if (chunks.activeSection(sectionKey, batchLevelEpoch) == null) continue;
+                    lightTargets.add(sectionKey);
+                    shadingTargets.add(sectionKey);
+                    dependencyClosureShadingTargets.add(sectionKey);
+                }
+            }
+        }
+    }
+
+    private void addBiomeColumns(long chunkKey, long levelEpoch) {
         int centerX = ChunkPos.getX(chunkKey);
         int centerZ = ChunkPos.getZ(chunkKey);
-        long affected = 0L;
         for (int z = centerZ - 1; z <= centerZ + 1; z++) {
             for (int x = centerX - 1; x <= centerX + 1; x++) {
                 RtChunkRecord targetChunk = chunks.activeChunk(ChunkPos.pack(x, z), levelEpoch);
                 if (targetChunk == null) continue;
                 for (int index = 0; index < targetChunk.sectionCount; index++) {
-                    RtSectionRecord section = chunks.activeSection(
-                            SectionPos.asLong(x, targetChunk.minimumSectionY + index, z), levelEpoch
+                    long sectionKey = SectionPos.asLong(
+                            x, targetChunk.minimumSectionY + index, z
                     );
-                    if (section == null) continue;
-                    section.biomeTintRevision = revisions.next(health);
-                    bumpShading(section);
-                    affected++;
+                    if (chunks.activeSection(sectionKey, levelEpoch) == null) continue;
+                    biomeTargets.add(sectionKey);
+                    shadingTargets.add(sectionKey);
                 }
             }
         }
-        recordFanout(affected);
     }
 
-    private static void collectNeighborhood(LongOpenHashSet sources, LongOpenHashSet targets) {
-        targets.clear();
-        LongIterator iterator = sources.iterator();
-        while (iterator.hasNext()) {
-            long source = iterator.nextLong();
-            int sourceX = SectionPos.x(source);
-            int sourceY = SectionPos.y(source);
-            int sourceZ = SectionPos.z(source);
-            for (int dz = -1; dz <= 1; dz++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        targets.add(SectionPos.asLong(sourceX + dx, sourceY + dy, sourceZ + dz));
-                    }
-                }
-            }
+    private void applyGeometryTarget(long sectionKey) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, batchLevelEpoch);
+        if (section == null) return;
+        section.geometryInputRevision = revisions.next(health);
+        geometryFanoutSections++;
+    }
+
+    private void applyBiomeTarget(long sectionKey) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, batchLevelEpoch);
+        if (section != null) section.biomeTintRevision = revisions.next(health);
+    }
+
+    private void applyLightTarget(long sectionKey) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, batchLevelEpoch);
+        if (section == null) return;
+        section.lightRevision = revisions.next(health);
+        lightFanoutSections++;
+    }
+
+    private void applyShadingTarget(long sectionKey) {
+        RtSectionRecord section = chunks.activeSection(sectionKey, batchLevelEpoch);
+        if (section == null) return;
+        section.shadingInputRevision = revisions.next(health);
+        shadingFanoutSections++;
+        admitReady(section, dependencyClosureShadingTargets.contains(sectionKey));
+    }
+
+    private void admitReady(RtSectionRecord section, boolean requireDependencyClosure) {
+        if (!RtContentReadiness.ready(section, chunks, section.levelEpoch)
+                || requireDependencyClosure
+                && !RtContentReadiness.dependenciesReady(section, chunks, section.levelEpoch)) {
+            notReadyAdmissionsFiltered++;
+            return;
+        }
+        if (section.empty && !section.everNonEmpty) {
+            // This membership generation cannot own a G7 identity until MC observes geometry.
+            neverNonEmptyAdmissionsFiltered++;
+            return;
+        }
+        readyAdmissions++;
+        if (!readySections.offer(section.sectionKey)) {
+            health.failCapacity(readySections.capacity(), readySections.size() + 1L);
         }
     }
 
@@ -236,35 +335,17 @@ final class RtDependencyFanout {
                 && (capturedGeneration == 0L || section.generation == capturedGeneration);
     }
 
-    private void bumpGeometry(RtSectionRecord section) {
-        section.geometryInputRevision = revisions.next(health);
-        geometryFanoutSections++;
+    private void requireBatch() {
+        if (!batchActive) throw new IllegalStateException("G4 fanout mutation requires a batch");
     }
 
-    private void bumpShading(RtSectionRecord section) {
-        bumpShading(section, false);
-    }
-
-    private void bumpShading(RtSectionRecord section, boolean requireDependencyClosure) {
-        section.shadingInputRevision = revisions.next(health);
-        shadingFanoutSections++;
-        if (!RtContentReadiness.ready(section, chunks, section.levelEpoch)
-                || requireDependencyClosure
-                && !RtContentReadiness.dependenciesReady(section, chunks, section.levelEpoch)) {
-            notReadyAdmissionsFiltered++;
-            return;
-        }
-        if (section.empty && !section.everNonEmpty) {
-            // This exact membership generation has never contained geometry, so it cannot own a
-            // G7 stable identity. Filtering here avoids moving known no-op air through G7's
-            // time-bounded queue; a later non-empty observation makes the sticky bit true.
-            neverNonEmptyAdmissionsFiltered++;
-            return;
-        }
-        readyAdmissions++;
-        if (!readySections.offer(section.sectionKey)) {
-            health.failCapacity(readySections.capacity(), readySections.size() + 1L);
-        }
+    private void clearBatch() {
+        sourceScratch.clear();
+        geometryTargets.clear();
+        shadingTargets.clear();
+        dependencyClosureShadingTargets.clear();
+        lightTargets.clear();
+        biomeTargets.clear();
     }
 
     private void recordFanout(long affected) {

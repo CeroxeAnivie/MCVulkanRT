@@ -127,7 +127,7 @@ public final class RtAuthorityRegistry
         }
         health.beginEvent(sequence, eventType, subject, levelEpoch);
         if (sequence <= lastEventSequence) {
-            health.stale();
+            health.stale(RtAuthorityStaleReason.NON_MONOTONIC_SEQUENCE);
             return;
         }
         lastEventSequence = sequence;
@@ -151,7 +151,7 @@ public final class RtAuthorityRegistry
                 || type == McAuthorityEventType.RENDER_CONFIG_INVALIDATED;
         if (!levelActive && !processGlobalEvent) {
             // Correctly ordered callbacks from the retired world are stale, not malformed.
-            health.stale();
+            health.stale(RtAuthorityStaleReason.INACTIVE_LEVEL);
             return;
         }
 
@@ -260,20 +260,41 @@ public final class RtAuthorityRegistry
         // G4 may consume only generations produced by a complete G3 reconciliation frontier.
         if (reconciliation.totalDebt() != 0 || workLimit == 0) return 0;
         long started = System.nanoTime();
+        boolean fanoutCommitted = false;
+        content.beginFanoutBatch();
         try {
-            int work = contentEvents.depth() == 0
+            // Give already committed Section-light work bounded first service. A continuously
+            // populated content FIFO must not starve an older vanilla light boundary.
+            int work = content.flushCommittedSectionLights(
+                    pendingContentOwners,
+                    workLimit,
+                    started,
+                    timeLimitNanos
+            );
+            work += contentEvents.depth() == 0 || work >= workLimit
                     ? 0
                     : contentEvents.drain(this::acceptPendingContentEvent,
-                    workLimit, started, timeLimitNanos);
-            if (contentEvents.depth() == 0 && content.flushCommittedSectionLights()) {
-                pendingContentOwners.completeSectionLights();
-                work++;
-            }
+                    workLimit - work, started, timeLimitNanos);
+            // A commit boundary is the ordering proof for all dirty Sections before it; the
+            // FIFO may still contain later events, so requiring the whole queue to become empty
+            // would strand an otherwise committed cold-start light set behind unrelated work.
+            // flushCommittedSectionLights() still compares the boundary and latest staged
+            // sequence, so a later dirty event remains deferred until its own boundary.
+            work += content.flushCommittedSectionLights(
+                    pendingContentOwners,
+                    workLimit - work,
+                    started,
+                    timeLimitNanos
+            );
             if (work < workLimit) work += content.processResourceInvalidations(workLimit - work);
+            content.commitFanoutBatch();
+            fanoutCommitted = true;
             return work;
         } catch (RuntimeException contentFailure) {
             health.failReconciliation();
             return 0;
+        } finally {
+            if (!fanoutCommitted) content.discardFanoutBatch();
         }
     }
 
@@ -560,7 +581,9 @@ public final class RtAuthorityRegistry
             long expectedLevelEpoch,
             long generation
     ) {
-        if (contentEnabled && !content.releaseMembership(kind, key, expectedLevelEpoch, generation)) {
+        if (contentEnabled && !content.releaseMembership(
+                kind, key, expectedLevelEpoch, generation, pendingContentOwners
+        )) {
             health.failReconciliation();
         }
         actorStateLifecycle.generationSuperseded(kind, key, expectedLevelEpoch, generation);
@@ -582,7 +605,9 @@ public final class RtAuthorityRegistry
                 && !sectionRetirementGate.release(key, expectedLevelEpoch, retiredGeneration)) {
             return false;
         }
-        if (contentEnabled && !content.releaseMembership(kind, key, expectedLevelEpoch, retiredGeneration)) {
+        if (contentEnabled && !content.releaseMembership(
+                kind, key, expectedLevelEpoch, retiredGeneration, pendingContentOwners
+        )) {
             health.failReconciliation();
             return false;
         }
@@ -713,6 +738,15 @@ public final class RtAuthorityRegistry
                 acceptedMembershipEvents,
                 ignoredNonMembershipEvents,
                 health.staleEvents,
+                health.nonMonotonicSequenceStaleEvents,
+                health.inactiveLevelStaleEvents,
+                health.entityTrackingEndStaleEvents,
+                health.entitySectionStaleEvents,
+                health.blockEntityWithoutChunkStaleEvents,
+                health.firstStaleReason,
+                health.firstStaleSequence,
+                health.firstStaleEventType,
+                health.firstStaleSubject,
                 health.invalidEvents,
                 health.wrongThreadEvents.getAcquire(),
                 health.capacityRejections,
@@ -805,7 +839,7 @@ public final class RtAuthorityRegistry
         reconciliation.clear();
         if (!contentEnabled) return;
         contentEvents.clear();
-            pendingContentOwners.clear();
+        pendingContentOwners.clear();
         content.reset(levelEpoch);
     }
 

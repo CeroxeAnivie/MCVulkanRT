@@ -34,6 +34,12 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
     private static final Set<String> G3_REGISTRY_LIFECYCLE_MIXINS = Set.of(
             "G2AuthorityLevelExtractorMixin"
     );
+    /** G4 adds only the exact resource/config inputs required by its dependency revisions. */
+    private static final Set<String> G4_CONTENT_DEPENDENCY_MIXINS = Set.of(
+            "G4AuthorityClientLevelMixin",
+            "G4AuthorityLevelExtractorMixin",
+            "G4AuthorityModelManagerMixin"
+    );
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -62,8 +68,15 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G3_REGISTRY_LIFECYCLE_MIXINS.contains(simpleName);
         }
+        if (profile == RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY) {
+            return SHARED_AUTHORITY_MIXINS.contains(simpleName)
+                    || G4_CONTENT_DEPENDENCY_MIXINS.contains(simpleName);
+        }
         if (!profile.installsProductionHooks()) return false;
-        return !G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);
+        // Production already has the richer LevelExtractor/ModelManager hooks. Letting an
+        // isolated G4 input hook through here would duplicate the same authority fact.
+        return !G2_ONLY_AUTHORITY_MIXINS.contains(simpleName)
+                && !G4_CONTENT_DEPENDENCY_MIXINS.contains(simpleName);
     }
 
     @Override
