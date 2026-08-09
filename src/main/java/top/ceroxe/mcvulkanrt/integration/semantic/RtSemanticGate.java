@@ -22,6 +22,11 @@ public final class RtSemanticGate {
         return AuditedG11Holder.REPORT;
     }
 
+    /** Runtime G6 proof: the loaded public API probe paired only with G5-owned inputs. */
+    public static RtSemanticGateReport runtimeG6() {
+        return RuntimeG6Holder.REPORT;
+    }
+
     public static RtSemanticGateReport production() {
         return ProductionHolder.REPORT;
     }
@@ -161,6 +166,11 @@ public final class RtSemanticGate {
     private static final class AuditedG11Holder {
         private static final RtSemanticGateReport REPORT = evaluate(
                 RtRendererCapabilityMatrix.audited052(), RtSnapshotCapabilityMatrix.g11());
+    }
+
+    private static final class RuntimeG6Holder {
+        private static final RtSemanticGateReport REPORT = evaluate(
+                RtRendererPublicApiProbe.probeProduction(), RtSnapshotCapabilityMatrix.g5());
     }
 
     private static final class ProductionHolder {
