@@ -20,6 +20,7 @@ final class RtAuthorityRegistryFaultSelfTestCases {
         ownerQueryExceptionFailsWithoutEscapingDrain();
         wrongThreadFailsPermanentlyAndIdentifiesThreads();
         staleSequenceIsRejectedWithoutMutatingCurrentState();
+        blockEntityWithoutChunkStaleIsClassified();
     }
 
     private static void childCapacityExhaustionIsAtomic() {
@@ -317,7 +318,34 @@ final class RtAuthorityRegistryFaultSelfTestCases {
         check(after.generation() == current.generation()
                         && after.state() == RtAuthorityRecordState.ACTIVE,
                 "stale sequence mutated current entity");
-        check(registry.snapshot().staleEvents() == 1L && !registry.snapshot().gateFailed(),
+        RtAuthorityRegistrySnapshot stale = registry.snapshot();
+        check(stale.staleEvents() == 1L
+                        && stale.nonMonotonicSequenceStaleEvents() == 1L
+                        && stale.firstStaleReason()
+                        == RtAuthorityStaleReason.NON_MONOTONIC_SEQUENCE
+                        && stale.firstStaleSequence() == 0L
+                        && stale.firstStaleEventType()
+                        == McAuthorityEventType.ENTITY_TRACKING_ENDED.id()
+                        && stale.firstStaleSubject() == 5L
+                        && !stale.gateFailed(),
                 "stale sequence had incorrect failure semantics");
+    }
+
+    private static void blockEntityWithoutChunkStaleIsClassified() {
+        RtAuthorityRegistry registry = new RtAuthorityRegistry(new FakeAuthorityWorldView());
+        RtAuthorityRegistryTestDriver events = new RtAuthorityRegistryTestDriver(registry);
+        events.level(true);
+        long blockPos = net.minecraft.core.BlockPos.asLong(1, 2, 3);
+        events.blockEntity(McAuthorityEventType.BLOCK_ENTITY_ADDED, blockPos, 7);
+
+        RtAuthorityRegistrySnapshot stale = registry.snapshot();
+        check(stale.staleEvents() == 1L
+                        && stale.blockEntityWithoutChunkStaleEvents() == 1L
+                        && stale.firstStaleReason()
+                        == RtAuthorityStaleReason.BLOCK_ENTITY_WITHOUT_CHUNK
+                        && stale.firstStaleEventType()
+                        == McAuthorityEventType.BLOCK_ENTITY_ADDED.id()
+                        && stale.firstStaleSubject() == blockPos,
+                "orphan BlockEntity stale reason was not exact");
     }
 }

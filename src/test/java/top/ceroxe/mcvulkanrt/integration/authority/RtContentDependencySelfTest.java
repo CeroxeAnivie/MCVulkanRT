@@ -17,6 +17,7 @@ public final class RtContentDependencySelfTest {
         consecutiveFullPacketsRejectOldTicket();
         backloggedReconciliationFrontiersRemainOrdered();
         contentDebtDiagnosticsSeparateQueueAndStagedLights();
+        boundedMaintainBatchCoalescesFanout();
         readyAdmissionFiltersIncompleteActiveNeighbors();
         neverNonEmptyFastPathPreservesRemovalAndGenerationBoundaries();
         unloadReplacementRejectsOldIncrementalTicket();
@@ -35,6 +36,43 @@ public final class RtContentDependencySelfTest {
                 performance.maximumBatchNanos(),
                 System.nanoTime() - started
         );
+    }
+
+    private static void boundedMaintainBatchCoalescesFanout() {
+        Fixture fixture = readySingleChunk();
+        long sectionKey = SectionPos.asLong(0, 0, 0);
+        RtContentTrackerSnapshot before = fixture.registry.contentSnapshot();
+
+        // All positions are interior to one Section. They are distinct G2/G4 owner keys but have
+        // one externally observable final dependency state at the end of this maintain call.
+        for (int y = 2; y < 10; y++) {
+            for (int x = 2; x < 10; x++) {
+                fixture.blockChanged(new BlockPos(x, y, 8));
+            }
+        }
+        fixture.reconcileOnly();
+        int firstWork = fixture.registry.processPendingContentEvents(
+                Integer.MAX_VALUE, Long.MAX_VALUE
+        );
+        RtContentTrackerSnapshot first = fixture.registry.contentSnapshot();
+        RtSectionContentView firstView = requiredSection(fixture, sectionKey);
+        check(firstWork == 64, "bounded fanout batch did not consume every distinct input");
+        check(first.geometryFanoutSections() - before.geometryFanoutSections() == 1L
+                        && first.shadingFanoutSections() - before.shadingFanoutSections() == 1L,
+                "same-batch inputs published duplicate Section revisions: " + first);
+
+        fixture.blockChanged(new BlockPos(8, 8, 8));
+        fixture.flush();
+        RtContentTrackerSnapshot second = fixture.registry.contentSnapshot();
+        RtSectionContentView secondView = requiredSection(fixture, sectionKey);
+        check(second.geometryFanoutSections() - first.geometryFanoutSections() == 1L
+                        && second.shadingFanoutSections() - first.shadingFanoutSections() == 1L,
+                "a later maintain call was incorrectly coalesced with an earlier batch: " + second);
+        check(secondView.geometryInputRevision() > firstView.geometryInputRevision()
+                        && secondView.shadingInputRevision() > firstView.shadingInputRevision(),
+                "a later batch did not publish fresh monotonic revisions");
+        check(second.pendingContentEvents() == 0 && !second.gateFailed(),
+                "fanout batching leaked debt or failed the G4 gate: " + second);
     }
 
     private static void readyAdmissionFiltersIncompleteActiveNeighbors() {
@@ -323,6 +361,33 @@ public final class RtContentDependencySelfTest {
                         && cleared.pendingContentQueueEvents() == 0
                         && cleared.pendingSectionLights() == 0,
                 "content debt did not clear after its matching boundary: " + cleared);
+
+        // The boundary proves all preceding dirty events even when unrelated FIFO work remains.
+        // This is the cold-start shape that previously stranded the coalesced Section-light set.
+        fixture.event(McAuthorityEventType.SECTION_LIGHT_DIRTY, 0, sectionKey, 0L, 0L, 0L);
+        fixture.commitBoundary();
+        fixture.event(McAuthorityEventType.BIOME_DATA_REPLACED, 0, chunkKey, 0L, 0L, 0L);
+        fixture.reconcileOnly();
+        int firstBatch = fixture.registry.processPendingContentEvents(1, Long.MAX_VALUE);
+        int secondBatch = fixture.registry.processPendingContentEvents(1, Long.MAX_VALUE);
+        RtContentTrackerSnapshot boundaryWithTail = fixture.registry.contentSnapshot();
+        check(firstBatch == 1 && secondBatch == 1
+                        && boundaryWithTail.pendingSectionLights() == 0
+                        && boundaryWithTail.pendingContentQueueEvents() == 1,
+                "committed Section-light debt remained blocked by FIFO tail: " + boundaryWithTail);
+
+        long committedSectionKey = SectionPos.asLong(0, 1, 0);
+        fixture.event(McAuthorityEventType.SECTION_LIGHT_DIRTY, 0, committedSectionKey, 0L, 0L, 0L);
+        fixture.commitBoundary();
+        fixture.event(McAuthorityEventType.SECTION_LIGHT_DIRTY, 0, sectionKey, 0L, 0L, 0L);
+        fixture.reconcileOnly();
+        fixture.registry.processPendingContentEvents(Integer.MAX_VALUE, Long.MAX_VALUE);
+        RtContentTrackerSnapshot partial = fixture.registry.contentSnapshot();
+        check(partial.pendingSectionLights() == 1
+                        && partial.pendingContentQueueEvents() == 0
+                        && !fixture.registry.snapshotAdmissionBlocked(committedSectionKey)
+                        && fixture.registry.snapshotAdmissionBlocked(sectionKey),
+                "partial Section-light commit released or retained the wrong owner: " + partial);
     }
 
     private static void boundaryAndExactDependencyInvalidation() {

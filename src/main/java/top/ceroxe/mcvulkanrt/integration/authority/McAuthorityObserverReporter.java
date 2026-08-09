@@ -98,9 +98,12 @@ public final class McAuthorityObserverReporter {
         McAuthorityObserverSnapshot snapshot = McAuthorityObservers.snapshot();
         if (snapshot != null) report("client-stopping", snapshot);
         McAuthorityObserverHub hub = McAuthorityObservers.activeHub();
-        if (hub == null || !hub.downstreamOwnersInstalled()) return;
-        RtAuthorityRegistryReporter.reportFinal(McAuthorityObservers.registrySnapshot());
-        RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
+        if (hub == null) return;
+        if (hub.registryInstalled()) RtAuthorityRegistryReporter.reportFinal(McAuthorityObservers.registrySnapshot());
+        if (hub.contentDependencyInstalled()) {
+            RtContentDependencyReporter.reportFinal(McAuthorityObservers.contentSnapshot());
+        }
+        if (!hub.downstreamOwnersInstalled()) return;
         RtAssetCompilationPipelineSnapshot pipeline = McAuthorityObservers.assetPipelineSnapshot();
         RtAssetCompilerReporter.reportFinal(pipeline);
         RtSnapshotReporter.reportFinal(McAuthorityObservers.snapshotFactorySnapshot());

@@ -77,7 +77,7 @@ final class RtAuthorityRegistryReporter {
         int pending = pending(snapshot);
         String verdict = snapshot.gateFailed() ? "FAIL" : pending == 0 ? "PASS" : "DRAINING";
         LOGGER.info(
-                "{} {}: verdict={}, levelEpoch={}, levelActive={}, lastSequence={}, lastGeneration={}, membershipEvents={}, stale={}, invalid={}, wrongThread={}, capacityRejected={}, reconcileFailures={}, pending={}/{}/{}, peakPending={}/{}/{}/{}, reconcilePasses={}, reconcileWork={}, maxReconcileWork={}, maxReconcileNanos={}, secondMaxReconcileNanos={}, p95ReconcileNanos={}, chunks={}/{}, sections={}/{}, entities={}/{}, blockEntities={}/{}, retiring={}, tombstones={}, retirementAck={}/stale:{}, reclamation=tokens:{}/records:{}/debt:{}/peak:{}, chunkRefreshes={}, chunkReplacements={}, coalescedChunkPackets={}, entityReplacements={}, entityMoves={}, blockEntityReplacements={}, firstFailure={}",
+                "{} {}: verdict={}, levelEpoch={}, levelActive={}, lastSequence={}, lastGeneration={}, membershipEvents={}, stale={}, staleReasons=sequence:{}/inactiveLevel:{}/entityEnd:{}/entitySection:{}/blockEntityWithoutChunk:{}, firstStale={}/sequence:{}/type:{}/subject:{}, invalid={}, wrongThread={}, capacityRejected={}, reconcileFailures={}, pending={}/{}/{}, peakPending={}/{}/{}/{}, reconcilePasses={}, reconcileWork={}, maxReconcileWork={}, maxReconcileNanos={}, secondMaxReconcileNanos={}, p95ReconcileNanos={}, chunks={}/{}, sections={}/{}, entities={}/{}, blockEntities={}/{}, retiring={}, tombstones={}, retirementAck={}/stale:{}, reclamation=tokens:{}/records:{}/debt:{}/peak:{}, chunkRefreshes={}, chunkReplacements={}, coalescedChunkPackets={}, entityReplacements={}, entityMoves={}, blockEntityReplacements={}, firstFailure={}",
                 RUNTIME_MARKER,
                 phase,
                 verdict,
@@ -87,6 +87,15 @@ final class RtAuthorityRegistryReporter {
                 snapshot.lastGeneration(),
                 snapshot.acceptedMembershipEvents(),
                 snapshot.staleEvents(),
+                snapshot.nonMonotonicSequenceStaleEvents(),
+                snapshot.inactiveLevelStaleEvents(),
+                snapshot.entityTrackingEndStaleEvents(),
+                snapshot.entitySectionStaleEvents(),
+                snapshot.blockEntityWithoutChunkStaleEvents(),
+                snapshot.firstStaleReason(),
+                snapshot.firstStaleSequence(),
+                snapshot.firstStaleEventType(),
+                snapshot.firstStaleSubject(),
                 snapshot.invalidEvents(),
                 snapshot.wrongThreadEvents(),
                 snapshot.capacityRejections(),

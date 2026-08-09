@@ -1,13 +1,15 @@
 # G4 内容、Light Ticket 与依赖 Fanout 门
 
-审计日期：2026-07-27
+审计日期：2026-07-27；累计重验：2026-08-09
 审计仓库：`<local-root>\code\MCVulkanRT`
 权威指南：`MCVulkanRT_MC_26_2_RENDER_AUTHORITY.md`
 
 ## 结论与边界
 
-`G4 - 内容、light ticket 与依赖 fanout 门` 在 host authority scope 内为 `PASS`。
-G0-G4 在同一工作树中联合复验；full Chunk 内容代次、延迟 light Runnable、
+`G4 - 内容、light ticket 与依赖 fanout 门` 在 host 与真实 Minecraft 累计 scope 内为 `PASS`。
+当前最终证据、候选身份、bounded-slice fanout 根因修复、JFR/NMT 和诚实边界见
+[`G0_G4_CUMULATIVE_ACCEPTANCE.md`](G0_G4_CUMULATIVE_ACCEPTANCE.md)。G0-G4 在同一工作树中
+联合复验；full Chunk 内容代次、延迟 light Runnable、
 `runLightUpdates()` commit 边界、Section 四域 revision、边界/biome/light fanout 与 exact
 27 邻域版本向量已经形成可验证闭环。
 
@@ -86,6 +88,10 @@ full-light expected ticket 时，stamp capture 直接拒绝且在预检阶段不
 - light ledger：最多 `65,536` 个 packet ticket；重复、非法或容量耗尽 fail closed。
 - 单写 mutation 路径无文本格式化、文件 I/O、GPU 调用或 Minecraft live-object retention。
 - fanout 使用复用的 primitive set 去重；block 热路径不创建每事件对象。
+- 一个 bounded maintain 调用内，所有输入先登记 primitive target，再按
+  `geometry -> biome -> light -> shading` 一次发布；同一 Section/域批内只推进一次，跨批仍推进新 revision。
+- Section-light dirty 按最新 sequence 排序合并，只消费已越过 commit boundary 的有序前缀；
+  不再要求普通内容 FIFO 全空，因此持续输入不能永久饿死已提交 light。
 - runtime snapshot/report 将总 content debt、primitive FIFO 与 staged Section-light set 的
   当前值/峰值分开报告，并包含 expected/staged/committed、stale/superseded、
   四类 mutation、三类 fanout、stamp capture/validation/rejection、resource epochs 和 gate failure。
@@ -111,20 +117,24 @@ full-light expected ticket 时，stamp capture 直接拒绝且在预检阶段不
 - model resource/render config epoch invalidation；
 - 1,000,000 次 MC-like block mutation steady-state 吞吐、P95、最大批次与分配。
 
-诊断口径修正后的代表性 host 结果：
+2026-08-09 累计重验的 host 结果：
 
 ```text
 G4_HOST_PASS events=1000000
-eventsPerSecond=7159549
+eventsPerSecond=15979648
 allocatedBytes=5952
-p95BatchNanos=793400
-maxBatchNanos=1335400
+p95BatchNanos=313200
+maxBatchNanos=945600
 ```
 
-该测量区约 715 万事件/秒，4096-event P95 0.7934 ms，最大 1.3354 ms，分配 5,952 B。
+该测量区约 1,598 万事件/秒，4096-event P95 0.3132 ms，最大 0.9456 ms，分配 5,952 B。
 机械阈值为至少 100 万事件/秒、P95 不高于 5 ms、steady-state 分配不高于 65,536 B。
 
 ## 真实 Minecraft、JFR 与 NMT 联合证据
+
+以下 2026-07-27 数据保留为历史样本；当前有效的 2026-08-09 G0-G4 累计 smoke、最终
+`stale=0` 分类、债务峰值/清零时间、JFR/NMT 和 JAR entry 等价证明，以
+[`G0_G4_CUMULATIVE_ACCEPTANCE.md`](G0_G4_CUMULATIVE_ACCEPTANCE.md) 为准。
 
 最终候选 remapped/deployed JAR SHA-256：
 `8CECDAD42A7BAA328FD9A95DBDD9571AB570E9FF0E32FE80DF1E6517C0C54A3F`。

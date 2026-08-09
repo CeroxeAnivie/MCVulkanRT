@@ -70,6 +70,50 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         )
         self.assertNotIn(run_mc_smoke.G4_DEPENDENCY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
 
+    def test_g4_is_cumulative_and_excludes_g5_plus_owners(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g4"),
+            run_mc_smoke.G4_EXPECTED_MARKERS,
+        )
+        for marker in (
+            run_mc_smoke.G0_REFERENCE_MARKER,
+            run_mc_smoke.G2_AUTHORITY_MARKER,
+            run_mc_smoke.G3_REGISTRY_MARKER,
+            run_mc_smoke.G4_DEPENDENCY_MARKER,
+            run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.G4_EXPECTED_MARKERS)
+        self.assertEqual(
+            run_mc_smoke.g4_runtime_isolation_reason(
+                run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        for marker in run_mc_smoke.G4_FORBIDDEN_DOWNSTREAM_MARKERS:
+            self.assertTrue(run_mc_smoke.g4_runtime_isolation_reason(
+                run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER + "\n" + marker
+            ).startswith("g4ForbiddenDownstreamMarker:"))
+
+    def test_g4_tracker_parser_requires_terminal_zero_debt(self) -> None:
+        line = (
+            "MCVulkanRT G4 content dependency tracker periodic: verdict=PASS, "
+            "lastRevision=12, resourceEpochs=1/1/1, assetResourceGeneration=1, "
+            "events=12, packets=1/superseded:0, fullTickets=staged:1/committed:1, "
+            "incrementalTickets=queued:0/committed:0, staleTickets=0, "
+            "invalid=0/missingFrontier:0/invalidPacketTicket:0, "
+            "mutations=block:1/be:0/biome:0, lightBoundaries=1, "
+            "fanout=geometry:1/shading:1/light:1/max:1, "
+            "readyAdmission=offered:1/notReadyFiltered:0/neverNonEmptyFiltered:0, "
+            "stamps=captured:1/rejected:0/validated:1/stale:0, "
+            "membershipRelease=checks:1/frontiers:0/tickets:0/sectionLights:0/failures:0, "
+            "pendingTotal=0/peak:2, contentQueue=0/peak:2, stagedSectionLights=0/peak:1, "
+            "frontiers=0/peak:1/perChunkPeak:1, tickets=0/peak:1"
+        )
+        self.assertEqual(run_mc_smoke.g4_content_dependency_smoke_reason(line), "")
+        self.assertIn("contentDependencyTerminalInvariantMissing",
+                      run_mc_smoke.g4_content_dependency_smoke_reason(
+                          line.replace("tickets=0/peak:1", "tickets=1/peak:1")))
+
     def test_g3_registry_parser_requires_terminal_zero_debt(self) -> None:
         line = (
             "MCVulkanRT G3 authority registry client-stopping: verdict=PASS, "

@@ -3,12 +3,15 @@ package top.ceroxe.mcvulkanrt.integration.authority;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCaptureAdmission;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSectionCapturePreflight;
 
-import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 /** Single-writer G4 event orchestrator; fanout, tickets, and stamp validation have separate owners. */
 final class RtContentDependencyTracker {
+    private static final int MAX_SECTION_LIGHT_SCAN_PER_FRAME = 1 << 5;
+    private static final int MAX_SECTION_LIGHT_SCAN_PER_TICK = 1 << 7;
+
     private final RtChunkMembershipIndex chunks;
     private final RtAuthorityRegistryHealth health;
     private final RtLightTicketLedger lightTickets;
@@ -16,7 +19,10 @@ final class RtContentDependencyTracker {
     private final RtDependencyFanout fanout;
     private final RtDependencyStampFactory stamps;
     private final RtReadySectionQueue readySections;
-    private final Long2LongOpenHashMap stagedSectionLightGenerations =
+    private final Long2LongLinkedOpenHashMap stagedSectionLightGenerations =
+            new Long2LongLinkedOpenHashMap(1 << 17);
+    /** Sequence of the latest coalesced dirty event for each staged Section. */
+    private final Long2LongOpenHashMap stagedSectionLightSequences =
             new Long2LongOpenHashMap(1 << 17);
 
     private long geometryResourceEpoch;
@@ -44,7 +50,6 @@ final class RtContentDependencyTracker {
     private long releasedLightTickets;
     private long releasedSectionLights;
     private long membershipReleaseFailures;
-    private long lastStagedSectionLightSequence = -1L;
     private long lastProcessedBoundarySequence = -1L;
     private int maximumStagedSectionLights;
     private long levelEpoch;
@@ -141,14 +146,26 @@ final class RtContentDependencyTracker {
         this.levelEpoch = levelEpoch;
         packetFrontiers.clear();
         stagedSectionLightGenerations.clear();
+        stagedSectionLightSequences.clear();
         lightTickets.clear();
         fanout.reset();
         readySections.clear();
         resourceInvalidationCursor = null;
         resourceInvalidationPending = false;
         lightCommitSerial = 0L;
-        lastStagedSectionLightSequence = -1L;
         lastProcessedBoundarySequence = -1L;
+    }
+
+    void beginFanoutBatch() {
+        fanout.beginBatch();
+    }
+
+    void commitFanoutBatch() {
+        fanout.commitBatch(levelEpoch);
+    }
+
+    void discardFanoutBatch() {
+        fanout.discardBatch();
     }
 
     /** Releases only state that names the exact superseded membership generation. */
@@ -156,7 +173,8 @@ final class RtContentDependencyTracker {
             RtAuthorityRecordKind kind,
             long key,
             long expectedLevelEpoch,
-            long generation
+            long generation,
+            RtPendingContentOwnerLedger pendingContentOwners
     ) {
         membershipReleaseChecks++;
         if (expectedLevelEpoch != levelEpoch || generation <= 0L) {
@@ -179,6 +197,8 @@ final class RtContentDependencyTracker {
                     // ambiguous, so dropping it is safer than applying it to the replacement.
                     if (staged == 0L || staged == generation) {
                         stagedSectionLightGenerations.remove(key);
+                        stagedSectionLightSequences.remove(key);
+                        pendingContentOwners.completeSectionLight(key);
                         releasedSectionLights++;
                     }
                 }
@@ -335,29 +355,55 @@ final class RtContentDependencyTracker {
             );
             return;
         }
-        stagedSectionLightGenerations.put(sectionKey, capturedGeneration);
-        if (sequence > lastStagedSectionLightSequence) lastStagedSectionLightSequence = sequence;
+        // The accepted event sequence is globally monotonic. Moving every update to the tail
+        // keeps this coalesced set ordered by each Section's latest dirty event, so a boundary
+        // consumes one exact prefix and never rescans future work.
+        stagedSectionLightGenerations.putAndMoveToLast(sectionKey, capturedGeneration);
+        stagedSectionLightSequences.put(sectionKey, sequence);
         if (stagedSectionLightGenerations.size() > maximumStagedSectionLights) {
             maximumStagedSectionLights = stagedSectionLightGenerations.size();
         }
     }
 
-    boolean flushCommittedSectionLights() {
-        if (stagedSectionLightGenerations.isEmpty()
-                || lastProcessedBoundarySequence <= lastStagedSectionLightSequence) return false;
+    int flushCommittedSectionLights(
+            RtPendingContentOwnerLedger pendingContentOwners,
+            int workLimit,
+            long startedNanos,
+            long timeLimitNanos
+    ) {
+        if (stagedSectionLightGenerations.isEmpty() || lastProcessedBoundarySequence < 0L
+                || workLimit <= 0 || System.nanoTime() - startedNanos >= timeLimitNanos) return 0;
+        int passLimit = timeLimitNanos >= RtAuthorityRegistry.MAX_CONTENT_NANOS_PER_TICK
+                ? MAX_SECTION_LIGHT_SCAN_PER_TICK
+                : MAX_SECTION_LIGHT_SCAN_PER_FRAME;
+        int scanLimit = Math.min(
+                Math.min(workLimit, passLimit),
+                stagedSectionLightGenerations.size()
+        );
+        if (scanLimit == 0) return 0;
         LongOpenHashSet sources = fanout.beginLightSources();
-        for (Long2LongMap.Entry staged : stagedSectionLightGenerations.long2LongEntrySet()) {
-            RtSectionRecord section = chunks.activeSection(staged.getLongKey(), levelEpoch);
-            long capturedGeneration = staged.getLongValue();
+        int scanned = 0;
+        while (scanned < scanLimit
+                && (scanned == 0 || System.nanoTime() - startedNanos < timeLimitNanos)) {
+            long sectionKey = stagedSectionLightGenerations.firstLongKey();
+            long capturedGeneration = stagedSectionLightGenerations.removeFirstLong();
+            long stagedSequence = stagedSectionLightSequences.get(sectionKey);
+            if (stagedSequence > lastProcessedBoundarySequence) {
+                // The remaining keys are at least this new. Restore the head and stop in O(1).
+                stagedSectionLightGenerations.putAndMoveToFirst(sectionKey, capturedGeneration);
+                break;
+            }
+            scanned++;
+            RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
             if (section != null && capturedGeneration >= 0L
                     && (capturedGeneration == 0L || section.generation == capturedGeneration)) {
                 sources.add(section.sectionKey);
             } else staleTickets++;
+            stagedSectionLightSequences.remove(sectionKey);
+            pendingContentOwners.completeSectionLight(sectionKey);
         }
-        stagedSectionLightGenerations.clear();
-        lastStagedSectionLightSequence = -1L;
         fanout.commitLightSources(sources, levelEpoch);
-        return true;
+        return scanned;
     }
 
     int pendingSectionLights() {

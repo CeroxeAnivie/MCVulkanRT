@@ -41,6 +41,23 @@ public final class McAuthorityFabricBindings {
         installRegistryOnlyInternal();
     }
 
+    /** Installs the G4 content owner without snapshot, asset, frame, or presentation owners. */
+    public static void installContentDependencyOnly() {
+        if (!INSTALLED.compareAndSet(false, true)) {
+            throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
+        }
+        McAuthorityObservers.activateContentDependencyOnly();
+        try {
+            registerAuthorityCallbacks();
+            McAuthorityObserverReporter.reportInstalled();
+            RtAuthorityRegistryReporter.reportInstalled();
+            RtContentDependencyReporter.reportInstalled();
+        } catch (Throwable registrationFailure) {
+            McAuthorityObservers.markInstallationFailure();
+            throw registrationFailure;
+        }
+    }
+
     private static void installRegistryOnlyInternal() {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");

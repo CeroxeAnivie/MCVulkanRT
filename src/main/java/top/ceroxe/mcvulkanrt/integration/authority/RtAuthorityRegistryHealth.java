@@ -6,6 +6,11 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Shared fail-closed counters. Mutated only by the registry owner thread. */
 final class RtAuthorityRegistryHealth {
     long staleEvents;
+    long nonMonotonicSequenceStaleEvents;
+    long inactiveLevelStaleEvents;
+    long entityTrackingEndStaleEvents;
+    long entitySectionStaleEvents;
+    long blockEntityWithoutChunkStaleEvents;
     long invalidEvents;
     final AtomicLong wrongThreadEvents = new AtomicLong();
     final AtomicReference<RtAuthorityFailure> firstFailure = new AtomicReference<>();
@@ -25,6 +30,10 @@ final class RtAuthorityRegistryHealth {
     private int currentEventType;
     private long currentSubject;
     private long currentLevelEpoch;
+    RtAuthorityStaleReason firstStaleReason = RtAuthorityStaleReason.NONE;
+    long firstStaleSequence = -1L;
+    int firstStaleEventType;
+    long firstStaleSubject;
 
     void beginEvent(long sequence, int eventType, long subject, long levelEpoch) {
         currentSequence = sequence;
@@ -33,8 +42,25 @@ final class RtAuthorityRegistryHealth {
         currentLevelEpoch = levelEpoch;
     }
 
-    void stale() {
+    void stale(RtAuthorityStaleReason reason) {
+        if (reason == null || reason == RtAuthorityStaleReason.NONE) {
+            throw new IllegalArgumentException("stale reason must identify a mismatch");
+        }
         staleEvents++;
+        switch (reason) {
+            case NON_MONOTONIC_SEQUENCE -> nonMonotonicSequenceStaleEvents++;
+            case INACTIVE_LEVEL -> inactiveLevelStaleEvents++;
+            case ENTITY_TRACKING_END_MISMATCH -> entityTrackingEndStaleEvents++;
+            case ENTITY_SECTION_MISMATCH -> entitySectionStaleEvents++;
+            case BLOCK_ENTITY_WITHOUT_CHUNK -> blockEntityWithoutChunkStaleEvents++;
+            case NONE -> throw new IllegalArgumentException("stale reason must not be NONE");
+        }
+        if (firstStaleReason == RtAuthorityStaleReason.NONE) {
+            firstStaleReason = reason;
+            firstStaleSequence = currentSequence;
+            firstStaleEventType = currentEventType;
+            firstStaleSubject = currentSubject;
+        }
     }
 
     void failInvalid() {

@@ -81,6 +81,16 @@ public final class McAuthorityObserverHub {
         );
     }
 
+    static McAuthorityObserverHub contentDependencyOnly(int capacity) {
+        return new McAuthorityObserverHub(
+                capacity,
+                new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
+                Topology.CONTENT_DEPENDENCY_ONLY,
+                false,
+                null
+        );
+    }
+
     private McAuthorityObserverHub(
             int capacity,
             RtAuthorityRegistry registry,
@@ -203,7 +213,7 @@ public final class McAuthorityObserverHub {
         int drained = drain(Math.min(queue.capacity(), drainLimit));
         if (registry != null) {
             registry.reconcilePending(reconciliationWork, reconciliationNanos);
-            if (topology == Topology.FULL) {
+            if (topology == Topology.CONTENT_DEPENDENCY_ONLY || topology == Topology.FULL) {
                 registry.processPendingContentEvents(contentWork, contentNanos);
             }
             registry.confirmPendingRetirements(retirementWork);
@@ -241,6 +251,10 @@ public final class McAuthorityObserverHub {
         return topology == Topology.FULL;
     }
 
+    boolean contentDependencyInstalled() {
+        return topology == Topology.CONTENT_DEPENDENCY_ONLY || topology == Topology.FULL;
+    }
+
     boolean registryInstalled() {
         return registry != null;
     }
@@ -248,6 +262,7 @@ public final class McAuthorityObserverHub {
     private enum Topology {
         OBSERVER_ONLY,
         REGISTRY_ONLY,
+        CONTENT_DEPENDENCY_ONLY,
         FULL
     }
 

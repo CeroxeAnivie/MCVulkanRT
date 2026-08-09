@@ -53,7 +53,12 @@ final class RtAuthorityRegistryActorSelfTestCases {
         RtAuthorityRegistrySnapshot snapshot = registry.snapshot();
         check(snapshot.entityReplacements() == 1L, "entity replacement diagnostic mismatch");
         check(snapshot.entitySectionMoves() == 1L, "entity move diagnostic mismatch");
-        check(snapshot.staleEvents() == 2L, "stale entity callback diagnostic mismatch");
+        check(snapshot.staleEvents() == 2L
+                        && snapshot.entityTrackingEndStaleEvents() == 1L
+                        && snapshot.entitySectionStaleEvents() == 1L
+                        && snapshot.firstStaleReason()
+                        == RtAuthorityStaleReason.ENTITY_TRACKING_END_MISMATCH,
+                "stale entity callback diagnostic mismatch");
     }
 
     private static void worldTransitionInvalidatesEveryOldStamp() {
@@ -71,7 +76,10 @@ final class RtAuthorityRegistryActorSelfTestCases {
                 "world transition retained old entity record");
 
         events.entityEnd(7, section, 71L, 72L);
-        check(registry.snapshot().staleEvents() == 1L,
+        RtAuthorityRegistrySnapshot stale = registry.snapshot();
+        check(stale.staleEvents() == 1L
+                        && stale.inactiveLevelStaleEvents() == 1L
+                        && stale.firstStaleReason() == RtAuthorityStaleReason.INACTIVE_LEVEL,
                 "old-world callback after disconnect was not classified stale");
         events.level(true);
         events.entityStart(7, 3, section, 71L, 72L);
