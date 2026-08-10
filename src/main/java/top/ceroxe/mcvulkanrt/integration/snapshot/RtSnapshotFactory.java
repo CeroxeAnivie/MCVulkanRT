@@ -285,6 +285,11 @@ public final class RtSnapshotFactory {
         diagnostics.close(pool);
     }
 
+    /** Restricted cleanup used only after JVM shutdown has stopped Minecraft callbacks. */
+    public void closeFromShutdownHook() {
+        diagnostics.closeFromShutdownHook(pool);
+    }
+
     void release(RtSectionSnapshotPool.Slot slot, long leaseToken) {
         diagnostics.release(pool, slot, leaseToken);
     }

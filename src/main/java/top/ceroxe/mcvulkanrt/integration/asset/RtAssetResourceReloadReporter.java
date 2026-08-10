@@ -5,14 +5,23 @@ import org.slf4j.LoggerFactory;
 
 /** Lock-free reporting boundary for G11 two-phase resource reload state. */
 public final class RtAssetResourceReloadReporter {
+    /** Production-only label retained for the G11 resource-owner contract. */
     public static final String RUNTIME_MARKER = "MCVulkanRT G11 resource reload audit";
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G11");
+    /** Isolated G5-G7 resource input label; it must not masquerade as a downstream G11 owner. */
+    public static final String ISOLATED_RUNTIME_MARKER = "MCVulkanRT asset resource reload audit";
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/AssetResource");
+    private static volatile String activeMarker = ISOLATED_RUNTIME_MARKER;
     private static final long PERIOD_NANOS = 30_000_000_000L;
     private static long lastReportNanos;
     private static long lastActivationCount;
     private static long lastFailureCount;
 
     private RtAssetResourceReloadReporter() {
+    }
+
+    /** Selects the diagnostic label for the one runtime topology installed in this JVM. */
+    public static void configure(boolean downstreamOwnersInstalled) {
+        activeMarker = downstreamOwnersInstalled ? RUNTIME_MARKER : ISOLATED_RUNTIME_MARKER;
     }
 
     public static void reportInstalled(RtAssetResourceCatalogSnapshot snapshot) {
@@ -44,7 +53,7 @@ public final class RtAssetResourceReloadReporter {
         RtAssetResourceReloadJfrEvent.emit(phase, snapshot);
         LOGGER.info(
                 "{} {}: verdict={}, activeGeneration={}, pending={}/{}, lifecycle=start:{}/prepare:{}/seal:{}/activate:{}/abort:{}, failures={}, candidatePrepared={}, successSealed={}",
-                RUNTIME_MARKER, phase, snapshot.gateFailed() ? "FAIL" : "PASS",
+                activeMarker, phase, snapshot.gateFailed() ? "FAIL" : "PASS",
                 snapshot.activeGeneration(), snapshot.pendingReloadToken(),
                 snapshot.pendingGeneration(), snapshot.reloadsStarted(),
                 snapshot.reloadsPrepared(), snapshot.reloadsSealed(),

@@ -15,6 +15,7 @@ final class RtReadySectionQueue {
     private int freeSize;
     private int head = NO_SLOT;
     private int tail = NO_SLOT;
+    private int scanCursor = NO_SLOT;
     private int size;
     private int maximumSize;
     private long offers;
@@ -50,6 +51,7 @@ final class RtReadySectionQueue {
         if (tail == NO_SLOT) head = slot;
         else next[tail] = slot;
         tail = slot;
+        if (scanCursor == NO_SLOT) scanCursor = slot;
         slotsByKey.put(sectionKey, slot);
         size++;
         maximumSize = Math.max(maximumSize, size);
@@ -61,6 +63,30 @@ final class RtReadySectionQueue {
         long key = removeSlot(head);
         polled++;
         return key;
+    }
+
+    /**
+     * Removes the first FIFO entry that is not already authority-blocked. Blocked entries remain
+     * in this queue as the sole ownership record, so a scan never performs poll/requeue churn.
+     */
+    long pollSkippingAuthorityBlocked(RtAuthorityRegistry registry, int scanLimit) {
+        if (registry == null) throw new IllegalArgumentException("authority registry is required");
+        if (scanLimit < 0) throw new IllegalArgumentException("ready scan limit must be non-negative");
+        int slot = scanCursor == NO_SLOT ? head : scanCursor;
+        int scanned = 0;
+        while (slot != NO_SLOT && scanned < scanLimit) {
+            long key = keys[slot];
+            int nextSlot = next[slot];
+            scanCursor = nextSlot == NO_SLOT ? head : nextSlot;
+            if (!registry.sectionPresent(key) || !registry.snapshotAdmissionBlocked(key)) {
+                long selected = removeSlot(slot);
+                polled++;
+                return selected;
+            }
+            slot = nextSlot;
+            scanned++;
+        }
+        return EMPTY;
     }
 
     /**
@@ -80,6 +106,7 @@ final class RtReadySectionQueue {
         slotsByKey.clear();
         head = NO_SLOT;
         tail = NO_SLOT;
+        scanCursor = NO_SLOT;
         size = 0;
         resetFreeStack();
     }
@@ -120,11 +147,13 @@ final class RtReadySectionQueue {
         else next[before] = after;
         if (after == NO_SLOT) tail = before;
         else previous[after] = before;
+        if (scanCursor == slot) scanCursor = after == NO_SLOT ? head : after;
         if (slotsByKey.remove(key) != slot) {
             throw new IllegalStateException("ready Section index diverged from FIFO ownership");
         }
         freeStack[freeSize++] = slot;
         size--;
+        if (size == 0) scanCursor = NO_SLOT;
         return key;
     }
 

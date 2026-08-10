@@ -68,10 +68,36 @@ public final class McAuthorityFabricBindings {
         installSnapshotLayer(true);
     }
 
+    /**
+     * Installs the cumulative G7 host asset compiler over the live G5/G6 input surface.
+     * Scene transactions, frame coordination, actor/transient owners, and presentation remain
+     * deliberately absent so a G7 smoke cannot pass by borrowing a production downstream owner.
+     */
+    public static void installAssetCompilationOnly() {
+        if (!INSTALLED.compareAndSet(false, true)) {
+            throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
+        }
+        RtAssetResourceReloadReporter.configure(false);
+        McAuthorityObservers.activateAssetCompilationOnly();
+        try {
+            registerAuthorityCallbacks();
+            McAuthorityObserverReporter.reportInstalled();
+            RtAuthorityRegistryReporter.reportInstalled();
+            RtContentDependencyReporter.reportInstalled();
+            RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
+            RtSemanticReporter.reportG6Installed();
+            RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
+        } catch (Throwable registrationFailure) {
+            McAuthorityObservers.markInstallationFailure();
+            throw registrationFailure;
+        }
+    }
+
     private static void installSnapshotLayer(boolean installSemanticGate) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
+        RtAssetResourceReloadReporter.configure(false);
         McAuthorityObservers.activateSnapshotOnly();
         try {
             registerAuthorityCallbacks();
@@ -109,6 +135,7 @@ public final class McAuthorityFabricBindings {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
+        RtAssetResourceReloadReporter.configure(installDownstreamOwners);
         if (installDownstreamOwners) {
             McAuthorityObservers.activateProduction(
                     java.util.Objects.requireNonNull(sceneGateway, "sceneGateway"));

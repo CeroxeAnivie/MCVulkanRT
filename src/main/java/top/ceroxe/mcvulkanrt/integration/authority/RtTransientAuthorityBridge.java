@@ -269,4 +269,9 @@ final class RtTransientAuthorityBridge {
         owner.close();
         sceneCompiler.close();
     }
+
+    void closeFromShutdownHook() {
+        owner.closeFromShutdownHook();
+        sceneCompiler.close();
+    }
 }

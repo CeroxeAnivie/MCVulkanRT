@@ -47,6 +47,13 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                     + "registryInstalled=true, contentDependencyInstalled=true, "
                     + "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
                     + "semanticGateInstalled=true, downstreamOwnersInstalled=false";
+    public static final String G7_RUNTIME_ISOLATION_MARKER =
+            "MCVulkanRT G7 runtime isolation: profile=ASSET_COMPILATION_ONLY, "
+                    + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
+                    + "registryInstalled=true, contentDependencyInstalled=true, "
+                    + "snapshotFactoryInstalled=true, semanticGateInstalled=true, "
+                    + "assetCompilationInstalled=true, sceneOwnerInstalled=false, "
+                    + "frameOwnerInstalled=false, downstreamOwnersInstalled=false";
 
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Gate");
     private static final AtomicReference<RuntimeOwner> ACTIVE = new AtomicReference<>();
@@ -62,6 +69,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 this::installContentDependencyOnlyRuntime,
                 this::installSnapshotOnlyRuntime,
                 this::installSemanticOnlyRuntime,
+                this::installAssetCompilationOnlyRuntime,
                 this::installProductionRuntime
         );
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
@@ -78,6 +86,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             LOGGER.info(G5_RUNTIME_ISOLATION_MARKER);
         } else if (profile == RtClientRuntimeProfile.G6_SEMANTIC_ONLY) {
             LOGGER.info(G6_RUNTIME_ISOLATION_MARKER);
+        } else if (profile == RtClientRuntimeProfile.G7_ASSET_COMPILATION_ONLY) {
+            LOGGER.info(G7_RUNTIME_ISOLATION_MARKER);
         }
     }
 
@@ -105,6 +115,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         installRendererRuntime(RuntimeTopology.SEMANTIC_ONLY);
     }
 
+    private void installAssetCompilationOnlyRuntime() {
+        installRendererRuntime(RuntimeTopology.ASSET_COMPILATION_ONLY);
+    }
+
     private void installProductionRuntime() {
         installRendererRuntime(RuntimeTopology.PRODUCTION);
     }
@@ -118,7 +132,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
         Thread shutdownHook = Thread.ofPlatform()
                 .name("mcvulkanrt-renderer-shutdown")
-                .unstarted(MCVulkanRTClient::shutdownRenderer);
+                .unstarted(() -> shutdownRenderer(true));
         try {
             if (topology == RuntimeTopology.AUTHORITY_ONLY) {
                 McAuthorityFabricBindings.installObserverOnly();
@@ -130,6 +144,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 McAuthorityFabricBindings.installSnapshotOnly();
             } else if (topology == RuntimeTopology.SEMANTIC_ONLY) {
                 McAuthorityFabricBindings.installSemanticOnly();
+            } else if (topology == RuntimeTopology.ASSET_COMPILATION_ONLY) {
+                McAuthorityFabricBindings.installAssetCompilationOnly();
             } else if (topology == RuntimeTopology.PRODUCTION) {
                 McAuthorityFabricBindings.install(RtSceneApplyGateway.lifecycle(lifecycle));
                 RtFrameRuntime.install(
@@ -137,7 +153,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 RtPresentationRuntime.install();
             }
             Runtime.getRuntime().addShutdownHook(shutdownHook);
-            ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdownRenderer());
+            ClientLifecycleEvents.CLIENT_STOPPING.register(client -> shutdownRenderer(false));
             // RendererBootstrap may need the client-owned Vulkan device and surface. Starting from
             // onInitializeClient races Minecraft graphics construction and turns a recoverable
             // startup ordering issue into a terminal OPEN_FAILED epoch. CLIENT_STARTED is the
@@ -145,7 +161,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             ClientLifecycleEvents.CLIENT_STARTED.register(client -> lifecycle.startAsync());
         } catch (Throwable initializationFailure) {
             try {
-                shutdownRenderer();
+                shutdownRenderer(false);
             } catch (RuntimeException shutdownFailure) {
                 initializationFailure.addSuppressed(shutdownFailure);
             }
@@ -154,7 +170,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         }
     }
 
-    private static void shutdownRenderer() {
+    private static void shutdownRenderer(boolean fromShutdownHook) {
         RuntimeException failure = null;
         RuntimeOwner owner = ACTIVE.get();
         if (owner == null) return;
@@ -173,7 +189,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         }
         if (owner.topology().installsAuthorityObservers()) {
             try {
-                owner.reportAuthorityFinalOnce();
+                owner.reportAuthorityFinalOnce(fromShutdownHook);
             } catch (RuntimeException closeFailure) {
                 failure = accumulate(failure, closeFailure);
             }
@@ -215,6 +231,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         CONTENT_DEPENDENCY_ONLY(true),
         SNAPSHOT_ONLY(true),
         SEMANTIC_ONLY(true),
+        ASSET_COMPILATION_ONLY(true),
         PRODUCTION(true);
 
         private final boolean authorityObservers;
@@ -247,10 +264,14 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             return topology;
         }
 
-        void reportAuthorityFinalOnce() {
+        void reportAuthorityFinalOnce(boolean fromShutdownHook) {
             if (!authorityFinalReported.compareAndSet(false, true)) return;
             try {
-                McAuthorityObservers.reportFinal();
+                if (fromShutdownHook) {
+                    McAuthorityObservers.reportFinalFromShutdownHook();
+                } else {
+                    McAuthorityObservers.reportFinal();
+                }
             } catch (RuntimeException failure) {
                 authorityFinalReported.set(false);
                 throw failure;

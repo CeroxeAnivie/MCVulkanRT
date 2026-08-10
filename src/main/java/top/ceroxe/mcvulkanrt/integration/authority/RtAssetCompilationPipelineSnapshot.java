@@ -19,6 +19,7 @@ public record RtAssetCompilationPipelineSnapshot(
         long authorityBlockedOffers,
         long authorityBlockedCoalesced,
         long authorityBlockedWakeups,
+        long authorityBlockedSuppressedWakeups,
         long authorityBlockedBackpressure,
         long boundedAuthorityBlockedPrimitiveBytes,
         long preflightBlocked,

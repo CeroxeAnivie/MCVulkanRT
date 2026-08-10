@@ -22,6 +22,7 @@ final class RtAssetPipelineJfrEvent extends Event {
     long authorityBlockedDeferrals;
     long authorityBlockedDebt;
     long authorityBlockedWakeups;
+    long authorityBlockedSuppressedWakeups;
     long emptySections;
     long emptyLocalNoOps;
     long emptyRemovalCaptures;
@@ -77,6 +78,7 @@ final class RtAssetPipelineJfrEvent extends Event {
         event.authorityBlockedDeferrals = pipeline.authorityBlockedDeferrals();
         event.authorityBlockedDebt = pipeline.authorityBlockedSectionDebt();
         event.authorityBlockedWakeups = pipeline.authorityBlockedWakeups();
+        event.authorityBlockedSuppressedWakeups = pipeline.authorityBlockedSuppressedWakeups();
         event.emptySections = pipeline.preflightEmptySections();
         event.emptyLocalNoOps = pipeline.preflightEmptyLocalNoOps();
         event.emptyRemovalCaptures = pipeline.preflightEmptyRemovalCaptures();

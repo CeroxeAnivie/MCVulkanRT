@@ -239,6 +239,52 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
         )
 
+    def test_g7_is_cumulative_and_excludes_scene_and_later_owners(self) -> None:
+        self.assertEqual(
+            run_mc_smoke.expected_markers_for_stage("g7"),
+            run_mc_smoke.G7_EXPECTED_MARKERS,
+        )
+        self.assertEqual(
+            run_mc_smoke.g7_runtime_isolation_reason(
+                run_mc_smoke.G7_RUNTIME_ISOLATION_MARKER
+            ),
+            "",
+        )
+        for marker in run_mc_smoke.G7_FORBIDDEN_DOWNSTREAM_MARKERS:
+            self.assertTrue(run_mc_smoke.g7_runtime_isolation_reason(
+                run_mc_smoke.G7_RUNTIME_ISOLATION_MARKER + "\n" + marker
+            ).startswith("g7ForbiddenDownstreamMarker:"))
+        self.assertFalse(run_mc_smoke.requires_takeover_evidence("g7"))
+        self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g7", None))
+        self.assertEqual(
+            run_mc_smoke.render_distance_for_stage("g7"),
+            run_mc_smoke.REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
+        )
+
+    def test_g7_asset_parser_requires_real_work_and_zero_terminal_debt(self) -> None:
+        installed = (
+            "MCVulkanRT G7 host asset compilation installed: taskCapacity=256, "
+            "workers=2, resultByteCapacity=1, perResultByteCapacity=1, stableIdCapacity=1"
+        )
+        sample = (
+            "MCVulkanRT G7 host asset compilation client-stopping: verdict=PASS, "
+            "captures=attempts:4/captured:4/notReady:0/backpressure:0/failures:0, "
+            "submissions=accepted:4/coalesced:0/backpressure:0, completionBackpressure=0, "
+            "completions=4, resultsClosed=4, readyDebt=0/peak:4/backpressure:0, "
+            "deferredDebt=0/peak:0/offers:0/coalesced:0/polled:0/cancelled:0/backpressure:0/primitiveBytes:0/maxDeferrals:0/shutdownDiscarded:0, "
+            "awaitingAuthorityDebt=0/peak:0/offers:0/coalesced:0/polled:0/backpressure:0/primitiveBytes:0, "
+            "blockedDebt=0/peak:0/offers:0/coalesced:0/wakeups:0/suppressed:0/retired:0/retirementScans:0/backpressure:0/primitiveBytes:0, "
+            "compiler=started:4/built:4/empty:0/stale:0/blocked:0/backpressure:0/failures:0, "
+            "taskDebt=pending:0/building:0/completed:0, resultDebt=leases:0/peak:1/bytes:0/peakBytes:1/capacity:1"
+        )
+        self.assertEqual(run_mc_smoke.g7_asset_compilation_smoke_reason(installed + "\n" + sample), "")
+        self.assertEqual(
+            run_mc_smoke.g7_asset_compilation_smoke_reason(
+                installed + "\n" + sample.replace("verdict=PASS", "verdict=DRAINING")
+            ),
+            "assetCompilationVerdictNotPass",
+        )
+
     def test_g6_semantic_parser_requires_closed_and_conserved_ledgers(self) -> None:
         report = (
             "MCVulkanRT G6 semantic expressibility installed: scopeVerdict=PASS, "

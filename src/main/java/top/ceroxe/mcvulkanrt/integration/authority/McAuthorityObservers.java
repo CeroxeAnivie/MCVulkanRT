@@ -71,6 +71,11 @@ public final class McAuthorityObservers {
                 McAuthorityEventQueue.DEFAULT_CAPACITY));
     }
 
+    public static McAuthorityObserverHub activateAssetCompilationOnly() {
+        return activate(McAuthorityObserverHub.assetCompilationOnly(
+                McAuthorityEventQueue.DEFAULT_CAPACITY));
+    }
+
     private static McAuthorityObserverHub activate(McAuthorityObserverHub hub) {
         if (!ACTIVE.compareAndSet(null, hub)) {
             throw new IllegalStateException("Minecraft authority observers were initialized twice");
@@ -103,13 +108,15 @@ public final class McAuthorityObservers {
                     captureAudit, factory
             );
         }
-        if (!hub.downstreamOwnersInstalled()) return drained;
+        if (!hub.assetCompilationInstalled()) return drained;
         RtAssetCompilationPipelineSnapshot pipeline = hub.assetPipelineSnapshot();
         hub.observeReplacementReadiness(pipeline);
         RtAssetCompilerReporter.reportAfterTick(pipeline);
         // The G7 and G8 reporters observe the same immutable point in this client tick. Reusing
         // it avoids constructing a second full pipeline/compiler/scene snapshot on every frame.
-        RtSceneReporter.reportAfterTick(pipeline == null ? null : pipeline.scene());
+        if (hub.downstreamOwnersInstalled()) {
+            RtSceneReporter.reportAfterTick(pipeline == null ? null : pipeline.scene());
+        }
         return drained;
     }
 
@@ -688,12 +695,21 @@ public final class McAuthorityObservers {
         if (hub != null) hub.drainAndResetForShutdown();
     }
 
+    static void drainAndResetForShutdownFromHook() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        if (hub != null) hub.drainAndResetForShutdownFromHook();
+    }
+
     public static void reportFinal() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         if (hub != null && hub.registryInstalled()) {
             RtAuthorityRegistryReporter.reportFinal(hub.registrySnapshot());
         }
         McAuthorityObserverReporter.reportFinal();
+    }
+
+    public static void reportFinalFromShutdownHook() {
+        McAuthorityObserverReporter.reportFinalFromShutdownHook();
     }
 
     static McAuthorityObserverHub activeHub() {

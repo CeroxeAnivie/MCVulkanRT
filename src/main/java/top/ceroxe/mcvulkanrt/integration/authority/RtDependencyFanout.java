@@ -212,6 +212,7 @@ final class RtDependencyFanout {
 
     void resourceChanged(RtSectionRecord section) {
         requireBatch();
+        if (!requiresAssetIdentity(section)) return;
         geometryTargets.add(section.sectionKey);
         shadingTargets.add(section.sectionKey);
         dependencyClosureShadingTargets.add(section.sectionKey);
@@ -234,7 +235,8 @@ final class RtDependencyFanout {
     }
 
     private void addGeometryAndShadingTarget(long sectionKey, long levelEpoch) {
-        if (chunks.activeSection(sectionKey, levelEpoch) == null) return;
+        RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
+        if (section == null) return;
         geometryTargets.add(sectionKey);
         shadingTargets.add(sectionKey);
     }
@@ -249,7 +251,8 @@ final class RtDependencyFanout {
                     long sectionKey = SectionPos.asLong(
                             sourceX + dx, sourceY + dy, sourceZ + dz
                     );
-                    if (chunks.activeSection(sectionKey, batchLevelEpoch) == null) continue;
+                    RtSectionRecord section = chunks.activeSection(sectionKey, batchLevelEpoch);
+                    if (section == null) continue;
                     lightTargets.add(sectionKey);
                     shadingTargets.add(sectionKey);
                     dependencyClosureShadingTargets.add(sectionKey);
@@ -269,7 +272,8 @@ final class RtDependencyFanout {
                     long sectionKey = SectionPos.asLong(
                             x, targetChunk.minimumSectionY + index, z
                     );
-                    if (chunks.activeSection(sectionKey, levelEpoch) == null) continue;
+                    RtSectionRecord section = chunks.activeSection(sectionKey, levelEpoch);
+                    if (section == null) continue;
                     biomeTargets.add(sectionKey);
                     shadingTargets.add(sectionKey);
                 }
@@ -320,6 +324,15 @@ final class RtDependencyFanout {
         if (!readySections.offer(section.sectionKey)) {
             health.failCapacity(readySections.capacity(), readySections.size() + 1L);
         }
+    }
+
+    /**
+     * A never-non-empty membership generation cannot own a mesh/instance identity. Keeping it out
+     * of G4 fanout is the exact lazy-EMPTY rule: an observed non-empty generation, including a
+     * later non-empty-to-empty transition, remains on the full revision/removal path.
+     */
+    private static boolean requiresAssetIdentity(RtSectionRecord section) {
+        return section != null && (!section.empty || section.everNonEmpty);
     }
 
     private static void addChunkSections(RtChunkRecord chunk, LongOpenHashSet target) {

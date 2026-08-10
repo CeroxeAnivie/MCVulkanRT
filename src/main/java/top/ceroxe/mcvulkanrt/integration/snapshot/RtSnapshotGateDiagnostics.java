@@ -137,6 +137,16 @@ final class RtSnapshotGateDiagnostics {
         if (pool.activeLeases() != 0) terminalFailure = true;
     }
 
+    /**
+     * JVM shutdown cleanup has no Minecraft capture owner. It may close the diagnostic boundary,
+     * but it must not manufacture a WRONG_THREAD runtime failure; any remaining pool lease stays
+     * visible as terminal debt and is therefore still fail-closed.
+     */
+    synchronized void closeFromShutdownHook(RtSectionSnapshotPool pool) {
+        closed = true;
+        if (pool.activeLeases() != 0) terminalFailure = true;
+    }
+
     synchronized RtSnapshotFactorySnapshot snapshot(RtSectionSnapshotPool pool) {
         long releaseCount = released.getAcquire();
         long releaseFailures = duplicateOrStaleReleases.getAcquire();

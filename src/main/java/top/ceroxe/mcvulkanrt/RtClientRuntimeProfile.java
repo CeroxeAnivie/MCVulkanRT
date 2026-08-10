@@ -5,6 +5,7 @@ import java.util.Objects;
 /** Selects the exact client-owned runtime surface enabled for a process. */
 public enum RtClientRuntimeProfile {
     PRODUCTION,
+    G7_ASSET_COMPILATION_ONLY,
     G6_SEMANTIC_ONLY,
     G5_SNAPSHOT_ONLY,
     G4_CONTENT_DEPENDENCY_ONLY,
@@ -31,6 +32,7 @@ public enum RtClientRuntimeProfile {
             case "g4" -> G4_CONTENT_DEPENDENCY_ONLY;
             case "g5" -> G5_SNAPSHOT_ONLY;
             case "g6" -> G6_SEMANTIC_ONLY;
+            case "g7" -> G7_ASSET_COMPILATION_ONLY;
             default -> throw new IllegalArgumentException(
                     "Unsupported MCVulkanRT smoke gate stage: " + stage);
         };
@@ -49,6 +51,7 @@ public enum RtClientRuntimeProfile {
             Runnable contentDependencyOnlyRuntime,
             Runnable snapshotOnlyRuntime,
             Runnable semanticOnlyRuntime,
+            Runnable assetCompilationOnlyRuntime,
             Runnable productionRuntime
     ) {
         Objects.requireNonNull(referenceAudit, "referenceAudit").run();
@@ -58,6 +61,7 @@ public enum RtClientRuntimeProfile {
         Objects.requireNonNull(contentDependencyOnlyRuntime, "contentDependencyOnlyRuntime");
         Objects.requireNonNull(snapshotOnlyRuntime, "snapshotOnlyRuntime");
         Objects.requireNonNull(semanticOnlyRuntime, "semanticOnlyRuntime");
+        Objects.requireNonNull(assetCompilationOnlyRuntime, "assetCompilationOnlyRuntime");
         Objects.requireNonNull(productionRuntime, "productionRuntime");
         switch (this) {
             case G0_REFERENCE_ONLY -> {
@@ -69,14 +73,40 @@ public enum RtClientRuntimeProfile {
             case G4_CONTENT_DEPENDENCY_ONLY -> contentDependencyOnlyRuntime.run();
             case G5_SNAPSHOT_ONLY -> snapshotOnlyRuntime.run();
             case G6_SEMANTIC_ONLY -> semanticOnlyRuntime.run();
+            case G7_ASSET_COMPILATION_ONLY -> assetCompilationOnlyRuntime.run();
             case PRODUCTION -> productionRuntime.run();
         }
+    }
+
+    /** Compatibility overload for host tests that predate the isolated G7 installer. */
+    public void initialize(
+            Runnable referenceAudit,
+            Runnable lifecycleOnlyRuntime,
+            Runnable authorityOnlyRuntime,
+            Runnable registryOnlyRuntime,
+            Runnable contentDependencyOnlyRuntime,
+            Runnable snapshotOnlyRuntime,
+            Runnable semanticOnlyRuntime,
+            Runnable productionRuntime
+    ) {
+        initialize(
+                referenceAudit,
+                lifecycleOnlyRuntime,
+                authorityOnlyRuntime,
+                registryOnlyRuntime,
+                contentDependencyOnlyRuntime,
+                snapshotOnlyRuntime,
+                semanticOnlyRuntime,
+                () -> { },
+                productionRuntime
+        );
     }
 
     public boolean installsAuthorityHooks() {
         return this == G2_AUTHORITY_ONLY || this == G3_REGISTRY_ONLY
                 || this == G4_CONTENT_DEPENDENCY_ONLY || this == G5_SNAPSHOT_ONLY
                 || this == G6_SEMANTIC_ONLY
+                || this == G7_ASSET_COMPILATION_ONLY
                 || this == PRODUCTION;
     }
 

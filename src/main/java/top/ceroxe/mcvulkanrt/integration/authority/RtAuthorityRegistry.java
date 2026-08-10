@@ -352,6 +352,11 @@ public final class RtAuthorityRegistry
         return readySections == null ? 0L : readySections.poll();
     }
 
+    long pollReadySectionSkippingAuthorityBlocked(int scanLimit) {
+        return readySections == null ? RtReadySectionQueue.EMPTY
+                : readySections.pollSkippingAuthorityBlocked(this, scanLimit);
+    }
+
     long pollPreferredReadySection(long sectionKey) {
         return readySections == null ? 0L : readySections.pollPreferred(sectionKey);
     }
@@ -842,6 +847,15 @@ public final class RtAuthorityRegistry
             );
             return;
         }
+        transitionLevel(0);
+    }
+
+    /**
+     * Clears registry-owned storage after the JVM has stopped Minecraft event producers. This is
+     * deliberately separate from {@link #shutdown()}: no event is reconciled or admitted on the
+     * shutdown-hook thread, so the normal single-owner contract remains strict during runtime.
+     */
+    void shutdownFromShutdownHook() {
         transitionLevel(0);
     }
 
