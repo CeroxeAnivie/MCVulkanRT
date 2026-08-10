@@ -45,20 +45,72 @@ public final class RtMixinRuntimeGateSelfTest {
             "GameRendererMixin",
             "HudMixin",
             "LevelExtractorMixin",
-            "VulkanGpuSurfaceMixin"
+            "VulkanGpuSurfaceMixin",
+            "SectionRenderDispatcherRenderSectionCaptureMixin"
     );
+    private static final Set<String> CAPTURE_FIRST = Set.of(
+            "CaptureFirstLevelExtractorMixin",
+            "CaptureFirstGameRendererMixin",
+            "CaptureFirstTextureAtlasMixin",
+            "SectionRenderDispatcherRenderSectionCaptureMixin"
+    );
+    private static final String G1_IMAGE_CAPTURE = "CaptureFirstLevelRendererMixin";
 
     private RtMixinRuntimeGateSelfTest() {
     }
 
     public static void main(String[] args) {
         for (String mixin : union(
-                G2_SHARED, G2_ONLY, G4_ONLY, G5_RESOURCE, PRODUCTION_ONLY_SAMPLES)) {
-            require(!allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, mixin),
-                    "G0 allowed " + mixin);
-            require(!allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, mixin),
-                    "G1 allowed " + mixin);
+                G2_SHARED, G2_ONLY, G4_ONLY, G5_RESOURCE, PRODUCTION_ONLY_SAMPLES,
+                Set.of(G1_IMAGE_CAPTURE))) {
+            if (!CAPTURE_FIRST.contains(mixin)) {
+                require(!allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, mixin),
+                        "G0 allowed " + mixin);
+            }
+            if (!CAPTURE_FIRST.contains(mixin) && !mixin.equals(G1_IMAGE_CAPTURE)) {
+                require(!allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, mixin),
+                        "G1 allowed " + mixin);
+            }
         }
+        for (String mixin : Set.of(
+                "CaptureFirstLevelExtractorMixin",
+                "CaptureFirstGameRendererMixin",
+                "CaptureFirstTextureAtlasMixin")) {
+            require(allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, mixin),
+                    "G0 rejected capture-first mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, mixin),
+                    "G1 rejected shared capture mixin " + mixin);
+        }
+        require(allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY,
+                        "SectionRenderDispatcherRenderSectionCaptureMixin"),
+                "G1 rejected the shared section terrain capture mixin");
+        require(allowed(RtClientRuntimeProfile.G1_LIFECYCLE_ONLY, G1_IMAGE_CAPTURE),
+                "G1 rejected the opaque image capture mixin");
+        require(allowed(RtClientRuntimeProfile.PRODUCTION, G1_IMAGE_CAPTURE),
+                "production rejected the shared opaque image capture mixin");
+        require(!allowed(RtClientRuntimeProfile.G2_AUTHORITY_ONLY, G1_IMAGE_CAPTURE),
+                "G2 acquired the G1-only image capture mixin");
+        String previousImageOracle = System.getProperty(
+                RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY);
+        try {
+            System.setProperty(RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY, "true");
+            require(allowed(RtClientRuntimeProfile.G0_REFERENCE_ONLY, G1_IMAGE_CAPTURE),
+                    "capture-first image Oracle switch did not add the isolated G1 hook to G0");
+        } finally {
+            if (previousImageOracle == null) {
+                System.clearProperty(RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY);
+            } else {
+                System.setProperty(
+                        RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY,
+                        previousImageOracle);
+            }
+        }
+        require(!allowed(RtClientRuntimeProfile.PRODUCTION, "CaptureFirstLevelExtractorMixin"),
+                "production duplicated the G0-only camera capture mixin");
+        require(!allowed(RtClientRuntimeProfile.PRODUCTION, "CaptureFirstGameRendererMixin"),
+                "production duplicated the G0-only world-frame capture mixin");
+        require(!allowed(RtClientRuntimeProfile.PRODUCTION, "CaptureFirstTextureAtlasMixin"),
+                "production duplicated the G0-only atlas capture mixin");
         for (String mixin : G4_ONLY) {
             require(allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
                     "G4 rejected its content input mixin " + mixin);

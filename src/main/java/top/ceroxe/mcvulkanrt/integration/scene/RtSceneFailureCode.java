@@ -1,0 +1,24 @@
+package top.ceroxe.mcvulkanrt.integration.scene;
+
+/** Fail-closed reasons at the backend-neutral persistent scene boundary. */
+public enum RtSceneFailureCode {
+    NONE,
+    MISSING_FRAME,
+    STALE_FRAME,
+    STALE_SCENE_REVISION,
+    FRAME_SEQUENCE_CONFLICT,
+    EMPTY_GEOMETRY_IDENTITY,
+    UNKNOWN_GEOMETRY_IDENTITY,
+    INVALID_GEOMETRY_REVISION,
+    DUPLICATE_INSTANCE_ID,
+    GEOMETRY_REVISION_CONFLICT,
+    STALE_GEOMETRY_REVISION,
+    DESTROY_REVISION_CONFLICT,
+    MESH_LIMIT,
+    INSTANCE_LIMIT,
+    MATERIAL_ID_CONFLICT,
+    MATERIAL_LIMIT,
+    TEXTURE_LIMIT,
+    RESIDENT_BYTE_LIMIT,
+    INVALID_MESH
+}

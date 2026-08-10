@@ -28,6 +28,8 @@ import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSnapshot;
 import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
 import top.ceroxe.mcvulkanrt.integration.transientstate.MinecraftTransientRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.integration.actor.MinecraftActorRenderStateAdapter;
+import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
+import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureReporter;
 
 /** Captures the extracted lightmap primitives without retaining mutable render-state objects. */
 @Mixin(GameRenderer.class)
@@ -42,6 +44,7 @@ abstract class GameRendererMixin {
             boolean advanceGameTime,
             CallbackInfo callback
     ) {
+        RtTerrainCaptureReporter.reportIfDue();
         // A minimized/aborted world render may never enter LevelRenderer.submitFeatures.
         // Never carry that half-frame into the next extraction cycle.
         MinecraftActorRenderStateAdapter.abortFrame();

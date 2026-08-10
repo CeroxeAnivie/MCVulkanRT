@@ -10,6 +10,8 @@ import java.util.Set;
 
 /** Keeps Minecraft hooks and their downstream owners on the same process runtime profile. */
 public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
+    public static final String CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY =
+            "mcvulkanrt.captureFirst.imageOracle";
     private static final Set<String> SHARED_AUTHORITY_MIXINS = Set.of(
             "BlockEntityMixin",
             "ClientChunkCacheMixin",
@@ -56,6 +58,25 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "SpriteContentsAccessor",
             "SpriteContentsAnimationMixin"
     );
+    /** The new G0 route proves only camera causality plus CPU-owned terrain capture. */
+    private static final Set<String> CAPTURE_FIRST_MIXINS = Set.of(
+            "CaptureFirstLevelExtractorMixin",
+            "CaptureFirstGameRendererMixin",
+            "CaptureFirstTextureAtlasMixin",
+            "SectionRenderDispatcherRenderSectionCaptureMixin"
+    );
+    private static final Set<String> G1_CAPTURE_MIXINS = Set.of(
+            "CaptureFirstLevelExtractorMixin",
+            "CaptureFirstGameRendererMixin",
+            "CaptureFirstLevelRendererMixin",
+            "CaptureFirstTextureAtlasMixin",
+            "SectionRenderDispatcherRenderSectionCaptureMixin"
+    );
+    private static final Set<String> G0_ONLY_CAPTURE_MIXINS = Set.of(
+            "CaptureFirstLevelExtractorMixin",
+            "CaptureFirstGameRendererMixin",
+            "CaptureFirstTextureAtlasMixin"
+    );
 
     @Override
     public void onLoad(String mixinPackage) {
@@ -76,6 +97,20 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
 
     static boolean allowsMixin(RtClientRuntimeProfile profile, String mixinClassName) {
         String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
+            return CAPTURE_FIRST_MIXINS.contains(simpleName)
+                    || (simpleName.equals("CaptureFirstLevelRendererMixin")
+                    && Boolean.getBoolean(CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY));
+        }
+        if (profile == RtClientRuntimeProfile.G1_LIFECYCLE_ONLY) {
+            return G1_CAPTURE_MIXINS.contains(simpleName);
+        }
+        if (G0_ONLY_CAPTURE_MIXINS.contains(simpleName)) {
+            return false;
+        }
+        if (simpleName.equals("CaptureFirstLevelRendererMixin")) {
+            return profile == RtClientRuntimeProfile.PRODUCTION;
+        }
         if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
                     || G2_ONLY_AUTHORITY_MIXINS.contains(simpleName);
