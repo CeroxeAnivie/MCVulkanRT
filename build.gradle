@@ -185,6 +185,85 @@ tasks.register('rtRendererReferenceSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtRendererReferenceSelfTest'
 }
 
+tasks.register('rtCaptureFirstOracleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the host-only capture-first Render IR ownership and replay-oracle gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtCaptureFirstOracleSelfTest'
+}
+
+tasks.register('rtTerrainCaptureRuntimeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs stable terrain identity, revision, reuse, and bounded registry checks.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntimeSelfTest'
+}
+
+tasks.register('rtOpenGlReplaySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the isolated real OpenGL host replay smoke for a minimal IR triangle.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtOpenGlReplaySelfTest'
+}
+
+tasks.register('rtMinecraftOpenGlReplay', JavaExec) {
+    group = 'verification'
+    description = 'Replays a real Minecraft capture-first IR and atlas through an isolated OpenGL context.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftOpenGlReplay'
+}
+
+tasks.register('rtMinecraftImageOracleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the bounded exact PNG oracle contract for vanilla and replay frames.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftImageOracleSelfTest'
+}
+
+tasks.register('captureFirstCheck') {
+    group = 'verification'
+    description = 'Runs the minimum capture-first IR/oracle gate without Minecraft smoke.'
+    dependsOn tasks.named('rtCaptureFirstOracleSelfTest')
+    dependsOn tasks.named('rtTerrainCaptureRuntimeSelfTest')
+    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
+    dependsOn tasks.named('rtMinecraftImageOracleSelfTest')
+}
+
+tasks.register('rtPersistentSceneCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the backend-neutral persistent mesh/instance lifecycle and failure gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneCompilerSelfTest'
+}
+
+tasks.register('captureFirstG2Check') {
+    group = 'verification'
+    description = 'Runs the cumulative capture-first G0-G2 mechanical gate before G2 smoke.'
+    dependsOn tasks.named('captureFirstCheck')
+    dependsOn tasks.named('rtPersistentSceneCompilerSelfTest')
+}
+
+tasks.register('rtDynamicSceneRegistrySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the isolated G3 dynamic instance/material/texture ownership gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRegistrySelfTest'
+}
+
+tasks.register('captureFirstG3Check') {
+    group = 'verification'
+    description = 'Runs the cumulative capture-first G0-G3 mechanical gate before G3 smoke.'
+    dependsOn tasks.named('captureFirstG2Check')
+    dependsOn tasks.named('rtDynamicSceneRegistrySelfTest')
+}
+
 tasks.register('verifyG0RuntimeClosure') {
     group = 'verification'
     description = 'Verifies the resolved RTRenderer 0.5.2 runtime closure and final nested candidate JAR.'

@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -24,6 +25,8 @@ import top.ceroxe.mcvulkanrt.integration.actor.MinecraftActorRenderStateAdapter;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityEventType;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 import top.ceroxe.mcvulkanrt.integration.transientstate.MinecraftTransientRenderStateAdapter;
+import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
+import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureReporter;
 
 /** Records render-config invalidation and immutable per-frame camera/environment primitives. */
 @Mixin(LevelExtractor.class)
@@ -44,6 +47,8 @@ abstract class LevelExtractorMixin {
             )
     )
     private void mcvulkanrt$afterLevelAssignment(ClientLevel newLevel, CallbackInfo callback) {
+        RtTerrainCaptureRuntime.reset();
+        RtTerrainCaptureReporter.reset();
         McAuthorityObservers.emitLevelChanged(newLevel == null ? 0 : 1);
     }
 
@@ -66,6 +71,7 @@ abstract class LevelExtractorMixin {
             float deltaPartialTick,
             CallbackInfo callback
     ) {
+        RtTerrainCaptureRuntime.beginFrame();
         MinecraftActorRenderStateAdapter.beginFrame(
                 level != null && level.dimensionType().cardinalLightType()
                         == CardinalLighting.Type.NETHER
@@ -108,6 +114,15 @@ abstract class LevelExtractorMixin {
         );
 
         CameraRenderState cameraState = levelRenderState.cameraRenderState;
+        if (cameraState.initialized) {
+            float[] viewProjection = new Matrix4f(cameraState.projectionMatrix)
+                    .mul(cameraState.viewRotationMatrix)
+                    .get(new float[16]);
+            RtTerrainCaptureRuntime.captureCamera(
+                    viewProjection, position.x(), position.y(), position.z()
+            );
+        }
+        RtTerrainCaptureReporter.reportIfDue();
         FogData fog = cameraState.fogData;
         emit(
                 McAuthorityEventType.FRAME_FOG,
