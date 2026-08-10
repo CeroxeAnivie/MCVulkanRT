@@ -33,6 +33,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     static final long MAX_ADMISSION_NANOS_PER_TICK = 1_000_000L;
     private static final int MAX_READY_HINTS_PER_POLL = 64;
     private static final int MAX_AUTHORITY_BLOCKED_SCANS_PER_TICK = 256;
+    private static final int MAX_AUTHORITY_BLOCKED_WAKE_SCAN_SLOTS_PER_TICK = 1024;
     private static final int BLOCKED_RETIREMENT_SCANS_PER_TICK = 1 << 10;
 
     private final RtAuthorityRegistry registry;
@@ -46,6 +47,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private final RtAnimationTextureSink animationTextureSink;
     private final RtSectionResidencyPolicy residency;
     private final Supplier<RtFrameEnvironmentSnapshot> frameEnvironment;
+    private final long[] authorityWakeScratch = new long[MAX_AUTHORITY_BLOCKED_SCANS_PER_TICK];
     private final RtSectionCapturePreflight preflight = new RtSectionCapturePreflight();
     private final RtAssetAdmissionTrace admissionTrace =
             new RtAssetAdmissionTrace(RtAssetAdmissionTrace.DEFAULT_CAPACITY);
@@ -209,8 +211,19 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 // remain the final publication guard.
                 if (registry.sectionPresent(sectionKey)
                         && registry.snapshotAdmissionBlocked(sectionKey)) {
-                    authorityBlockedDeferrals++;
-                    if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+                    if (authorityBlockedSections.contains(sectionKey)) {
+                        // Poll/preflight can observe the same unchanged barrier through two
+                        // bounded paths in one tick. Keep the key event-woken instead of charging
+                        // another deferral or performing wake/reblock amplification.
+                        authorityBlockedSections.suppress(sectionKey);
+                    } else {
+                        authorityBlockedDeferrals++;
+                        if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+                    }
+                    // The ready queue remains the sole owner of this hint. The authority ledger is
+                    // only a duplicate-suppression index; moving the key into a second debt queue
+                    // would strand it when G3/G4 clears without emitting another ready event.
+                    if (!registry.requeueReadySection(sectionKey)) gateFailed = true;
                     // Keep the exact hint, but do not select the same blocked camera candidate on
                     // every remaining admission slot in this tick. The event-woken ledger keeps
                     // the owner-local debt out of the generic capture delay heap.
@@ -319,6 +332,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                 authorityBlockedDeferrals,
                 authorityBlockedSections.size(), authorityBlockedSections.offers(),
                 authorityBlockedSections.coalesced(), authorityBlockedSections.wakeups(),
+                authorityBlockedSections.suppressedWakeups(),
                 authorityBlockedSections.backpressure(),
                 authorityBlockedSections.boundedPrimitivePayloadBytes(),
                 preflightBlocked, preflightFailures,
@@ -405,6 +419,31 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         residency.close();
         compiler.close();
         drainCompletions(Integer.MAX_VALUE);
+        RtAssetCompilerSnapshot finalCompiler = compiler.snapshot();
+        if (finalCompiler.activeResultLeases() != 0
+                || finalCompiler.reservedResultBytes() != 0L
+                || finalCompiler.pending() != 0
+                || finalCompiler.building() != 0
+                || finalCompiler.completed() != 0) {
+            gateFailed = true;
+        }
+    }
+
+    /**
+     * Restricted JVM shutdown cleanup. The hook cannot become the G7 completion owner, so it
+     * stops the compiler through its non-publishing shutdown path and leaves any unproven debt in
+     * the final snapshot instead of crossing the runtime owner boundary.
+     */
+    void closeFromShutdownHook() {
+        if (closed) return;
+        closed = true;
+        deferredDiscardedOnClose += deferredSections.size();
+        deferredSections.clear();
+        authorityBlockedSections.clear();
+        blockedSections.clear();
+        if (scene != null) scene.close();
+        residency.close();
+        compiler.closeFromShutdownHook();
         RtAssetCompilerSnapshot finalCompiler = compiler.snapshot();
         if (finalCompiler.activeResultLeases() != 0
                 || finalCompiler.reservedResultBytes() != 0L
@@ -612,7 +651,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
             }
         }
         for (int scanned = 0; scanned < MAX_READY_HINTS_PER_POLL; scanned++) {
-            sectionKey = registry.pollReadySection();
+            sectionKey = registry.pollReadySectionSkippingAuthorityBlocked(MAX_READY_HINTS_PER_POLL);
             if (sectionKey == RtReadySectionQueue.EMPTY) break;
             polledDeferrals = deferredSections.cancel(sectionKey);
             if (blockedSections.suppressUnchangedReady(sectionKey, registry)) continue;
@@ -634,19 +673,26 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     }
 
     /**
-     * Consumes a fresh ready hint and wakes an authority-blocked key. A key that is still blocked
-     * is put back into the event-woken set and never enters the generic delay heap.
+     * Consumes a ready hint without turning an unchanged authority barrier into retry work. A key
+     * already held by the ledger stays there until the owner predicate changes; a fresh hint after
+     * that change removes it exactly once.
      */
     private long wakeAuthorityBlockedHint(long sectionKey) {
         if (sectionKey == RtReadySectionQueue.EMPTY) return RtReadySectionQueue.EMPTY;
-        authorityBlockedSections.wake(sectionKey);
-        if (!registry.sectionPresent(sectionKey)
-                || !registry.snapshotAdmissionBlocked(sectionKey)) {
+        boolean stillBlocked = registry.sectionPresent(sectionKey)
+                && registry.snapshotAdmissionBlocked(sectionKey);
+        if (!stillBlocked) {
+            authorityBlockedSections.wake(sectionKey);
             return sectionKey;
         }
-        authorityBlockedDeferrals++;
-        authorityBlockedScansThisTick++;
-        if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+        if (authorityBlockedSections.contains(sectionKey)) {
+            authorityBlockedSections.suppress(sectionKey);
+        } else {
+            authorityBlockedDeferrals++;
+            authorityBlockedScansThisTick++;
+            if (!authorityBlockedSections.block(sectionKey)) gateFailed = true;
+        }
+        if (!registry.requeueReadySection(sectionKey)) gateFailed = true;
         cameraPrioritySuppressedForTick = true;
         return RtReadySectionQueue.EMPTY;
     }

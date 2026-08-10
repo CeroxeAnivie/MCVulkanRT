@@ -183,6 +183,9 @@ public final class RtAssetPipelineSelfTestCases {
         RtAuthorityBlockedSectionLedger ledger = new RtAuthorityBlockedSectionLedger(2);
         check(ledger.block(11L) && ledger.block(12L),
                 "authority-blocked ledger rejected available capacity");
+        check(ledger.suppress(11L) && ledger.contains(11L)
+                        && ledger.suppressedWakeups() == 1L,
+                "unchanged authority barrier was incorrectly removed by a repeated ready hint");
         check(ledger.block(11L) && ledger.size() == 2 && ledger.coalesced() == 1L,
                 "authority-blocked ledger did not coalesce the same Section");
         check(ledger.contains(11L) && ledger.wake(11L) && !ledger.contains(11L)
@@ -195,6 +198,23 @@ public final class RtAssetPipelineSelfTestCases {
         ledger.clear();
         check(ledger.size() == 0 && ledger.contains(12L) == false,
                 "authority-blocked ledger retained debt after clear");
+
+        RtAssetResourceGeneration resources = RtAssetTestResources.cube(8L, false, false);
+        try (RtAssetCompilerTestFixture fixture =
+                     new RtAssetCompilerTestFixture(resources, false, false)) {
+            RtAuthorityBlockedSectionLedger productionLedger =
+                    new RtAuthorityBlockedSectionLedger(1 << 19);
+            long sectionKey = SectionPos.asLong(0, 0, 0);
+            check(productionLedger.block(sectionKey),
+                    "production-size authority ledger rejected its first key");
+            long[] woken = new long[1];
+            check(productionLedger.wakeUnblocked(
+                            fixture.registry(), woken, 1, 1 << 10
+                    ) == 1
+                            && woken[0] == sectionKey
+                            && productionLedger.size() == 0,
+                    "production-size ledger placed fresh debt outside its bounded wake window");
+        }
     }
 
     private static void animatedGeometryCompilesOnceWithoutTimedRecapture() {

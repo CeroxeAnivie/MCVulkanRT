@@ -39,6 +39,12 @@ public final class McAuthorityObserverHub {
     private static final int MAX_AUTHORITY_WORK_PER_FRAME = 1 << 9;
     static final int MAX_RETIREMENT_MAINTENANCE_PER_FRAME = 1 << 9;
     private static final long MAX_AUTHORITY_NANOS_PER_FRAME = 100_000L;
+    // G7 must prove the complete G4->G7 chain inside the fixed 40-second isolated smoke. Its
+    // host compiler is intentionally capped separately; giving only the old G4 0.1 ms slice to
+    // content maintenance leaves the compiler starved behind a cold-start Section flood. This
+    // budget is topology-local, so G0-G6 retain their already audited frame-time contract.
+    private static final int MAX_G7_CONTENT_WORK_PER_FRAME = 1 << 11;
+    private static final long MAX_G7_CONTENT_NANOS_PER_FRAME = 500_000L;
     private static final long MAX_ASSET_NANOS_PER_FRAME = 500_000L;
     private static final int MAX_SHUTDOWN_DRAIN_PASSES = 64;
 
@@ -108,6 +114,18 @@ public final class McAuthorityObserverHub {
         );
     }
 
+    static McAuthorityObserverHub assetCompilationOnly(int capacity) {
+        return new McAuthorityObserverHub(
+                capacity,
+                new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
+                Topology.ASSET_COMPILATION_ONLY,
+                false,
+                null,
+                null,
+                true
+        );
+    }
+
     private McAuthorityObserverHub(
             int capacity,
             RtAuthorityRegistry registry,
@@ -126,6 +144,21 @@ public final class McAuthorityObserverHub {
             RtSceneApplyGateway sceneGateway,
             RtSnapshotSource isolatedSnapshotSource
     ) {
+        this(
+                capacity, registry, topology, installProductionSnapshots, sceneGateway,
+                isolatedSnapshotSource, false
+        );
+    }
+
+    private McAuthorityObserverHub(
+            int capacity,
+            RtAuthorityRegistry registry,
+            Topology topology,
+            boolean installProductionSnapshots,
+            RtSceneApplyGateway sceneGateway,
+            RtSnapshotSource isolatedSnapshotSource,
+            boolean installAssetCompilation
+    ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
@@ -143,17 +176,21 @@ public final class McAuthorityObserverHub {
         if (installRegistryOwners) {
             registry.installActorStateLifecycle(actorBridge::generationSuperseded);
         }
-        if (installProductionSnapshots) {
+        if (installProductionSnapshots || installAssetCompilation) {
             snapshotFactory = new RtSnapshotFactory(registry, new MinecraftSnapshotSource());
             snapshotCaptureAudit = null;
-            RtSectionResidencyPolicy residency = RtSectionResidencyPolicy.enabled(registry);
+            RtSectionResidencyPolicy residency = installProductionSnapshots
+                    ? RtSectionResidencyPolicy.enabled(registry)
+                    : RtSectionResidencyPolicy.disabled(registry);
             assetPipeline = new RtAssetCompilationPipeline(
                     registry, snapshotFactory, RtAssetResourceCatalog::current, null,
-                    java.util.Objects.requireNonNull(sceneGateway, "sceneGateway"),
-                    residency, frameEnvironment::latestSnapshot
+                    sceneGateway, residency,
+                    installProductionSnapshots ? frameEnvironment::latestSnapshot : () -> null
             );
-            actorBridge.installSceneAssembler(assetPipeline.sceneAssembler());
-            transientBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+            if (installProductionSnapshots) {
+                actorBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+                transientBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+            }
         } else if (topology == Topology.SNAPSHOT_ONLY) {
             snapshotFactory = new RtSnapshotFactory(
                     registry,
@@ -231,12 +268,13 @@ public final class McAuthorityObserverHub {
     }
 
     int maintainAtRenderFrame() {
+        boolean g7 = topology == Topology.ASSET_COMPILATION_ONLY;
         return maintain(
                 MAX_DRAIN_PER_FRAME,
                 MAX_AUTHORITY_WORK_PER_FRAME,
                 MAX_AUTHORITY_NANOS_PER_FRAME,
-                MAX_AUTHORITY_WORK_PER_FRAME,
-                MAX_AUTHORITY_NANOS_PER_FRAME,
+                g7 ? MAX_G7_CONTENT_WORK_PER_FRAME : MAX_AUTHORITY_WORK_PER_FRAME,
+                g7 ? MAX_G7_CONTENT_NANOS_PER_FRAME : MAX_AUTHORITY_NANOS_PER_FRAME,
                 MAX_RETIREMENT_MAINTENANCE_PER_FRAME,
                 MAX_ASSET_NANOS_PER_FRAME
         );
@@ -255,7 +293,9 @@ public final class McAuthorityObserverHub {
         if (registry != null) {
             registry.reconcilePending(reconciliationWork, reconciliationNanos);
             if (topology == Topology.CONTENT_DEPENDENCY_ONLY
-                    || topology == Topology.SNAPSHOT_ONLY || topology == Topology.FULL) {
+                    || topology == Topology.SNAPSHOT_ONLY
+                    || topology == Topology.ASSET_COMPILATION_ONLY
+                    || topology == Topology.FULL) {
                 registry.processPendingContentEvents(contentWork, contentNanos);
             }
             registry.confirmPendingRetirements(retirementWork);
@@ -293,9 +333,15 @@ public final class McAuthorityObserverHub {
         return topology == Topology.FULL;
     }
 
+    boolean assetCompilationInstalled() {
+        return assetPipeline != null;
+    }
+
     boolean contentDependencyInstalled() {
         return topology == Topology.CONTENT_DEPENDENCY_ONLY
-                || topology == Topology.SNAPSHOT_ONLY || topology == Topology.FULL;
+                || topology == Topology.SNAPSHOT_ONLY
+                || topology == Topology.ASSET_COMPILATION_ONLY
+                || topology == Topology.FULL;
     }
 
     boolean snapshotFactoryInstalled() {
@@ -315,6 +361,7 @@ public final class McAuthorityObserverHub {
         REGISTRY_ONLY,
         CONTENT_DEPENDENCY_ONLY,
         SNAPSHOT_ONLY,
+        ASSET_COMPILATION_ONLY,
         FULL
     }
 
@@ -821,6 +868,20 @@ public final class McAuthorityObserverHub {
         if (frameEnvironment != null) frameEnvironment.close();
         if (actorBridge != null) actorBridge.close();
         if (transientBridge != null) transientBridge.close();
+    }
+
+    /**
+     * JVM shutdown-hook cleanup after Minecraft has stopped producing callbacks. The hook does
+     * not drain the G2 queue or mutate owner-thread state; it only invokes explicit restricted
+     * cleanup methods and leaves any queued event debt visible in the final report.
+     */
+    void drainAndResetForShutdownFromHook() {
+        if (assetPipeline != null) assetPipeline.closeFromShutdownHook();
+        if (snapshotFactory != null) snapshotFactory.closeFromShutdownHook();
+        if (registry != null) registry.shutdownFromShutdownHook();
+        if (frameEnvironment != null) frameEnvironment.close();
+        if (actorBridge != null) actorBridge.close();
+        if (transientBridge != null) transientBridge.closeFromShutdownHook();
     }
 
     private void accept(

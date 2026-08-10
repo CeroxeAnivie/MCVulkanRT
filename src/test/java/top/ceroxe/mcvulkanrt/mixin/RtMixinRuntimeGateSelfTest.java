@@ -71,12 +71,17 @@ public final class RtMixinRuntimeGateSelfTest {
                     "G5 selected the wrong isolated G4 input hook " + mixin);
             require(allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin) == requiredByG5,
                     "G6 selected the wrong isolated G4 input hook " + mixin);
+            require(allowed(RtClientRuntimeProfile.G7_ASSET_COMPILATION_ONLY, mixin)
+                            == requiredByG5,
+                    "G7 selected the wrong isolated G4 input hook " + mixin);
         }
         for (String mixin : G5_RESOURCE) {
             require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, mixin),
                     "G5 rejected required resource snapshot mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.G6_SEMANTIC_ONLY, mixin),
                     "G6 rejected required resource snapshot mixin " + mixin);
+            require(allowed(RtClientRuntimeProfile.G7_ASSET_COMPILATION_ONLY, mixin),
+                    "G7 rejected required resource snapshot mixin " + mixin);
             require(allowed(RtClientRuntimeProfile.PRODUCTION, mixin),
                     "production rejected shared G5 resource mixin " + mixin);
             require(!allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),

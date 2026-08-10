@@ -95,7 +95,19 @@ public final class McAuthorityObserverReporter {
     }
 
     public static void reportFinal() {
-        McAuthorityObservers.drainAndResetForShutdown();
+        reportFinal(false);
+    }
+
+    static void reportFinalFromShutdownHook() {
+        reportFinal(true);
+    }
+
+    private static void reportFinal(boolean fromShutdownHook) {
+        if (fromShutdownHook) {
+            McAuthorityObservers.drainAndResetForShutdownFromHook();
+        } else {
+            McAuthorityObservers.drainAndResetForShutdown();
+        }
         McAuthorityObserverSnapshot snapshot = McAuthorityObservers.snapshot();
         if (snapshot != null) report("client-stopping", snapshot);
         McAuthorityObserverHub hub = McAuthorityObservers.activeHub();
@@ -112,9 +124,10 @@ public final class McAuthorityObserverReporter {
             );
             RtAssetResourceReloadReporter.reportFinal(RtAssetResourceCatalog.snapshot());
         }
-        if (!hub.downstreamOwnersInstalled()) return;
+        if (!hub.assetCompilationInstalled()) return;
         RtAssetCompilationPipelineSnapshot pipeline = McAuthorityObservers.assetPipelineSnapshot();
         RtAssetCompilerReporter.reportFinal(pipeline);
+        if (!hub.downstreamOwnersInstalled()) return;
         RtSceneReporter.reportFinal(pipeline == null ? null : pipeline.scene());
         RtFrameEnvironmentReporter.reportFinal(McAuthorityObservers.frameEnvironmentSnapshot());
         RtActorStateReporter.reportFinal(McAuthorityObservers.actorStateSnapshot());

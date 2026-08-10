@@ -295,6 +295,20 @@ public final class RtAssetCompiler implements AutoCloseable {
     @Override
     public void close() {
         requireCompletionOwnerThread();
+        closeInternal(true);
+    }
+
+    /**
+     * Stops the bounded worker lane from a JVM shutdown hook without pretending that the hook
+     * owns completion validation. Runtime polling and publication remain owner-thread-only; this
+     * path only closes caller-owned pending snapshots and discards completions that were never
+     * exposed to the owner. Any work that cannot be proven stopped remains visible as gate debt.
+     */
+    public void closeFromShutdownHook() {
+        closeInternal(false);
+    }
+
+    private void closeInternal(boolean ownerThread) {
         synchronized (lock) {
             if (closed) return;
             closed = true;
@@ -332,15 +346,41 @@ public final class RtAssetCompiler implements AutoCloseable {
         // A still-running worker may retain a snapshot and an ID reservation. Preserve those
         // owners and their visible debt instead of racing it with synthetic cleanup.
         if (!workersStopped) return;
-        RtAssetBuildCompletion completion;
-        while ((completion = pollCompletion()) != null) {
-            if (completion.result() != null) completion.result().close();
+        if (ownerThread) {
+            RtAssetBuildCompletion completion;
+            while ((completion = pollCompletion()) != null) {
+                if (completion.result() != null) completion.result().close();
+            }
+        } else {
+            discardUnpublishedCompletionsFromShutdownHook();
         }
         synchronized (lock) {
             if (buildingCount != 0 || activeResultLeases != 0 || reservedResultBytes.getAcquire() != 0L) {
                 gateFailed = true;
             }
             ids.clear();
+        }
+    }
+
+    /** Discards only completions that have never crossed the owner-thread publication boundary. */
+    private void discardUnpublishedCompletionsFromShutdownHook() {
+        Slot slot;
+        while ((slot = completed.poll()) != null) {
+            RtAssetBuildCompletion completion;
+            synchronized (lock) {
+                if (slot.state != COMPLETED || slot.completion == null) {
+                    gateFailed = true;
+                    continue;
+                }
+                completion = slot.completion;
+                slot.completion = null;
+                slot.stamp = null;
+                slot.state = FREE;
+                freeStack[freeSize++] = slot.index;
+                completionsPolled++;
+                record(completion.status());
+            }
+            if (completion.result() != null) completion.result().discardUnpublished();
         }
     }
 

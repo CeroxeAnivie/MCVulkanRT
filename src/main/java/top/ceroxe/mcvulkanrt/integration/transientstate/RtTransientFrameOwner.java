@@ -784,6 +784,14 @@ public final class RtTransientFrameOwner implements RtTransientCaptureSink {
         closed = true;
     }
 
+    /** Restricted cleanup for the JVM hook after Minecraft callbacks have stopped. */
+    public void closeFromShutdownHook() {
+        if (closed) return;
+        abortOpenFrame();
+        levelActive = false;
+        closed = true;
+    }
+
     private boolean currentTransition() {
         return observedTransitionToken != 0L && observedTransitionToken == appliedTransitionToken;
     }

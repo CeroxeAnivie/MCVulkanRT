@@ -161,6 +161,9 @@ public final class RtContentDependencySelfTest {
         long sectionKey = SectionPos.asLong(0, 0, 0);
         fixture.activateLevel();
         fixture.world.putChunk(chunkKey, -2, 5);
+        // This lifecycle asserts first full-ticket publication for a real Section identity.
+        // Keep the explicit non-empty source separate from the all-air lazy-admission cases.
+        fixture.world.setSectionEmpty(sectionKey, false);
         fixture.event(McAuthorityEventType.CHUNK_ADD_HINT, 0, chunkKey, 0L, 0L, 0L);
         long ticket = fixture.nextTicket();
         fixture.fullPacket(chunkKey, ticket);

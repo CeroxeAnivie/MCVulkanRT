@@ -365,6 +365,16 @@ tasks.register('g6Check') {
     dependsOn tasks.named('rtSemanticGateSelfTest')
 }
 
+tasks.register('g7Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5+G6+G7 host asset compilation gate before the G7 Minecraft smoke.'
+    dependsOn tasks.named('g6Check')
+    dependsOn tasks.named('rtAssetCompilerSelfTest')
+    dependsOn tasks.named('rtAssetCompilerPerformanceSelfTest')
+    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
+    dependsOn tasks.named('rtAuthorityG7TopologySelfTest')
+}
+
 tasks.register('rtAssetCompilerSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the G7 deterministic asset, ownership, fault, backpressure, and performance gate.'
@@ -382,6 +392,14 @@ tasks.register('rtAssetCompilerPerformanceSelfTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerPerformanceSelfTest'
+}
+
+tasks.register('rtAuthorityG7TopologySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies that the isolated G7 topology installs assets without G8+ owners.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.McAuthorityG7TopologySelfTest'
 }
 
 tasks.register('rtSceneTransactionSelfTest', JavaExec) {
