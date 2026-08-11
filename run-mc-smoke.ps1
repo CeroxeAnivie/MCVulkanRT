@@ -1,5 +1,15 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('g0', 'g1', 'g3', 'g4', 'g5', 'g6', 'g7')]
+    [string]$GateStage = 'g0',
+    [ValidateRange(20, 120)]
+    [int]$TimeoutSeconds = 40,
+    [ValidateRange(320, 7680)]
+    [int]$Width = 2560,
+    [ValidateRange(240, 4320)]
+    [int]$Height = 1440,
+    [switch]$DryRun
+)
 
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -11,33 +21,63 @@ $repositoryRoot = $PSScriptRoot
 # reconstructed identically under both Windows PowerShell 5.1 and PowerShell 7.
 $gameUserDirectory = -join ([char[]](0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
 $versionDirectory = Join-Path "D:\$gameUserDirectory" 'soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
-$sourceJar = Join-Path $repositoryRoot 'build\libs\MCVulkanRT-0.1.0.jar'
-$deployedJar = Join-Path $versionDirectory 'mods\MCVulkanRT-0.1.0.jar'
+$gradleProperties = Join-Path $repositoryRoot 'gradle.properties'
+if (-not (Test-Path -LiteralPath $gradleProperties -PathType Leaf)) {
+    throw "Gradle properties are missing: $gradleProperties"
+}
+$modVersionLine = Get-Content -LiteralPath $gradleProperties -Encoding UTF8 |
+    Where-Object { $_ -match '^\s*mod_version\s*=\s*(\S+)\s*$' } |
+    Select-Object -First 1
+if ($null -eq $modVersionLine -or $modVersionLine -notmatch '^\s*mod_version\s*=\s*(\S+)\s*$') {
+    throw "mod_version is missing or malformed in $gradleProperties"
+}
+$modVersion = $Matches[1]
+$artifactName = "MCVulkanRT-$modVersion.jar"
+$sourceJar = Join-Path $repositoryRoot "build\libs\$artifactName"
+$deployedJar = Join-Path $versionDirectory "mods\$artifactName"
 
 if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) {
     throw "Remapped jar is missing: $sourceJar. Run .\gradlew.bat remapJar first."
 }
-Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
+if (-not $DryRun) {
+    $modsDirectory = Split-Path -Parent $deployedJar
+    if (-not (Test-Path -LiteralPath $modsDirectory -PathType Container)) {
+        New-Item -ItemType Directory -Path $modsDirectory -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
+}
 $sourceHash = (Get-FileHash -LiteralPath $sourceJar -Algorithm SHA256).Hash
-$deployedHash = (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash
+$deployedHash = if ($DryRun) {
+    $sourceHash
+} else {
+    (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash
+}
 if ($sourceHash -ne $deployedHash) {
     throw "Deployed remapped jar hash mismatch: source=$sourceHash deployed=$deployedHash"
 }
+Write-Output "deployedRemappedJar=$deployedJar"
 Write-Output "deployedRemappedJarSha256=$deployedHash"
 
 $smokeArguments = @(
     (Join-Path $repositoryRoot 'tools\run_mc_smoke.py')
-    '--gate-stage', 'g0'
+    '--gate-stage', $GateStage
     '--version-dir', $versionDirectory
     '--candidate-jar', $deployedJar
     '--candidate-sha256', $deployedHash
-    '--timeout', '40'
-    '--width', '2560'
-    '--height', '1440'
+    '--timeout', $TimeoutSeconds.ToString()
+    '--width', $Width.ToString()
+    '--height', $Height.ToString()
     '--max-heap', '5G'
     '--auto-create-smoke-world'
     '--memory-audit'
 )
+
+if ($DryRun) {
+    Write-Output ('smokeCommand=' + (($smokeArguments | ForEach-Object {
+        if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
+    }) -join ' '))
+    exit 0
+}
 
 & python @smokeArguments
 exit $LASTEXITCODE
