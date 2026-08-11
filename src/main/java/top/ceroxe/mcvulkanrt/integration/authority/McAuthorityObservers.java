@@ -13,6 +13,7 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelOwnerKind;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderTypeDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSpriteDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorDirectionalLightingProfile;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactorySnapshot;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotReporter;
@@ -27,6 +28,7 @@ import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePublication;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneDelta;
 
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -71,8 +73,9 @@ public final class McAuthorityObservers {
                 McAuthorityEventQueue.DEFAULT_CAPACITY));
     }
 
-    public static McAuthorityObserverHub activateAssetCompilationOnly() {
-        return activate(McAuthorityObserverHub.assetCompilationOnly(
+    /** Installs G6 resource and frame-environment owners without legacy actor/transient state. */
+    public static McAuthorityObserverHub activateCaptureFirstDynamic() {
+        return activate(McAuthorityObserverHub.captureFirstDynamic(
                 McAuthorityEventQueue.DEFAULT_CAPACITY));
     }
 
@@ -233,7 +236,7 @@ public final class McAuthorityObservers {
         return hub != null && hub.bindActorFrameResourceGeneration(resourceGeneration);
     }
 
-    public static void bindDynamicFrameEnvironment(
+    public static boolean bindDynamicFrameEnvironment(
             long environmentRevision,
             long levelEpoch,
             double cameraX,
@@ -241,16 +244,40 @@ public final class McAuthorityObservers {
             double cameraZ
     ) {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
-        if (hub != null) {
-            hub.bindDynamicFrameEnvironment(
-                    environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
-            );
-        }
+        return hub != null && hub.bindDynamicFrameEnvironment(
+                environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
+        );
     }
 
     public static RtActorGateSnapshot actorStateSnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.actorStateSnapshot();
+    }
+
+    /** Render-thread scope state used to bind environment data only to an admitted dynamic frame. */
+    public static boolean actorFrameOpen() {
+        RtActorGateSnapshot snapshot = actorStateSnapshot();
+        return snapshot != null && snapshot.frameOpen();
+    }
+
+    public static RtActorSceneDelta actorCurrentDelta() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.actorCurrentDelta();
+    }
+
+    public static RtActorSceneDelta actorPreparedDelta() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.actorPreparedDelta();
+    }
+
+    public static boolean acceptActorPrepared(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.acceptActorPrepared(environmentRevision);
+    }
+
+    public static boolean canAcceptActorPrepared(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.canAcceptActorPrepared(environmentRevision);
     }
 
     public static void captureEntityCommon(
@@ -625,6 +652,55 @@ public final class McAuthorityObservers {
     public static RtTransientGateSnapshot transientStateSnapshot() {
         McAuthorityObserverHub hub = ACTIVE.getAcquire();
         return hub == null ? null : hub.transientStateSnapshot();
+    }
+
+    /** Render-thread scope state used to keep actor and transient admission atomic. */
+    public static boolean transientFrameOpen() {
+        RtTransientGateSnapshot snapshot = transientStateSnapshot();
+        return snapshot != null && snapshot.frameOpen();
+    }
+
+    public static RtTransientSceneDelta transientCurrentDelta() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.transientCurrentDelta();
+    }
+
+    public static RtTransientSceneDelta transientPreparedDelta() {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub == null ? null : hub.transientPreparedDelta();
+    }
+
+    public static boolean acceptTransientPrepared(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.acceptTransientPrepared(environmentRevision);
+    }
+
+    public static boolean canAcceptTransientPrepared(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.canAcceptTransientPrepared(environmentRevision);
+    }
+
+    public static boolean canAcceptTransientPreparedAndPinFramePrimitivePublication(
+            long environmentRevision
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null
+                && hub.canAcceptTransientPreparedAndPinFramePrimitivePublication(
+                environmentRevision);
+    }
+
+    public static boolean acceptTransientPreparedAndPinFramePrimitivePublication(
+            long environmentRevision
+    ) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null
+                && hub.acceptTransientPreparedAndPinFramePrimitivePublication(
+                environmentRevision);
+    }
+
+    public static boolean pinAcceptedFramePrimitivePublication(long environmentRevision) {
+        McAuthorityObserverHub hub = ACTIVE.getAcquire();
+        return hub != null && hub.pinAcceptedFramePrimitivePublication(environmentRevision);
     }
 
     public static RtFramePrimitivePublication framePrimitivePublication(long environmentRevision) {

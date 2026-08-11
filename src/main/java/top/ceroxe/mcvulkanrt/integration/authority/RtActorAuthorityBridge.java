@@ -11,6 +11,8 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorStateReporter;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorDirectionalLightingProfile;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompiler;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSnapshot;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompileResult;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
 import top.ceroxe.mcvulkanrt.integration.scene.RtSceneTransactionAssembler;
 
 /** Narrow G3 membership-generation to G11 actor-state bridge. */
@@ -91,6 +93,21 @@ final class RtActorAuthorityBridge {
     }
 
     RtActorSceneCompilerSnapshot sceneSnapshot() { return sceneCompiler.snapshot(); }
+
+    RtActorSceneDelta currentDelta() {
+        RtActorSceneCompileResult result = sceneCompiler.lastResult();
+        return result == null ? null : result.delta();
+    }
+
+    RtActorSceneDelta preparedDelta() { return sceneCompiler.preparedDelta(); }
+
+    boolean acceptPrepared(long environmentRevision) {
+        return sceneCompiler.acceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptPrepared(long environmentRevision) {
+        return sceneCompiler.canAcceptPrepared(environmentRevision);
+    }
 
     void captureEntityCommon(
             int entityId,

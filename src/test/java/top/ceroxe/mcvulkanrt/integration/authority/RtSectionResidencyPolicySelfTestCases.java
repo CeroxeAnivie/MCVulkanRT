@@ -103,10 +103,19 @@ final class RtSectionResidencyPolicySelfTestCases {
                 check(policy.admission(unrelated) == RtSectionResidencyPolicy.Admission.DEFER
                                 && policy.snapshot().heldVacancyPermits() == 2,
                         "ordinary ready Section stole a camera-replacement vacancy");
-                check(policy.pollHeldCandidate() == near
+                long firstHeld = policy.pollHeldCandidate();
+                check(firstHeld == near
                                 && policy.snapshot().heldVacancyPermits() == 1
-                                && policy.pollHeldCandidate() == closer
-                                && policy.snapshot().heldVacancyPermits() == 0,
+                                && RtAssetCompilationPipeline.resolveResidencyAdmission(
+                                policy, firstHeld, true
+                        ) == RtSectionResidencyPolicy.Admission.ADMIT,
+                        "first held candidate was charged through residency twice");
+                long secondHeld = policy.pollHeldCandidate();
+                check(secondHeld == closer
+                                && policy.snapshot().heldVacancyPermits() == 0
+                                && RtAssetCompilationPipeline.resolveResidencyAdmission(
+                                policy, secondHeld, true
+                        ) == RtSectionResidencyPolicy.Admission.ADMIT,
                         "held candidates did not consume their replacement vacancies in order");
 
                 acceptAlreadyAdmitted(

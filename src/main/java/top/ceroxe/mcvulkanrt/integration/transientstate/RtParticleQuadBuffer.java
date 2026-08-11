@@ -87,7 +87,7 @@ final class RtParticleQuadBuffer {
         if (!Float.isFinite(v0)) invalidMask |= 1 << 10;
         if (!Float.isFinite(v1)) invalidMask |= 1 << 11;
         if (spriteId < 0) invalidMask |= 1 << 12;
-        if (!validPackedLight(packedLight)) invalidMask |= 1 << 13;
+        if (!validParticleLight(packedLight)) invalidMask |= 1 << 13;
         if (invalidMask != 0) {
             lastInvalidMask = invalidMask;
             lastInvalidSpriteId = spriteId;
@@ -158,9 +158,21 @@ final class RtParticleQuadBuffer {
         return (long) size * (Byte.BYTES + 2L * Integer.BYTES + 12L * Float.BYTES);
     }
 
-    private static boolean validPackedLight(int value) {
+    /**
+     * Particles have two vanilla light-coordinate ABIs. Ordinary particles use the packed
+     * block/sky nibble form, while flame/glow/portal-style particles call
+     * {@code LightCoordsUtil.addSmoothBlockEmission} and therefore publish the smooth byte form.
+     * Both values are consumed by vanilla's {@code VertexConsumer.setLight}; rejecting the latter
+     * would incorrectly fail the whole transient publication for valid emissive particles.
+     */
+    private static boolean validParticleLight(int value) {
         int block = value >>> 4 & 0x0f;
         int sky = value >>> 20 & 0x0f;
-        return value == (block << 4 | sky << 20);
+        if (value == (block << 4 | sky << 20)) return true;
+
+        int smoothBlock = value & 0xff;
+        int smoothSky = value >>> 16 & 0xff;
+        return smoothBlock <= 240 && smoothSky <= 240
+                && value == (smoothBlock | smoothSky << 16);
     }
 }

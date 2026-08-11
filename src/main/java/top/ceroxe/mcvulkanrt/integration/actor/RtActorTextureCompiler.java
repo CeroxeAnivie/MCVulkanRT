@@ -63,6 +63,15 @@ public final class RtActorTextureCompiler implements AutoCloseable {
         );
     }
 
+    /** Creates the detached texture owner used by final prepared world geometry. */
+    public static RtActorTextureCompiler forPreparedGeometry() {
+        return new RtActorTextureCompiler(
+                RtAssetResourceCatalog::externalTextures, JOB_CAPACITY,
+                RtStableAssetIdLedger::preparedTexture,
+                "MCVulkanRT-CaptureFirst-PreparedTexture"
+        );
+    }
+
     RtActorTextureCompiler(Supplier<RtExternalTextureResourceGeneration> externalSource) {
         this(
                 externalSource, JOB_CAPACITY,

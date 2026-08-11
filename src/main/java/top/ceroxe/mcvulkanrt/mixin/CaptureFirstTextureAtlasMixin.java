@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaBlockAtlasCapture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaBlockAtlasPayloadCapture;
+import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaAtlasPayloadCapture;
 import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRuntime;
 
 /** Captures the resolved block atlas only for explicit G1 replay diagnostics. */
@@ -17,8 +18,21 @@ abstract class CaptureFirstTextureAtlasMixin {
     @Unique
     private RtVanillaBlockAtlasPayloadCapture.Prepared mcvulkanrt$pendingPayload;
 
+    @Unique
+    private RtVanillaAtlasPayloadCapture.Prepared mcvulkanrt$pendingPreparedGeometryPayload;
+
     @Inject(method = "upload", at = @At("HEAD"))
     private void mcvulkanrt$prepareBlockAtlas(SpriteLoader.Preparations preparations, CallbackInfo callback) {
+        TextureAtlas atlas = (TextureAtlas) (Object) this;
+        if (RtVanillaAtlasPayloadCapture.enabled()) {
+            try {
+                mcvulkanrt$pendingPreparedGeometryPayload =
+                        RtVanillaAtlasPayloadCapture.prepare(atlas.location(), preparations);
+            } catch (RuntimeException failure) {
+                mcvulkanrt$pendingPreparedGeometryPayload = null;
+                RtVanillaAtlasPayloadCapture.reject(atlas.location(), failure);
+            }
+        }
         if (!TextureAtlas.LOCATION_BLOCKS.equals(((TextureAtlas) (Object) this).location())
                 || !RtVanillaBlockAtlasPayloadCapture.enabled()) {
             return;
@@ -34,6 +48,10 @@ abstract class CaptureFirstTextureAtlasMixin {
     @Inject(method = "upload", at = @At("RETURN"))
     private void mcvulkanrt$dumpBlockAtlas(SpriteLoader.Preparations preparations, CallbackInfo callback) {
         TextureAtlas atlas = (TextureAtlas) (Object) this;
+        if (mcvulkanrt$pendingPreparedGeometryPayload != null) {
+            RtVanillaAtlasPayloadCapture.commit(mcvulkanrt$pendingPreparedGeometryPayload);
+            mcvulkanrt$pendingPreparedGeometryPayload = null;
+        }
         if (TextureAtlas.LOCATION_BLOCKS.equals(atlas.location())) {
             long revision = RtDynamicSceneRuntime.onBlockAtlasUploaded(
                     mcvulkanrt$pendingPayload == null ? 0L

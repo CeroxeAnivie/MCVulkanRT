@@ -11,9 +11,8 @@ import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.client.renderer.state.level.WeatherRenderState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3fc;
-import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
 
-/** Maps Minecraft's completed extraction into one host-owned G11 environment transaction. */
+/** Maps Minecraft's completed extraction into one capture-first frame transaction. */
 public final class MinecraftFrameEnvironmentAdapter {
     private MinecraftFrameEnvironmentAdapter() {
     }
@@ -33,9 +32,9 @@ public final class MinecraftFrameEnvironmentAdapter {
         if (!Float.isFinite(verticalFovDegrees)
                 || verticalFovDegrees <= 0.0f || verticalFovDegrees >= 180.0f) return null;
 
-        RtFrameEnvironmentCapture capture = McAuthorityObservers.beginFrameEnvironmentCapture();
+        RtFrameEnvironmentCapture capture = RtCaptureFirstFrameEnvironmentRuntime.beginCapture();
         if (capture == null) {
-            McAuthorityObservers.reportFrameEnvironmentAfterCapture();
+            RtCaptureFirstFrameEnvironmentRuntime.reportAfterCapture();
             return null;
         }
         try {
@@ -49,17 +48,14 @@ public final class MinecraftFrameEnvironmentAdapter {
             writeWeather(capture, level.weatherRenderState);
             long revision = capture.revision();
             long levelEpoch = capture.levelEpoch();
-            Vec3 position = camera.position();
             if (!capture.commit()) return null;
-            McAuthorityObservers.bindDynamicFrameEnvironment(
-                    revision, levelEpoch, position.x(), position.y(), position.z()
-            );
-            McAuthorityObservers.reportFrameEnvironmentAfterCapture();
-            RtFrameEnvironmentSnapshot snapshot = McAuthorityObservers.latestFrameEnvironmentSnapshot();
+            RtCaptureFirstFrameEnvironmentRuntime.reportAfterCapture();
+            RtFrameEnvironmentSnapshot snapshot =
+                    RtCaptureFirstFrameEnvironmentRuntime.latestSnapshot();
             return snapshot != null && snapshot.revision() == revision ? snapshot : null;
         } catch (Throwable failure) {
             // Diagnostics must fail closed without taking Minecraft's vanilla extraction down.
-            McAuthorityObservers.markFrameEnvironmentFailure(failure);
+            RtCaptureFirstFrameEnvironmentRuntime.markFailure(failure);
             return null;
         } finally {
             capture.abortIfOpen();

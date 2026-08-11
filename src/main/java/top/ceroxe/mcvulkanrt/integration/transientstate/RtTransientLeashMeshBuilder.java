@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Exact 24-segment, two-strip expansion of vanilla's frame-local leash curve. */
@@ -172,7 +174,7 @@ final class RtTransientLeashMeshBuilder {
         int red = (int) Math.floor(0.5F * modifier * 255.0F);
         int green = (int) Math.floor(0.4F * modifier * 255.0F);
         int blue = (int) Math.floor(0.3F * modifier * 255.0F);
-        return red << 24 | green << 16 | blue << 8 | 0xff;
+        return RtRgba8.fromRgbAlpha(red << 16 | green << 8 | blue, 0xff);
     }
 
     private static float checkedFloat(double value) {

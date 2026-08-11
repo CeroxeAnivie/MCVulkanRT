@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Finite world-space expansion of the visible vanilla world-border planes. */
@@ -142,7 +144,7 @@ final class RtTransientWorldBorderMeshBuilder {
 
     private static int rgba8(int tint, double alpha) {
         int opacity = (int) Math.floor(alpha * 255.0D);
-        return (tint & 0x00ff_ffff) << 8 | opacity;
+        return RtRgba8.fromRgbAlpha(tint & 0x00ff_ffff, opacity);
     }
 
     private static double fraction(double value) {

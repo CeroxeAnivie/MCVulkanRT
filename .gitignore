@@ -1,4 +1,5 @@
 /.gradle/
+/.lwjgl/
 /build/
 /renderer-core/build/
 **/build/

@@ -7,6 +7,7 @@ import top.ceroxe.mcvulkanrt.integration.api.RtApiSceneFailureCode;
 import top.ceroxe.mcvulkanrt.integration.api.RtApiSceneTranslation;
 import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneTranslator;
 import top.ceroxe.mcvulkanrt.integration.capture.RtMaterialBinding;
+import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedSceneSnapshot;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRasterSemantic;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIr;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrCamera;
@@ -14,6 +15,10 @@ import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrSection;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform;
 import top.ceroxe.mcvulkanrt.integration.capture.RtResolvedTexture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVertexLayout;
+import top.ceroxe.rt.renderer.api.MaterialAsset;
+import top.ceroxe.rt.renderer.api.MeshAsset;
+import top.ceroxe.rt.renderer.api.SceneInstance;
+import top.ceroxe.rt.renderer.api.TextureAsset;
 
 /** End-to-end G4 host proof for API ordering, cache ownership, and fail-closed publication. */
 public final class RtRendererApiSceneTranslatorSelfTest {
@@ -40,6 +45,10 @@ public final class RtRendererApiSceneTranslatorSelfTest {
         check(dynamicResult.passed(), "dynamic registry rejected translator fixture: " + dynamicResult);
 
         RtResolvedTexture texture = texture(1L);
+        dynamicAssetsShareOneAtomicTransaction(
+                persistentResult.snapshot(), dynamicResult.snapshot(), texture);
+        coalescedPreparedSnapshotIsSelfContained(
+                persistentResult.snapshot(), dynamicResult.snapshot(), texture);
         RtRendererApiSceneTranslator translator = new RtRendererApiSceneTranslator();
         RtApiSceneTranslation first = translator.translate(
                 persistentResult.snapshot(), dynamicResult.snapshot(), texture);
@@ -170,6 +179,143 @@ public final class RtRendererApiSceneTranslatorSelfTest {
                 "G4_API_TRANSLATOR_PASS revision=%d upserts=%d/%d/%d/%d cameraOnlyRevision=%d%n",
                 first.transaction().revision(), first.textureUpserts(), first.materialUpserts(),
                 first.meshUpserts(), first.instanceUpserts(), cameraOnly.transaction().revision());
+    }
+
+    private static void dynamicAssetsShareOneAtomicTransaction(
+            RtPersistentSceneSnapshot persistent,
+            RtDynamicSceneSnapshot dynamic,
+            RtResolvedTexture texture
+    ) {
+        RtRendererApiSceneTranslator translator = new RtRendererApiSceneTranslator();
+        RtPreparedSceneSnapshot prepared = preparedSnapshot(1L, 11L, 3L, 5L, 10_000L);
+        RtApiSceneTranslation combined = translator.translate(
+                persistent, dynamic, texture, prepared);
+        check(combined.passed(), "combined G6 transaction was blocked: " + combined);
+        check(combined.transaction().upserts().textures().size() == 2
+                        && combined.transaction().upserts().materials().size() == 2
+                        && combined.transaction().upserts().meshes().size() == 2
+                        && combined.transaction().upserts().instances().size() == 2,
+                "terrain/prepared assets did not share one transaction: "
+                        + combined.transaction());
+
+        RtPreparedSceneSnapshot removal = emptyPreparedSnapshot(2L, 12L, 3L, 5L);
+        RtApiSceneTranslation removals = translator.translate(
+                persistent, dynamic, texture, removal);
+        check(removals.passed()
+                        && removals.detail().contains("prepared-only")
+                        && removals.transaction().removals().meshIds().remaining() == 1
+                        && removals.transaction().removals().instanceIds().remaining() == 1
+                        && removals.transaction().removals().materialIds().remaining() == 1
+                        && removals.transaction().removals().textureIds().remaining() == 1,
+                "prepared retirements escaped the combined transaction: " + removals);
+
+        RtApiSceneTranslation duplicateOwnerIds = new RtRendererApiSceneTranslator().translate(
+                persistent, dynamic, texture,
+                duplicatePreparedIds(3L, 21L, 4L, 6L, 30_000L));
+        check(duplicateOwnerIds.failureCode() == RtApiSceneFailureCode.API_CONTRACT_REJECTION,
+                "duplicate prepared IDs escaped the transaction ledger: " + duplicateOwnerIds);
+
+        RtRendererApiSceneTranslator terrainOwner = new RtRendererApiSceneTranslator();
+        check(terrainOwner.translate(persistent, dynamic, texture).passed(),
+                "terrain ownership seed failed");
+        RtApiSceneTranslation emptyPrepared = terrainOwner.translate(
+                persistent, dynamic, texture, emptyPreparedSnapshot(4L, 31L, 5L, 7L));
+        check(emptyPrepared.passed()
+                        && emptyPrepared.transaction().removals().meshIds().remaining() == 0
+                        && emptyPrepared.transaction().removals().instanceIds().remaining() == 0,
+                "an empty prepared closure retired terrain-owned assets: " + emptyPrepared);
+
+        DynamicAssets collidingMaterial = dynamicAssets(40_000L, MATERIAL_ID);
+        RtApiSceneTranslation materialCollision = terrainOwner.translate(
+                persistent, dynamic, texture,
+                new RtPreparedSceneSnapshot(
+                        5L, 41L, 6L, 8L,
+                        new TextureAsset[]{collidingMaterial.texture()},
+                        new MaterialAsset[]{collidingMaterial.material()},
+                        new MeshAsset[]{collidingMaterial.mesh()},
+                        new SceneInstance[]{collidingMaterial.instance()}
+                ));
+        check(materialCollision.failureCode() == RtApiSceneFailureCode.API_CONTRACT_REJECTION,
+                "prepared material could overwrite a terrain-owned material: " + materialCollision);
+    }
+
+    private static void coalescedPreparedSnapshotIsSelfContained(
+            RtPersistentSceneSnapshot persistent,
+            RtDynamicSceneSnapshot dynamic,
+            RtResolvedTexture texture
+    ) {
+        DynamicAssets predecessor = dynamicAssets(50_000L, 50_002L);
+        DynamicAssets latest = dynamicAssets(60_000L, 60_002L);
+        RtPreparedSceneSnapshot coalescedLatest = new RtPreparedSceneSnapshot(
+                2L, 52L, 9L, 11L,
+                new TextureAsset[]{predecessor.texture(), latest.texture()},
+                new MaterialAsset[]{predecessor.material(), latest.material()},
+                new MeshAsset[]{predecessor.mesh(), latest.mesh()},
+                new SceneInstance[]{predecessor.instance(), latest.instance()}
+        );
+        RtApiSceneTranslation result = new RtRendererApiSceneTranslator().translate(
+                persistent, dynamic, texture, coalescedLatest);
+        check(result.passed()
+                        && result.textureUpserts() == 3
+                        && result.materialUpserts() == 3
+                        && result.meshUpserts() == 3
+                        && result.instanceUpserts() == 3,
+                "latest-only handoff lost a predecessor dependency: " + result);
+    }
+
+    private static RtPreparedSceneSnapshot preparedSnapshot(
+            long sceneRevision, long frame, long epoch, long generation, long baseId
+    ) {
+        DynamicAssets assets = dynamicAssets(baseId, baseId + 2L);
+        return new RtPreparedSceneSnapshot(
+                sceneRevision, frame, epoch, generation,
+                new TextureAsset[]{assets.texture()}, new MaterialAsset[]{assets.material()},
+                new MeshAsset[]{assets.mesh()}, new SceneInstance[]{assets.instance()}
+        );
+    }
+
+    private static RtPreparedSceneSnapshot duplicatePreparedIds(
+            long sceneRevision, long frame, long epoch, long generation, long baseId
+    ) {
+        DynamicAssets assets = dynamicAssets(baseId, baseId + 2L);
+        return new RtPreparedSceneSnapshot(
+                sceneRevision, frame, epoch, generation,
+                new TextureAsset[]{assets.texture(), assets.texture()},
+                new MaterialAsset[]{assets.material()}, new MeshAsset[]{assets.mesh()},
+                new SceneInstance[]{assets.instance()}
+        );
+    }
+
+    private static RtPreparedSceneSnapshot emptyPreparedSnapshot(
+            long sceneRevision, long frame, long epoch, long generation
+    ) {
+        return new RtPreparedSceneSnapshot(
+                sceneRevision, frame, epoch, generation,
+                new TextureAsset[0], new MaterialAsset[0], new MeshAsset[0],
+                new SceneInstance[0]
+        );
+    }
+
+    private static DynamicAssets dynamicAssets(long baseId, long materialId) {
+        TextureAsset texture = TextureAsset.color(
+                baseId + 1L, 1, 1, new byte[]{-1, -1, -1, -1});
+        MaterialAsset material = MaterialAsset.builder(materialId)
+                .baseColorTexture(texture)
+                .build();
+        MeshAsset mesh = MeshAsset.triangles(
+                baseId + 3L,
+                new float[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F},
+                new int[]{0, 1, 2}, material.id());
+        SceneInstance instance = SceneInstance.builder(baseId + 4L, mesh.id()).build();
+        return new DynamicAssets(texture, material, mesh, instance);
+    }
+
+    private record DynamicAssets(
+            TextureAsset texture,
+            MaterialAsset material,
+            MeshAsset mesh,
+            SceneInstance instance
+    ) {
     }
 
     private static RtRenderIr frame(

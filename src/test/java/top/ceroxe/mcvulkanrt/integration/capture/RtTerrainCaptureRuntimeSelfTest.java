@@ -12,6 +12,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
         sequentialQuadTopologySelfTest();
         cameraFrameContractSelfTest();
         sectionTransactionSelfTest();
+        replacementByteAccountingSelfTest();
         RtTerrainCaptureRuntime.reset();
         RtTerrainCaptureRuntime.beginFrame();
         ByteBuffer vertices = ByteBuffer.wrap(new byte[]{1, 2, 3, 4});
@@ -29,19 +30,29 @@ public final class RtTerrainCaptureRuntimeSelfTest {
                 4, 1, 0, 0, vertices, indices);
         RtTerrainCaptureRuntime.captureSection(17L, RtTerrainCaptureRuntime.CUTOUT_LAYER,
                 4, 1, 0, 0, vertices, indices);
+        RtTerrainCaptureRuntime.captureSection(17L, RtTerrainCaptureRuntime.TRANSLUCENT_LAYER,
+                4, 1, 0, 0, vertices, indices);
         RtTerrainCaptureRuntime.captureCamera(
                 new float[]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                 0, 0, 0
         );
         RtTerrainCaptureRuntime.Snapshot changed = RtTerrainCaptureRuntime.snapshot();
-        check(changed.replacements() == 1L && changed.captures() == 2L
-                        && changed.sections().size() == 2 && changed.readyForReplay(),
+        check(changed.replacements() == 1L && changed.captures() == 3L
+                        && changed.sections().size() == 3 && changed.readyForReplay()
+                        && changed.imageHasTranslucent(),
                 "geometry revision or layer identity did not converge: " + changed);
         check(RtTerrainCaptureRuntime.diagnostics().firstLayer() == RtTerrainCaptureRuntime.SOLID_LAYER
                         && RtTerrainCaptureRuntime.diagnostics().firstVertexByteOrder() == 0,
                 "first live layout evidence did not preserve the producer byte order");
         check(changed.sections().stream().anyMatch(section -> section.geometryRevision() == 2L),
                 "changed bytes did not advance geometry revision");
+        RtTerrainCaptureRuntime.beginFrame();
+        captureIdentityCamera();
+        RtRenderIr runtimeClosure = RtTerrainCaptureRuntime.latestRuntimeRenderIr();
+        check(runtimeClosure != null && runtimeClosure.sections().size() == 3,
+                "live runtime closure waited for the stationary image oracle");
+        check(RtTerrainCaptureRuntime.latestRuntimeRenderIr() == runtimeClosure,
+                "unchanged runtime scene rebuilt its immutable closure");
         RtRenderIr stableImage = null;
         for (int i = 0; i < 8; i++) {
             RtTerrainCaptureRuntime.beginFrame();
@@ -51,8 +62,8 @@ public final class RtTerrainCaptureRuntimeSelfTest {
                     "image gate exported before its stable-frame boundary: sample=" + i);
             stableImage = candidate == null ? stableImage : candidate;
         }
-        check(stableImage != null && stableImage.sections().size() == 2,
-                "image gate did not retain both opaque and cutout sections");
+        check(stableImage != null && stableImage.sections().size() == 3,
+                "image gate did not retain solid, cutout, and translucent sections");
         RtRenderIr sameFrameImage = RtTerrainCaptureRuntime.latestImageRenderIr();
         check(sameFrameImage == stableImage,
                 "same extraction frame rebuilt the stable immutable image handoff");
@@ -63,6 +74,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
         RtTerrainCaptureRuntime.Diagnostics imageDiagnostics = RtTerrainCaptureRuntime.diagnostics();
         check(imageDiagnostics.imageStableFrames() == imageDiagnostics.imageRequiredStableFrames()
                         && imageDiagnostics.imageHasSolid() && imageDiagnostics.imageHasCutout()
+                        && imageDiagnostics.imageHasTranslucent()
                         && imageDiagnostics.imageReady(),
                 "image gate diagnostics did not expose a complete stable prefix: " + imageDiagnostics);
         RtRenderIr latest = RtTerrainCaptureRuntime.latestRenderIr();
@@ -95,7 +107,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
         check(RtTerrainCaptureRuntime.diagnostics().rejectedMetadata()
                         == metadataBeforeFormatRejection + 1L,
                 "unsupported producer format was not observable as metadata rejection");
-        check(changed.toRenderIr().totalBytes() == 8L,
+        check(changed.toRenderIr().totalBytes() == 12L,
                 "IR byte accounting diverged from captured resources");
         RtTerrainCaptureRuntime.captureCamera(
                 new float[]{Float.NaN, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
@@ -112,7 +124,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
         RtTerrainCaptureRuntime.Diagnostics removed = RtTerrainCaptureRuntime.diagnostics();
         check(removed.residentGeometries() == 0 && removed.residentBytes() == 0L
                         && removed.removals() == 2L,
-                "section reset did not remove both layer resources: " + removed);
+                "section reset did not remove all layer resources: " + removed);
         RtTerrainCaptureRuntime.captureSection(17L, RtTerrainCaptureRuntime.SOLID_LAYER,
                 4, 1, 2, 1, ByteBuffer.allocate(4), ByteBuffer.allocate(0));
         RtTerrainCaptureRuntime.Diagnostics rejected = RtTerrainCaptureRuntime.diagnostics();
@@ -121,7 +133,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
                         && rejected.residentGeometries() == 0,
                 "invalid indexed payload was not rejected without residency: " + rejected);
         RtTerrainCaptureRuntime.reset();
-        System.out.println("CAPTURE_RUNTIME_PASS captures=2 reuses=1 replacements=1");
+        System.out.println("CAPTURE_RUNTIME_PASS captures=3 reuses=1 replacements=1 layers=3");
     }
 
     private static void sequentialQuadTopologySelfTest() {
@@ -169,24 +181,25 @@ public final class RtTerrainCaptureRuntimeSelfTest {
                         && RtTerrainCaptureRuntime.diagnostics().pendingBytes() == 0L,
                 "discarded candidate retained direct bytes");
 
-        RtTerrainCaptureTransaction both = RtTerrainCaptureRuntime.beginSectionTransaction(91L);
-        check(stage(both, RtTerrainCaptureRuntime.SOLID_LAYER, (byte) 1)
-                        && stage(both, RtTerrainCaptureRuntime.CUTOUT_LAYER, (byte) 2)
-                        && RtTerrainCaptureRuntime.commitSectionTransaction(both, 3),
-                "two-layer candidate did not commit atomically");
-        check(RtTerrainCaptureRuntime.diagnostics().residentGeometries() == 2
-                        && RtTerrainCaptureRuntime.diagnostics().residentBytes() == 24L
+        RtTerrainCaptureTransaction all = RtTerrainCaptureRuntime.beginSectionTransaction(91L);
+        check(stage(all, RtTerrainCaptureRuntime.SOLID_LAYER, (byte) 1)
+                        && stage(all, RtTerrainCaptureRuntime.CUTOUT_LAYER, (byte) 2)
+                        && stage(all, RtTerrainCaptureRuntime.TRANSLUCENT_LAYER, (byte) 3)
+                        && RtTerrainCaptureRuntime.commitSectionTransaction(all, 7),
+                "three-layer candidate did not commit atomically");
+        check(RtTerrainCaptureRuntime.diagnostics().residentGeometries() == 3
+                        && RtTerrainCaptureRuntime.diagnostics().residentBytes() == 36L
                         && RtTerrainCaptureRuntime.diagnostics().pendingBytes() == 0L,
                 "committed transaction residency accounting diverged");
 
         RtTerrainCaptureTransaction invalid = RtTerrainCaptureRuntime.beginSectionTransaction(91L);
         check(stage(invalid, RtTerrainCaptureRuntime.SOLID_LAYER, (byte) 9),
                 "replacement candidate was not staged");
-        check(!RtTerrainCaptureRuntime.commitSectionTransaction(invalid, 3)
-                        && RtTerrainCaptureRuntime.diagnostics().residentGeometries() == 2
-                        && RtTerrainCaptureRuntime.diagnostics().residentBytes() == 24L
+        check(!RtTerrainCaptureRuntime.commitSectionTransaction(invalid, 7)
+                        && RtTerrainCaptureRuntime.diagnostics().residentGeometries() == 3
+                        && RtTerrainCaptureRuntime.diagnostics().residentBytes() == 36L
                         && RtTerrainCaptureRuntime.diagnostics().pendingBytes() == 0L,
-                "incomplete two-layer transaction partially mutated residency");
+                "incomplete three-layer transaction partially mutated residency");
 
         RtTerrainCaptureTransaction solidOnly = RtTerrainCaptureRuntime.beginSectionTransaction(91L);
         check(stage(solidOnly, RtTerrainCaptureRuntime.SOLID_LAYER, (byte) 1)
@@ -211,6 +224,20 @@ public final class RtTerrainCaptureRuntimeSelfTest {
         check(RtTerrainCaptureRuntime.diagnostics().pendingBytes() == 0L
                         && RtTerrainCaptureRuntime.diagnostics().residentBytes() == 0L,
                 "runtime reset retained pending or resident bytes");
+    }
+
+    private static void replacementByteAccountingSelfTest() {
+        RtTerrainCaptureRuntime.reset();
+        RtTerrainCaptureRuntime.captureSection(
+                301L, RtTerrainCaptureRuntime.SOLID_LAYER,
+                12, 1, 0, 0, ByteBuffer.allocate(12), ByteBuffer.allocate(0));
+        RtTerrainCaptureRuntime.captureSection(
+                301L, RtTerrainCaptureRuntime.SOLID_LAYER,
+                12, 2, 0, 0, ByteBuffer.allocate(24), ByteBuffer.allocate(0));
+        RtTerrainCaptureRuntime.Diagnostics diagnostics = RtTerrainCaptureRuntime.diagnostics();
+        check(diagnostics.residentGeometries() == 1 && diagnostics.residentBytes() == 24L
+                        && diagnostics.replacements() == 1L,
+                "direct replacement retained the overwritten slot size: " + diagnostics);
     }
 
     private static boolean stage(

@@ -12,7 +12,7 @@ final class RtSemanticContractSelfTestCases {
         inventoryIsExhaustiveAndDeterministic();
         expectedMappingsAndInputBlockersAreHonest();
         snapshotCapabilityLossAndCompletionAreMechanical();
-        g11OwnersPromoteInputsWithoutHidingPerformanceDebt();
+        captureFirstG6OwnersPromoteInputsWithoutHidingPerformanceDebt();
         correctnessCapabilityLossFailsClosed();
         baselineMismatchFailsClosed();
         missingDuplicateAndUnknownAreGateFailures();
@@ -57,13 +57,13 @@ final class RtSemanticContractSelfTestCases {
         check(production.capabilityMatrix().probeStatus()
                         == RtRendererCapabilityMatrix.ProbeStatus.PASSED,
                 "processed build metadata/public API production probe failed");
-        check(production.fingerprint() == RtSemanticGate.auditedG11().fingerprint(),
-                "production and audited G11 reports diverged");
+        check(production.fingerprint() == RtSemanticGate.auditedCaptureFirstG6().fingerprint(),
+                "production and audited capture-first G6 reports diverged");
     }
 
     private static void inventoryIsExhaustiveAndDeterministic() {
-        RtSemanticGateReport first = RtSemanticGate.audited052();
-        RtSemanticGateReport second = RtSemanticGate.evaluate(RtRendererCapabilityMatrix.audited052());
+        RtSemanticGateReport first = RtSemanticGate.auditedBaseScene();
+        RtSemanticGateReport second = RtSemanticGate.evaluate(RtRendererCapabilityMatrix.audited102());
         check(first.classificationComplete() && first.scopePassed() && !first.gateFailed(),
                 "complete G6 inventory failed its scope");
         check(!first.replacementReady(), "classification completion was misreported as cutover readiness");
@@ -93,7 +93,7 @@ final class RtSemanticContractSelfTestCases {
     }
 
     private static void expectedMappingsAndInputBlockersAreHonest() {
-        RtSemanticGateReport report = RtSemanticGate.audited052();
+        RtSemanticGateReport report = RtSemanticGate.auditedBaseScene();
         supported(report, RtSemanticFeature.BLOCK_STATE_IDENTITY, RtGenericMapping.CPU_SECTION_MESH);
         supported(report, RtSemanticFeature.FLUID_FLOW_VECTOR_UV,
                 RtGenericMapping.CPU_SECTION_MESH);
@@ -139,19 +139,19 @@ final class RtSemanticContractSelfTestCases {
                 RtGenericMapping.FRAME_FOG);
 
         check(report.blockedByApiCount() == 0 && report.blockedByOwnerCount() == 0,
-                "0.5.2 still exposed an API blocker after directional diffuse publication");
+                "1.0.2 still exposed an API blocker after directional diffuse publication");
         check(report.blockedByInputCount() == report.blockedCount(),
                 "current G5 input blockers were not fully attributed");
     }
 
     private static void correctnessCapabilityLossFailsClosed() {
-        RtSemanticGateReport baseline = RtSemanticGate.audited052();
+        RtSemanticGateReport baseline = RtSemanticGate.auditedBaseScene();
         for (RtRendererCapability capability : RtRendererCapability.values()) {
             if (!capability.correctnessCapability() || !baseline.capabilityMatrix().supports(capability)) {
                 continue;
             }
             RtSemanticGateReport degraded = RtSemanticGate.evaluate(
-                    RtRendererCapabilityMatrix.audited052().without(capability));
+                    RtRendererCapabilityMatrix.audited102().without(capability));
             check(degraded.scopePassed(), "capability loss broke classification completeness");
             check(degraded.blockedByApiCount() > baseline.blockedByApiCount(),
                     "capability loss did not create an API blocker: " + capability);
@@ -163,18 +163,20 @@ final class RtSemanticContractSelfTestCases {
     }
 
     private static void snapshotCapabilityLossAndCompletionAreMechanical() {
-        RtRendererCapabilityMatrix renderer = RtRendererCapabilityMatrix.audited052();
-        RtSnapshotCapabilityMatrix g5 = RtSnapshotCapabilityMatrix.g5();
+        RtRendererCapabilityMatrix renderer = RtRendererCapabilityMatrix.audited102();
+        RtSnapshotCapabilityMatrix baseScene = RtSnapshotCapabilityMatrix.baseScene();
         for (RtSnapshotCapability capability : RtSnapshotCapability.values()) {
-            RtSemanticGateReport baseline = RtSemanticGate.evaluate(renderer, g5);
-            if (g5.supports(capability)) {
-                RtSemanticGateReport degraded = RtSemanticGate.evaluate(renderer, g5.without(capability));
+            RtSemanticGateReport baseline = RtSemanticGate.evaluate(renderer, baseScene);
+            if (baseScene.supports(capability)) {
+                RtSemanticGateReport degraded = RtSemanticGate.evaluate(
+                        renderer, baseScene.without(capability));
                 check(degraded.blockedCount() > baseline.blockedCount(),
                         "removing a G5 input did not block a dependent feature: " + capability);
                 check(degraded.blockedByInputCount() > baseline.blockedByInputCount(),
                         "G5 input loss was not attributed to input ownership: " + capability);
             } else {
-                RtSemanticGateReport completed = RtSemanticGate.evaluate(renderer, g5.with(capability));
+                RtSemanticGateReport completed = RtSemanticGate.evaluate(
+                        renderer, baseScene.with(capability));
                 check(completed.blockedCount() < baseline.blockedCount(),
                         "adding a missing snapshot input did not unblock any feature: " + capability);
                 check(completed.blockedByApiCount() == baseline.blockedByApiCount(),
@@ -183,24 +185,24 @@ final class RtSemanticContractSelfTestCases {
         }
     }
 
-    private static void g11OwnersPromoteInputsWithoutHidingPerformanceDebt() {
-        RtSemanticGateReport g6 = RtSemanticGate.audited052();
-        RtSemanticGateReport g11 = RtSemanticGate.auditedG11();
-        check(g6.blockedCount() > 0, "historical G6 input blockers disappeared");
-        check(g11.scopePassed() && g11.blockedCount() == 0
-                        && g11.supportedCount() == g11.featureCount()
-                        && g11.blockedByInputCount() == 0
-                        && g11.blockedByApiCount() == 0,
-                "completed G11 owners left correctness blockers after the 0.5.2 API upgrade");
-        check(g11.snapshotCapabilityMatrix().equals(RtSnapshotCapabilityMatrix.g11()),
-                "G11 semantic report used the wrong input surface");
-        check(g11.debtFeatureCount() > 0 && g11.debtOccurrenceCount() > 0
-                        && !g11.replacementReady(),
-                "semantic promotion incorrectly erased G12 performance debt");
+    private static void captureFirstG6OwnersPromoteInputsWithoutHidingPerformanceDebt() {
+        RtSemanticGateReport baseScene = RtSemanticGate.auditedBaseScene();
+        RtSemanticGateReport g6 = RtSemanticGate.auditedCaptureFirstG6();
+        check(baseScene.blockedCount() > 0, "incomplete base-scene input blockers disappeared");
+        check(g6.scopePassed() && g6.blockedCount() == 0
+                        && g6.supportedCount() == g6.featureCount()
+                        && g6.blockedByInputCount() == 0
+                        && g6.blockedByApiCount() == 0,
+                "capture-first G6 owners left correctness blockers with RTRendererAPI 1.0.2");
+        check(g6.snapshotCapabilityMatrix().equals(RtSnapshotCapabilityMatrix.captureFirstG6()),
+                "capture-first G6 semantic report used the wrong input surface");
+        check(g6.debtFeatureCount() > 0 && g6.debtOccurrenceCount() > 0
+                        && !g6.replacementReady(),
+                "semantic promotion incorrectly erased remaining performance debt");
 
         for (RtSnapshotCapability capability : RtSnapshotCapability.values()) {
-            check(g11.snapshotCapabilityMatrix().supports(capability),
-                    "G11 input owner missing from the promoted matrix: " + capability);
+            check(g6.snapshotCapabilityMatrix().supports(capability),
+                    "capture-first G6 input owner missing from the promoted matrix: " + capability);
         }
     }
 
@@ -228,32 +230,32 @@ final class RtSemanticContractSelfTestCases {
     }
 
     private static void missingDuplicateAndUnknownAreGateFailures() {
-        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited052();
-        RtSemanticClassification[] complete = RtSemanticGate.audited052().classifications();
+        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited102();
+        RtSemanticClassification[] complete = RtSemanticGate.auditedBaseScene().classifications();
 
         RtSemanticClassification[] missing = Arrays.copyOf(complete, complete.length - 1);
         RtSemanticGateReport missingReport = RtSemanticGate.audit(
-                matrix, RtSnapshotCapabilityMatrix.g5(), missing);
+                matrix, RtSnapshotCapabilityMatrix.baseScene(), missing);
         check(missingReport.gateFailed() && missingReport.missingCount() == 1,
                 "missing classification was not rejected");
 
         RtSemanticClassification[] duplicate = Arrays.copyOf(complete, complete.length + 1);
         duplicate[complete.length] = complete[0];
         RtSemanticGateReport duplicateReport = RtSemanticGate.audit(
-                matrix, RtSnapshotCapabilityMatrix.g5(), duplicate);
+                matrix, RtSnapshotCapabilityMatrix.baseScene(), duplicate);
         check(duplicateReport.gateFailed() && duplicateReport.duplicateCount() == 1,
                 "duplicate classification was not rejected");
 
         RtSemanticClassification[] unknown = complete.clone();
         unknown[0] = RtSemanticClassification.unknown(complete[0].feature());
         RtSemanticGateReport unknownReport = RtSemanticGate.audit(
-                matrix, RtSnapshotCapabilityMatrix.g5(), unknown);
+                matrix, RtSnapshotCapabilityMatrix.baseScene(), unknown);
         check(unknownReport.gateFailed() && unknownReport.unknownCount() == 1,
                 "UNKNOWN classification was not rejected");
     }
 
     private static void blockedFeaturesCannotReachTheLaterCompiler() {
-        RtSemanticGateReport report = RtSemanticGate.audited052();
+        RtSemanticGateReport report = RtSemanticGate.auditedBaseScene();
         check(report.requireSupported(RtSemanticFeature.ENTITY_PACKED_LIGHT).feature()
                         == RtSemanticFeature.ENTITY_PACKED_LIGHT,
                 "supported feature was rejected");
@@ -307,7 +309,7 @@ final class RtSemanticContractSelfTestCases {
     }
 
     private static void reportOwnsItsClassificationTable() {
-        RtSemanticGateReport report = RtSemanticGate.audited052();
+        RtSemanticGateReport report = RtSemanticGate.auditedBaseScene();
         RtSemanticClassification[] copy = report.classifications();
         copy[0] = null;
         check(report.classification(RtSemanticFeature.values()[0]) != null,
@@ -315,7 +317,7 @@ final class RtSemanticContractSelfTestCases {
     }
 
     private static void performanceDebtDoesNotMasqueradeAsCorrectnessFailure() {
-        RtSemanticGateReport report = RtSemanticGate.audited052();
+        RtSemanticGateReport report = RtSemanticGate.auditedBaseScene();
         RtSemanticClassification shading = report.classification(
                 RtSemanticFeature.LIGHT_SECTION_BLOCK_SKY);
         check(shading.verdict() == RtSemanticVerdict.SUPPORTED,

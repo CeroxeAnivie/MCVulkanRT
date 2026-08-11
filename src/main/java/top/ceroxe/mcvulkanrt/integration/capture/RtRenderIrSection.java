@@ -72,9 +72,12 @@ public final class RtRenderIrSection {
                 indexElementBytes, indexCount, vertexBytes, indexBytes,
                 new RtVertexLayout(vertexStride, vertexStride >= 12 ? 0 : -1,
                         -1, -1, -1, -1),
-                new RtMaterialBinding(layerId + 1L, layerId + 1L, layerId == 1 ? 1 : 0,
+                new RtMaterialBinding(layerId + 1L, layerId + 1L,
+                        layerId == 1 ? 1 : layerId == 2 ? 2 : 0,
                         layerId == 1 ? 0.5F : 0.0F),
-                layerId == 1 ? RtRasterSemantic.CUTOUT : RtRasterSemantic.OPAQUE,
+                layerId == 1 ? RtRasterSemantic.CUTOUT
+                        : layerId == 2 ? RtRasterSemantic.TRANSLUCENT
+                        : RtRasterSemantic.OPAQUE,
                 RtRenderIrTransform.identity()
         );
     }

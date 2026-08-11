@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.actor;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import top.ceroxe.mcvulkanrt.integration.asset.RtStableAssetIdLedger;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
@@ -295,8 +297,7 @@ public final class RtActorMaterialCompiler implements AutoCloseable {
     private static byte encode(Status status) { return (byte) (status.ordinal() + 1); }
 
     private static int argbToRgba8(int argb) {
-        return (argb >>> 16 & 0xff) | (argb >>> 8 & 0xff) << 8
-                | (argb & 0xff) << 16 | (argb >>> 24 & 0xff) << 24;
+        return RtRgba8.fromArgb(argb);
     }
 
     private static long mix(long value) {

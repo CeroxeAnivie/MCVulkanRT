@@ -13,20 +13,20 @@ public final class RtSemanticGate {
     private RtSemanticGate() {
     }
 
-    public static RtSemanticGateReport audited052() {
-        return AuditedHolder.REPORT;
+    public static RtSemanticGateReport auditedBaseScene() {
+        return AuditedBaseSceneHolder.REPORT;
     }
 
     public static RtSemanticGateReport audited102() {
-        return AuditedHolder.REPORT;
+        return AuditedBaseSceneHolder.REPORT;
     }
 
-    /** Audited 1.0.2 renderer capabilities paired with the completed legacy input owners. */
-    public static RtSemanticGateReport auditedG11() {
-        return AuditedG11Holder.REPORT;
+    /** Audited 1.0.2 renderer capabilities paired with every capture-first G6 input owner. */
+    public static RtSemanticGateReport auditedCaptureFirstG6() {
+        return AuditedCaptureFirstG6Holder.REPORT;
     }
 
-    /** Runtime G6 proof: the loaded public API probe paired only with G5-owned inputs. */
+    /** Runtime G6 proof: the loaded public API probe paired with every installed G6 input owner. */
     public static RtSemanticGateReport runtimeG6() {
         return RuntimeG6Holder.REPORT;
     }
@@ -36,7 +36,7 @@ public final class RtSemanticGate {
     }
 
     public static RtSemanticGateReport evaluate(RtRendererCapabilityMatrix capabilities) {
-        return evaluate(capabilities, RtSnapshotCapabilityMatrix.g5());
+        return evaluate(capabilities, RtSnapshotCapabilityMatrix.baseScene());
     }
 
     public static RtSemanticGateReport evaluate(
@@ -162,23 +162,26 @@ public final class RtSemanticGate {
         return RtSemanticBlockReason.NONE;
     }
 
-    private static final class AuditedHolder {
+    private static final class AuditedBaseSceneHolder {
         private static final RtSemanticGateReport REPORT =
                 evaluate(RtRendererCapabilityMatrix.audited102());
     }
 
-    private static final class AuditedG11Holder {
+    private static final class AuditedCaptureFirstG6Holder {
         private static final RtSemanticGateReport REPORT = evaluate(
-                RtRendererCapabilityMatrix.audited102(), RtSnapshotCapabilityMatrix.g11());
+                RtRendererCapabilityMatrix.audited102(),
+                RtSnapshotCapabilityMatrix.captureFirstG6());
     }
 
     private static final class RuntimeG6Holder {
         private static final RtSemanticGateReport REPORT = evaluate(
-                RtRendererPublicApiProbe.probeProduction(), RtSnapshotCapabilityMatrix.g5());
+                RtRendererPublicApiProbe.probeProduction(),
+                RtSnapshotCapabilityMatrix.captureFirstG6());
     }
 
     private static final class ProductionHolder {
         private static final RtSemanticGateReport REPORT = evaluate(
-                RtRendererPublicApiProbe.probeProduction(), RtSnapshotCapabilityMatrix.g11());
+                RtRendererPublicApiProbe.probeProduction(),
+                RtSnapshotCapabilityMatrix.captureFirstG6());
     }
 }

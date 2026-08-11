@@ -25,11 +25,42 @@ public final class RtFramePrimitiveTransactionSelfTest {
         failedMappedMaterialDoesNotConsumeIdentity();
         mixedFramePrimitiveFailureLeavesNoPartialState();
         movingHistoryAdvancesOnlyAfterSubmission();
+        atomicSceneAcceptancePinsExactPublication();
         acceptedPublicationSurvivesNewerActiveFrame();
         changedMovingPayloadInvalidatesExactReuse();
         movingIdentitySurvivesCrossBlockMotionAndSubmissionReordering();
         emptyFrameRemovesResidencyAndResetRejectsStaleGeneration();
         System.out.println("G12_FRAME_PRIMITIVE_TRANSACTION_PASS");
+    }
+
+    private static void atomicSceneAcceptancePinsExactPublication() {
+        RtAssetResourceGeneration resources = RtAssetTestResources.cubeWithTextureLogicalKey(
+                GENERATION, SPRITE_KEY_A
+        );
+        RtTransientFrameOwner owner = activeOwner();
+        try (RtTransientSceneCompiler compiler = new RtTransientSceneCompiler(
+                () -> resources, id -> sprite(GENERATION, id)
+        )) {
+            beginFrame(owner, GENERATION, 331L);
+            addMovingBlock(
+                    owner, position(8, 9, 10), position(11, 12, 13),
+                    new Matrix4f().translation(1.0F, 2.0F, 3.0F), SPRITE_A
+            );
+            owner.endFrame();
+            check(compiler.publish(owner, owner.snapshot())
+                            && compiler.canAcceptPreparedAndPinFramePrimitivePublication(331L),
+                    "atomic dynamic acceptance preflight rejected an exact prepared revision");
+            check(compiler.acceptPreparedAndPinFramePrimitivePublication(331L),
+                    "atomic dynamic acceptance did not commit and pin");
+            RtFramePrimitivePublication publication = compiler.framePrimitivePublication(331L);
+            check(publication != null && publication.environmentRevision() == 331L
+                            && publication.batch().size() == 1,
+                    "atomic dynamic acceptance lost its primitive publication");
+            check(!compiler.acceptPreparedAndPinFramePrimitivePublication(331L),
+                    "accepted dynamic revision could be committed twice");
+        } finally {
+            owner.close();
+        }
     }
 
     private static void failedMappedMaterialDoesNotConsumeIdentity() {

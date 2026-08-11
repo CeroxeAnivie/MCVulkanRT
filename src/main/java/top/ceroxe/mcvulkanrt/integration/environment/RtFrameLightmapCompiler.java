@@ -5,11 +5,12 @@ import top.ceroxe.rt.renderer.api.LightmapState;
 /** Exact CPU transcription of Minecraft 26.2 {@code lightmap.fsh}. */
 public final class RtFrameLightmapCompiler {
     private RtFrameEnvironmentSnapshot.Lightmap cachedInput;
+    private long cachedRevision = -1L;
     private LightmapState cachedState = LightmapState.fullIntensity();
 
     public LightmapState compile(long revision, RtFrameEnvironmentSnapshot.Lightmap input) {
         if (revision <= 0L) throw new IllegalArgumentException("lightmap revision must be positive");
-        if (input.equals(cachedInput)) return cachedState;
+        if (revision == cachedRevision && input.equals(cachedInput)) return cachedState;
         int[] texels = new int[LightmapState.ENTRY_COUNT];
         for (int block = 0; block < LightmapState.AXIS_SIZE; block++) {
             for (int sky = 0; sky < LightmapState.AXIS_SIZE; sky++) {
@@ -17,12 +18,14 @@ public final class RtFrameLightmapCompiler {
             }
         }
         cachedInput = input;
+        cachedRevision = revision;
         cachedState = new LightmapState(revision, texels);
         return cachedState;
     }
 
     public void reset() {
         cachedInput = null;
+        cachedRevision = -1L;
         cachedState = LightmapState.fullIntensity();
     }
 

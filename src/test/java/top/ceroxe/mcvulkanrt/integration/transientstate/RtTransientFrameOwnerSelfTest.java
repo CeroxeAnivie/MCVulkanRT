@@ -16,6 +16,7 @@ public final class RtTransientFrameOwnerSelfTest {
     public static void main(String[] args) throws InterruptedException {
         verifyLifecycleAndBudgets();
         verifyParticlePayload();
+        verifyVanillaSmoothParticleLightDomain();
         verifyVanillaParticleScaleDomain();
         verifyMovingBlockFinalQuadTransaction();
         verifyMovingBlockFinalQuadHotPath();
@@ -212,6 +213,49 @@ public final class RtTransientFrameOwnerSelfTest {
                         && owner.particleSnapshot(1).scale() == -0.25F,
                 "vanilla zero/negative final particle scales were rejected or changed");
         owner.close();
+    }
+
+    /**
+     * Flame/glow/portal particles legally use LightCoordsUtil.addSmoothBlockEmission, whose
+     * smoothPack ABI is distinct from the normal block/sky nibble packing. The capture boundary
+     * must retain that exact value while still rejecting values outside either vanilla domain.
+     */
+    private static void verifyVanillaSmoothParticleLightDomain() {
+        RtTransientFrameOwner owner = new RtTransientFrameOwner();
+        owner.observeLevelTransition(1L);
+        owner.applyLevelTransition(1L, 1L, true);
+        check(owner.beginFrame(), "smooth-light particle frame was rejected");
+        bindFrame(owner, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        owner.recordParticle(
+                false, 1, 0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 0.0F, 1.0F,
+                0.25F, 0.0F, 1.0F, 0.0F, 1.0F,
+                -1, 0x000000B1
+        );
+        owner.endFrame();
+        RtTransientGateSnapshot accepted = owner.snapshot();
+        check(!accepted.gateFailed() && accepted.currentCount(RtTransientKind.PARTICLE_QUAD) == 1L
+                        && owner.particleSnapshot(0).packedLight() == 0x000000B1,
+                "vanilla smooth particle light 0xb1 was rejected or changed");
+        owner.close();
+
+        RtTransientFrameOwner invalid = new RtTransientFrameOwner();
+        invalid.observeLevelTransition(1L);
+        invalid.applyLevelTransition(1L, 1L, true);
+        check(invalid.beginFrame(), "invalid-light particle frame was rejected before payload");
+        bindFrame(invalid, 1L, 1L, 0.0D, 64.0D, 0.0D);
+        invalid.recordParticle(
+                false, 1, 0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 0.0F, 1.0F,
+                0.25F, 0.0F, 1.0F, 0.0F, 1.0F,
+                -1, 0x01000001
+        );
+        invalid.endFrame();
+        check(invalid.snapshot().gateFailed()
+                        && invalid.snapshot().firstFailureSite()
+                                == RtTransientFailureSite.PARTICLE_QUAD,
+                "invalid particle light escaped the strict dual-ABI validator");
+        invalid.close();
     }
 
     /**

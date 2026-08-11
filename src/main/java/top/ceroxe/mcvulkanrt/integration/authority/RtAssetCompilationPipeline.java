@@ -85,6 +85,14 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     private RtSnapshotFailureStage lastFailureStage = RtSnapshotFailureStage.NONE;
     private int maximumCaptureDeferrals;
     private int polledDeferrals;
+    /**
+     * A held replacement candidate already consumed a residency vacancy in
+     * {@link RtSectionResidencyPolicy#pollHeldCandidate()}.  Keeping this bit next to the
+     * poll result prevents the caller from accidentally charging the candidate through the
+     * ordinary admission path a second time, which would immediately start another swap and
+     * starve the camera region forever.
+     */
+    private boolean polledHeldCandidateAdmission;
     private boolean cameraPrioritySuppressedForTick;
     private int authorityBlockedScansThisTick;
     /**
@@ -230,7 +238,10 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
                     cameraPrioritySuppressedForTick = true;
                     continue;
                 }
-                RtSectionResidencyPolicy.Admission residencyAdmission = residency.admission(sectionKey);
+                RtSectionResidencyPolicy.Admission residencyAdmission = resolveResidencyAdmission(
+                        residency, sectionKey, polledHeldCandidateAdmission
+                );
+                polledHeldCandidateAdmission = false;
                 if (residencyAdmission != RtSectionResidencyPolicy.Admission.ADMIT) {
                     if (residencyAdmission == RtSectionResidencyPolicy.Admission.DEFER
                             && !registry.requeueReadySection(sectionKey)) gateFailed = true;
@@ -615,6 +626,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
     }
 
     private long pollNextSection(boolean deferredFirst) {
+        polledHeldCandidateAdmission = false;
         // The registry ready queue is already bounded and coalesces by Section key. Consuming it
         // while ordered G3/G4 work is outstanding only moves the same owner into a second queue
         // after an avoidable live preflight. Leave every hint in its original queue until the
@@ -639,6 +651,7 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         }
         long held = residency.pollHeldCandidate();
         if (held != RtReadySectionQueue.EMPTY) {
+            polledHeldCandidateAdmission = true;
             polledDeferrals = deferredSections.cancel(held);
             return wakeAuthorityBlockedHint(held);
         }
@@ -670,6 +683,22 @@ final class RtAssetCompilationPipeline implements AutoCloseable {
         }
         polledDeferrals = 0;
         return RtReadySectionQueue.EMPTY;
+    }
+
+    /**
+     * Preserves the single-admission contract between the replacement handoff owner and the
+     * normal ready-Section path.  A held candidate has already consumed the exact vacancy created
+     * by its paired retirement; sending it through {@code policy.admission()} again would reserve
+     * a second victim instead of compiling the candidate.
+     */
+    static RtSectionResidencyPolicy.Admission resolveResidencyAdmission(
+            RtSectionResidencyPolicy policy,
+            long sectionKey,
+            boolean heldCandidateAlreadyAdmitted
+    ) {
+        return heldCandidateAlreadyAdmitted
+                ? RtSectionResidencyPolicy.Admission.ADMIT
+                : policy.admission(sectionKey);
     }
 
     /**

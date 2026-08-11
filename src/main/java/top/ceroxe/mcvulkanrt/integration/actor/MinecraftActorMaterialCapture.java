@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Cold-on-first-identity freezer for exact vanilla model material facts. */
-final class MinecraftActorMaterialCapture {
+public final class MinecraftActorMaterialCapture {
     private static final int CAPACITY = 1 << 16;
     private static final String PRIMARY_SAMPLER = "Sampler0";
     private static final IdentityHashMap<RenderType, Integer> RENDER_TYPE_IDS =
@@ -33,6 +33,9 @@ final class MinecraftActorMaterialCapture {
             new IdentityHashMap<>();
     private static final RtActorSpriteDefinition[] SPRITE_DEFINITIONS =
             new RtActorSpriteDefinition[CAPACITY];
+    private static final RtActorRenderTypeDefinition[] RENDER_TYPE_DEFINITIONS =
+            new RtActorRenderTypeDefinition[CAPACITY];
+    private static final boolean[] RENDER_TYPE_REGISTERED = new boolean[CAPACITY];
     private static long resourceGeneration;
     private static int nextRenderTypeId;
     private static int nextSpriteId;
@@ -46,6 +49,8 @@ final class MinecraftActorMaterialCapture {
         resourceGeneration = generation;
         RENDER_TYPE_IDS.clear();
         RENDER_TYPE_SEMANTICS.clear();
+        java.util.Arrays.fill(RENDER_TYPE_DEFINITIONS, 0, nextRenderTypeId, null);
+        java.util.Arrays.fill(RENDER_TYPE_REGISTERED, 0, nextRenderTypeId, false);
         SPRITE_IDS.clear();
         java.util.Arrays.fill(SPRITE_DEFINITIONS, 0, nextSpriteId, null);
         nextRenderTypeId = 0;
@@ -53,9 +58,28 @@ final class MinecraftActorMaterialCapture {
     }
 
     static int renderTypeId(RenderType renderType) {
+        RtActorRenderTypeDefinition definition = captureRenderType(renderType, resourceGeneration);
+        int id = definition.renderTypeId();
+        if (RENDER_TYPE_REGISTERED[id]) return id;
+        if (!McAuthorityObservers.registerActorRenderType(definition)) {
+            throw new IllegalStateException("actor render-type definition was rejected");
+        }
+        RENDER_TYPE_REGISTERED[id] = true;
+        return id;
+    }
+
+    /**
+     * Freezes a render type without publishing it into the historical actor owner.
+     * Final-geometry capture owns the resulting immutable definition directly.
+     */
+    public static synchronized RtActorRenderTypeDefinition captureRenderType(
+            RenderType renderType,
+            long generation
+    ) {
         Objects.requireNonNull(renderType, "renderType");
+        activateGeneration(generation);
         Integer known = RENDER_TYPE_IDS.get(renderType);
-        if (known != null) return known;
+        if (known != null) return RENDER_TYPE_DEFINITIONS[known];
         RenderTypeAccessor type = (RenderTypeAccessor) renderType;
         String name = Objects.requireNonNull(type.mcvulkanrt$name(), "renderType.name");
         RenderSetup setup = Objects.requireNonNull(type.mcvulkanrt$state(), "renderType.state");
@@ -78,7 +102,10 @@ final class MinecraftActorMaterialCapture {
                 sampler == null ? 0 : sampler.getMaxAnisotropy(),
                 state.mcvulkanrt$useLightmap(), state.mcvulkanrt$useOverlay(), bindings.size()
         );
-        if (semanticId >= 0) return semanticId;
+        if (semanticId >= 0) {
+            RENDER_TYPE_IDS.put(renderType, semanticId);
+            return Objects.requireNonNull(RENDER_TYPE_DEFINITIONS[semanticId]);
+        }
         if (nextRenderTypeId == CAPACITY) {
             throw new IllegalStateException("actor render-type identity capacity exhausted");
         }
@@ -87,9 +114,7 @@ final class MinecraftActorMaterialCapture {
         RtActorRenderTypeDefinition definition = freeze(
                 id, name, pipeline, primaryLocation, samplerDefinition, state, bindings.size()
         );
-        if (!McAuthorityObservers.registerActorRenderType(definition)) {
-            throw new IllegalStateException("actor render-type definition was rejected");
-        }
+        RENDER_TYPE_DEFINITIONS[id] = definition;
         RENDER_TYPE_SEMANTICS.insert(
                 name, pipeline, primaryLocation,
                 sampler != null,
@@ -104,10 +129,10 @@ final class MinecraftActorMaterialCapture {
         // RenderTypes find the canonical semantic entry and are never added to this strong map.
         RENDER_TYPE_IDS.put(renderType, id);
         nextRenderTypeId++;
-        return id;
+        return definition;
     }
 
-    static Matrix4f textureTransform(RenderType renderType) {
+    public static Matrix4f textureTransform(RenderType renderType) {
         Objects.requireNonNull(renderType, "renderType");
         RenderSetupAccessor state = (RenderSetupAccessor) (Object)
                 ((RenderTypeAccessor) renderType).mcvulkanrt$state();

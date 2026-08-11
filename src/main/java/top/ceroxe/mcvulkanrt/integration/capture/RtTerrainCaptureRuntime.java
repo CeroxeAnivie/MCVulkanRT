@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Production-side bounded registry for the minimum terrain capture.
  *
- * <p>The registry stores resolved opaque/cutout resources, not RenderSection objects. A matching
+ * <p>The registry stores resolved solid/cutout/translucent resources, not RenderSection objects. A matching
  * fingerprint reuses the previous immutable resource; a changed fingerprint advances exactly one
  * geometry revision. Overflow fails closed instead of evicting an identity that a future instance
  * could still reference.
@@ -20,13 +20,19 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class RtTerrainCaptureRuntime {
     public static final int SOLID_LAYER = 0;
     public static final int CUTOUT_LAYER = 1;
+    public static final int TRANSLUCENT_LAYER = 2;
     public static final long BLOCK_ATLAS_TEXTURE_ID = 0x4D43_2B42_4C4F_434BL;
     private static final long SOLID_MATERIAL_ID = 0x4D43_2B53_4F4C_4944L;
     private static final long CUTOUT_MATERIAL_ID = 0x4D43_2B43_5554_4FL;
+    private static final long TRANSLUCENT_MATERIAL_ID = 0x4D43_2B54_5241_4E53L;
+    private static final int ALL_LAYER_MASK = 7;
+    private static final int[] CAPTURE_LAYERS = {SOLID_LAYER, CUTOUT_LAYER, TRANSLUCENT_LAYER};
     private static final RtMaterialBinding SOLID_MATERIAL = new RtMaterialBinding(
             SOLID_MATERIAL_ID, BLOCK_ATLAS_TEXTURE_ID, 0, 0.0F);
     private static final RtMaterialBinding CUTOUT_MATERIAL = new RtMaterialBinding(
             CUTOUT_MATERIAL_ID, BLOCK_ATLAS_TEXTURE_ID, 1, 0.5F);
+    private static final RtMaterialBinding TRANSLUCENT_MATERIAL = new RtMaterialBinding(
+            TRANSLUCENT_MATERIAL_ID, BLOCK_ATLAS_TEXTURE_ID, 2, 0.0F);
     private static final int MAX_RESIDENT_GEOMETRIES = 16_384;
     private static final long MAX_RESIDENT_BYTES = 512L * 1024L * 1024L;
     private static final int MAX_CANONICAL_BINDINGS = 64;
@@ -106,6 +112,7 @@ public final class RtTerrainCaptureRuntime {
     private static long pendingBytes;
     private static int solidResidentCount;
     private static int cutoutResidentCount;
+    private static int translucentResidentCount;
     private static int firstLayoutFingerprint;
     private static int firstLayer = -1;
     private static int firstVertexByteOrder;
@@ -123,6 +130,15 @@ public final class RtTerrainCaptureRuntime {
     private static RtRenderIr cachedImageRenderIr;
     private static List<RtRenderIrSection> cachedSections = List.of();
     private static long cachedSectionsRevision = -1L;
+    /**
+     * Runtime handoff is deliberately independent from the stationary image oracle. Minecraft
+     * keeps compiling and replacing sections while the player enters a world; waiting for a
+     * fixed number of unchanged frames in that period makes every downstream owner observe
+     * {@code null} forever. This cache is keyed only by the immutable scene generation because
+     * camera-only motion is carried by the frame provider, not by the API scene transaction.
+     */
+    private static RtRenderIr cachedRuntimeRenderIr;
+    private static long cachedRuntimeSceneRevision = -1L;
 
     private RtTerrainCaptureRuntime() {
     }
@@ -173,10 +189,15 @@ public final class RtTerrainCaptureRuntime {
 
     /** Returns the stable material identity for the resolved block atlas layer. */
     public static RtMaterialBinding materialBinding(int layerId) {
-        if (layerId != SOLID_LAYER && layerId != CUTOUT_LAYER) {
+        if (!isCaptureLayer(layerId)) {
             throw new IllegalArgumentException("layerId is outside the capture layer range");
         }
-        return layerId == CUTOUT_LAYER ? CUTOUT_MATERIAL : SOLID_MATERIAL;
+        return switch (layerId) {
+            case SOLID_LAYER -> SOLID_MATERIAL;
+            case CUTOUT_LAYER -> CUTOUT_MATERIAL;
+            case TRANSLUCENT_LAYER -> TRANSLUCENT_MATERIAL;
+            default -> throw new IllegalArgumentException("layerId is outside the capture layer range");
+        };
     }
 
     public static synchronized void captureSection(
@@ -191,7 +212,7 @@ public final class RtTerrainCaptureRuntime {
             ByteBuffer vertexBytes,
             ByteBuffer indexBytes
     ) {
-        if (layerId != SOLID_LAYER && layerId != CUTOUT_LAYER) {
+        if (!isCaptureLayer(layerId)) {
             reject(RejectReason.LAYER);
             return;
         }
@@ -228,7 +249,7 @@ public final class RtTerrainCaptureRuntime {
             ByteBuffer indexBytes
     ) {
         if (transaction == null || transaction.closed() || transaction.failed()) return false;
-        if (layerId != SOLID_LAYER && layerId != CUTOUT_LAYER) {
+        if (!isCaptureLayer(layerId)) {
             reject(RejectReason.LAYER);
             transaction.fail();
             return false;
@@ -315,7 +336,7 @@ public final class RtTerrainCaptureRuntime {
     }
 
     /**
-     * Commits both terrain layers atomically. An absent layer is an explicit retirement, while a
+     * Commits all terrain layers atomically. An absent layer is an explicit retirement, while a
      * candidate that never reached this method is discarded and cannot enter residency.
      */
     public static synchronized boolean commitSectionTransaction(
@@ -323,7 +344,8 @@ public final class RtTerrainCaptureRuntime {
             int expectedLayers
     ) {
         if (transaction == null || transaction.closed() || transaction.failed()
-                || (expectedLayers & ~3) != 0 || transaction.observedLayers() != expectedLayers) {
+                || (expectedLayers & ~ALL_LAYER_MASK) != 0
+                || transaction.observedLayers() != expectedLayers) {
             if (transaction != null && !transaction.closed()) {
                 pendingBytes -= transaction.pendingBytes();
                 transaction.close();
@@ -333,41 +355,36 @@ public final class RtTerrainCaptureRuntime {
             return false;
         }
         long sectionNode = transaction.sectionNode();
-        long solidIdentity = geometryIdentity(sectionNode, SOLID_LAYER);
-        long cutoutIdentity = geometryIdentity(sectionNode, CUTOUT_LAYER);
-        Integer oldSolid = RESIDENT.get(solidIdentity);
-        Integer oldCutout = RESIDENT.get(cutoutIdentity);
-        if (!validateReuse(transaction, SOLID_LAYER, oldSolid)
-                || !validateReuse(transaction, CUTOUT_LAYER, oldCutout)) {
-            pendingBytes -= transaction.pendingBytes();
-            transaction.close();
-            rejectedCommit = increment(rejectedCommit);
-            rejected = increment(rejected);
-            return false;
+        for (int layerId : CAPTURE_LAYERS) {
+            Integer previousSlot = RESIDENT.get(geometryIdentity(sectionNode, layerId));
+            if (!validateReuse(transaction, layerId, previousSlot)) {
+                pendingBytes -= transaction.pendingBytes();
+                transaction.close();
+                rejectedCommit = increment(rejectedCommit);
+                rejected = increment(rejected);
+                return false;
+            }
         }
 
-        RtRenderIrSection solidCandidate = finalCandidate(transaction, SOLID_LAYER, oldSolid);
-        RtRenderIrSection cutoutCandidate = finalCandidate(transaction, CUTOUT_LAYER, oldCutout);
         long projectedBytes = residentBytes;
         int removedSlots = 0;
         int newSlots = 0;
-        if ((expectedLayers & 1) == 0 && oldSolid != null) {
-            projectedBytes -= slotTotalBytes(oldSolid);
-            removedSlots++;
+        for (int layerId : CAPTURE_LAYERS) {
+            int layerBit = layerBit(layerId);
+            Integer previousSlot = RESIDENT.get(geometryIdentity(sectionNode, layerId));
+            RtRenderIrSection candidate = transaction.section(layerId);
+            if ((expectedLayers & layerBit) == 0 && previousSlot != null) {
+                projectedBytes -= slotTotalBytes(previousSlot);
+                removedSlots++;
+            }
+            if (candidate != null) {
+                if (previousSlot != null) projectedBytes -= slotTotalBytes(previousSlot);
+                else newSlots++;
+                projectedBytes = Math.addExact(projectedBytes, candidate.totalBytes());
+            }
         }
-        if ((expectedLayers & 2) == 0 && oldCutout != null) {
-            projectedBytes -= slotTotalBytes(oldCutout);
-            removedSlots++;
-        }
-        if (solidCandidate != null) {
-            if (oldSolid != null) projectedBytes -= slotTotalBytes(oldSolid); else newSlots++;
-            projectedBytes = Math.addExact(projectedBytes, solidCandidate.totalBytes());
-        }
-        if (cutoutCandidate != null) {
-            if (oldCutout != null) projectedBytes -= slotTotalBytes(oldCutout); else newSlots++;
-            projectedBytes = Math.addExact(projectedBytes, cutoutCandidate.totalBytes());
-        }
-        int availableSlots = FREE_SLOTS.size() + (MAX_RESIDENT_GEOMETRIES - nextSlot);
+        int availableSlots = FREE_SLOTS.size() + (MAX_RESIDENT_GEOMETRIES - nextSlot)
+                + removedSlots;
         if (RESIDENT.size() - removedSlots + newSlots > MAX_RESIDENT_GEOMETRIES
                 || newSlots > availableSlots || projectedBytes < 0L
                 || projectedBytes > MAX_RESIDENT_BYTES) {
@@ -379,32 +396,32 @@ public final class RtTerrainCaptureRuntime {
         }
 
         boolean changed = false;
-        if ((expectedLayers & 1) == 0 && oldSolid != null) {
-            removeSlot(solidIdentity, oldSolid);
-            changed = true;
+        boolean retired = false;
+        for (int layerId : CAPTURE_LAYERS) {
+            long identity = geometryIdentity(sectionNode, layerId);
+            Integer previousSlot = RESIDENT.get(identity);
+            if ((expectedLayers & layerBit(layerId)) == 0 && previousSlot != null) {
+                removeSlot(identity, previousSlot);
+                changed = true;
+                retired = true;
+            }
         }
-        if ((expectedLayers & 2) == 0 && oldCutout != null) {
-            removeSlot(cutoutIdentity, oldCutout);
-            changed = true;
+        for (int layerId : CAPTURE_LAYERS) {
+            long identity = geometryIdentity(sectionNode, layerId);
+            Integer previousSlot = RESIDENT.get(identity);
+            RtRenderIrSection candidate = finalCandidate(transaction, layerId, previousSlot);
+            if (candidate != null) {
+                publishCandidate(identity, previousSlot, candidate,
+                        transaction.fingerprint(layerId));
+                changed = true;
+            } else if ((expectedLayers & layerBit(layerId)) != 0) {
+                reuses = increment(reuses);
+            }
         }
-        if (solidCandidate != null) {
-            publishCandidate(solidIdentity, oldSolid, solidCandidate,
-                    transaction.fingerprint(SOLID_LAYER));
-            changed = true;
-        }
-        if (cutoutCandidate != null) {
-            publishCandidate(cutoutIdentity, oldCutout, cutoutCandidate,
-                    transaction.fingerprint(CUTOUT_LAYER));
-            changed = true;
-        }
-        if ((expectedLayers & 1) != 0 && solidCandidate == null) reuses = increment(reuses);
-        if ((expectedLayers & 2) != 0 && cutoutCandidate == null) reuses = increment(reuses);
         if (changed) {
             residentBytes = projectedBytes;
             sceneRevision = increment(sceneRevision);
-            if ((expectedLayers & 1) == 0 || (expectedLayers & 2) == 0) {
-                removals = increment(removals);
-            }
+            if (retired) removals = increment(removals);
         }
         pendingBytes -= transaction.pendingBytes();
         transaction.close();
@@ -472,8 +489,12 @@ public final class RtTerrainCaptureRuntime {
         long fingerprint;
         long contentFingerprint;
         long materialRevision = materialRevision(material);
-        RtRasterSemantic rasterSemantic = layerId == CUTOUT_LAYER
-                ? RtRasterSemantic.CUTOUT : RtRasterSemantic.OPAQUE;
+        RtRasterSemantic rasterSemantic = switch (layerId) {
+            case SOLID_LAYER -> RtRasterSemantic.OPAQUE;
+            case CUTOUT_LAYER -> RtRasterSemantic.CUTOUT;
+            case TRANSLUCENT_LAYER -> RtRasterSemantic.TRANSLUCENT;
+            default -> throw new IllegalArgumentException("layerId is outside the capture layer range");
+        };
         try {
             contentFingerprint = RtRenderIrSection.fingerprintContent(
                     layerId, materialRevision, layout, vertexCount, indexElementBytes,
@@ -534,11 +555,12 @@ public final class RtTerrainCaptureRuntime {
         long revision = prepared.previousSlot() == null ? 1L
                 : increment(SLOT_GEOMETRY_REVISIONS[prepared.previousSlot()]);
         RtRenderIrSection section = prepared.section().withGeometryRevision(revision);
+        long previousBytes = prepared.previousSlot() == null
+                ? 0L : slotTotalBytes(prepared.previousSlot());
         storeSection(slot, prepared.fingerprint(), section);
         RESIDENT.put(prepared.identity(), slot);
         residentBytes = Math.addExact(
-                Math.subtractExact(residentBytes, prepared.previousSlot() == null
-                        ? 0L : slotTotalBytes(prepared.previousSlot())), prepared.incomingBytes());
+                Math.subtractExact(residentBytes, previousBytes), prepared.incomingBytes());
         if (firstLayer < 0) {
             firstLayoutFingerprint = section.vertexLayout().hashCode();
             firstLayer = section.layerId();
@@ -602,21 +624,15 @@ public final class RtTerrainCaptureRuntime {
         if (!CAMERA.capture(viewProjection, x, y, z, FRAME_SEQUENCE.get())) resetImageStability();
     }
 
-    /** Removes both terrain layer resources when vanilla resets or reassigns a render section. */
+    /** Removes every terrain layer resource when vanilla resets or reassigns a render section. */
     public static synchronized void removeSection(long sectionNode) {
         boolean removed = false;
-        Integer solid = RESIDENT.remove(geometryIdentity(sectionNode, SOLID_LAYER));
-        if (solid != null) {
-            residentBytes -= slotTotalBytes(solid);
-            clearSlot(solid);
-            FREE_SLOTS.addLast(solid);
-            removed = true;
-        }
-        Integer cutout = RESIDENT.remove(geometryIdentity(sectionNode, CUTOUT_LAYER));
-        if (cutout != null) {
-            residentBytes -= slotTotalBytes(cutout);
-            clearSlot(cutout);
-            FREE_SLOTS.addLast(cutout);
+        for (int layerId : CAPTURE_LAYERS) {
+            Integer slot = RESIDENT.remove(geometryIdentity(sectionNode, layerId));
+            if (slot == null) continue;
+            residentBytes -= slotTotalBytes(slot);
+            clearSlot(slot);
+            FREE_SLOTS.addLast(slot);
             removed = true;
         }
         if (removed) {
@@ -633,7 +649,8 @@ public final class RtTerrainCaptureRuntime {
                 frameSequence, sceneRevision, currentCamera,
                 sections,
                 captureAttempts, captures, reuses, replacements, rejected,
-                solidResidentCount > 0, cutoutResidentCount > 0
+                solidResidentCount > 0, cutoutResidentCount > 0,
+                translucentResidentCount > 0
         );
     }
 
@@ -644,6 +661,33 @@ public final class RtTerrainCaptureRuntime {
     public static synchronized RtRenderIr latestRenderIr() {
         Snapshot snapshot = snapshot();
         return snapshot.readyForReplay() ? snapshot.toRenderIr() : null;
+    }
+
+    /**
+     * Returns the newest bounded resident terrain closure for the live capture-first chain.
+     *
+     * <p>This is intentionally not the image-oracle gate. The oracle needs a stationary frame so
+     * a human/reference comparison cannot accidentally sample a half-loaded world; the runtime
+     * compiler instead needs each valid resident closure as soon as it exists so chunk rebuilds
+     * and dynamic content do not stall behind an unrelated visual-evidence policy.</p>
+     */
+    public static synchronized RtRenderIr latestRuntimeRenderIr() {
+        long frameSequence = FRAME_SEQUENCE.get();
+        RtRenderIrCamera currentCamera = CAMERA.current(frameSequence);
+        if (currentCamera == null || RESIDENT.isEmpty()
+                || (IMAGE_REQUIRE_SOLID && solidResidentCount == 0)
+                || (IMAGE_REQUIRE_CUTOUT && cutoutResidentCount == 0)) {
+            return null;
+        }
+        if (cachedRuntimeRenderIr != null
+                && cachedRuntimeSceneRevision == sceneRevision) {
+            return cachedRuntimeRenderIr;
+        }
+        cachedRuntimeRenderIr = new RtRenderIr(
+                frameSequence, sceneRevision, currentCamera, currentSections()
+        );
+        cachedRuntimeSceneRevision = sceneRevision;
+        return cachedRuntimeRenderIr;
     }
 
     /**
@@ -722,7 +766,8 @@ public final class RtTerrainCaptureRuntime {
                 camera.current(),
                 firstLayoutFingerprint, firstLayer, firstVertexByteOrder,
                 imageStableFrames, IMAGE_STABLE_FRAMES, RESIDENT.size(),
-                hasLayer(SOLID_LAYER), hasLayer(CUTOUT_LAYER), imageReady
+                hasLayer(SOLID_LAYER), hasLayer(CUTOUT_LAYER),
+                hasLayer(TRANSLUCENT_LAYER), imageReady
         );
     }
 
@@ -756,11 +801,14 @@ public final class RtTerrainCaptureRuntime {
         pendingBytes = 0L;
         solidResidentCount = 0;
         cutoutResidentCount = 0;
+        translucentResidentCount = 0;
         firstLayoutFingerprint = 0;
         firstLayer = -1;
         firstVertexByteOrder = 0;
         cachedSections = List.of();
         cachedSectionsRevision = -1L;
+        cachedRuntimeRenderIr = null;
+        cachedRuntimeSceneRevision = -1L;
         resetImageStability();
         FRAME_SEQUENCE.set(0L);
     }
@@ -791,7 +839,19 @@ public final class RtTerrainCaptureRuntime {
 
     private static boolean hasLayer(int layerId) {
         return layerId == SOLID_LAYER ? solidResidentCount > 0
-                : layerId == CUTOUT_LAYER && cutoutResidentCount > 0;
+                : layerId == CUTOUT_LAYER ? cutoutResidentCount > 0
+                : layerId == TRANSLUCENT_LAYER && translucentResidentCount > 0;
+    }
+
+    private static boolean isCaptureLayer(int layerId) {
+        return layerId >= SOLID_LAYER && layerId <= TRANSLUCENT_LAYER;
+    }
+
+    private static int layerBit(int layerId) {
+        if (!isCaptureLayer(layerId)) {
+            throw new IllegalArgumentException("layerId is outside the capture layer range");
+        }
+        return 1 << layerId;
     }
 
     private static boolean sameCamera(RtRenderIrCamera first, RtRenderIrCamera second) {
@@ -856,6 +916,7 @@ public final class RtTerrainCaptureRuntime {
         if (SLOT_SECTIONS[slot] == null) {
             if (section.layerId() == SOLID_LAYER) solidResidentCount++;
             else if (section.layerId() == CUTOUT_LAYER) cutoutResidentCount++;
+            else if (section.layerId() == TRANSLUCENT_LAYER) translucentResidentCount++;
         }
         SLOT_IDENTITIES[slot] = section.sectionKey();
         SLOT_FINGERPRINTS[slot] = fingerprint;
@@ -896,6 +957,7 @@ public final class RtTerrainCaptureRuntime {
         if (previous != null) {
             if (previous.layerId() == SOLID_LAYER) solidResidentCount--;
             else if (previous.layerId() == CUTOUT_LAYER) cutoutResidentCount--;
+            else if (previous.layerId() == TRANSLUCENT_LAYER) translucentResidentCount--;
         }
         SLOT_SECTIONS[slot] = null;
         SLOT_VERTEX_BYTES[slot] = null;
@@ -999,6 +1061,7 @@ public final class RtTerrainCaptureRuntime {
             int imageResidentSections,
             boolean imageHasSolid,
             boolean imageHasCutout,
+            boolean imageHasTranslucent,
             boolean imageReady
     ) {
     }
@@ -1014,7 +1077,8 @@ public final class RtTerrainCaptureRuntime {
             long replacements,
             long rejected,
             boolean imageHasSolid,
-            boolean imageHasCutout
+            boolean imageHasCutout,
+            boolean imageHasTranslucent
     ) {
         public Snapshot {
             sections = List.copyOf(sections);

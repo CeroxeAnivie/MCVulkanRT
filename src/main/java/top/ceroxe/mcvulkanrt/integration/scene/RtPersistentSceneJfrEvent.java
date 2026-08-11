@@ -13,6 +13,7 @@ import jdk.jfr.StackTrace;
 @StackTrace(false)
 final class RtPersistentSceneJfrEvent extends Event {
     long frameSequence;
+    long sourceSceneRevision;
     long sceneRevision;
     int meshCount;
     int instanceCount;
@@ -35,6 +36,7 @@ final class RtPersistentSceneJfrEvent extends Event {
         RtPersistentSceneJfrEvent event = new RtPersistentSceneJfrEvent();
         if (!event.shouldCommit()) return;
         event.frameSequence = snapshot == null ? -1L : snapshot.frameSequence();
+        event.sourceSceneRevision = snapshot == null ? -1L : snapshot.sourceSceneRevision();
         event.sceneRevision = diagnostics.sceneRevision();
         event.meshCount = diagnostics.meshCount();
         event.instanceCount = diagnostics.instanceCount();

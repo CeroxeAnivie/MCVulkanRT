@@ -15,6 +15,7 @@ public final class RtRendererApiProviderHandoffSelfTest {
         inFlightCompletionBlocksDeltaAdvance();
         providerBackpressureRetriesSameTransaction();
         completionMismatchFailsClosed();
+        nestedProviderFailureKeepsActionableCause();
         System.out.println("G5_PROVIDER_HANDOFF_PASS");
     }
 
@@ -84,6 +85,21 @@ public final class RtRendererApiProviderHandoffSelfTest {
         check(handoff.snapshot().admittedTransactions() == 1L
                         && handoff.snapshot().completedTransactions() == 0L,
                 "failed completion altered success counters");
+    }
+
+    private static void nestedProviderFailureKeepsActionableCause() {
+        ControlledGateway gateway = new ControlledGateway();
+        RtRendererApiProviderHandoff handoff = new RtRendererApiProviderHandoff(gateway);
+        handoff.submit(success(SceneTransaction.empty(23L)));
+        gateway.lastTicket.completeFailure(
+                RtLifecycleFailureCode.SCENE_VALIDATION_REJECTED,
+                new IllegalStateException("renderer command failed",
+                        new IllegalArgumentException("mesh 9 references missing material 7"))
+        );
+        RtRendererApiProviderHandoff.HandoffResult result = handoff.pump();
+        check(result.state() == RtRendererApiProviderHandoff.State.BLOCKED
+                        && result.detail().contains("mesh 9 references missing material 7"),
+                "provider failure hid its actionable cause: " + result);
     }
 
     private static RtApiSceneTranslation success(SceneTransaction transaction) {

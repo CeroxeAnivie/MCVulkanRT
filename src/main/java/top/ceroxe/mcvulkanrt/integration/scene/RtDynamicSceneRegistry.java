@@ -158,6 +158,27 @@ public final class RtDynamicSceneRegistry {
         return snapshot;
     }
 
+    /**
+     * Rebinds an unchanged immutable resource closure to the newest capture frame. Camera/frame
+     * progress is not a scene transaction, but the API source-frame contract still requires the
+     * closure to identify the frame which supplied the persistent terrain snapshot. The maps and
+     * all resource revisions remain shared, so this operation allocates only the small snapshot
+     * shell and never rebuilds or republishes dynamic assets.
+     */
+    public synchronized RtDynamicSceneSnapshot rebindSourceFrame(long sourceFrameSequence) {
+        if (snapshot == null || sourceFrameSequence < 0L
+                || sourceFrameSequence < snapshot.sourceFrameSequence()) {
+            return null;
+        }
+        if (sourceFrameSequence == snapshot.sourceFrameSequence()) return snapshot;
+        snapshot = new RtDynamicSceneSnapshot(
+                snapshot.frameSequence(), lastDynamicSceneRevision, lastTopologyRevision,
+                lastMaterialRevision, sourceFrameSequence, publishedInstances,
+                publishedMaterials, publishedTextures, snapshot.fingerprint()
+        );
+        return snapshot;
+    }
+
     public synchronized RtDynamicSceneDiagnostics diagnostics() {
         return new RtDynamicSceneDiagnostics(
                 lastFrameSequence, lastDynamicSceneRevision, lastTopologyRevision,

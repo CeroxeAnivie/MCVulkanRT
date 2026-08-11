@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Exact CPU expansion of vanilla rain/snow columns into one frame-replaced world-space mesh. */
@@ -124,7 +126,8 @@ final class RtTransientWeatherMeshBuilder {
         if (!Float.isFinite(alpha)) {
             throw new IllegalArgumentException("weather alpha is non-finite");
         }
-        int rgba8 = Integer.rotateLeft(((int) Math.floor(alpha * 255.0F) << 24) | 0x00ff_ffff, 8);
+        int rgba8 = RtRgba8.fromRgbAlpha(0x00ff_ffff,
+                (int) Math.floor(alpha * 255.0F));
         for (int offset = 0; offset < 4; offset++) {
             int light = (vertex + offset) * 2;
             lightmap[light] = blockLight;

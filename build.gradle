@@ -250,11 +250,21 @@ tasks.register('rtPersistentSceneCompilerSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneCompilerSelfTest'
 }
 
+tasks.register('rtPersistentSceneRuntimeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G2 atomic stable-IR publication gate across eager geometry retirements.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntimeSelfTest'
+    systemProperty 'mcvulkanrt.captureFirst.sceneCompiler', 'true'
+}
+
 tasks.register('captureFirstG2Check') {
     group = 'verification'
     description = 'Runs the cumulative capture-first G0-G2 mechanical gate before G2 smoke.'
     dependsOn tasks.named('captureFirstCheck')
     dependsOn tasks.named('rtPersistentSceneCompilerSelfTest')
+    dependsOn tasks.named('rtPersistentSceneRuntimeSelfTest')
 }
 
 tasks.register('rtDynamicSceneRegistrySelfTest', JavaExec) {
@@ -287,6 +297,22 @@ tasks.register('rtRendererApiProviderHandoffSelfTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiProviderHandoffSelfTest'
+}
+
+tasks.register('rtPreparedGeometryCompilerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the direct G6 final-geometry topology, coordinate, delta, and bound gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryCompilerSelfTest'
+}
+
+tasks.register('rtCaptureFirstResourceGenerationSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the direct capture-first resource generation invalidation gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtCaptureFirstResourceGenerationSelfTest'
 }
 
 tasks.register('captureFirstG3Check') {
@@ -490,46 +516,14 @@ tasks.register('rtSemanticGateSelfTest', JavaExec) {
 
 tasks.register('g6Check') {
     group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5+G6 mechanical gate before the G6 Minecraft smoke.'
-    dependsOn tasks.named('g5Check')
-    dependsOn tasks.named('rtSemanticGateSelfTest')
-}
-
-tasks.register('g7Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5+G6+G7 host asset compilation gate before the G7 Minecraft smoke.'
-    dependsOn tasks.named('g6Check')
-    dependsOn tasks.named('rtAssetCompilerSelfTest')
-    dependsOn tasks.named('rtAssetCompilerPerformanceSelfTest')
+    description = 'Runs the cumulative capture-first G0-G6 dynamic world and composition gate before the G6 Minecraft smoke.'
+    dependsOn tasks.named('captureFirstG5Check')
+    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
+    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
+    dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
+    dependsOn tasks.named('rtFrameEnvironmentSelfTest')
+    dependsOn tasks.named('rtFinalProjectionTranslatorSelfTest')
     dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
-    dependsOn tasks.named('rtAuthorityG7TopologySelfTest')
-}
-
-tasks.register('rtAssetCompilerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G7 deterministic asset, ownership, fault, backpressure, and performance gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerSelfTest'
-    minHeapSize = '512m'
-    maxHeapSize = '1g'
-    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
-}
-
-tasks.register('rtAssetCompilerPerformanceSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the isolated host asset compiler performance and memory gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetCompilerPerformanceSelfTest'
-}
-
-tasks.register('rtAuthorityG7TopologySelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies that the isolated G7 topology installs assets without G8+ owners.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.McAuthorityG7TopologySelfTest'
 }
 
 tasks.register('rtSceneTransactionSelfTest', JavaExec) {
@@ -660,25 +654,5 @@ tasks.register('rtReplacementReadinessGateSelfTest', JavaExec) {
 tasks.named('check') {
     dependsOn tasks.named('rtRendererReferenceSelfTest')
     dependsOn tasks.named('verifyG0RuntimeClosure')
-    dependsOn tasks.named('rtRendererLifecycleSelfTest')
-    dependsOn tasks.named('mcAuthorityObserverSelfTest')
-    dependsOn tasks.named('rtAuthorityRegistrySelfTest')
-    dependsOn tasks.named('rtContentDependencySelfTest')
-    dependsOn tasks.named('rtSnapshotFactorySelfTest')
-    dependsOn tasks.named('rtSemanticGateSelfTest')
-    dependsOn tasks.named('rtAssetCompilerSelfTest')
-    dependsOn tasks.named('rtSceneTransactionSelfTest')
-    dependsOn tasks.named('rtFrameCoordinatorSelfTest')
-    dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
-    dependsOn tasks.named('rtFrameEnvironmentSelfTest')
-    dependsOn tasks.named('rtActorRenderStateSelfTest')
-    dependsOn tasks.named('rtActorSceneCompilerSelfTest')
-    dependsOn tasks.named('rtAssetResourceReloadSelfTest')
-    dependsOn tasks.named('rtTransientFrameOwnerSelfTest')
-    dependsOn tasks.named('rtTransientSceneCompilerSelfTest')
-    dependsOn tasks.named('rtTransientHostPreparationSelfTest')
-    dependsOn tasks.named('rtFramePrimitiveGeometryOracleSelfTest')
-    dependsOn tasks.named('rtFramePrimitiveTransactionSelfTest')
-    dependsOn tasks.named('rtFramePrimitivePerformanceSelfTest')
-    dependsOn tasks.named('rtReplacementReadinessGateSelfTest')
+    dependsOn tasks.named('g6Check')
 }

@@ -10,17 +10,24 @@ public final class RtSemanticGateSelfTest {
         RtSemanticContractSelfTestCases.runAll();
         RtSemanticPerformanceSelfTestCases.PerformanceSample performance =
                 RtSemanticPerformanceSelfTestCases.runAll();
-        RtSemanticGateReport report = RtSemanticGate.audited052();
+        RtSemanticGateReport report = RtSemanticGate.production();
+        RtSemanticGateReport incompleteInputBaseline = RtSemanticGate.auditedBaseScene();
+        if (!report.scopePassed() || report.blockedCount() != 0
+                || report.supportedCount() != report.featureCount()) {
+            throw new AssertionError("capture-first G6 production semantic surface is incomplete");
+        }
         System.out.printf(
                 "G6_HOST_PASS features=%d supported=%d blocked=%d blockedByApi=%d "
                         + "blockedByInput=%d unknown=%d missing=%d duplicate=%d "
-                        + "highCost=%d debtFeatures=%d debtOccurrences=%d fingerprint=%s "
+                        + "incompleteInputBaselineBlocked=%d highCost=%d debtFeatures=%d "
+                        + "debtOccurrences=%d fingerprint=%s "
                         + "evaluationsPerSecond=%d allocatedBytesPerEvaluation=%d "
                         + "lookupsPerSecond=%d lookupAllocatedBytes=%d elapsedNanos=%d%n",
                 report.featureCount(), report.supportedCount(), report.blockedCount(),
                 report.blockedByApiCount(), report.blockedByInputCount(),
                 report.unknownCount(), report.missingCount(), report.duplicateCount(),
-                report.highCostFeatureCount(), report.debtFeatureCount(),
+                incompleteInputBaseline.blockedCount(), report.highCostFeatureCount(),
+                report.debtFeatureCount(),
                 report.debtOccurrenceCount(), Long.toUnsignedString(report.fingerprint(), 16),
                 performance.evaluationsPerSecond(), performance.allocatedBytesPerEvaluation(),
                 performance.lookupsPerSecond(), performance.lookupAllocatedBytes(),

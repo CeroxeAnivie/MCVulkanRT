@@ -3,7 +3,7 @@ package top.ceroxe.mcvulkanrt.integration.capture;
 import java.util.Objects;
 
 /**
- * A bounded, two-layer candidate assembled before vanilla commits a compiled section.
+ * A bounded, three-layer candidate assembled before vanilla commits a compiled section.
  *
  * <p>The object owns only immutable Render IR sections. It deliberately has no reference to a
  * Minecraft mesh or task; the mixin keeps that boundary object at the edge and drops this candidate
@@ -13,8 +13,10 @@ public final class RtTerrainCaptureTransaction {
     private final long sectionNode;
     private RtRenderIrSection solid;
     private RtRenderIrSection cutout;
+    private RtRenderIrSection translucent;
     private long solidFingerprint;
     private long cutoutFingerprint;
+    private long translucentFingerprint;
     private int observedLayers;
     private long pendingBytes;
     private boolean failed;
@@ -51,6 +53,7 @@ public final class RtTerrainCaptureTransaction {
         return switch (layerId) {
             case RtTerrainCaptureRuntime.SOLID_LAYER -> solid;
             case RtTerrainCaptureRuntime.CUTOUT_LAYER -> cutout;
+            case RtTerrainCaptureRuntime.TRANSLUCENT_LAYER -> translucent;
             default -> throw new IllegalArgumentException("layerId is outside the transaction range");
         };
     }
@@ -59,6 +62,7 @@ public final class RtTerrainCaptureTransaction {
         return switch (layerId) {
             case RtTerrainCaptureRuntime.SOLID_LAYER -> solidFingerprint;
             case RtTerrainCaptureRuntime.CUTOUT_LAYER -> cutoutFingerprint;
+            case RtTerrainCaptureRuntime.TRANSLUCENT_LAYER -> translucentFingerprint;
             default -> throw new IllegalArgumentException("layerId is outside the transaction range");
         };
     }
@@ -77,9 +81,12 @@ public final class RtTerrainCaptureTransaction {
         if (layerId == RtTerrainCaptureRuntime.SOLID_LAYER) {
             solid = candidate;
             solidFingerprint = fingerprint;
-        } else {
+        } else if (layerId == RtTerrainCaptureRuntime.CUTOUT_LAYER) {
             cutout = candidate;
             cutoutFingerprint = fingerprint;
+        } else {
+            translucent = candidate;
+            translucentFingerprint = fingerprint;
         }
         pendingBytes += candidate.totalBytes();
     }
@@ -91,7 +98,8 @@ public final class RtTerrainCaptureTransaction {
         }
         observedLayers |= layerBit;
         if (layerId == RtTerrainCaptureRuntime.SOLID_LAYER) solidFingerprint = fingerprint;
-        else cutoutFingerprint = fingerprint;
+        else if (layerId == RtTerrainCaptureRuntime.CUTOUT_LAYER) cutoutFingerprint = fingerprint;
+        else translucentFingerprint = fingerprint;
     }
 
     void fail() {
@@ -102,6 +110,7 @@ public final class RtTerrainCaptureTransaction {
         closed = true;
         solid = null;
         cutout = null;
+        translucent = null;
         pendingBytes = 0L;
     }
 
@@ -112,6 +121,7 @@ public final class RtTerrainCaptureTransaction {
     private static int bit(int layerId) {
         if (layerId == RtTerrainCaptureRuntime.SOLID_LAYER) return 1;
         if (layerId == RtTerrainCaptureRuntime.CUTOUT_LAYER) return 2;
+        if (layerId == RtTerrainCaptureRuntime.TRANSLUCENT_LAYER) return 4;
         throw new IllegalArgumentException("layerId is outside the transaction range");
     }
 }

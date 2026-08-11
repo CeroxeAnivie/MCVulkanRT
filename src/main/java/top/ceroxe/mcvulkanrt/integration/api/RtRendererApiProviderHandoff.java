@@ -202,8 +202,19 @@ final class RtRendererApiProviderHandoff implements AutoCloseable {
     }
 
     private static String detail(Throwable failure) {
-        String message = failure.getMessage();
-        return message == null || message.isBlank() ? failure.getClass().getSimpleName() : message;
+        if (failure == null) return "unknown provider failure";
+        StringBuilder detail = new StringBuilder(160);
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 4 && detail.length() < 512; depth++) {
+            if (depth != 0) detail.append(" <- ");
+            detail.append(current.getClass().getSimpleName());
+            String message = current.getMessage();
+            if (message != null && !message.isBlank()) detail.append(": ").append(message);
+            Throwable cause = current.getCause();
+            if (cause == current) break;
+            current = cause;
+        }
+        return detail.length() <= 512 ? detail.toString() : detail.substring(0, 512);
     }
 
     enum State {

@@ -86,6 +86,8 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
     private final LongOpenHashSet acceptedMaterialIds = new LongOpenHashSet();
 
     private long resourceGeneration;
+    /** Last immutable delta which crossed the local acceptance boundary. */
+    private RtTransientSceneDelta lastAcceptedDelta;
     private long[] particleMaterialIds = new long[16];
     private RtTransientSceneDelta prepared;
     private long blockerKindMask;
@@ -212,6 +214,14 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
         return prepared;
     }
 
+    /**
+     * Returns the last complete delta known to this compiler. A blocked or not-yet-published
+     * frame returns null; callers must never infer a valid revision from an absent delta.
+     */
+    public RtTransientSceneDelta currentDelta() {
+        return lastAcceptedDelta;
+    }
+
     public RtTransientSceneCompilerStatus lastStatus() {
         return lastStatus;
     }
@@ -264,12 +274,35 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
                 && framePrimitiveCompiler.canAcceptPrepared(environmentRevision);
     }
 
+    public boolean canAcceptPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return !closed && prepared != null
+                && preparedMaterialState != null
+                && prepared.environmentRevision() == environmentRevision
+                && framePrimitiveCompiler.canAcceptPreparedAndPin(environmentRevision);
+    }
+
     public boolean acceptPrepared(long environmentRevision) {
-        if (!canAcceptPrepared(environmentRevision)) return false;
+        return acceptPrepared(environmentRevision, false);
+    }
+
+    /** Accepts the persistent delta and its exact frame primitive publication as one unit. */
+    public boolean acceptPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return acceptPrepared(environmentRevision, true);
+    }
+
+    private boolean acceptPrepared(long environmentRevision, boolean pinFramePrimitive) {
+        boolean acceptable = pinFramePrimitive
+                ? canAcceptPreparedAndPinFramePrimitivePublication(environmentRevision)
+                : canAcceptPrepared(environmentRevision);
+        if (!acceptable) return false;
         RtTransientSceneDelta accepted = prepared;
         // Frame-primitive acceptance is prebuilt and assignment-only. Commit it before updating
         // the auxiliary dedup ledgers so no validation/publication exception can leave half state.
-        framePrimitiveCompiler.acceptPrepared(environmentRevision);
+        if (pinFramePrimitive) {
+            framePrimitiveCompiler.acceptPreparedAndPin(environmentRevision);
+        } else {
+            framePrimitiveCompiler.acceptPrepared(environmentRevision);
+        }
         materials = preparedMaterialState;
         preparedMaterialState = null;
         for (int index = 0; index < accepted.textureCount(); index++) {
@@ -295,6 +328,7 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
             if (id == LEASH_MESH_ID) activeLeashMesh = false;
         }
         prepared = null;
+        lastAcceptedDelta = accepted;
         assets.clearStaging();
         acceptedBatches++;
         blockerKindMask = 0L;
@@ -308,6 +342,7 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
     public boolean resetAfterAcceptedSceneReset(long generation) {
         if (!canResetAfterAcceptedSceneReset(generation)) return false;
         prepared = null;
+        lastAcceptedDelta = null;
         assets.clearStaging();
         acceptedTextureIds.clear();
         acceptedMaterialIds.clear();
@@ -328,6 +363,7 @@ public final class RtTransientSceneCompiler implements AutoCloseable {
 
     public void discardPreparedAndClose() {
         prepared = null;
+        lastAcceptedDelta = null;
         framePrimitiveCompiler.discardPrepared();
         assets.clearStaging();
         close();

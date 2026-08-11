@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import top.ceroxe.mcvulkanrt.RtClientRuntimeProfile;
 import top.ceroxe.mcvulkanrt.integration.asset.RtSpriteAnimationMetadataCarrier;
 import top.ceroxe.mcvulkanrt.mixin.SpriteAnimatedTextureAccessor;
 import top.ceroxe.mcvulkanrt.mixin.SpriteAnimationFrameAccessor;
@@ -32,12 +33,18 @@ public final class RtVanillaBlockAtlasPayloadCapture {
     }
 
     public static boolean enabled() {
-        return Boolean.getBoolean(ENABLE_PROPERTY);
+        return RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION
+                || Boolean.getBoolean(ENABLE_PROPERTY);
     }
 
     /** Builds a detached candidate before vanilla begins the GPU upload. */
     public static Prepared prepare(SpriteLoader.Preparations preparations) {
         if (!enabled()) return null;
+        return new Prepared(assemble(TEXTURE_ID, preparations));
+    }
+
+    /** Shared CPU atlas assembly used by the final-geometry material path. */
+    static RtResolvedTexture assemble(long textureId, SpriteLoader.Preparations preparations) {
         if (preparations == null || preparations.width() <= 0 || preparations.height() <= 0
                 || preparations.mipLevel() < 0) {
             throw new IllegalArgumentException("atlas preparations are invalid");
@@ -85,10 +92,9 @@ public final class RtVanillaBlockAtlasPayloadCapture {
         }
         // Revision is assigned only after vanilla's upload returns successfully.  The temporary
         // positive value satisfies the detached payload invariant without publishing the candidate.
-        RtResolvedTexture payload = RtBlockAtlasAssembler.assemble(
-                TEXTURE_ID, 1L, preparations.width(), preparations.height(),
+        return RtBlockAtlasAssembler.assemble(
+                textureId, 1L, preparations.width(), preparations.height(),
                 preparations.mipLevel() + 1, sprites);
-        return new Prepared(payload);
     }
 
     /** Publishes a prepared candidate after vanilla has completed its upload. */

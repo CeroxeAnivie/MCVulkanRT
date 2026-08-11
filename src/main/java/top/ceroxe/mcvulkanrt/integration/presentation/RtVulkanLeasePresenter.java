@@ -38,6 +38,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
     private long framesRetiredForPresentFailure;
     private long surfaceBlitMisses;
     private long readinessBlitSkips;
+    private long surfaceTargetTransitionFrames;
     private long targetMismatchFrames;
     private long historyTextureCreations;
     private long worldCompositions;
@@ -104,7 +105,9 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
             ensureSession(Objects.requireNonNull(minecraftDevice, "minecraftDevice"));
             Objects.requireNonNull(mainTarget, "mainTarget");
             session.retireCompleted();
-            ensureHistory(gpuDevice, minecraftDevice, mainTarget);
+            boolean surfaceTargetTransition = ensureHistory(
+                    gpuDevice, minecraftDevice, mainTarget
+            );
             presentingLease = queuedLease;
             boolean freshFrame = presentingLease != null;
             GpuFrameLease.FrameDescriptor descriptor = null;
@@ -121,7 +124,15 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                     presentingLease = null;
                     descriptor = null;
                     freshFrame = false;
-                    targetMismatchFrames++;
+                    if (surfaceTargetTransition) {
+                        // A frame rendered for the immediately previous main-target extent/format
+                        // is expected during Minecraft's startup/resize transition. It is retired
+                        // before GPU use and remains separately observable; only a mismatch against
+                        // an already stable target is a presentation-contract failure signal.
+                        surfaceTargetTransitionFrames++;
+                    } else {
+                        targetMismatchFrames++;
+                    }
                 }
             }
             if (!freshFrame && !historyReady) {
@@ -286,7 +297,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 gpuSubmissions, externalSemaphoreReleases, cpuReleases,
                 locallyClosedLeases + sessionClosed, framesPresented,
                 framesRetiredForPresentFailure, surfaceBlitMisses, readinessBlitSkips,
-                targetMismatchFrames, historyTextureCreations,
+                surfaceTargetTransitionFrames, targetMismatchFrames, historyTextureCreations,
                 session == null ? 0L : session.contextWaits(),
                 session == null ? 0L : session.contextWaitMaximumNanos(),
                 lastFrameSequence, lastRenderedSceneRevision, lastPresentedNanos,
@@ -309,7 +320,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
         }
     }
 
-    private void ensureHistory(
+    private boolean ensureHistory(
             GpuDevice gpuDevice,
             VulkanDevice vulkanDevice,
             VulkanGpuTexture mainTarget
@@ -319,7 +330,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                 && vulkanHistoryTexture.getWidth(0) == mainTarget.getWidth(0)
                 && vulkanHistoryTexture.getHeight(0) == mainTarget.getHeight(0)
                 && vulkanHistoryTexture.getFormat() == mainTarget.getFormat();
-        if (matches) return;
+        if (matches) return false;
         dropHistory();
         GpuTexture created = gpuDevice.createTexture(
                 "MCVulkanRT RT World History",
@@ -346,6 +357,7 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
         // submit the initialization first so host call order cannot invert the two queues.
         // This path runs only on first cutover and resize, never once per frame.
         vulkanDevice.createCommandEncoder().submit();
+        return true;
     }
 
     private void dropHistory() {

@@ -182,7 +182,7 @@ public final class RtAssetCompilerSelfTest {
             try {
                 check(result.quadCount() == 6, "AO changed a cube's visible face topology");
                 var colors = result.mesh().vertexColorsRgba8();
-                check(colors.get(0) == 0x7f7f7fff && colors.get(4) == 0xffffffff,
+                check(colors.get(0) == 0xff7f7f7f && colors.get(4) == 0xffffffff,
                         "AO path did not retain vanilla cardinal face brightness");
             } finally {
                 result.close();
@@ -203,7 +203,7 @@ public final class RtAssetCompilerSelfTest {
              RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
             RtAssetBuildResult result = built(compiler, fixture.capture());
             try {
-                check(result.mesh().vertexColorsRgba8().get(4) == 0x666666ff,
+                check(result.mesh().vertexColorsRgba8().get(4) == 0xff666666,
                         "AO corner did not preserve vanilla four-sample occlusion brightness");
             } finally {
                 result.close();
@@ -223,7 +223,7 @@ public final class RtAssetCompilerSelfTest {
              RtAssetCompiler compiler = new RtAssetCompiler(stamp -> true)) {
             RtAssetBuildResult result = built(compiler, fixture.capture());
             try {
-                check(result.mesh().vertexColorsRgba8().get(20) == 0x3d3d3dff,
+                check(result.mesh().vertexColorsRgba8().get(20) == 0xff3d3d3d,
                         "Section boundary AO ignored the normal-distance-two occlusion shell");
             } finally {
                 result.close();
@@ -272,7 +272,7 @@ public final class RtAssetCompilerSelfTest {
             RtAssetBuildResult result = built(compiler, fixture.capture());
             try {
                 // DOWN cardinal shading is quantized to 127, then multiplied by tint / 255.
-                check(result.mesh().vertexColorsRgba8().get(0) == 0x404b59ff,
+                check(result.mesh().vertexColorsRgba8().get(0) == 0xff594b40,
                         "tint, AO and cardinal color multiplication diverged from vanilla");
             } finally {
                 result.close();
