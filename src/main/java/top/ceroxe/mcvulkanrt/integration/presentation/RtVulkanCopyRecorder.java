@@ -7,7 +7,7 @@ import org.lwjgl.vulkan.VK11;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
-import org.lwjgl.vulkan.VkImageCopy;
+import org.lwjgl.vulkan.VkImageBlit;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
 
@@ -60,7 +60,7 @@ final class RtVulkanCopyRecorder {
                         "external frame and local history texture must match exactly"
                 );
             }
-            recordCopy(commandBuffer, stack, source, destinationImage);
+            recordVerticallyFlippedBlit(commandBuffer, stack, source, destinationImage);
 
             VkImageMemoryBarrier2.Buffer after = VkImageMemoryBarrier2.calloc(2, stack);
             imageBarrier(
@@ -82,25 +82,35 @@ final class RtVulkanCopyRecorder {
         }
     }
 
-    private static void recordCopy(
+    /**
+     * Minecraft's Vulkan render-target origin is opposite the Provider image origin. A raw
+     * {@code vkCmdCopyImage} preserves rows and therefore presents the world upside down. A
+     * nearest-neighbour blit expresses the required Y inversion at the ownership boundary while
+     * preserving every RGBA8 texel and avoiding a CPU readback or a second full-screen shader.
+     */
+    private static void recordVerticallyFlippedBlit(
             VkCommandBuffer commandBuffer,
             MemoryStack stack,
             RtVulkanImportedImage source,
             long destinationImage
     ) {
-        VkImageCopy.Buffer region = VkImageCopy.calloc(1, stack);
+        VkImageBlit.Buffer region = VkImageBlit.calloc(1, stack);
         region.srcSubresource()
                 .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
                 .mipLevel(0).baseArrayLayer(0).layerCount(1);
         region.dstSubresource()
                 .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
                 .mipLevel(0).baseArrayLayer(0).layerCount(1);
-        region.extent().set(source.width(), source.height(), 1);
-        VK10.vkCmdCopyImage(
+        region.srcOffsets(0).set(0, 0, 0);
+        region.srcOffsets(1).set(source.width(), source.height(), 1);
+        region.dstOffsets(0).set(0, source.height(), 0);
+        region.dstOffsets(1).set(source.width(), 0, 1);
+        VK10.vkCmdBlitImage(
                 commandBuffer,
                 source.image(), VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 destinationImage, VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                region
+                region,
+                VK10.VK_FILTER_NEAREST
         );
     }
 

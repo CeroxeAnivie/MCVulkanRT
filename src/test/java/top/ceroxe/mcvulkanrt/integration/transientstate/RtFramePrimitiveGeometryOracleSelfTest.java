@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import java.nio.FloatBuffer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -185,7 +187,7 @@ public final class RtFramePrimitiveGeometryOracleSelfTest {
                 near(transformY(primitive, mesh, vertex), world.y, "moving world y" + vertex);
                 near(transformZ(primitive, mesh, vertex), world.z, "moving world z" + vertex);
                 check(mesh.vertexColorsRgba8().get(vertex)
-                                == Integer.rotateLeft(expected.colors[vertex], 8),
+                                == RtRgba8.fromArgb(expected.colors[vertex]),
                         "moving ARGB-to-RGBA conversion diverged");
             }
         } finally {

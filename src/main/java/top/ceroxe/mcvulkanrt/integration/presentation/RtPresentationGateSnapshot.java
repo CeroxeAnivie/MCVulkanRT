@@ -18,6 +18,7 @@ public record RtPresentationGateSnapshot(
         long framesRetiredForPresentFailure,
         long surfaceBlitMisses,
         long readinessBlitSkips,
+        long surfaceTargetTransitionFrames,
         long targetMismatchFrames,
         long historyTextureCreations,
         long contextWaits,

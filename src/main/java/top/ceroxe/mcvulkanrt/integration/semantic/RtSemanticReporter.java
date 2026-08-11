@@ -11,12 +11,12 @@ public final class RtSemanticReporter {
     private RtSemanticReporter() {
     }
 
-    /** Reports the isolated G6 surface without borrowing any G11-owned input. */
+    /** Reports the cumulative capture-first G6 surface installed by the active runtime. */
     public static void reportG6Installed() {
         report(RtSemanticGate.runtimeG6());
     }
 
-    /** Reports the production surface after G11 has established every semantic input owner. */
+    /** Reports the production surface backed by the same complete G6 semantic input owners. */
     public static void reportInstalled() {
         report(RtSemanticGate.production());
     }

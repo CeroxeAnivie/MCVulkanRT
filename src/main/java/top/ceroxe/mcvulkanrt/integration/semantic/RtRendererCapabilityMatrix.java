@@ -66,12 +66,6 @@ public record RtRendererCapabilityMatrix(
         );
     }
 
-    /** Legacy call-site alias while the inactive pre-capture route is removed. */
-    @Deprecated(forRemoval = true)
-    public static RtRendererCapabilityMatrix audited052() {
-        return audited102();
-    }
-
     static RtRendererCapabilityMatrix unavailable(String version, ProbeStatus status) {
         if (status == ProbeStatus.PASSED) {
             throw new IllegalArgumentException("unavailable matrix cannot be PASSED");

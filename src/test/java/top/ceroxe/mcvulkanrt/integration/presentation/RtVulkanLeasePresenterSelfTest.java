@@ -8,7 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.lwjgl.vulkan.VK10;
 
-/** Host-only G10 mailbox, supersession, failure and ownership-conservation gate. */
+/** Host-only G6 world-composition mailbox, supersession, failure and ownership gate. */
 public final class RtVulkanLeasePresenterSelfTest {
     private static final GpuFrameLease.FrameDescriptor DESCRIPTOR =
             GpuFrameLease.FrameDescriptor.builder()
@@ -44,7 +44,7 @@ public final class RtVulkanLeasePresenterSelfTest {
         mainTargetLayoutContract();
         Throughput throughput = throughput();
         System.out.printf(
-                "G10_SELF_TEST_PASS accepted=%d acceptedPerSecond=%d elapsedNanos=%d%n",
+                "G6_WORLD_COMPOSITION_SELF_TEST_PASS accepted=%d acceptedPerSecond=%d elapsedNanos=%d%n",
                 throughput.accepted(), throughput.acceptedPerSecond(), throughput.elapsedNanos()
         );
     }

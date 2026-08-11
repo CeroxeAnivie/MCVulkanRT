@@ -19,6 +19,7 @@ import top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentReporter;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceReloadReporter;
+import top.ceroxe.mcvulkanrt.integration.smoke.RtSmokeLifecycle;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -63,42 +64,21 @@ public final class McAuthorityFabricBindings {
         installSnapshotLayer(false);
     }
 
-    /** Installs G6 classification over the exact G5 input surface, without G7+ owners. */
-    public static void installSemanticOnly() {
+    /** Installs G6 resource/environment inputs; final triangles bypass legacy semantic owners. */
+    public static void installCaptureFirst() {
         installSnapshotLayer(true);
     }
 
-    /**
-     * Installs the cumulative G7 host asset compiler over the live G5/G6 input surface.
-     * Scene transactions, frame coordination, actor/transient owners, and presentation remain
-     * deliberately absent so a G7 smoke cannot pass by borrowing a production downstream owner.
-     */
-    public static void installAssetCompilationOnly() {
+    private static void installSnapshotLayer(boolean captureFirst) {
         if (!INSTALLED.compareAndSet(false, true)) {
             throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
         }
         RtAssetResourceReloadReporter.configure(false);
-        McAuthorityObservers.activateAssetCompilationOnly();
-        try {
-            registerAuthorityCallbacks();
-            McAuthorityObserverReporter.reportInstalled();
-            RtAuthorityRegistryReporter.reportInstalled();
-            RtContentDependencyReporter.reportInstalled();
-            RtSnapshotReporter.reportInstalled(McAuthorityObservers.snapshotFactorySnapshot());
-            RtSemanticReporter.reportG6Installed();
-            RtAssetCompilerReporter.reportInstalled(McAuthorityObservers.assetPipelineSnapshot());
-        } catch (Throwable registrationFailure) {
-            McAuthorityObservers.markInstallationFailure();
-            throw registrationFailure;
+        if (captureFirst) {
+            McAuthorityObservers.activateCaptureFirstDynamic();
+        } else {
+            McAuthorityObservers.activateSnapshotOnly();
         }
-    }
-
-    private static void installSnapshotLayer(boolean installSemanticGate) {
-        if (!INSTALLED.compareAndSet(false, true)) {
-            throw new IllegalStateException("Minecraft authority Fabric bindings were installed twice");
-        }
-        RtAssetResourceReloadReporter.configure(false);
-        McAuthorityObservers.activateSnapshotOnly();
         try {
             registerAuthorityCallbacks();
             McAuthorityObserverReporter.reportInstalled();
@@ -109,7 +89,6 @@ public final class McAuthorityFabricBindings {
                     McAuthorityObservers.snapshotCaptureAuditSnapshot()
             );
             RtAssetResourceReloadReporter.reportInstalled(RtAssetResourceCatalog.snapshot());
-            if (installSemanticGate) RtSemanticReporter.reportG6Installed();
         } catch (Throwable registrationFailure) {
             McAuthorityObservers.markInstallationFailure();
             throw registrationFailure;
@@ -196,6 +175,10 @@ public final class McAuthorityFabricBindings {
                 emitBlockEntity(McAuthorityEventType.BLOCK_ENTITY_REMOVED, blockEntity);
             });
             ClientTickEvents.END_CLIENT_TICK.register(client -> McAuthorityObservers.drainAtClientTick());
+            // This is an opt-in evidence edge. It asks Minecraft to execute its normal close
+            // path after the useful smoke window, allowing Provider lease retirement and final
+            // ownership reports to be observed instead of losing them to TerminateProcess.
+            ClientTickEvents.END_CLIENT_TICK.register(RtSmokeLifecycle::tick);
     }
 
     private static void emitEntity(McAuthorityEventType type, Entity entity) {

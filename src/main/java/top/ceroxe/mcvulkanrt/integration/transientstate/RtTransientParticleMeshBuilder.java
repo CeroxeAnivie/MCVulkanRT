@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Direct expansion of vanilla's final particle quads into one bounded per-frame mesh. */
@@ -85,7 +87,7 @@ final class RtTransientParticleMeshBuilder {
         int packedLight = source.packedLight(particle);
         float blockLight = packedLight & 0xffff;
         float skyLight = packedLight >>> 16 & 0xffff;
-        int rgba8 = Integer.rotateLeft(source.argb(particle), 8);
+        int rgba8 = RtRgba8.fromArgb(source.argb(particle));
         for (int offset = 0; offset < 4; offset++) {
             int light = (vertex + offset) * 2;
             lightmap[light] = blockLight;

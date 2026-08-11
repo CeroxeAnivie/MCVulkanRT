@@ -16,13 +16,22 @@ Minecraft resolved CPU geometry/material data
   -> vanilla HUD, menus, chat, hand, and screen effects
 ```
 
+The active G5/G6 runtime does not install the historical authority registry, snapshot factory,
+entity/block-entity callbacks, particle callbacks, actor owner, or transient semantic owner. The
+capture-first frame environment is published by a bounded two-slot owner directly from the
+`LevelExtractor.setLevel` and completed extraction boundaries. This is an intentional ownership
+boundary: final prepared triangles are the source of truth, and no legacy semantic observer is
+allowed to reconstruct or gate them.
+
 Terrain capture belongs around `SectionRenderDispatcher.CompileTask` while `MeshData` still owns
 CPU bytes. `LevelRenderer.prepareChunkRenders()` is too late: it only has GPU slices, offsets, and
 index counts. Capture must copy the CPU bytes before the staging slice is closed; GPU readback is
 forbidden.
 
-Dynamic features are a separate boundary. `SubmitNodeStorage` and `StagedVertexBuffer.upload()`
-must be adapted by feature/phase. They are not evidence that a universal draw packet exists.
+Final world features use the same capture-first boundary. `FeatureRenderDispatcher` and
+`StagedVertexBuffer.upload()` are adapted only to associate render-type/material facts and copy
+the CPU-owned final vertex/index bytes before vanilla releases its slices. They are not a second
+semantic scene owner and must not be converted into actor/particle/transient registries.
 
 ## Minimum Verification
 
@@ -55,9 +64,11 @@ The active G0-G6 route is:
   explicit geometry destruction.
 - G3: complete dynamic instance/material/texture lifecycle and neutral material enrichment.
 - G4: `RtRenderIr -> RTRendererAPI` translation and public-contract validation.
-- G5: Vulkan RT backend, persistent BLAS/TLAS lifecycle, and GPU completion evidence.
+- G5: Vulkan RT backend, persistent BLAS/TLAS lifecycle, and GPU completion evidence. The
+  Provider lane uses only direct capture-first hooks and the bounded frame-environment owner.
 - G6: RT world-layer composition into vanilla `mainRenderTarget`, with HUD/UI/hand/effects still
-  owned by vanilla.
+  owned by vanilla. G6 must not reacquire any retired authority, actor, transient, or semantic
+  mixin.
 
 - Capture: exact CPU byte ownership and stable section identity.
 - IR: bounded memory, immutable buffers, camera/scene revision causality.
@@ -70,16 +81,28 @@ The active G0-G6 route is:
 - API: public API/SPI only; provider internals are not a host contract.
 - RT: hardware capability probe, BLAS/TLAS update evidence, GPU completion and lease retirement.
 - Presentation: RT image composes into the vanilla world layer; vanilla overlays remain authoritative.
+  Minecraft may recreate its main target during initial window/swapchain convergence. A Provider
+  lease for the immediately previous target is retired before GPU use and counted as
+  `targetTransitions`; `targetMismatch` is reserved for disagreement after the target is stable and
+  must remain zero.
 
 G2 must not be promoted from host compiler tests alone. Its Minecraft smoke must show the runtime
 compiler consuming the real G1 image IR under the same 5 GiB/JFR/NMT evidence contract.
 
-### G0 profile isolation
+### Runtime profile isolation
 
-The new route keeps `gate-stage g0` as the runtime profile for G0-G4 smoke. It is
-`REFERENCE_ONLY`: the historical `RtRendererLifecycle`, Vulkan provider, submission thread, and
-Streamline initialization must not start before G5. Capture-first G1-G4 stages are independent
-opt-in properties:
+The new route has one capture-only runtime surface for G0-G4, one Provider surface for G5, and
+one world-composition surface for G6. Changing the smoke label from `g0` through `g4` never
+installs a historical authority, registry, snapshot, actor, or transient owner:
+
+```text
+g0/g1/g2/g3/g4 -> CAPTURE_ONLY
+g5             -> PROVIDER_ONLY
+g6             -> WORLD_COMPOSITION
+```
+
+The capture-only profile must not start the `RtRendererLifecycle`, Vulkan Provider, submission
+thread, or Streamline initialization. Capture-first G1-G4 stages are independent opt-in properties:
 
 ```text
 -Dmcvulkanrt.captureFirst.imageOracle=true
@@ -88,8 +111,13 @@ opt-in properties:
 -Dmcvulkanrt.captureFirst.apiTranslation=true
 ```
 
-Using the historical `gate-stage g1` for this route is invalid evidence because it opens the old
-renderer owner and contaminates the capture/compiler performance baseline.
+The old stage-specific runtime profiles are deleted from the production entry point. A smoke
+label is evidence scope only; it is never permission to revive a retired owner.
+
+The old authority/snapshot/actor/transient route is retired from the G5/G6 production profiles.
+Its source may remain temporarily for isolated historical mechanical tests, but no production
+profile, mixin gate, Provider handoff, or smoke evidence may depend on it. A new capture-first
+owner must be added instead of reviving one of those classes.
 
 ## Performance and Observability
 
@@ -161,6 +189,53 @@ For this G4 run, the active phase had 44 GC pauses totaling 193.935 ms, maximum 
 visible stalls, and zero humongous GC. Peak working set was 2,113 MiB with the mandatory 5 GiB heap;
 Java heap committed was 745,472 KiB and NMT committed was 1,551,549 KiB while the captured terrain
 held 164,840,392 bytes. These are measured values for this scene, not universal performance claims.
+
+The G5/G6 handoff has two distinct update classes. Persistent terrain and immutable resource
+generations remain scene transactions. Final prepared draws are also scene transactions when they
+carry newly resolved vertex bytes. `FramePrimitiveBatch` is not a generic escape hatch for those
+bytes: it is appropriate only for high-frequency instances or transforms that reference reusable,
+Provider-resident meshes. Treating newly generated final triangles as frame primitives would hide
+mesh ownership and retirement rather than remove their cost.
+
+Scene application and RT frame submission must be causally paced. A stream of accepted scene
+revisions can otherwise keep the Provider busy applying BLAS/TLAS updates and prevent any revision
+from reaching a completed frame. In world-composition mode, the next scene revision is admitted
+only after the current accepted revision has produced a completed lease and no frame work remains.
+That completion requests exactly one new prepared-geometry capture permit. The permit is atomic,
+coalescing, and permanently closed at shutdown; a late Provider callback cannot reopen it. This
+keeps expensive final-vertex copies proportional to completed RT frames rather than vanilla FPS.
+
+When persistent terrain publications and the resolved atlas object are unchanged, G4 uses a
+prepared-only translation path. It does not copy the terrain maps or rebuild the terrain API-ID
+occupancy ledger. It still plans prepared removals/upserts atomically and checks every prepared
+mesh, instance, and material ID against the accepted terrain IDs. A reset, changed base
+publication, collision, malformed input, or revision conflict returns to the full fail-closed path.
+
+The cumulative G6 smoke candidate with JAR SHA-256 prefix `564a8590abd0aeb1` entered the managed
+world automatically at 2560x1440 with `-Xmx5G`. Its final world-composition ledger reported
+`accepted=5075`, `submitted=3024`, `closed=5075`, `presented=6272`, `compositions=6272`,
+`repeated=3248`, `fps=125`, `targetMismatch=0`, and `failure=NONE`. The Provider frame ledger
+closed with 5,097 scheduled frames, 5,075 completed leases, zero scheduled debt, maximum debt four,
+and `gateFailed=false`. The Provider scene handoff closed at 1,443 admitted and 1,443 completed
+transactions with no retry, not-ready, or queue-full rejection. G6 frame-environment ownership
+closed at 6,310 captures and publications with zero rejection.
+
+The matching JFR active window began at `2026-08-11T18:40:50Z`. It contained 16 GC pauses totaling
+175.273 ms. One 103.544 ms `Heap Inspection Initiated GC` was caused by the explicit memory audit;
+the remaining 15 G1 evacuation pauses totaled 71.729 ms and had a 25.505 ms maximum. There were no
+active humongous GCs, slow-frame candidates, visible stalls, or JFR data loss. The matching audit
+measured a 2,693 MiB peak working set, 1,003,520 KiB committed Java heap, and 1,797,062 KiB NMT
+committed memory. The active allocation/execution hotspots after the prepared-only change were
+primarily Minecraft rendering and Provider Vulkan residency/TLAS work; the former repeated full
+terrain translation and API-ID allocation sites were absent. Provider-internal allocation remains
+an observed optimization boundary, not a host-side fix or a universal FPS claim.
+
+The same run may still make the smoke launcher return nonzero with
+`captureFirstProviderCompletionMissing`. That is a stale harness verdict, not permission to ignore
+the run and not evidence of a rendering failure: the Minecraft process returned zero and the final
+Provider frame and scene ledgers above explicitly closed without debt or gate failure. The launcher
+must remain an evidence collector; acceptance is determined from the mutually consistent runtime,
+JFR, memory, and ownership ledgers rather than by editing the harness to manufacture a green exit.
 
 The JFR analyzer's automatic active boundary is specific to later RT replacement markers. For
 capture-first G0-G4 runs, analysis must use the timestamp of the first real managed-world extraction

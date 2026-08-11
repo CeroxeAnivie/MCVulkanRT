@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.integration.scene;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.RtClientRuntimeProfile;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIr;
 
 /** Minecraft-facing G3 lifecycle and telemetry adapter; it owns no backend or GPU resource. */
@@ -9,7 +10,9 @@ public final class RtDynamicSceneRuntime {
     public static final String ENABLE_PROPERTY = "mcvulkanrt.captureFirst.dynamicScene";
     private static final long REPORT_INTERVAL_NANOS = 5_000_000_000L;
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/CaptureFirst");
-    private static final boolean ENABLED = Boolean.getBoolean(ENABLE_PROPERTY);
+    private static final boolean ENABLED =
+            RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION
+                    || Boolean.getBoolean(ENABLE_PROPERTY);
     private static long observations;
     private static long publicationSequence;
     private static long atlasRevision;
@@ -76,6 +79,16 @@ public final class RtDynamicSceneRuntime {
         }
         if (sameDynamicContent(frame, lastSubmittedFrame)
                 && atlasRevision == lastSubmittedAtlasRevision) {
+            // Keep frame causality current without manufacturing an empty API transaction. The
+            // immutable resource maps remain identical; only the source-frame identity is rebound
+            // to the current capture so G4 can pair it with the newest persistent snapshot.
+            if (registry().rebindSourceFrame(frame.frameSequence()) == null) {
+                LOGGER.error("MCVulkanRT capture-first dynamic scene: state=BLOCKED frame={} "
+                                + "code=SOURCE_FRAME_REGRESSION detail=unchanged closure moved "
+                                + "backwards", frame.frameSequence());
+                return;
+            }
+            lastSubmittedFrame = frame;
             if (reportDue) reportReady(now, 0L);
             return;
         }

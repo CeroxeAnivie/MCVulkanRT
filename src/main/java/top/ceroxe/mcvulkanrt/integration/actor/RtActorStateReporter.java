@@ -3,10 +3,10 @@ package top.ceroxe.mcvulkanrt.integration.actor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Bounded-rate G11 actor generation, offscreen-policy and failure export. */
+/** Bounded-rate G6 actor generation, offscreen-policy and failure export. */
 public final class RtActorStateReporter {
-    public static final String RUNTIME_MARKER = "MCVulkanRT G11 actor state audit";
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G11");
+    public static final String RUNTIME_MARKER = "MCVulkanRT G6 actor state audit";
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G6");
     private static final long PERIOD_NANOS = 30_000_000_000L;
     private static long lastReportNanos;
     private static boolean publicationReported;

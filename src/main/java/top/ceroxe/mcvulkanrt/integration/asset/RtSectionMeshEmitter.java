@@ -61,7 +61,7 @@ final class RtSectionMeshEmitter implements RtSectionQuadVisitor {
             int color = quad.tintIndex() < 0
                     ? shading.colorArgb[vertex]
                     : ARGB.multiply(shading.colorArgb[vertex], 0xff00_0000 | tint);
-            storage.color(outputVertex, argbToRgba(color));
+            storage.color(outputVertex, RtRgba8.fromArgb(color));
         }
         emitWinding(quad, vertexBase, quadCursor * 6, direction);
         storage.materialId(quadCursor * 2, quad.materialId());
@@ -74,7 +74,7 @@ final class RtSectionMeshEmitter implements RtSectionQuadVisitor {
         int vertexBase = quadCursor * 4;
         float blockLight = quad.packedLight & 0xffff;
         float skyLight = quad.packedLight >>> 16 & 0xffff;
-        int color = quad.tintRgb << 8 | 0xff;
+        int color = RtRgba8.fromRgb(quad.tintRgb);
         for (int vertex = 0; vertex < 4; vertex++) {
             int outputVertex = vertexBase + vertex;
             int positionBase = outputVertex * 3;
@@ -175,7 +175,4 @@ final class RtSectionMeshEmitter implements RtSectionQuadVisitor {
         storage.index(indexBase + 5, vertexBase + f);
     }
 
-    private static int argbToRgba(int argb) {
-        return argb << 8 | argb >>> 24;
-    }
 }

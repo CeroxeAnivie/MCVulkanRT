@@ -54,6 +54,23 @@ public final class RtStableAssetIdLedger {
         return generationScoped(10L, generationOrdinal);
     }
 
+    /** IDs owned by the capture-first final-geometry lane. */
+    public static long preparedTexture(int generationOrdinal) {
+        return generationScoped(11L, generationOrdinal);
+    }
+
+    public static long preparedMaterial(int generationOrdinal) {
+        return generationScoped(12L, generationOrdinal);
+    }
+
+    public static long preparedMesh(int generationOrdinal) {
+        return generationScoped(13L, generationOrdinal);
+    }
+
+    public static long preparedInstance(int generationOrdinal) {
+        return generationScoped(14L, generationOrdinal);
+    }
+
     private static long allocate(Map<String, Long> ids, long namespace, String key) {
         String checkedKey = Objects.requireNonNull(key, "key");
         Long existing = ids.get(checkedKey);

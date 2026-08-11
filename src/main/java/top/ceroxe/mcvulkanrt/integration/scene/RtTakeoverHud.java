@@ -4,7 +4,7 @@ import net.minecraft.network.chat.Component;
 
 import java.util.Objects;
 
-/** Observation-only publication point with an explicit G8-to-G9 single-writer handoff. */
+/** Single-writer publication point for scene, frame, and world-composition ownership. */
 public final class RtTakeoverHud {
     private static final Component FPS_NOT_AVAILABLE = Component.literal("RT FPS: N/A");
     private static final Component FPS_MEASURING = Component.literal("RT FPS: measuring");
@@ -24,7 +24,7 @@ public final class RtTakeoverHud {
     }
 
     public static void publishScene(RtSceneTakeoverState state) {
-        if (frameOwnerActive) return;
+        if (frameOwnerActive || presentationOwnerActive) return;
         publishOwned(state);
     }
 
@@ -41,9 +41,6 @@ public final class RtTakeoverHud {
     }
 
     public static void activatePresentationOwner() {
-        if (!frameOwnerActive) {
-            throw new IllegalStateException("presentation HUD owner requires the G9 frame owner");
-        }
         if (presentationOwnerActive) {
             throw new IllegalStateException("takeover HUD presentation owner was activated twice");
         }

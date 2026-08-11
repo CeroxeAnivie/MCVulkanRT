@@ -13,6 +13,7 @@ import top.ceroxe.mcvulkanrt.integration.actor.RtActorModelOwnerKind;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderTypeDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorSpriteDefinition;
 import top.ceroxe.mcvulkanrt.integration.actor.RtActorDirectionalLightingProfile;
+import top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneDelta;
 import top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceCatalog;
 import top.ceroxe.mcvulkanrt.integration.snapshot.MinecraftSnapshotSource;
 import top.ceroxe.mcvulkanrt.integration.snapshot.RtSnapshotFactory;
@@ -31,6 +32,7 @@ import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePublication;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneDelta;
 
 /** Owns the bounded G2 transport and its audit consumer. */
 public final class McAuthorityObserverHub {
@@ -39,12 +41,6 @@ public final class McAuthorityObserverHub {
     private static final int MAX_AUTHORITY_WORK_PER_FRAME = 1 << 9;
     static final int MAX_RETIREMENT_MAINTENANCE_PER_FRAME = 1 << 9;
     private static final long MAX_AUTHORITY_NANOS_PER_FRAME = 100_000L;
-    // G7 must prove the complete G4->G7 chain inside the fixed 40-second isolated smoke. Its
-    // host compiler is intentionally capped separately; giving only the old G4 0.1 ms slice to
-    // content maintenance leaves the compiler starved behind a cold-start Section flood. This
-    // budget is topology-local, so G0-G6 retain their already audited frame-time contract.
-    private static final int MAX_G7_CONTENT_WORK_PER_FRAME = 1 << 11;
-    private static final long MAX_G7_CONTENT_NANOS_PER_FRAME = 500_000L;
     private static final long MAX_ASSET_NANOS_PER_FRAME = 500_000L;
     private static final int MAX_SHUTDOWN_DRAIN_PASSES = 64;
 
@@ -114,15 +110,21 @@ public final class McAuthorityObserverHub {
         );
     }
 
-    static McAuthorityObserverHub assetCompilationOnly(int capacity) {
+    static McAuthorityObserverHub captureFirstDynamic(int capacity) {
+        return captureFirstDynamic(capacity, new MinecraftSnapshotSource());
+    }
+
+    static McAuthorityObserverHub captureFirstDynamic(
+            int capacity,
+            RtSnapshotSource snapshotSource
+    ) {
         return new McAuthorityObserverHub(
                 capacity,
                 new RtAuthorityRegistry(new MinecraftAuthorityWorldView()),
-                Topology.ASSET_COMPILATION_ONLY,
+                Topology.CAPTURE_FIRST_DYNAMIC,
                 false,
                 null,
-                null,
-                true
+                java.util.Objects.requireNonNull(snapshotSource, "snapshotSource")
         );
     }
 
@@ -144,21 +146,6 @@ public final class McAuthorityObserverHub {
             RtSceneApplyGateway sceneGateway,
             RtSnapshotSource isolatedSnapshotSource
     ) {
-        this(
-                capacity, registry, topology, installProductionSnapshots, sceneGateway,
-                isolatedSnapshotSource, false
-        );
-    }
-
-    private McAuthorityObserverHub(
-            int capacity,
-            RtAuthorityRegistry registry,
-            Topology topology,
-            boolean installProductionSnapshots,
-            RtSceneApplyGateway sceneGateway,
-            RtSnapshotSource isolatedSnapshotSource,
-            boolean installAssetCompilation
-    ) {
         this.queue = new McAuthorityEventQueue(capacity);
         this.audit = new McAuthorityObserverAudit();
         this.registry = registry;
@@ -169,29 +156,28 @@ public final class McAuthorityObserverHub {
         this.replacementReadiness = installProductionSnapshots
                 ? new RtReplacementReadinessGate()
                 : null;
-        boolean installRegistryOwners = topology == Topology.FULL;
-        this.frameEnvironment = installRegistryOwners ? new RtFrameEnvironmentOwner() : null;
-        this.actorBridge = installRegistryOwners ? new RtActorAuthorityBridge(registry) : null;
-        this.transientBridge = installRegistryOwners ? new RtTransientAuthorityBridge() : null;
-        if (installRegistryOwners) {
+        boolean installEnvironmentOwner = topology == Topology.FULL
+                || topology == Topology.CAPTURE_FIRST_DYNAMIC;
+        boolean installDynamicOwners = topology == Topology.FULL;
+        this.frameEnvironment = installEnvironmentOwner ? new RtFrameEnvironmentOwner() : null;
+        this.actorBridge = installDynamicOwners ? new RtActorAuthorityBridge(registry) : null;
+        this.transientBridge = installDynamicOwners ? new RtTransientAuthorityBridge() : null;
+        if (installDynamicOwners) {
             registry.installActorStateLifecycle(actorBridge::generationSuperseded);
         }
-        if (installProductionSnapshots || installAssetCompilation) {
+        if (installProductionSnapshots) {
             snapshotFactory = new RtSnapshotFactory(registry, new MinecraftSnapshotSource());
             snapshotCaptureAudit = null;
-            RtSectionResidencyPolicy residency = installProductionSnapshots
-                    ? RtSectionResidencyPolicy.enabled(registry)
-                    : RtSectionResidencyPolicy.disabled(registry);
+            RtSectionResidencyPolicy residency = RtSectionResidencyPolicy.enabled(registry);
             assetPipeline = new RtAssetCompilationPipeline(
                     registry, snapshotFactory, RtAssetResourceCatalog::current, null,
                     sceneGateway, residency,
-                    installProductionSnapshots ? frameEnvironment::latestSnapshot : () -> null
+                    frameEnvironment::latestSnapshot
             );
-            if (installProductionSnapshots) {
-                actorBridge.installSceneAssembler(assetPipeline.sceneAssembler());
-                transientBridge.installSceneAssembler(assetPipeline.sceneAssembler());
-            }
-        } else if (topology == Topology.SNAPSHOT_ONLY) {
+            actorBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+            transientBridge.installSceneAssembler(assetPipeline.sceneAssembler());
+        } else if (topology == Topology.SNAPSHOT_ONLY
+                || topology == Topology.CAPTURE_FIRST_DYNAMIC) {
             snapshotFactory = new RtSnapshotFactory(
                     registry,
                     java.util.Objects.requireNonNull(isolatedSnapshotSource, "isolatedSnapshotSource")
@@ -268,13 +254,12 @@ public final class McAuthorityObserverHub {
     }
 
     int maintainAtRenderFrame() {
-        boolean g7 = topology == Topology.ASSET_COMPILATION_ONLY;
         return maintain(
                 MAX_DRAIN_PER_FRAME,
                 MAX_AUTHORITY_WORK_PER_FRAME,
                 MAX_AUTHORITY_NANOS_PER_FRAME,
-                g7 ? MAX_G7_CONTENT_WORK_PER_FRAME : MAX_AUTHORITY_WORK_PER_FRAME,
-                g7 ? MAX_G7_CONTENT_NANOS_PER_FRAME : MAX_AUTHORITY_NANOS_PER_FRAME,
+                MAX_AUTHORITY_WORK_PER_FRAME,
+                MAX_AUTHORITY_NANOS_PER_FRAME,
                 MAX_RETIREMENT_MAINTENANCE_PER_FRAME,
                 MAX_ASSET_NANOS_PER_FRAME
         );
@@ -294,7 +279,7 @@ public final class McAuthorityObserverHub {
             registry.reconcilePending(reconciliationWork, reconciliationNanos);
             if (topology == Topology.CONTENT_DEPENDENCY_ONLY
                     || topology == Topology.SNAPSHOT_ONLY
-                    || topology == Topology.ASSET_COMPILATION_ONLY
+                    || topology == Topology.CAPTURE_FIRST_DYNAMIC
                     || topology == Topology.FULL) {
                 registry.processPendingContentEvents(contentWork, contentNanos);
             }
@@ -340,7 +325,7 @@ public final class McAuthorityObserverHub {
     boolean contentDependencyInstalled() {
         return topology == Topology.CONTENT_DEPENDENCY_ONLY
                 || topology == Topology.SNAPSHOT_ONLY
-                || topology == Topology.ASSET_COMPILATION_ONLY
+                || topology == Topology.CAPTURE_FIRST_DYNAMIC
                 || topology == Topology.FULL;
     }
 
@@ -361,7 +346,7 @@ public final class McAuthorityObserverHub {
         REGISTRY_ONLY,
         CONTENT_DEPENDENCY_ONLY,
         SNAPSHOT_ONLY,
-        ASSET_COMPILATION_ONLY,
+        CAPTURE_FIRST_DYNAMIC,
         FULL
     }
 
@@ -456,27 +441,41 @@ public final class McAuthorityObserverHub {
         return actorBridge != null && actorBridge.bindFrameResourceGeneration(resourceGeneration);
     }
 
-    void bindDynamicFrameEnvironment(
+    boolean bindDynamicFrameEnvironment(
             long environmentRevision,
             long levelEpoch,
             double cameraX,
             double cameraY,
             double cameraZ
     ) {
-        if (actorBridge != null) {
-            actorBridge.bindFrameEnvironment(
-                    environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
-            );
-        }
-        if (transientBridge != null) {
-            transientBridge.bindFrameEnvironment(
-                    environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
-            );
-        }
+        if (actorBridge == null || transientBridge == null) return false;
+        boolean actorBound = actorBridge.bindFrameEnvironment(
+                environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
+        );
+        boolean transientBound = transientBridge.bindFrameEnvironment(
+                environmentRevision, levelEpoch, cameraX, cameraY, cameraZ
+        );
+        return actorBound && transientBound;
     }
 
     RtActorGateSnapshot actorStateSnapshot() {
         return actorBridge == null ? null : actorBridge.snapshot();
+    }
+
+    RtActorSceneDelta actorCurrentDelta() {
+        return actorBridge == null ? null : actorBridge.currentDelta();
+    }
+
+    RtActorSceneDelta actorPreparedDelta() {
+        return actorBridge == null ? null : actorBridge.preparedDelta();
+    }
+
+    boolean acceptActorPrepared(long environmentRevision) {
+        return actorBridge != null && actorBridge.acceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptActorPrepared(long environmentRevision) {
+        return actorBridge != null && actorBridge.canAcceptPrepared(environmentRevision);
     }
 
     void captureEntityCommon(
@@ -812,6 +811,39 @@ public final class McAuthorityObserverHub {
         return transientBridge == null ? null : transientBridge.snapshot();
     }
 
+    RtTransientSceneDelta transientCurrentDelta() {
+        return transientBridge == null ? null : transientBridge.currentDelta();
+    }
+
+    RtTransientSceneDelta transientPreparedDelta() {
+        return transientBridge == null ? null : transientBridge.preparedDelta();
+    }
+
+    boolean acceptTransientPrepared(long environmentRevision) {
+        return transientBridge != null && transientBridge.acceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptTransientPrepared(long environmentRevision) {
+        return transientBridge != null && transientBridge.canAcceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptTransientPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return transientBridge != null
+                && transientBridge.canAcceptPreparedAndPinFramePrimitivePublication(
+                environmentRevision);
+    }
+
+    boolean acceptTransientPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return transientBridge != null
+                && transientBridge.acceptPreparedAndPinFramePrimitivePublication(
+                environmentRevision);
+    }
+
+    boolean pinAcceptedFramePrimitivePublication(long environmentRevision) {
+        return transientBridge != null
+                && transientBridge.pinAcceptedFramePrimitivePublication(environmentRevision);
+    }
+
     RtFramePrimitivePublication framePrimitivePublication(long environmentRevision) {
         return transientBridge == null ? null
                 : transientBridge.framePrimitivePublication(environmentRevision);
@@ -920,16 +952,20 @@ public final class McAuthorityObserverHub {
                     frameEnvironment.applyLevelTransition(
                             secondary, registry.levelEpoch(), registry.levelActive()
                     );
-                    actorBridge.applyLevelTransition(
-                            secondary, registry.levelEpoch(), registry.levelActive()
-                    );
-                    transientBridge.applyLevelTransition(
-                            secondary, registry.levelEpoch(), registry.levelActive()
-                    );
+                    if (actorBridge != null) {
+                        actorBridge.applyLevelTransition(
+                                secondary, registry.levelEpoch(), registry.levelActive()
+                        );
+                    }
+                    if (transientBridge != null) {
+                        transientBridge.applyLevelTransition(
+                                secondary, registry.levelEpoch(), registry.levelActive()
+                        );
+                    }
                 } else {
                     frameEnvironment.markExternalFailure(null);
-                    actorBridge.markFailure(null);
-                    transientBridge.markFailure();
+                    if (actorBridge != null) actorBridge.markFailure(null);
+                    if (transientBridge != null) transientBridge.markFailure();
                 }
             }
         }

@@ -66,12 +66,16 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
             ByteBuffer indexBuffer,
             CallbackInfoReturnable<Boolean> callback
     ) {
-        if (layer != ChunkSectionLayer.SOLID && layer != ChunkSectionLayer.CUTOUT) return;
+        if (layer != ChunkSectionLayer.SOLID && layer != ChunkSectionLayer.CUTOUT
+                && layer != ChunkSectionLayer.TRANSLUCENT) return;
         if (mesh == null) return;
         SectionMesh.SectionDraw draw = mesh.getSectionDraw(layer);
         if (draw == null) return;
-        RtTerrainCaptureTransaction transaction = mcvulkanrt$transaction(mesh);
+        // Camera-dependent translucent resort uploads contain only a replacement index buffer.
+        // RT geometry is order-independent, so retain the original complete vertex/index capture
+        // and do not manufacture an uncommittable pending transaction for each resort.
         if (vertexBuffer == null) return;
+        RtTerrainCaptureTransaction transaction = mcvulkanrt$transaction(mesh);
         int stride = layer.vertexFormat().getVertexSize();
         int vertexBytes = vertexBuffer.remaining();
         if (stride <= 0 || vertexBytes % stride != 0) return;
@@ -97,12 +101,8 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
         Matrix4f transform = new Matrix4f().translation(
                 section.minBlockX(), section.minBlockY(), section.minBlockZ()
         );
-        RtMaterialBinding material = RtTerrainCaptureRuntime.materialBinding(
-                layer == ChunkSectionLayer.SOLID
-                        ? RtTerrainCaptureRuntime.SOLID_LAYER
-                        : RtTerrainCaptureRuntime.CUTOUT_LAYER);
-        int captureLayer = layer == ChunkSectionLayer.SOLID
-                ? RtTerrainCaptureRuntime.SOLID_LAYER : RtTerrainCaptureRuntime.CUTOUT_LAYER;
+        int captureLayer = mcvulkanrt$captureLayer(layer);
+        RtMaterialBinding material = RtTerrainCaptureRuntime.materialBinding(captureLayer);
         var captureTransform = new top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform(
                 transform.get(new float[16]));
         int vertexCount = vertexBytes / stride;
@@ -129,6 +129,7 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
         int expectedLayers = 0;
         if (compiled.getSectionDraw(ChunkSectionLayer.SOLID) != null) expectedLayers |= 1;
         if (compiled.getSectionDraw(ChunkSectionLayer.CUTOUT) != null) expectedLayers |= 2;
+        if (compiled.getSectionDraw(ChunkSectionLayer.TRANSLUCENT) != null) expectedLayers |= 4;
         RtTerrainCaptureTransaction transaction;
         synchronized (mcvulkanrt$pendingCaptures) {
             transaction = mcvulkanrt$pendingCaptures.remove(compiled);
@@ -195,5 +196,14 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
     private static boolean matches(VertexFormat format, String name, GpuFormat expected) {
         VertexFormatElement element = format.getElement(name);
         return element != null && element.format() == expected;
+    }
+
+    @Unique
+    private static int mcvulkanrt$captureLayer(ChunkSectionLayer layer) {
+        return switch (layer) {
+            case SOLID -> RtTerrainCaptureRuntime.SOLID_LAYER;
+            case CUTOUT -> RtTerrainCaptureRuntime.CUTOUT_LAYER;
+            case TRANSLUCENT -> RtTerrainCaptureRuntime.TRANSLUCENT_LAYER;
+        };
     }
 }

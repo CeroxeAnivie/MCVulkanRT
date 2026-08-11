@@ -8,8 +8,12 @@ import java.nio.LongBuffer;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.ToLongFunction;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedSceneSnapshot;
+import top.ceroxe.mcvulkanrt.integration.capture.RtMaterialBinding;
 import top.ceroxe.mcvulkanrt.integration.capture.RtResolvedTexture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVertexLayout;
 import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicInstance;
@@ -41,9 +45,16 @@ public final class RtRendererApiSceneTranslator {
     private Map<Long, MeshEntry> meshes = Map.of();
     private Map<Long, MaterialEntry> materials = Map.of();
     private Map<Long, InstanceEntry> instances = Map.of();
+    private final RtPreparedSceneTransactionState preparedState =
+            new RtPreparedSceneTransactionState();
+    private final LongOpenHashSet terrainMeshApiIds = new LongOpenHashSet();
+    private final LongOpenHashSet terrainInstanceApiIds = new LongOpenHashSet();
+    private final LongOpenHashSet terrainMaterialApiIds = new LongOpenHashSet();
     private TextureEntry texture;
+    private BasePublicationIdentity acceptedBase;
     private long lastPersistentSceneRevision = -1L;
     private long lastApiRevision = -1L;
+    private long preparedOnlyTranslations;
     private boolean resetPending;
 
     /**
@@ -58,8 +69,14 @@ public final class RtRendererApiSceneTranslator {
         meshes = Map.of();
         materials = Map.of();
         instances = Map.of();
+        preparedState.reset();
+        terrainMeshApiIds.clear();
+        terrainInstanceApiIds.clear();
+        terrainMaterialApiIds.clear();
         texture = null;
+        acceptedBase = null;
         lastPersistentSceneRevision = -1L;
+        preparedOnlyTranslations = 0L;
         resetPending = lastApiRevision >= 0L;
     }
 
@@ -68,22 +85,52 @@ public final class RtRendererApiSceneTranslator {
             RtDynamicSceneSnapshot dynamic,
             RtResolvedTexture resolvedTexture
     ) {
-        RtApiSceneFailureCode structural = structuralFailure(persistent, dynamic, resolvedTexture);
-        if (structural != RtApiSceneFailureCode.NONE) {
-            return RtApiSceneTranslation.blocked(structural, structuralDetail(structural));
-        }
+        return translate(persistent, dynamic, resolvedTexture, null);
+    }
+
+    /**
+     * Translates terrain plus the optional direct final-geometry delta into one transaction.
+     * Prepared assets already satisfy the public API contract; this boundary only audits their
+     * identities and keeps one atomic Provider writer.
+     */
+    public synchronized RtApiSceneTranslation translate(
+            RtPersistentSceneSnapshot persistent,
+            RtDynamicSceneSnapshot dynamic,
+            RtResolvedTexture resolvedTexture,
+            RtPreparedSceneSnapshot prepared
+    ) {
+        RtApiSceneTranslation structural = structuralFailure(
+                persistent, dynamic, resolvedTexture, prepared);
+        if (structural != null) return structural;
         if (persistent.sceneRevision() < lastPersistentSceneRevision) {
             return RtApiSceneTranslation.blocked(
                     RtApiSceneFailureCode.SNAPSHOT_REVISION_CONFLICT,
                     "persistent scene revision regressed");
         }
 
+        if (!resetPending && prepared != null && acceptedBase != null
+                && acceptedBase.matches(persistent, dynamic, resolvedTexture)) {
+            return translatePreparedOnly(prepared, resolvedTexture.textureId());
+        }
+
         try {
             Map<Long, MeshEntry> stagedMeshes = new LinkedHashMap<>(meshes);
             Map<Long, MaterialEntry> stagedMaterials = new LinkedHashMap<>(materials);
             Map<Long, InstanceEntry> stagedInstances = new LinkedHashMap<>(instances);
-            ApiIdAllocator meshIds = ApiIdAllocator.forMeshes(stagedMeshes);
-            ApiIdAllocator instanceIds = ApiIdAllocator.forInstances(stagedInstances);
+            RtPreparedSceneTransactionState.Plan preparedPlan = preparedState.plan(
+                    prepared, resolvedTexture.textureId());
+            LongOpenHashSet reservedMeshIds = new LongOpenHashSet();
+            LongOpenHashSet reservedInstanceIds = new LongOpenHashSet();
+            LongOpenHashSet reservedMaterialIds = new LongOpenHashSet();
+            preparedPlan.reserveMeshIds(reservedMeshIds);
+            preparedPlan.reserveInstanceIds(reservedInstanceIds);
+            preparedPlan.reserveMaterialIds(reservedMaterialIds);
+            ensureNoExistingMeshCollision(stagedMeshes, reservedMeshIds);
+            ensureNoExistingInstanceCollision(stagedInstances, reservedInstanceIds);
+            ensureNoExistingMaterialCollision(stagedMaterials, reservedMaterialIds);
+            ApiIdAllocator meshIds = ApiIdAllocator.forMeshes(stagedMeshes, reservedMeshIds);
+            ApiIdAllocator instanceIds = ApiIdAllocator.forInstances(
+                    stagedInstances, reservedInstanceIds);
             long apiRevision = Math.incrementExact(lastApiRevision);
             SceneTransaction.Builder transaction = SceneTransaction.builder(apiRevision);
             boolean emitReset = resetPending;
@@ -109,8 +156,19 @@ public final class RtRendererApiSceneTranslator {
                 textureUpserts++;
             }
 
+            preparedPlan.appendTo(transaction);
+            textureUpserts += preparedPlan.textureUpserts();
+            materialUpserts += preparedPlan.materialUpserts();
+            meshUpserts += preparedPlan.meshUpserts();
+            instanceUpserts += preparedPlan.instanceUpserts();
+
             LongSet activeMaterials = new LongOpenHashSet();
             for (RtDynamicMaterial source : dynamic.materials().values()) {
+                if (reservedMaterialIds.contains(source.materialId())) {
+                    throw new IllegalArgumentException(
+                            "dynamic material id collides with a terrain material"
+                    );
+                }
                 activeMaterials.add(source.materialId());
                 MaterialEntry current = stagedMaterials.get(source.materialId());
                 long fingerprint = materialFingerprint(source);
@@ -198,7 +256,8 @@ public final class RtRendererApiSceneTranslator {
             removeAbsentMeshes(transaction, stagedMeshes, activeMeshes);
             removeAbsentMaterials(transaction, stagedMaterials, activeMaterials);
 
-            if (stagedMeshes.size() > MAX_MESHES || stagedInstances.size() > MAX_INSTANCES
+            if (stagedMeshes.size() + preparedPlan.meshCount() > MAX_MESHES
+                    || stagedInstances.size() + preparedPlan.instanceCount() > MAX_INSTANCES
                     || stagedMaterials.size() > MAX_MATERIALS) {
                 return RtApiSceneTranslation.blocked(
                         RtApiSceneFailureCode.API_CONTRACT_REJECTION,
@@ -208,7 +267,15 @@ public final class RtRendererApiSceneTranslator {
             meshes = Map.copyOf(stagedMeshes);
             materials = Map.copyOf(stagedMaterials);
             instances = Map.copyOf(stagedInstances);
+            preparedState.commit(preparedPlan);
+            replaceTerrainApiIds(
+                    terrainMeshApiIds, stagedMeshes.values(), entry -> entry.asset().id());
+            replaceTerrainApiIds(
+                    terrainInstanceApiIds, stagedInstances.values(), entry -> entry.asset().id());
+            replaceTerrainApiIds(
+                    terrainMaterialApiIds, stagedMaterials.values(), entry -> entry.asset().id());
             texture = stagedTexture;
+            acceptedBase = BasePublicationIdentity.capture(persistent, dynamic, resolvedTexture);
             lastPersistentSceneRevision = persistent.sceneRevision();
             lastApiRevision = apiRevision;
             if (emitReset) resetPending = false;
@@ -222,38 +289,135 @@ public final class RtRendererApiSceneTranslator {
         }
     }
 
-    private static RtApiSceneFailureCode structuralFailure(
+    private RtApiSceneTranslation translatePreparedOnly(
+            RtPreparedSceneSnapshot prepared,
+            long terrainTextureId
+    ) {
+        try {
+            RtPreparedSceneTransactionState.Plan plan =
+                    preparedState.plan(prepared, terrainTextureId);
+            plan.requireDisjointFrom(
+                    terrainMeshApiIds, terrainInstanceApiIds, terrainMaterialApiIds);
+            long apiRevision = Math.incrementExact(lastApiRevision);
+            SceneTransaction.Builder transaction = SceneTransaction.builder(apiRevision);
+            plan.appendTo(transaction);
+            SceneTransaction built = transaction.build();
+            preparedState.commit(plan);
+            lastApiRevision = apiRevision;
+            preparedOnlyTranslations = Math.incrementExact(preparedOnlyTranslations);
+            return new RtApiSceneTranslation(
+                    built, RtApiSceneFailureCode.NONE,
+                    "public API prepared-only transaction validated",
+                    plan.textureUpserts(), plan.materialUpserts(),
+                    plan.meshUpserts(), plan.instanceUpserts(), 0L);
+        } catch (ArithmeticException | IllegalArgumentException failure) {
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.API_CONTRACT_REJECTION, detail(failure));
+        }
+    }
+
+    long preparedOnlyTranslations() {
+        return preparedOnlyTranslations;
+    }
+
+    private static <T> void replaceTerrainApiIds(
+            LongOpenHashSet destination,
+            Iterable<T> entries,
+            ToLongFunction<T> idOf
+    ) {
+        destination.clear();
+        for (T entry : entries) destination.add(idOf.applyAsLong(entry));
+    }
+
+    private static RtApiSceneTranslation structuralFailure(
             RtPersistentSceneSnapshot persistent,
             RtDynamicSceneSnapshot dynamic,
-            RtResolvedTexture texture
+            RtResolvedTexture texture,
+            RtPreparedSceneSnapshot prepared
     ) {
-        if (persistent == null || dynamic == null) return RtApiSceneFailureCode.MISSING_SNAPSHOT;
-        if (texture == null) return RtApiSceneFailureCode.MISSING_TEXTURE_PAYLOAD;
+        if (persistent == null || dynamic == null) {
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.MISSING_SNAPSHOT,
+                    "persistent=" + (persistent != null) + " dynamic=" + (dynamic != null)
+            );
+        }
+        if (texture == null) {
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.MISSING_TEXTURE_PAYLOAD,
+                    "block atlas payload is absent"
+            );
+        }
         if (persistent.frameSequence() != dynamic.sourceFrameSequence()
                 || persistent.sourceSceneRevision() != dynamic.topologyRevision()) {
-            return RtApiSceneFailureCode.SNAPSHOT_REVISION_CONFLICT;
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.SNAPSHOT_REVISION_CONFLICT,
+                    "terrain source mismatch: persistentFrame=" + persistent.frameSequence()
+                            + " dynamicSourceFrame=" + dynamic.sourceFrameSequence()
+                            + " persistentSourceRevision=" + persistent.sourceSceneRevision()
+                            + " dynamicTopologyRevision=" + dynamic.topologyRevision()
+            );
         }
         RtDynamicTexture dynamicTexture = dynamic.textures().get(texture.textureId());
-        if (dynamicTexture == null) return RtApiSceneFailureCode.MISSING_TEXTURE_PAYLOAD;
+        if (dynamicTexture == null) {
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.MISSING_TEXTURE_PAYLOAD,
+                    "dynamic scene has no block atlas textureId=" + texture.textureId()
+            );
+        }
         if (dynamicTexture.revision() != texture.revision()) {
-            return RtApiSceneFailureCode.TEXTURE_REVISION_CONFLICT;
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.TEXTURE_REVISION_CONFLICT,
+                    "block atlas revision mismatch: payload=" + texture.revision()
+                            + " dynamic=" + dynamicTexture.revision()
+            );
         }
         if (dynamicTexture.contentFingerprint()
                 != textureFingerprint(texture.contentFingerprint(), texture.textureId())) {
-            return RtApiSceneFailureCode.TEXTURE_CONTENT_CONFLICT;
+            return RtApiSceneTranslation.blocked(
+                    RtApiSceneFailureCode.TEXTURE_CONTENT_CONFLICT,
+                    "block atlas fingerprint mismatch: payload="
+                            + Long.toUnsignedString(texture.contentFingerprint(), 16)
+                            + " dynamic="
+                            + Long.toUnsignedString(dynamicTexture.contentFingerprint(), 16)
+            );
         }
-        return RtApiSceneFailureCode.NONE;
+        return null;
     }
 
-    private static String structuralDetail(RtApiSceneFailureCode code) {
-        return switch (code) {
-            case MISSING_SNAPSHOT -> "G2 or G3 snapshot is absent";
-            case MISSING_TEXTURE_PAYLOAD -> "block atlas payload is absent";
-            case TEXTURE_REVISION_CONFLICT -> "block atlas payload revision diverges from G3";
-            case TEXTURE_CONTENT_CONFLICT -> "block atlas payload fingerprint diverges from G3";
-            case SNAPSHOT_REVISION_CONFLICT -> "G2 and G3 snapshots describe different source frames";
-            default -> "invalid G4 source contract";
-        };
+    private static void ensureNoExistingMeshCollision(
+            Map<Long, MeshEntry> entries, LongOpenHashSet reserved
+    ) {
+        for (MeshEntry entry : entries.values()) {
+            if (reserved.contains(entry.asset().id())) {
+                throw new IllegalArgumentException(
+                    "prepared mesh id collides with an accepted terrain asset"
+                );
+            }
+        }
+    }
+
+    private static void ensureNoExistingInstanceCollision(
+            Map<Long, InstanceEntry> entries, LongOpenHashSet reserved
+    ) {
+        for (InstanceEntry entry : entries.values()) {
+            if (reserved.contains(entry.asset().id())) {
+                throw new IllegalArgumentException(
+                    "prepared instance id collides with an accepted terrain asset"
+                );
+            }
+        }
+    }
+
+    private static void ensureNoExistingMaterialCollision(
+            Map<Long, MaterialEntry> entries, LongSet reserved
+    ) {
+        for (MaterialEntry entry : entries.values()) {
+            if (reserved.contains(entry.asset().id())) {
+                throw new IllegalArgumentException(
+                    "prepared material id collides with an accepted terrain asset"
+                );
+            }
+        }
     }
 
     private static MaterialAsset material(RtDynamicMaterial source) {
@@ -315,7 +479,9 @@ public final class RtRendererApiSceneTranslator {
                 int g = Byte.toUnsignedInt(vertices.get(offset + 1));
                 int b = Byte.toUnsignedInt(vertices.get(offset + 2));
                 int a = Byte.toUnsignedInt(vertices.get(offset + 3));
-                colors.put(r << 24 | g << 16 | b << 8 | a);
+                // The API's packed integer ABI has R in the least-significant byte. Writing
+                // 0xRRGGBBAA here would place opaque alpha into red after native IntBuffer upload.
+                colors.put(RtRgba8.fromComponents(r, g, b, a));
             }
         }
         IntBuffer indices = ints(source.indexCount());
@@ -508,6 +674,43 @@ public final class RtRendererApiSceneTranslator {
         }
     }
 
+    private record BasePublicationIdentity(
+            Map<Long, RtPersistentMesh> persistentMeshes,
+            Map<Long, RtSceneInstance> persistentInstances,
+            Map<Long, RtMaterialBinding> persistentMaterials,
+            java.util.Set<Long> persistentTextures,
+            Map<Long, RtDynamicInstance> dynamicInstances,
+            Map<Long, RtDynamicMaterial> dynamicMaterials,
+            Map<Long, RtDynamicTexture> dynamicTextures,
+            RtResolvedTexture resolvedTexture
+    ) {
+        static BasePublicationIdentity capture(
+                RtPersistentSceneSnapshot persistent,
+                RtDynamicSceneSnapshot dynamic,
+                RtResolvedTexture texture
+        ) {
+            return new BasePublicationIdentity(
+                    persistent.meshes(), persistent.instances(), persistent.materials(),
+                    persistent.textures(), dynamic.instances(), dynamic.materials(),
+                    dynamic.textures(), texture);
+        }
+
+        boolean matches(
+                RtPersistentSceneSnapshot persistent,
+                RtDynamicSceneSnapshot dynamic,
+                RtResolvedTexture texture
+        ) {
+            return persistent.meshes() == persistentMeshes
+                    && persistent.instances() == persistentInstances
+                    && persistent.materials() == persistentMaterials
+                    && persistent.textures() == persistentTextures
+                    && dynamic.instances() == dynamicInstances
+                    && dynamic.materials() == dynamicMaterials
+                    && dynamic.textures() == dynamicTextures
+                    && texture == resolvedTexture;
+        }
+    }
+
     /** One transaction-local primitive occupancy ledger; discarded atomically on any failure. */
     private static final class ApiIdAllocator {
         private final LongOpenHashSet used;
@@ -516,14 +719,16 @@ public final class RtRendererApiSceneTranslator {
             used = new LongOpenHashSet(Math.max(2, expectedSize));
         }
 
-        static ApiIdAllocator forMeshes(Map<Long, MeshEntry> entries) {
-            ApiIdAllocator allocator = new ApiIdAllocator(entries.size());
+        static ApiIdAllocator forMeshes(Map<Long, MeshEntry> entries, LongOpenHashSet reserved) {
+            ApiIdAllocator allocator = new ApiIdAllocator(entries.size() + reserved.size());
+            allocator.used.addAll(reserved);
             for (MeshEntry entry : entries.values()) allocator.used.add(entry.asset().id());
             return allocator;
         }
 
-        static ApiIdAllocator forInstances(Map<Long, InstanceEntry> entries) {
-            ApiIdAllocator allocator = new ApiIdAllocator(entries.size());
+        static ApiIdAllocator forInstances(Map<Long, InstanceEntry> entries, LongOpenHashSet reserved) {
+            ApiIdAllocator allocator = new ApiIdAllocator(entries.size() + reserved.size());
+            allocator.used.addAll(reserved);
             for (InstanceEntry entry : entries.values()) allocator.used.add(entry.asset().id());
             return allocator;
         }

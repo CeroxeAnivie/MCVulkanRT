@@ -274,8 +274,24 @@ final class RtTransientFramePrimitiveCompiler {
         prepared = null;
     }
 
+    /** Commits and pins one exact prepared publication without exposing a half-accepted state. */
+    void acceptPreparedAndPin(long environmentRevision) {
+        if (!canAcceptPreparedAndPin(environmentRevision)) {
+            throw new IllegalStateException("frame primitive prepared pin diverged");
+        }
+        acceptPrepared(environmentRevision);
+        acceptedPublication = activePublication;
+        acceptedHistory = activeHistory;
+    }
+
     boolean canAcceptPrepared(long environmentRevision) {
         return prepared != null && prepared.environmentRevision == environmentRevision;
+    }
+
+    boolean canAcceptPreparedAndPin(long environmentRevision) {
+        return canAcceptPrepared(environmentRevision)
+                && prepared.publication != null
+                && prepared.publication.environmentRevision() == environmentRevision;
     }
 
     void discardPrepared() {

@@ -325,7 +325,7 @@ public final class RtTransientSceneCompilerSelfTest {
             near(mesh.textureCoordinates().get(1), 14.5F, "rain v0");
             near(mesh.lightmapCoordinates().get(0), 0x70, "rain block light");
             near(mesh.lightmapCoordinates().get(1), 0xe0, "rain sky light");
-            check(mesh.vertexColorsRgba8().get(0) == 0xffff_ffc4,
+            check(mesh.vertexColorsRgba8().get(0) == 0xc4ff_ffff,
                     "rain distance alpha diverged");
             check(compiler.acceptPrepared(51L)
                             && compiler.snapshot().activeWeatherMesh(),
@@ -377,7 +377,7 @@ public final class RtTransientSceneCompilerSelfTest {
             near(mesh.textureCoordinates().get(1), 32.25F, "world-border v1");
             near(mesh.lightmapCoordinates().get(0), 0xf0, "world-border full block light");
             near(mesh.lightmapCoordinates().get(1), 0xf0, "world-border full sky light");
-            check(mesh.vertexColorsRgba8().get(0) == 0x1122337f,
+            check(mesh.vertexColorsRgba8().get(0) == 0x7f33_2211,
                     "world-border tint or alpha diverged");
             check(compiler.acceptPrepared(61L)
                             && compiler.snapshot().activeWorldBorderMesh(),
@@ -425,7 +425,7 @@ public final class RtTransientSceneCompilerSelfTest {
             near(mesh.positions().get(2), 3.025F, "leash first z");
             near(mesh.lightmapCoordinates().get(0), 0.0F, "leash first block light");
             near(mesh.lightmapCoordinates().get(1), 64.0F, "leash first sky light");
-            check(mesh.vertexColorsRgba8().get(0) == 0x594735ff,
+            check(mesh.vertexColorsRgba8().get(0) == 0xff35_4759,
                     "leash alternating color diverged");
             check(compiler.acceptPrepared(71L) && compiler.snapshot().activeLeashMesh(),
                     "leash batch was not accepted");
@@ -484,7 +484,7 @@ public final class RtTransientSceneCompilerSelfTest {
         near(positions.get(12), 103.0F, "negative-scale first x");
         near(positions.get(13), 58.0F, "negative-scale first y");
         near(positions.get(14), -18.0F, "negative-scale first z");
-        check(mesh.vertexColorsRgba8().get(0) == 0x40201080,
+        check(mesh.vertexColorsRgba8().get(0) == 0x8010_2040,
                 "ARGB to RGBA8 conversion diverged");
     }
 

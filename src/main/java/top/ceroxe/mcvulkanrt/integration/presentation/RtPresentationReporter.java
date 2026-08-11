@@ -3,10 +3,10 @@ package top.ceroxe.mcvulkanrt.integration.presentation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Rate-limited G10 diagnostics with a stable smoke marker. */
+/** Rate-limited G6 world-layer composition diagnostics with a stable smoke marker. */
 final class RtPresentationReporter {
-    static final String RUNTIME_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION";
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G10");
+    static final String RUNTIME_MARKER = "MCVULKANRT_G6_WORLD_COMPOSITION";
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G6");
     private static final long REPORT_INTERVAL_NANOS = 5_000_000_000L;
 
     private static long nextReportNanos;
@@ -38,7 +38,7 @@ final class RtPresentationReporter {
                 "{} {} accepted={} readinessRejected={} superseded={} queuedRetired={} imports={}/{} submitted={} releaseExternal={} "
                         + "releaseCpu={} closed={} presented={} retired={} queued={} awaitingSurface={} inFlight={} pendingCpu={} "
                         + "fps={} gpuShared={} readback={} compositions={} repeated={} postWorldReplays={} historyReady={} "
-                        + "blitMisses={} readinessSkips={} targetMismatch={} historyTextures={} "
+                        + "blitMisses={} readinessSkips={} targetTransitions={} targetMismatch={} historyTextures={} "
                         + "waitCount={} waitMaxNs={} failure={}",
                 RUNTIME_MARKER, phase, value.leasesAccepted(), value.leasesRejectedForReadiness(),
                 value.queuedLeasesSuperseded(),
@@ -53,7 +53,8 @@ final class RtPresentationReporter {
                 value.worldCompositions(), value.repeatedWorldCompositions(),
                 value.postWorldPresentationReplays(), value.historyReady(),
                 value.surfaceBlitMisses(), value.readinessBlitSkips(),
-                value.targetMismatchFrames(), value.historyTextureCreations(),
+                value.surfaceTargetTransitionFrames(), value.targetMismatchFrames(),
+                value.historyTextureCreations(),
                 value.contextWaits(), value.contextWaitMaximumNanos(), value.lastFailureCode()
         );
     }

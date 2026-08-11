@@ -13,6 +13,7 @@ final class McAuthorityObserverAuditSelfTestCases {
         registryOnlyTopologyExcludesReplacementOwner();
         contentDependencyTopologyExcludesG5PlusOwners();
         snapshotTopologyExcludesG6PlusOwners();
+        captureFirstDynamicTopologyOwnsNoLegacySceneWriter();
         activeDrainLatencyTracksP95AndTwoLargestSamples();
         tickDrainBudgetRetainsAndThenClearsDebt();
         frameDrainBudgetRetainsAndThenClearsDebt();
@@ -145,6 +146,48 @@ final class McAuthorityObserverAuditSelfTestCases {
         check(hub.snapshotFactorySnapshot().closed()
                         && hub.snapshotFactorySnapshot().activeLeases() == 0,
                 "G5-only topology did not close its fixed snapshot owner");
+    }
+
+    private static void captureFirstDynamicTopologyOwnsNoLegacySceneWriter() {
+        McAuthorityObserverHub hub = McAuthorityObserverHub.captureFirstDynamic(
+                64, new RtSnapshotTestSource()
+        );
+        check(hub.snapshotFactorySnapshot() != null
+                        && hub.snapshotCaptureAuditSnapshot() != null
+                        && hub.frameEnvironmentSnapshot() != null
+                        && hub.actorStateSnapshot() != null
+                        && hub.transientStateSnapshot() != null,
+                "capture-first G6 did not install its bounded dynamic owners");
+        check(hub.assetPipelineSnapshot() == null
+                        && hub.replacementReadinessSnapshot() == null
+                        && !hub.downstreamOwnersInstalled(),
+                "capture-first G6 installed the legacy scene writer or replacement owner");
+
+        check(hub.observeLevelChanged(1, 1L),
+                "capture-first G6 active level transition was not queued");
+        check(hub.drain(64) == 1,
+                "capture-first G6 active level transition was not drained");
+        long levelEpoch = hub.registrySnapshot().levelEpoch();
+        check(hub.beginActorFrame(),
+                "capture-first G6 actor frame did not open");
+        check(hub.bindActorFrameResourceGeneration(1L),
+                "capture-first G6 actor resource generation was rejected");
+        check(hub.beginTransientFrame(),
+                "capture-first G6 transient frame did not open");
+        hub.beginTransientFramePayload(0.0D, 180.0D, 0.0D);
+        check(hub.bindTransientFrameResourceGeneration(1L),
+                "capture-first G6 transient resource generation was rejected");
+        check(hub.bindDynamicFrameEnvironment(
+                        1L, levelEpoch, 0.0D, 180.0D, 0.0D),
+                "capture-first G6 did not bind one environment to both dynamic owners");
+        hub.endActorFrame();
+        hub.endTransientFrame();
+        check(hub.actorStateSnapshot().framesPublished() == 1L
+                        && hub.actorStateSnapshot().modelFrameEnvironmentRevision() == 1L
+                        && hub.transientStateSnapshot().framesPublished() == 1L
+                        && hub.transientStateSnapshot().environmentRevision() == 1L,
+                "capture-first G6 lost the single dynamic environment binding before publish");
+        hub.drainAndResetForShutdown();
     }
 
     private static void activeDrainLatencyTracksP95AndTwoLargestSamples() {

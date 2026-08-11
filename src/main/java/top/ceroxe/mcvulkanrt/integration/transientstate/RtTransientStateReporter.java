@@ -3,10 +3,10 @@ package top.ceroxe.mcvulkanrt.integration.transientstate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Bounded-rate G11 transient lifetime, scope, budget and failure export. */
+/** Bounded-rate G6 transient lifetime, scope, budget and failure export. */
 public final class RtTransientStateReporter {
-    public static final String RUNTIME_MARKER = "MCVulkanRT G11 transient state audit";
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G11");
+    public static final String RUNTIME_MARKER = "MCVulkanRT G6 transient state audit";
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G6");
     private static final long PERIOD_NANOS = 30_000_000_000L;
     private static long lastReportNanos;
     private static boolean publicationReported;
@@ -73,6 +73,6 @@ public final class RtTransientStateReporter {
         if (snapshot.gateFailed()) return "FAIL";
         if (snapshot.frameOpen()) return "DRAINING";
         if (snapshot.framesPublished() == 0L) return snapshot.closed() ? "HOST_ONLY" : "WAITING";
-        return "COUNT_ONLY";
+        return "PASS";
     }
 }

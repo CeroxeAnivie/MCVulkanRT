@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.actor;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import top.ceroxe.mcvulkanrt.integration.asset.RtStableAssetIdLedger;
 import top.ceroxe.rt.renderer.api.AffineTransform;
@@ -559,9 +561,7 @@ public final class RtActorSceneCompiler implements RtActorFrameSink, AutoCloseab
     }
 
     static int argbToRgba8(int argb) {
-        return (argb & 0xff00ff00)
-                | (argb >>> 16 & 0x000000ff)
-                | (argb << 16 & 0x00ff0000);
+        return RtRgba8.fromArgb(argb);
     }
 
     private float[] captureLocalTransforms(RtActorPublishedFrame frame, int submission) {

@@ -58,6 +58,10 @@ public final class RtFrameEnvironmentSelfTest {
                 "complete environment snapshot lost public frame semantics");
         check(RtFrameEnvironmentMapper.map(snapshot, compiler).lightmap() == mapped.lightmap(),
                 "unchanged lightmap rebuilt its 1 KiB frame table");
+        var nextRevision = compiler.compile(snapshot.revision() + 1L, snapshot.lightmap());
+        check(nextRevision != mapped.lightmap()
+                        && nextRevision.revision() == snapshot.revision() + 1L,
+                "lightmap cache reused a stale public revision across frame generations");
     }
 
     private static void exactRoundTripIsAtomic() {

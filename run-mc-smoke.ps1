@@ -36,8 +36,23 @@ $artifactName = "MCVulkanRT-$modVersion.jar"
 $sourceJar = Join-Path $repositoryRoot "build\libs\$artifactName"
 $deployedJar = Join-Path $versionDirectory "mods\$artifactName"
 
+if (-not $DryRun) {
+    # The host gates compile classes but do not imply that the remapped Loom
+    # artifact is current. Always materialize the candidate from this source
+    # tree before deployment; otherwise a previous build/libs JAR can silently
+    # run and invalidate every subsequent smoke observation.
+    $gradleWrapper = Join-Path $repositoryRoot 'gradlew.bat'
+    if (-not (Test-Path -LiteralPath $gradleWrapper -PathType Leaf)) {
+        throw "Gradle wrapper is missing: $gradleWrapper"
+    }
+    Write-Output "buildingRemappedJar=$sourceJar"
+    & $gradleWrapper 'remapJar' '--console=plain'
+    if ($LASTEXITCODE -ne 0) {
+        throw "remapJar failed with exit code $LASTEXITCODE"
+    }
+}
 if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) {
-    throw "Remapped jar is missing: $sourceJar. Run .\gradlew.bat remapJar first."
+    throw "Remapped jar is missing after build: $sourceJar"
 }
 if (-not $DryRun) {
     $modsDirectory = Split-Path -Parent $deployedJar
@@ -71,6 +86,11 @@ $smokeArguments = @(
     '--auto-create-smoke-world'
     '--memory-audit'
 )
+if ($GateStage -eq 'g6') {
+    # Third person makes the real local-player model, shadow and related vanilla world submits
+    # deterministic G6 workload. No actor or transient payload is injected by the harness.
+    $smokeArguments += '--smoke-third-person'
+}
 
 if ($DryRun) {
     Write-Output ('smokeCommand=' + (($smokeArguments | ForEach-Object {

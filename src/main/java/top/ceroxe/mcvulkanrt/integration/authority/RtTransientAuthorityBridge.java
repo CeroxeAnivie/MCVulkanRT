@@ -5,6 +5,7 @@ import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientGateSnapshot;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientKind;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompiler;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompilerStatus;
+import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneDelta;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePublication;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientStateReporter;
 import top.ceroxe.mcvulkanrt.integration.transientstate.RtDebugGizmoPrimitiveKind;
@@ -224,21 +225,49 @@ final class RtTransientAuthorityBridge {
     void endFrame() {
         owner.endFrame();
         RtTransientGateSnapshot snapshot = owner.snapshot();
-        if (scene != null && snapshot.framesPublished() != 0L && !snapshot.frameOpen()) {
+        if (snapshot.framesPublished() != 0L && !snapshot.frameOpen()) {
             boolean ready = sceneCompiler.publish(owner, snapshot);
-            RtTransientSceneCompilerStatus status = sceneCompiler.lastStatus();
-            if (ready && status == RtTransientSceneCompilerStatus.NO_CHANGES) {
-                scene.transientFrameNoChanges(
-                        snapshot.environmentRevision(), snapshot.environmentLevelEpoch()
-                );
-            } else if (!ready && status != RtTransientSceneCompilerStatus.PENDING_ACCEPTANCE) {
-                scene.transientFrameBlocked(
-                        snapshot.environmentRevision(), snapshot.environmentLevelEpoch(),
-                        status, sceneCompiler.blockerKindMask()
-                );
+            if (scene != null) {
+                RtTransientSceneCompilerStatus status = sceneCompiler.lastStatus();
+                if (ready && status == RtTransientSceneCompilerStatus.NO_CHANGES) {
+                    scene.transientFrameNoChanges(
+                            snapshot.environmentRevision(), snapshot.environmentLevelEpoch()
+                    );
+                } else if (!ready && status != RtTransientSceneCompilerStatus.PENDING_ACCEPTANCE) {
+                    scene.transientFrameBlocked(
+                            snapshot.environmentRevision(), snapshot.environmentLevelEpoch(),
+                            status, sceneCompiler.blockerKindMask()
+                    );
+                }
             }
         }
         RtTransientStateReporter.reportAfterFrame(snapshot);
+    }
+
+    RtTransientSceneDelta currentDelta() {
+        return sceneCompiler.currentDelta();
+    }
+
+    RtTransientSceneDelta preparedDelta() { return sceneCompiler.preparedDelta(); }
+
+    boolean acceptPrepared(long environmentRevision) {
+        return sceneCompiler.acceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptPrepared(long environmentRevision) {
+        return sceneCompiler.canAcceptPrepared(environmentRevision);
+    }
+
+    boolean canAcceptPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return sceneCompiler.canAcceptPreparedAndPinFramePrimitivePublication(environmentRevision);
+    }
+
+    boolean acceptPreparedAndPinFramePrimitivePublication(long environmentRevision) {
+        return sceneCompiler.acceptPreparedAndPinFramePrimitivePublication(environmentRevision);
+    }
+
+    boolean pinAcceptedFramePrimitivePublication(long environmentRevision) {
+        return sceneCompiler.pinAcceptedFramePrimitivePublication(environmentRevision);
     }
 
     void abortFrame() {

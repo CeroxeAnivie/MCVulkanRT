@@ -227,15 +227,19 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         )
         for marker in (
             run_mc_smoke.G0_REFERENCE_MARKER,
+            run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER,
+            run_mc_smoke.G6_WORLD_COMPOSITION_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.G6_EXPECTED_MARKERS)
+        for retired in (
             run_mc_smoke.G2_AUTHORITY_MARKER,
             run_mc_smoke.G3_REGISTRY_MARKER,
             run_mc_smoke.G4_DEPENDENCY_MARKER,
             run_mc_smoke.G5_SNAPSHOT_MARKER,
             run_mc_smoke.G5_LIVE_CAPTURE_AUDIT_MARKER,
             run_mc_smoke.G6_SEMANTIC_EXPRESSIBILITY_MARKER,
-            run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER,
         ):
-            self.assertIn(marker, run_mc_smoke.G6_EXPECTED_MARKERS)
+            self.assertNotIn(retired, run_mc_smoke.G6_EXPECTED_MARKERS)
         self.assertEqual(
             run_mc_smoke.g6_runtime_isolation_reason(
                 run_mc_smoke.G6_RUNTIME_ISOLATION_MARKER
@@ -248,9 +252,143 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             ).startswith("g6ForbiddenDownstreamMarker:"))
         self.assertFalse(run_mc_smoke.requires_takeover_evidence("g6"))
         self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g6", None))
+        self.assertEqual(run_mc_smoke.render_distance_for_stage("g6"),
+                         run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS)
+
+    def test_g6_composition_parser_requires_real_world_layer_and_replay(self) -> None:
+        log = (
+            "MCVULKANRT_G6_WORLD_COMPOSITION installed\n"
+            "MCVULKANRT_G6_WORLD_COMPOSITION sample accepted=2 readinessRejected=0 "
+            "superseded=0 queuedRetired=0 imports=2/0 submitted=2 releaseExternal=0 "
+            "releaseCpu=2 closed=2 presented=2 retired=0 queued=false awaitingSurface=false "
+            "inFlight=0 pendingCpu=0 fps=60 gpuShared=true readback=false "
+            "compositions=2 repeated=0 postWorldReplays=2 historyReady=true "
+            "blitMisses=0 readinessSkips=0 targetTransitions=1 targetMismatch=0 historyTextures=1 "
+            "waitCount=1 waitMaxNs=100 failure=NONE"
+        )
+        self.assertEqual(run_mc_smoke.g6_world_composition_smoke_reason(log), "")
+        self.assertTrue(run_mc_smoke.g6_world_composition_smoke_reason(
+            log.replace("postWorldReplays=2", "postWorldReplays=1")
+        ).startswith("g6VanillaPostWorldReplayMismatch"))
         self.assertEqual(
-            run_mc_smoke.render_distance_for_stage("g6"),
-            run_mc_smoke.REQUIRED_RT_RENDER_DISTANCE_CHUNKS,
+            run_mc_smoke.g6_world_composition_smoke_reason(
+                log.replace("releaseCpu=2 closed=2", "releaseCpu=1 closed=2")
+            ),
+            "g6WorldCompositionReleaseConservationFailed",
+        )
+        self.assertIn(
+            "targetMismatch=0",
+            run_mc_smoke.g6_world_composition_smoke_reason(
+                log.replace("targetMismatch=0", "targetMismatch=1")
+            ),
+        )
+
+    def test_g6_capture_first_parser_accepts_bounded_provider_completion(self) -> None:
+        log = "\n".join((
+            "MCVulkanRT capture-first frame=10 pendingBytes=0 rejected=0 cameraRejected=0 "
+            "imageGate=stable:8/required:8/sections:1/solid:true/cutout:true/ready:true",
+            "MCVulkanRT vanilla world frame written:",
+            "MCVulkanRT capture-first scene compiler: state=READY",
+            "MCVulkanRT capture-first dynamic scene: state=READY",
+            "MCVulkanRT capture-first API translation: state=READY",
+            "MCVulkanRT capture-first Provider handoff: state=READY",
+            "MCVulkanRT G5 Provider diagnostics: status=READY submittedFrameSequence=10 "
+            "completedFrameSequence=9 residentMeshes=1 residentInstances=1 "
+            "gpuTiming=enabled:true/samples:9/dropped:0/failed:0",
+            "MCVulkanRT capture-first Provider frame: state=READY framesScheduled=10 "
+            "completedLeases=9 scheduledDebt=1 maximumScheduledDebt=3 "
+            "lastCompletedSequence=9",
+            "MCVulkanRT capture-first prepared geometry: state=UNCHANGED blocked=0 "
+            "captureRejected=0 failure=none",
+        ))
+        self.assertEqual(run_mc_smoke.capture_first_smoke_reason(log, "g6"), "")
+        self.assertEqual(
+            run_mc_smoke.capture_first_smoke_reason(
+                log.replace("maximumScheduledDebt=3", "maximumScheduledDebt=4"), "g6"
+            ),
+            "captureFirstLeaseDebtUnbounded",
+        )
+        self.assertEqual(
+            run_mc_smoke.capture_first_smoke_reason(
+                log.replace("captureRejected=0", "captureRejected=1"), "g6"
+            ),
+            "captureFirstPreparedGeometryRejected",
+        )
+
+    def test_g0_capture_first_parser_does_not_require_image_oracle(self) -> None:
+        log = (
+            "MCVulkanRT capture-first frame=10 pendingBytes=0 rejected=0 cameraRejected=0 "
+            "imageGate=stable:0/required:8/sections:1340/solid:true/cutout:true/ready:false"
+        )
+        self.assertEqual(run_mc_smoke.capture_first_smoke_reason(log, "g0"), "")
+        self.assertEqual(
+            run_mc_smoke.capture_first_smoke_reason(log, "g1"),
+            "captureFirstImageGateNotReady",
+        )
+
+    def test_g6_capture_first_parser_allows_incremental_image_churn_after_bootstrap(self) -> None:
+        stable = (
+            "MCVulkanRT capture-first frame=10 pendingBytes=0 rejected=0 cameraRejected=0 "
+            "imageGate=stable:8/required:8/sections:1/solid:true/cutout:true/ready:true"
+        )
+        latest = (
+            "MCVulkanRT capture-first frame=20 pendingBytes=0 rejected=0 cameraRejected=0 "
+            "imageGate=stable:1/required:8/sections:2/solid:true/cutout:true/ready:false"
+        )
+        base = "\n".join((
+            stable,
+            latest,
+            "MCVulkanRT vanilla world frame written:",
+            "MCVulkanRT capture-first scene compiler: state=READY",
+            "MCVulkanRT capture-first dynamic scene: state=READY",
+            "MCVulkanRT capture-first API translation: state=READY",
+            "MCVulkanRT capture-first Provider handoff: state=READY",
+            "MCVulkanRT G5 Provider diagnostics: status=READY submittedFrameSequence=10 "
+            "completedFrameSequence=10 residentMeshes=1 residentInstances=1 "
+            "gpuTiming=enabled:true/samples:10/dropped:0/failed:0",
+            "MCVulkanRT capture-first Provider frame: state=READY framesScheduled=10 "
+            "completedLeases=10 scheduledDebt=0 maximumScheduledDebt=3 lastCompletedSequence=10",
+            "MCVulkanRT capture-first prepared geometry: state=UNCHANGED blocked=0 "
+            "captureRejected=0 failure=none",
+        ))
+        self.assertEqual(run_mc_smoke.capture_first_smoke_reason(base, "g6"), "")
+
+    def test_g6_dynamic_parser_requires_real_model_and_transient_payload(self) -> None:
+        actor = (
+            "MCVulkanRT G6 actor state audit client-stopping: verdict=PASS, frames=40/40, "
+            "updates=tick:80/entityVisible:40/beVisible:0, membership=active:1/0/activate:1/"
+            "retire:0/pending:0/stale:0, visibleFrame=1/0, "
+            "model=frame:1/6/total:40/240/aborted:0/0/assets:6/assetBytes:1024/"
+            "payloadBytes:4096/generation:1/1/materials=generation:1/renderTypes:1/"
+            "hostIdentities:1/canonical:1/sprites:1/bytes:1024/handoff:40/0/pages:1/1, "
+            "rejects=invalid:0/wrongThread:0/reentrant:0/aborted:0/capacity:0/0/0, "
+            "transition=1/1, levelEpoch=1, levelActive=true, frameSequence=40, "
+            "stateRevision=80, offscreen=entity:x/be:y, firstFailure=NONE/, "
+            "frameOpen=false, closed=true"
+        )
+        transient = (
+            "MCVulkanRT G6 transient state audit client-stopping: verdict=PASS, "
+            "semanticCoverage=captured:0xfff/transactionMapped:0x1f7/presentation:0xe08/"
+            "framePrimitive:0x31, frames=40/40/aborted:0, "
+            "skips=transitionPending:0/inactive:0, recorded=40, overflow=0, "
+            "observedKindMask=0x20, payloadKindMask=0x20, "
+            "payloadBytes=current:256/total:10240, wrongThread=0, transition=1/1, "
+            "levelEpoch=1, levelActive=true, frameSequence=40, "
+            "firstFailure=NONE/NONE, frameOpen=false, closed=true"
+        )
+        log = actor + "\n" + transient
+        self.assertEqual(run_mc_smoke.g6_dynamic_content_smoke_reason(log), "")
+        self.assertEqual(
+            run_mc_smoke.g6_dynamic_content_smoke_reason(
+                log.replace("entityVisible:40", "entityVisible:0")
+            ),
+            "g6VisibleEntityWorkloadMissing",
+        )
+        self.assertEqual(
+            run_mc_smoke.g6_dynamic_content_smoke_reason(
+                log.replace("payloadKindMask=0x20", "payloadKindMask=0x0")
+            ),
+            "g6TransientPayloadKindMissing",
         )
 
     def test_g7_is_cumulative_and_excludes_scene_and_later_owners(self) -> None:
@@ -304,16 +442,10 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             "MCVulkanRT G6 semantic expressibility installed: scopeVerdict=PASS, "
             "replacementReady=false, apiVersion=1.0.2, apiProbe=PASSED, "
             "apiCapabilities=supported:0x7fffff/unsupported:0x1f00000/unknown:0x0, "
-            "snapshotCapabilityMask=7fff, features=68, classified=68, supported=33, "
-            "blocked=35, unknown=0, missing=0, duplicate=0, "
-            "blockedBy=api:0/input:35/owner:0, highCostFeatures=39, debtFeatures=55, "
-            "debtOccurrences=148, fingerprint=f812024a4f2074fd"
-        )
-        blockers = (
-            "MCVulkanRT G6 semantic expressibility blocker: "
-            "reason=INPUT_ANIMATION_CLOCK, features=5\n"
-            "MCVulkanRT G6 semantic expressibility blocker: "
-            "reason=INPUT_FRAME_ENVIRONMENT, features=30"
+            "snapshotCapabilityMask=7fff, features=68, classified=68, supported=68, "
+            "blocked=0, unknown=0, missing=0, duplicate=0, "
+            "blockedBy=api:0/input:0/owner:0, highCostFeatures=39, debtFeatures=55, "
+            "debtOccurrences=148, fingerprint=e0ebac8336879a97"
         )
         debts = (
             "MCVulkanRT G6 semantic expressibility performanceDebt: "
@@ -321,20 +453,21 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             "MCVulkanRT G6 semantic expressibility performanceDebt: "
             "debt=FULL_SCENE_APPLY, features=48"
         )
-        log = report + "\n" + blockers + "\n" + debts
+        log = report + "\n" + debts
         self.assertEqual(run_mc_smoke.g6_semantic_smoke_reason(log), "")
         self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
-            log.replace("fingerprint=f812024a4f2074fd", "fingerprint=1")
+            log.replace("fingerprint=e0ebac8336879a97", "fingerprint=1")
         ).startswith("semanticFingerprintMismatch:"))
         self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
-            log.replace("features=30", "features=29", 1)
+            log + "\nMCVulkanRT G6 semantic expressibility blocker: "
+            "reason=INPUT_ANIMATION_CLOCK, features=1"
         ).startswith("semanticBlockerAggregateMismatch:"))
         self.assertTrue(run_mc_smoke.g6_semantic_smoke_reason(
             log.replace("features=48", "features=47", 1)
         ).startswith("semanticDebtAggregateMismatch:"))
         self.assertEqual(
             run_mc_smoke.g6_semantic_smoke_reason(
-                log.replace("blockedBy=api:0/input:35/owner:0", "blockedBy=api:1/input:34/owner:0")
+                log.replace("blockedBy=api:0/input:0/owner:0", "blockedBy=api:1/input:0/owner:0")
             ),
             "semanticBlockerAttributionInvalid",
         )
@@ -455,6 +588,26 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.validate_g0_smoke_contract(args)
         args.auto_create_smoke_world = True
         run_mc_smoke.validate_g0_smoke_contract(args)
+
+    def test_capture_first_g6_allows_its_world_composition_evidence(self) -> None:
+        args = argparse.Namespace(
+            gate_stage="g6", timeout=40, max_heap="5G", runtime_audit_enabled=True,
+            memory_audit=True, candidate_jar=Path("candidate.jar"),
+            candidate_sha256="a" * 64, auto_create_smoke_world=True,
+            quick_play_singleplayer="", observation_only=False, manual_acceptance=False,
+            detach_after_markers=False, fresh_smoke_world=False, smoke_block_mutation=False,
+            smoke_dynamic_view=False, smoke_residency_traverse=False,
+            smoke_third_person=False, require_world_tlas_dispatch=False,
+            require_presentation=True, require_gated_presentation=False,
+            enable_gpu_shared_presentation=True, require_gpu_shared_presentation=False,
+            require_smoke_screenshot=True, enable_render_replacement=False,
+            require_render_replacement=False, enable_visual_output_experiment=True,
+            require_fast_rt_warmup=False, require_sustained_visual_stability=False,
+        )
+        run_mc_smoke.validate_g6_smoke_contract(args)
+        args.gate_stage = "g5"
+        with self.assertRaisesRegex(SystemExit, r"G3 smoke forbids G4\+ workload"):
+            run_mc_smoke.validate_g5_smoke_contract(args)
 
     def test_world_entry_requires_a_completed_world_render(self) -> None:
         self.assertEqual(

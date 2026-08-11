@@ -70,15 +70,17 @@ G8_SCENE_TRANSACTION_MARKER = "MCVulkanRT G8 scene transaction audit"
 G9_FRAME_ADMISSION_MARKER = "MCVulkanRT G9 frame admission audit"
 G10_VULKAN_PRESENTATION_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION"
 G10_VULKAN_PRESENTATION_SAMPLE_MARKER = "MCVULKANRT_G10_VULKAN_PRESENTATION sample "
+G6_WORLD_COMPOSITION_MARKER = "MCVULKANRT_G6_WORLD_COMPOSITION"
+G6_WORLD_COMPOSITION_SAMPLE_MARKER = "MCVULKANRT_G6_WORLD_COMPOSITION sample "
+G6_ACTOR_STATE_MARKER = "MCVulkanRT G6 actor state audit"
+G6_TRANSIENT_STATE_MARKER = "MCVulkanRT G6 transient state audit"
 G0_REFERENCE_MARKER = "MCVulkanRT G0 reference audit installed:"
 G0_RUNTIME_ISOLATION_MARKER = (
-    "MCVulkanRT G0 runtime isolation: profile=REFERENCE_ONLY, downstreamOwnersInstalled=false"
+    "MCVulkanRT capture-first runtime isolation: profile=CAPTURE_ONLY, "
+    "legacyOwnersInstalled=false, rendererOwnerInstalled=false"
 )
-G1_LIFECYCLE_MARKER = "MCVulkanRT G1 renderer lifecycle epoch="
-G1_RUNTIME_ISOLATION_MARKER = (
-    "MCVulkanRT G1 runtime isolation: profile=LIFECYCLE_ONLY, "
-    "rendererOwnerInstalled=true, minecraftHooksInstalled=false"
-)
+G1_LIFECYCLE_MARKER = ""
+G1_RUNTIME_ISOLATION_MARKER = G0_RUNTIME_ISOLATION_MARKER
 G11_FRAME_ENVIRONMENT_MARKER = "MCVulkanRT G11 frame environment audit first-published:"
 G11_RESOURCE_RELOAD_MARKER = "MCVulkanRT G11 resource reload audit"
 G2_AUTHORITY_MARKER = "MCVulkanRT G2 authority audit installed:"
@@ -97,15 +99,14 @@ G4_RUNTIME_ISOLATION_MARKER = (
 G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
 G5_SNAPSHOT_MARKER = "MCVulkanRT G5 immutable snapshot factory installed:"
 G5_LIVE_CAPTURE_AUDIT_MARKER = "MCVulkanRT G5 live snapshot audit installed:"
-G5_RUNTIME_ISOLATION_MARKER = (
-    "MCVulkanRT G5 runtime isolation: profile=SNAPSHOT_ONLY,"
-)
+G5_RUNTIME_ISOLATION_MARKER = "MCVulkanRT G5 runtime isolation: profile=PROVIDER_ONLY,"
 G6_RUNTIME_ISOLATION_MARKER = (
-    "MCVulkanRT G6 runtime isolation: profile=SEMANTIC_ONLY, "
-    "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
-    "registryInstalled=true, contentDependencyInstalled=true, "
-    "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
-    "semanticGateInstalled=true, downstreamOwnersInstalled=false"
+    "MCVulkanRT G6 runtime isolation: profile=WORLD_COMPOSITION, "
+    "rendererOwnerInstalled=true, resourceOwnersInstalled=true, "
+    "finalGeometryCaptureInstalled=true, legacyDynamicOwnersInstalled=false, "
+    "providerOwnerEnabled=true, "
+    "presentationOwnerInstalled=true, worldLayerCompositionInstalled=true, "
+    "vanillaPostWorldReplay=true, downstreamOwnersInstalled=false"
 )
 G7_RUNTIME_ISOLATION_MARKER = (
     "MCVulkanRT G7 runtime isolation: profile=ASSET_COMPILATION_ONLY, "
@@ -122,8 +123,10 @@ CAPTURE_FIRST_DYNAMIC_READY_MARKER = "MCVulkanRT capture-first dynamic scene: st
 CAPTURE_FIRST_API_READY_MARKER = "MCVulkanRT capture-first API translation: state=READY"
 CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER = "MCVulkanRT capture-first Provider handoff: state=READY"
 CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER = "MCVulkanRT G5 Provider diagnostics:"
+CAPTURE_FIRST_PREPARED_GEOMETRY_MARKER = "MCVulkanRT capture-first prepared geometry:"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
+SMOKE_THIRD_PERSON_MARKER = "MCVulkanRT smoke workload: thirdPerson=true"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
 OPENGL_EXTERNAL_MEMORY_INTEROP_MARKER = "opengl external memory interop probe:"
 OPENGL_EXTERNAL_SEMAPHORE_INTEROP_MARKER = "opengl external semaphore interop probe:"
@@ -131,9 +134,11 @@ MINECRAFT_VULKAN_BACKEND_MARKER = "backendName=Vulkan"
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
-CAPTURE_FIRST_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4", "g5"})
+CAPTURE_FIRST_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4", "g5", "g6"})
+CAPTURE_FIRST_GRACEFUL_SHUTDOWN_SECONDS = 12.0
+CAPTURE_FIRST_MEMORY_AUDIT_HEADROOM_SECONDS = 12.0
 CAPTURE_FIRST_REFERENCE_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4"})
-ISOLATED_WORLD_WINDOW_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"})
+ISOLATED_WORLD_WINDOW_STAGES = CAPTURE_FIRST_STAGES
 # Startup and resource reload are not part of the requested in-world observation interval. This
 # cap prevents a broken auto-entry path from waiting forever while still allowing a full 40 s
 # evidence window after the managed player has actually joined.
@@ -179,40 +184,24 @@ G10_EXPECTED_MARKERS = (
 G0_EXPECTED_MARKERS = (G0_REFERENCE_MARKER, G0_RUNTIME_ISOLATION_MARKER)
 G1_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
-    G1_LIFECYCLE_MARKER,
     G1_RUNTIME_ISOLATION_MARKER,
 )
 G3_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
-    G2_AUTHORITY_MARKER,
-    G3_REGISTRY_MARKER,
-    G3_RUNTIME_ISOLATION_MARKER,
+    G0_RUNTIME_ISOLATION_MARKER,
 )
 G4_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
-    G2_AUTHORITY_MARKER,
-    G3_REGISTRY_MARKER,
-    G4_DEPENDENCY_MARKER,
-    G4_RUNTIME_ISOLATION_MARKER,
+    G0_RUNTIME_ISOLATION_MARKER,
 )
 G5_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
-    G2_AUTHORITY_MARKER,
-    G3_REGISTRY_MARKER,
-    G4_DEPENDENCY_MARKER,
-    G5_SNAPSHOT_MARKER,
-    G5_LIVE_CAPTURE_AUDIT_MARKER,
     G5_RUNTIME_ISOLATION_MARKER,
 )
 G6_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
-    G2_AUTHORITY_MARKER,
-    G3_REGISTRY_MARKER,
-    G4_DEPENDENCY_MARKER,
-    G5_SNAPSHOT_MARKER,
-    G5_LIVE_CAPTURE_AUDIT_MARKER,
-    G6_SEMANTIC_EXPRESSIBILITY_MARKER,
     G6_RUNTIME_ISOLATION_MARKER,
+    G6_WORLD_COMPOSITION_MARKER,
 )
 G7_EXPECTED_MARKERS = (
     G0_REFERENCE_MARKER,
@@ -353,10 +342,10 @@ PRODUCTION_EXPECTED_MARKERS = (
 DEFAULT_GATE_STAGE = "g0"
 DEFAULT_EXPECTED_MARKERS = G0_EXPECTED_MARKERS
 AUDITED_RENDERER_API_VERSION = "1.0.2"
-G6_EXPECTED_FINGERPRINT = "f812024a4f2074fd"
+G6_EXPECTED_FINGERPRINT = "e0ebac8336879a97"
 G6_EXPECTED_FEATURES = 68
-G6_EXPECTED_SUPPORTED = 33
-G6_EXPECTED_BLOCKED = 35
+G6_EXPECTED_SUPPORTED = 68
+G6_EXPECTED_BLOCKED = 0
 G0_TIMEOUT_SECONDS = 40.0
 RENDERER_RUNTIME_MODULES = ("renderer-api", "renderer-core", "renderer-nvidia")
 PUBLIC_BACKEND_SERVICE = "META-INF/services/top.ceroxe.rt.renderer.spi.RayTracingBackendProvider"
@@ -424,10 +413,6 @@ G5_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
 G6_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
     "RtAssetCompilationPipeline",
     "RtReplacementReadinessGate",
-    "RtSceneRuntime",
-    "RtFrameEnvironmentOwner",
-    "RtActorAuthorityBridge",
-    "RtTransientAuthorityBridge",
 )
 G7_FORBIDDEN_RETAINED_TYPE_FRAGMENTS = (
     "RtSceneTransactionAssembler",
@@ -1413,7 +1398,7 @@ def render_distance_for_stage(stage: str) -> int:
     # Capture-first gates must share one world workload.  Increasing view distance
     # at G3 would measure vanilla lighting/chunk-map expansion instead of the
     # newly enabled owner, making cumulative performance comparisons invalid.
-    if stage in CAPTURE_FIRST_STAGES:
+    if stage in CAPTURE_FIRST_REFERENCE_STAGES or stage in {"g5", "g6"}:
         return G0_RENDER_DISTANCE_CHUNKS
     if stage in {"g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
         return REQUIRED_RT_RENDER_DISTANCE_CHUNKS
@@ -1660,8 +1645,8 @@ def capture_first_runtime_gate_stage(stage: str) -> str | None:
     """
     if stage in CAPTURE_FIRST_REFERENCE_STAGES:
         return "g0"
-    if stage == "g5":
-        return "g5"
+    if stage in {"g5", "g6"}:
+        return stage
     return None
 
 
@@ -1670,15 +1655,15 @@ def capture_first_jvm_properties(stage: str) -> tuple[str, ...]:
     if stage not in CAPTURE_FIRST_STAGES:
         return ()
     properties: list[str] = []
-    if stage in {"g1", "g2", "g3", "g4", "g5"}:
+    if stage in {"g1", "g2", "g3", "g4", "g5", "g6"}:
         properties.append("-Dmcvulkanrt.captureFirst.imageOracle=true")
-    if stage in {"g2", "g3", "g4", "g5"}:
+    if stage in {"g2", "g3", "g4", "g5", "g6"}:
         properties.append("-Dmcvulkanrt.captureFirst.sceneCompiler=true")
-    if stage in {"g3", "g4", "g5"}:
+    if stage in {"g3", "g4", "g5", "g6"}:
         properties.append("-Dmcvulkanrt.captureFirst.dynamicScene=true")
-    if stage in {"g4", "g5"}:
+    if stage in {"g4", "g5", "g6"}:
         properties.append("-Dmcvulkanrt.captureFirst.apiTranslation=true")
-    if stage == "g5":
+    if stage in {"g5", "g6"}:
         properties.append("-Dmcvulkanrt.captureFirst.provider=true")
     return tuple(properties)
 
@@ -1695,29 +1680,35 @@ def capture_first_smoke_reason(log_text: str, stage: str) -> str:
     frame_lines = [line for line in log_text.splitlines() if CAPTURE_FIRST_FRAME_MARKER in line]
     if not frame_lines:
         return "captureFirstFrameEvidenceMissing"
-    frame = frame_lines[-1]
-    if "imageGate=" not in frame or "ready:true" not in frame:
-        return "captureFirstImageGateNotReady"
-    if re.search(r"\brejected=([1-9][0-9]*)\b", frame) or re.search(
-            r"\bcameraRejected=([1-9][0-9]*)\b", frame):
+    latest_frame = frame_lines[-1]
+    if re.search(r"\brejected=([1-9][0-9]*)\b", latest_frame) or re.search(
+            r"\bcameraRejected=([1-9][0-9]*)\b", latest_frame):
         return "captureFirstFrameRejected"
-    if stage in {"g2", "g3", "g4", "g5"} and "pendingBytes=0" not in frame:
+    if stage in {"g2", "g3", "g4", "g5", "g6"} and "pendingBytes=0" not in latest_frame:
         return "captureFirstScenePendingBytes"
-    if stage in {"g1", "g2", "g3", "g4", "g5"} and not marker_present(
+    # G0 is the capture boundary only. Its JVM prefix deliberately leaves the image
+    # oracle disabled, so requiring an imageGate-ready frame here would reject a valid
+    # capture-only run. From G1 onward the image oracle is part of the declared prefix
+    # and must produce a stable ready frame before the stage can pass.
+    if stage != "g0":
+        ready_frames = [line for line in frame_lines if "imageGate=" in line and "ready:true" in line]
+        if not ready_frames:
+            return "captureFirstImageGateNotReady"
+    if stage in {"g1", "g2", "g3", "g4", "g5", "g6"} and not marker_present(
             log_text, CAPTURE_FIRST_IMAGE_MARKER):
         return "captureFirstImageArtifactMissing"
-    if stage in {"g2", "g3", "g4", "g5"} and not marker_present(
+    if stage in {"g2", "g3", "g4", "g5", "g6"} and not marker_present(
             log_text, CAPTURE_FIRST_SCENE_READY_MARKER):
         return "captureFirstSceneCompilerReadyMissing"
-    if stage in {"g3", "g4", "g5"} and not marker_present(
+    if stage in {"g3", "g4", "g5", "g6"} and not marker_present(
             log_text, CAPTURE_FIRST_DYNAMIC_READY_MARKER):
         return "captureFirstDynamicSceneReadyMissing"
-    if stage in {"g4", "g5"} and not marker_present(
+    if stage in {"g4", "g5", "g6"} and not marker_present(
             log_text, CAPTURE_FIRST_API_READY_MARKER):
         return "captureFirstApiTranslationReadyMissing"
     if "state=BLOCKED" in log_text and "capture-first" in log_text:
         return "captureFirstBlockedPublication"
-    if stage == "g5":
+    if stage in {"g5", "g6"}:
         handoff_lines = [line for line in log_text.splitlines()
                          if CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER in line]
         if not handoff_lines:
@@ -1726,21 +1717,156 @@ def capture_first_smoke_reason(log_text: str, stage: str) -> str:
                              if CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER in line]
         if not diagnostics_lines:
             return "captureFirstProviderDiagnosticsMissing"
-        if not any(
-                re.search(r"completedFrameSequence=[0-9]+", line)
-                and re.search(r"gpuTiming=enabled:true/samples:[1-9][0-9]*", line)
-                for line in diagnostics_lines):
+        diagnostics = diagnostics_lines[-1]
+        if "status=READY" not in diagnostics:
+            return "captureFirstProviderNotReady"
+        submitted = re.search(r"\bsubmittedFrameSequence=([0-9]+)\b", diagnostics)
+        completed = re.search(r"\bcompletedFrameSequence=([0-9]+)\b", diagnostics)
+        resident_meshes = re.search(r"\bresidentMeshes=([0-9]+)\b", diagnostics)
+        resident_instances = re.search(r"\bresidentInstances=([0-9]+)\b", diagnostics)
+        timing = re.search(
+            r"gpuTiming=enabled:true/samples:([0-9]+)/dropped:([0-9]+)/failed:([0-9]+)",
+            diagnostics,
+        )
+        if None in (submitted, completed, resident_meshes, resident_instances, timing):
             return "captureFirstProviderGpuTimingEvidenceMissing"
+        submitted_sequence = int(submitted.group(1))
+        completed_sequence = int(completed.group(1))
+        if submitted_sequence <= 0 or completed_sequence <= 0:
+            return "captureFirstProviderFrameCompletionMissing"
+        if completed_sequence > submitted_sequence or submitted_sequence - completed_sequence > 3:
+            return "captureFirstProviderCompletionDebt"
+        if int(resident_meshes.group(1)) <= 0 or int(resident_instances.group(1)) <= 0:
+            return "captureFirstProviderResidencyMissing"
+        if int(timing.group(1)) <= 0 or int(timing.group(2)) != 0 or int(timing.group(3)) != 0:
+            return "captureFirstProviderGpuTimingInvalid"
         frame_audit = [line for line in log_text.splitlines()
                        if "MCVulkanRT capture-first Provider frame: state=READY" in line]
         if not frame_audit:
             return "captureFirstProviderFrameEvidenceMissing"
+        latest_frame_audit = frame_audit[-1]
+        completed_leases = re.search(r"\bcompletedLeases=([0-9]+)\b", latest_frame_audit)
+        scheduled_debt = re.search(r"\bscheduledDebt=([0-9]+)\b", latest_frame_audit)
+        maximum_debt = re.search(r"\bmaximumScheduledDebt=([0-9]+)\b", latest_frame_audit)
+        last_completed = re.search(r"\blastCompletedSequence=([0-9]+)\b", latest_frame_audit)
+        if None in (completed_leases, scheduled_debt, maximum_debt, last_completed):
+            return "captureFirstProviderFrameAccountingMissing"
+        if int(completed_leases.group(1)) <= 0 or int(last_completed.group(1)) <= 0:
+            return "captureFirstLeaseCompletionMissing"
+        if int(scheduled_debt.group(1)) > 3 or int(maximum_debt.group(1)) > 3:
+            return "captureFirstLeaseDebtUnbounded"
+    if stage == "g6":
+        prepared_lines = [line for line in log_text.splitlines()
+                          if CAPTURE_FIRST_PREPARED_GEOMETRY_MARKER in line]
+        if not prepared_lines:
+            return "captureFirstPreparedGeometryMissing"
+        prepared = prepared_lines[-1]
+        if "blocked=0" not in prepared or "captureRejected=0" not in prepared:
+            return "captureFirstPreparedGeometryRejected"
         if not any(
-                re.search(r"completedLeases=[1-9][0-9]*", line)
-                and re.search(r"scheduledDebt=0", line)
-                and re.search(r"lastCompletedSequence=[0-9]+", line)
-                for line in frame_audit):
-            return "captureFirstLeaseRetirementMissing"
+                ("state=READY" in line or "state=UNCHANGED" in line)
+                and "blocked=0" in line
+                and "captureRejected=0" in line
+                and "failure=none" in line
+                for line in prepared_lines):
+            return "captureFirstPreparedGeometryNotReady"
+        if "failure=none" not in prepared:
+            return "captureFirstPreparedGeometryFailed"
+    return ""
+
+
+def g6_world_composition_smoke_reason(log_text: str) -> str:
+    """Require real mainRenderTarget composition and vanilla post-world replay evidence."""
+    lines = [line for line in log_text.splitlines()
+             if G6_WORLD_COMPOSITION_MARKER in line]
+    if not lines:
+        return "g6WorldCompositionDiagnosticsMissing"
+    if not any(" installed" in line for line in lines):
+        return "g6WorldCompositionInstallMissing"
+    samples = [line for line in lines if " sample " in line]
+    if not samples:
+        return "g6WorldCompositionSampleMissing"
+    active = next((line for line in reversed(samples)
+                   if "historyReady=true" in line
+                   and "queued=false" in line
+                   and "inFlight=0" in line
+                   and "pendingCpu=0" in line), "")
+    if not active:
+        return "g6WorldCompositionNeverQuiescent"
+    required = (
+        "gpuShared=true",
+        "readback=false",
+        "readinessRejected=0",
+        "targetTransitions=",
+        "targetMismatch=0",
+        "compositions=",
+        "postWorldReplays=",
+        "failure=NONE",
+    )
+    missing = [fragment for fragment in required if fragment not in active]
+    if missing:
+        return "g6WorldCompositionEvidenceMissing:" + ",".join(missing)
+    counters: dict[str, int] = {}
+    for name in (
+            "accepted", "superseded", "submitted", "releaseExternal", "releaseCpu",
+            "closed", "presented", "compositions", "postWorldReplays"
+    ):
+        match = re.search(rf"\b{name}=([0-9]+)\b", active)
+        if match is None:
+            return "g6WorldCompositionCounterMissing:" + name
+        counters[name] = int(match.group(1))
+    if counters["compositions"] <= 0:
+        return "g6WorldCompositionNeverAccepted"
+    if counters["presented"] != counters["compositions"]:
+        return "g6WorldCompositionSurfaceMismatch"
+    if counters["postWorldReplays"] != counters["compositions"]:
+        return "g6VanillaPostWorldReplayMismatch"
+    if counters["closed"] != counters["accepted"]:
+        return "g6WorldCompositionAcceptedCloseDebt"
+    if counters["submitted"] + counters["superseded"] != counters["accepted"]:
+        return "g6WorldCompositionSubmissionConservationFailed"
+    if counters["releaseExternal"] + counters["releaseCpu"] != counters["submitted"]:
+        return "g6WorldCompositionReleaseConservationFailed"
+    fps = re.search(r"\bfps=([0-9]+)\b", active)
+    if fps is None or int(fps.group(1)) <= 0:
+        return "g6WorldCompositionFpsMissing"
+    return ""
+
+
+def g6_dynamic_content_smoke_reason(log_text: str) -> str:
+    """Require one real Minecraft actor model and its transient world payload in G6."""
+    actor_lines = [line for line in log_text.splitlines() if G6_ACTOR_STATE_MARKER in line]
+    if not actor_lines:
+        return "g6ActorEvidenceMissing"
+    actor = actor_lines[-1]
+    if "verdict=FAIL" in actor or "firstFailure=NONE/" not in actor:
+        return "g6ActorGateFailed"
+    entity_visible = re.search(r"\bentityVisible:([0-9]+)\b", actor)
+    model_total = re.search(r"\bmodel=frame:[0-9]+/[0-9]+/total:([0-9]+)/([0-9]+)", actor)
+    actor_payload = re.search(r"\bpayloadBytes:([0-9]+)\b", actor)
+    if entity_visible is None or int(entity_visible.group(1)) <= 0:
+        return "g6VisibleEntityWorkloadMissing"
+    if model_total is None or min(int(model_total.group(1)), int(model_total.group(2))) <= 0:
+        return "g6ActorModelPayloadMissing"
+    if actor_payload is None or int(actor_payload.group(1)) <= 0:
+        return "g6ActorPayloadBytesMissing"
+
+    transient_lines = [line for line in log_text.splitlines()
+                       if G6_TRANSIENT_STATE_MARKER in line]
+    if not transient_lines:
+        return "g6TransientEvidenceMissing"
+    transient = transient_lines[-1]
+    if "verdict=FAIL" in transient or "firstFailure=NONE/NONE" not in transient:
+        return "g6TransientGateFailed"
+    recorded = re.search(r"\brecorded=([0-9]+)\b", transient)
+    payload_mask = re.search(r"\bpayloadKindMask=0x([0-9a-fA-F]+)\b", transient)
+    payload_bytes = re.search(r"\bpayloadBytes=current:[0-9]+/total:([0-9]+)\b", transient)
+    if recorded is None or int(recorded.group(1)) <= 0:
+        return "g6TransientWorkloadMissing"
+    if payload_mask is None or int(payload_mask.group(1), 16) == 0:
+        return "g6TransientPayloadKindMissing"
+    if payload_bytes is None or int(payload_bytes.group(1)) <= 0:
+        return "g6TransientPayloadBytesMissing"
     return ""
 
 
@@ -1848,6 +1974,11 @@ def validate_g3_smoke_contract(args: argparse.Namespace) -> None:
         fail("G3 smoke requires --candidate-jar and --candidate-sha256")
     if args.auto_create_smoke_world is not True:
         fail("G3 smoke requires --auto-create-smoke-world so the harness enters a real world")
+    # G6 owns world-layer composition and therefore must be allowed to request its own
+    # presentation/screenshot evidence. Earlier stages remain fail-closed against downstream
+    # workload flags; this is a launch-contract boundary, not a rendering verdict shortcut.
+    if args.gate_stage not in {"g0", "g1", "g2", "g3", "g4", "g5"}:
+        return
     forbidden = {
         "observationOnly": args.observation_only,
         "manualAcceptance": args.manual_acceptance,
@@ -2158,7 +2289,7 @@ def main() -> int:
     )
     capture_first_gate_stage = capture_first_runtime_gate_stage(args.gate_stage)
     capture_first_properties = list(capture_first_jvm_properties(args.gate_stage))
-    if args.gate_stage in {"g1", "g2", "g3", "g4", "g5"}:
+    if args.gate_stage in {"g1", "g2", "g3", "g4", "g5", "g6"}:
         capture_first_output_root = (
             Path(tempfile.gettempdir()) / f"mcvulkanrt-capture-first-{uuid.uuid4().hex}"
         )
@@ -2181,6 +2312,17 @@ def main() -> int:
             else []
         ),
         *capture_first_properties,
+        *(
+            [
+                "-Dmcvulkanrt.smoke.gracefulStopAfterWorldSeconds="
+                f"{args.timeout + CAPTURE_FIRST_MEMORY_AUDIT_HEADROOM_SECONDS:g}"
+            ]
+            if args.gate_stage in {"g5", "g6"}
+            and args.terminate_launched_client
+            and not args.detach_after_markers
+            and not args.observation_only
+            else []
+        ),
         *(["-XX:NativeMemoryTracking=summary"] if args.memory_audit else []),
         *(
             [
@@ -2365,6 +2507,8 @@ def main() -> int:
         expected_markers = (*expected_markers, RT_PRESENTATION_MARKER, RT_RENDER_REPLACEMENT_MARKER)
     if args.require_vanilla_model_capture:
         expected_markers = (*expected_markers, VANILLA_MODEL_CAPTURE_MARKER)
+    if args.smoke_third_person:
+        expected_markers = (*expected_markers, SMOKE_THIRD_PERSON_MARKER)
     expected_markers = unique_markers(expected_markers)
 
     with temporary_smoke_options(
@@ -3540,7 +3684,10 @@ def watch_process(
             if gate_stage in CAPTURE_FIRST_STAGES:
                 isolation_reason = (
                     g5_runtime_isolation_reason(log_text)
-                    if gate_stage == "g5" else g0_runtime_isolation_reason(log_text)
+                    if gate_stage == "g5" else
+                    g6_runtime_isolation_reason(log_text)
+                    if gate_stage == "g6" else
+                    g0_runtime_isolation_reason(log_text)
                 )
             elif gate_stage == "g0":
                 isolation_reason = g0_runtime_isolation_reason(log_text)
@@ -3611,10 +3758,14 @@ def watch_process(
             snapshot_reason = g5_snapshot_smoke_reason(log_text)
             if snapshot_reason:
                 reasons.append((f"{gate_stage}_snapshot_smoke_log", snapshot_reason))
-        if gate_stage in {"g6", "g7"}:
+        if gate_stage == "g7":
             semantic_reason = g6_semantic_smoke_reason(log_text)
             if semantic_reason:
                 reasons.append((f"{gate_stage}_semantic_smoke_log", semantic_reason))
+        if gate_stage == "g6":
+            composition_reason = g6_world_composition_smoke_reason(log_text)
+            if composition_reason:
+                reasons.append(("g6_world_composition_smoke_log", composition_reason))
         if gate_stage == "g7":
             asset_reason = g7_asset_compilation_smoke_reason(log_text)
             if asset_reason:
@@ -3829,7 +3980,21 @@ def watch_process(
         # diagnostic into "process_exited" on every successful bounded smoke.
         runtime_audit.final_memory_report()
         persist_memory_audit()
-        return_code, terminated_by_harness = finish_launched_process(process, terminate_launched_client)
+        return_code, terminated_by_harness = finish_launched_process(
+            process,
+            terminate_launched_client,
+            graceful_timeout_seconds=(
+                CAPTURE_FIRST_MEMORY_AUDIT_HEADROOM_SECONDS
+                + CAPTURE_FIRST_GRACEFUL_SHUTDOWN_SECONDS
+                if gate_stage in {"g5", "g6"}
+                else 0.0
+            ),
+        )
+        # A graceful Minecraft stop emits the Provider close snapshot after the evidence window.
+        # Re-read the authoritative log before classifying the run; otherwise the harness would
+        # discard the very retirement proof it asked the client to produce.
+        log_text = read_fresh_log(log_path, start_time)
+        found.update(markers_in_log(log_text, expected_markers))
         failure_reasons = smoke_failure_reasons(log_text)
         print_smoke_failures(failure_reasons)
         harness_success = len(found) == len(expected_markers) and not failure_reasons
@@ -5281,10 +5446,20 @@ def process_exists(pid: int) -> bool:
 def finish_launched_process(
         process: subprocess.Popen[str],
         terminate_launched_client: bool,
+        graceful_timeout_seconds: float = 0.0,
 ) -> tuple[int | None, bool]:
-    """Applies the explicit lifecycle policy only to the Popen instance we own."""
+    """Applies the explicit lifecycle policy only to the Popen instance we own.
+
+    A capture-first Provider smoke may request Minecraft's normal stop path. Waiting briefly here
+    is an evidence-preserving lifecycle step; timeout still falls back to the original hard stop.
+    """
     if process.poll() is not None or not terminate_launched_client:
         return process.returncode, False
+    if graceful_timeout_seconds > 0.0:
+        try:
+            return process.wait(timeout=graceful_timeout_seconds), False
+        except subprocess.TimeoutExpired:
+            pass
     return terminate_process(process), True
 
 

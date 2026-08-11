@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.transientstate;
 
+import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
+
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
@@ -45,7 +47,7 @@ final class RtMovingBlockFrameMeshBuilder {
                 int packedLight = source.light(sourceQuad, vertex);
                 lightmap[uv] = packedLight & 0xffff;
                 lightmap[uv + 1] = packedLight >>> 16 & 0xffff;
-                colors[output] = Integer.rotateLeft(source.color(sourceQuad, vertex), 8);
+                colors[output] = RtRgba8.fromArgb(source.color(sourceQuad, vertex));
             }
             int index = localQuad * 6;
             indices[index] = vertexBase;
@@ -117,7 +119,7 @@ final class RtMovingBlockFrameMeshBuilder {
                         || !same(lightmap.get(uv), packedLight & 0xffff)
                         || !same(lightmap.get(uv + 1), packedLight >>> 16 & 0xffff)
                         || colors.get(output)
-                        != Integer.rotateLeft(source.color(sourceQuad, vertex), 8)) return false;
+                        != RtRgba8.fromArgb(source.color(sourceQuad, vertex))) return false;
             }
             int index = localQuad * 6;
             if (indices.get(index) != vertexBase

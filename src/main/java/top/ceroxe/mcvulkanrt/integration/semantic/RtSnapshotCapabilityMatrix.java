@@ -2,9 +2,9 @@ package top.ceroxe.mcvulkanrt.integration.semantic;
 
 import java.util.Objects;
 
-/** Immutable G5 input surface; a missing input is never inferred from generic API support. */
+/** Immutable renderer input surface; a missing input is never inferred from generic API support. */
 public record RtSnapshotCapabilityMatrix(long capabilityMask) {
-    private static final long G5_CAPABILITIES = RtSnapshotCapability.mask(
+    private static final long BASE_SCENE_CAPABILITIES = RtSnapshotCapability.mask(
             RtSnapshotCapability.RESOURCE_EPOCHS,
             RtSnapshotCapability.IMMUTABLE_RESOLVED_BLOCK_ASSETS,
             RtSnapshotCapability.IMMUTABLE_RESOLVED_FLUID_ASSETS,
@@ -21,8 +21,9 @@ public record RtSnapshotCapabilityMatrix(long capabilityMask) {
             RtSnapshotCapability.BLOCK_ENTITY_COMMON_STATE,
             RtSnapshotCapability.BLOCK_ENTITY_PACKED_LIGHT
     );
-    private static final long G11_CAPABILITIES = G5_CAPABILITIES | RtSnapshotCapability.mask(
-            // G11 freezes the target-26.2 frame schedule and RGBA8 phases into a bounded
+    private static final long CAPTURE_FIRST_G6_CAPABILITIES = BASE_SCENE_CAPABILITIES
+            | RtSnapshotCapability.mask(
+            // G6 freezes the target-26.2 frame schedule and RGBA8 phases into a bounded
             // resource-generation clock. Geometry snapshots only retain stable material IDs.
             RtSnapshotCapability.ANIMATION_CLOCK,
             RtSnapshotCapability.FRAME_ENVIRONMENT,
@@ -37,18 +38,16 @@ public record RtSnapshotCapabilityMatrix(long capabilityMask) {
         }
     }
 
-    public static RtSnapshotCapabilityMatrix g5() {
-        return new RtSnapshotCapabilityMatrix(G5_CAPABILITIES);
+    public static RtSnapshotCapabilityMatrix baseScene() {
+        return new RtSnapshotCapabilityMatrix(BASE_SCENE_CAPABILITIES);
     }
 
     /**
-     * Returns the production input surface after G11 established the remaining render-state
-     * owners. Keeping this distinct from {@link #g5()} preserves the historical G6 audit: a later
-     * owner may promote a formerly blocked semantic input only after its lifetime, bounded storage,
-     * handoff and failure contracts have independent evidence.
+     * Returns the cumulative capture-first G6 input surface after the dynamic render-state owners
+     * have established lifetime, bounded storage, handoff and failure contracts.
      */
-    public static RtSnapshotCapabilityMatrix g11() {
-        return new RtSnapshotCapabilityMatrix(G11_CAPABILITIES);
+    public static RtSnapshotCapabilityMatrix captureFirstG6() {
+        return new RtSnapshotCapabilityMatrix(CAPTURE_FIRST_G6_CAPABILITIES);
     }
 
     public boolean supports(RtSnapshotCapability capability) {

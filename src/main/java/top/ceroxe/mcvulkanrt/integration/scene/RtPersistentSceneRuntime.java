@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import top.ceroxe.mcvulkanrt.RtClientRuntimeProfile;
 import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIr;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
 
@@ -15,10 +16,22 @@ public final class RtPersistentSceneRuntime {
     public static final String ENABLE_PROPERTY = "mcvulkanrt.captureFirst.sceneCompiler";
     private static final long REPORT_INTERVAL_NANOS = 5_000_000_000L;
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/CaptureFirst");
-    private static final boolean ENABLED = Boolean.getBoolean(ENABLE_PROPERTY);
+    private static final boolean ENABLED =
+            RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION
+                    || Boolean.getBoolean(ENABLE_PROPERTY);
     private static long observations;
     private static boolean reportedReady;
     private static RtRenderIr lastSubmittedFrame;
+    /**
+     * Last scene closure produced from one complete stable Render IR publication.
+     *
+     * <p>The compiler also receives eager geometry retirements while Minecraft rebuilds a
+     * section. Those internal mutations are necessary for bounded ownership, but they are not a
+     * complete G2/G3 source pair and therefore must never become visible to G4. Keeping the
+     * downstream publication separate lets the old immutable closure remain valid until the next
+     * complete Render IR atomically replaces it.</p>
+     */
+    private static RtPersistentSceneSnapshot publishedClosureSnapshot;
     private static long lastReportNanos;
 
     private RtPersistentSceneRuntime() {
@@ -34,6 +47,7 @@ public final class RtPersistentSceneRuntime {
         observations = 0L;
         reportedReady = false;
         lastSubmittedFrame = null;
+        publishedClosureSnapshot = null;
         lastReportNanos = 0L;
     }
 
@@ -69,6 +83,7 @@ public final class RtPersistentSceneRuntime {
             return;
         }
         lastSubmittedFrame = frame;
+        publishedClosureSnapshot = result.snapshot();
         // The capture-first image handoff intentionally reuses one immutable IR frame while the
         // camera/scene is stationary, so frameSequence is frozen by design. Use observations for
         // the low-rate telemetry cadence; otherwise a READY compiler could become unobservable
@@ -78,11 +93,12 @@ public final class RtPersistentSceneRuntime {
             lastReportNanos = now;
             RtPersistentSceneSnapshot snapshot = result.snapshot();
             LOGGER.info("MCVulkanRT capture-first scene compiler: state=READY frame={} "
-                            + "sceneRevision={} meshes={} instances={} materials={} textures={} "
+                            + "sourceSceneRevision={} sceneRevision={} meshes={} instances={} materials={} textures={} "
                             + "residentBytes={} created={} reused={} replaced={} "
                             + "trustedReuses={} exactComparisons={} exactComparisonBytes={} "
                             + "compileNanos={}",
-                    frame.frameSequence(), snapshot.sceneRevision(), diagnostics.meshCount(),
+                    frame.frameSequence(), snapshot.sourceSceneRevision(), snapshot.sceneRevision(),
+                    diagnostics.meshCount(),
                     diagnostics.instanceCount(), diagnostics.materialCount(), diagnostics.textureCount(),
                     diagnostics.residentBytes(), diagnostics.createdMeshes(), diagnostics.reusedMeshes(),
                     diagnostics.replacedMeshes(), diagnostics.trustedSectionReuses(),
@@ -108,12 +124,12 @@ public final class RtPersistentSceneRuntime {
     }
 
     /**
-     * Reconciles both captured terrain layers as one lifecycle transaction. Present layers stay
+     * Reconciles all captured terrain layers as one lifecycle transaction. Present layers stay
      * resident until their newer immutable IR is compiled; absent layers are retired together.
      */
     public static synchronized void reconcileSection(long sectionNode, int presentLayers) {
         if (!enabled()) return;
-        if ((presentLayers & ~3) != 0) {
+        if ((presentLayers & ~7) != 0) {
             LOGGER.error("MCVulkanRT capture-first scene compiler: state=BLOCKED reconcile "
                     + "sectionNode={} presentLayers={} reason=invalid_section_lifecycle",
                     sectionNode, presentLayers);
@@ -121,11 +137,13 @@ public final class RtPersistentSceneRuntime {
         }
         RtPersistentSceneSnapshot snapshot = compiler().snapshot();
         if (snapshot == null) return;
-        Map<Long, Long> retirements = new LinkedHashMap<>(2);
+        Map<Long, Long> retirements = new LinkedHashMap<>(3);
         collectAbsentLayer(snapshot, sectionNode, presentLayers,
                 RtTerrainCaptureRuntime.SOLID_LAYER, 1, retirements);
         collectAbsentLayer(snapshot, sectionNode, presentLayers,
                 RtTerrainCaptureRuntime.CUTOUT_LAYER, 2, retirements);
+        collectAbsentLayer(snapshot, sectionNode, presentLayers,
+                RtTerrainCaptureRuntime.TRANSLUCENT_LAYER, 4, retirements);
         if (retirements.isEmpty()) return;
         RtSceneCompileResult result = compiler().destroyGeometries(retirements);
         if (!result.passed()) {
@@ -157,7 +175,7 @@ public final class RtPersistentSceneRuntime {
     }
 
     public static synchronized RtPersistentSceneSnapshot snapshot() {
-        return compiler().snapshot();
+        return publishedClosureSnapshot;
     }
 
     private static RtPersistentSceneCompiler compiler() {
