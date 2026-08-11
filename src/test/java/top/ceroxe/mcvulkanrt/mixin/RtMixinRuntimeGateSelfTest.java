@@ -117,6 +117,41 @@ public final class RtMixinRuntimeGateSelfTest {
                 "production duplicated the G0-only world-frame capture mixin");
         require(!allowed(RtClientRuntimeProfile.PRODUCTION, "CaptureFirstTextureAtlasMixin"),
                 "production duplicated the G0-only atlas capture mixin");
+        String previousProvider = System.getProperty("mcvulkanrt.captureFirst.provider");
+        String previousApiTranslation = System.getProperty("mcvulkanrt.captureFirst.apiTranslation");
+        String previousG5ImageOracle = System.getProperty(
+                RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY);
+        try {
+            System.clearProperty("mcvulkanrt.captureFirst.provider");
+            System.clearProperty("mcvulkanrt.captureFirst.apiTranslation");
+            require(!allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY,
+                            "CaptureFirstLevelExtractorMixin"),
+                    "G5 enabled the Provider capture hook without both feature switches");
+            require(!allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY,
+                            "CaptureFirstTextureAtlasMixin"),
+                    "G5 enabled the Provider atlas hook without both feature switches");
+            System.setProperty("mcvulkanrt.captureFirst.provider", "true");
+            System.setProperty("mcvulkanrt.captureFirst.apiTranslation", "true");
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY,
+                            "CaptureFirstLevelExtractorMixin"),
+                    "G5 Provider capture did not allow the camera/scene hook");
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY,
+                            "CaptureFirstTextureAtlasMixin"),
+                    "G5 Provider capture did not allow the atlas hook");
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY,
+                            "SectionRenderDispatcherRenderSectionCaptureMixin"),
+                    "G5 Provider capture did not allow the section hook");
+            require(!allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, G1_IMAGE_CAPTURE),
+                    "G5 enabled the image Oracle hook without the explicit Oracle switch");
+            System.setProperty(RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY, "true");
+            require(allowed(RtClientRuntimeProfile.G5_SNAPSHOT_ONLY, G1_IMAGE_CAPTURE),
+                    "G5 cumulative image Oracle did not allow its isolated framebuffer hook");
+        } finally {
+            restoreProperty("mcvulkanrt.captureFirst.provider", previousProvider);
+            restoreProperty("mcvulkanrt.captureFirst.apiTranslation", previousApiTranslation);
+            restoreProperty(
+                    RtMixinRuntimeGate.CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY, previousG5ImageOracle);
+        }
         for (String mixin : G4_ONLY) {
             require(allowed(RtClientRuntimeProfile.G4_CONTENT_DEPENDENCY_ONLY, mixin),
                     "G4 rejected its content input mixin " + mixin);
@@ -207,5 +242,10 @@ public final class RtMixinRuntimeGateSelfTest {
 
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
+    }
+
+    private static void restoreProperty(String name, String value) {
+        if (value == null) System.clearProperty(name);
+        else System.setProperty(name, value);
     }
 }

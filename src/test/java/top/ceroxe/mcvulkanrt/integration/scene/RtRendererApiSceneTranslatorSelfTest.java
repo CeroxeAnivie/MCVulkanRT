@@ -150,11 +150,21 @@ public final class RtRendererApiSceneTranslatorSelfTest {
         translator.reset();
         RtApiSceneTranslation afterReset = translator.translate(
                 persistentResult.snapshot(), dynamicResult.snapshot(), texture);
-        check(afterReset.passed() && afterReset.transaction().revision() == 0L
+        check(afterReset.passed()
+                        && afterReset.transaction().revision() > atlasReload.transaction().revision()
+                        && afterReset.transaction().reset()
                         && afterReset.textureUpserts() == 1 && afterReset.materialUpserts() == 1
                         && afterReset.meshUpserts() == 1 && afterReset.instanceUpserts() == 1,
-                "world reset retained API cache state or failed to restart its revision epoch: "
+                "world reset retained API cache state or regressed the Provider revision: "
                         + afterReset);
+        RtApiSceneTranslation afterResetNext = translator.translate(
+                persistentResult.snapshot(), dynamicResult.snapshot(), texture);
+        check(afterResetNext.passed()
+                        && afterResetNext.transaction().revision() > afterReset.transaction().revision()
+                        && !afterResetNext.transaction().reset()
+                        && afterResetNext.textureUpserts() == 0 && afterResetNext.materialUpserts() == 0
+                        && afterResetNext.meshUpserts() == 0 && afterResetNext.instanceUpserts() == 0,
+                "world reset obligation was not consumed atomically: " + afterResetNext);
 
         System.out.printf(
                 "G4_API_TRANSLATOR_PASS revision=%d upserts=%d/%d/%d/%d cameraOnlyRevision=%d%n",

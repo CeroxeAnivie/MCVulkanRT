@@ -98,11 +98,7 @@ G4_DEPENDENCY_MARKER = "MCVulkanRT G4 content dependency tracker installed:"
 G5_SNAPSHOT_MARKER = "MCVulkanRT G5 immutable snapshot factory installed:"
 G5_LIVE_CAPTURE_AUDIT_MARKER = "MCVulkanRT G5 live snapshot audit installed:"
 G5_RUNTIME_ISOLATION_MARKER = (
-    "MCVulkanRT G5 runtime isolation: profile=SNAPSHOT_ONLY, "
-    "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
-    "registryInstalled=true, contentDependencyInstalled=true, "
-    "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
-    "downstreamOwnersInstalled=false"
+    "MCVulkanRT G5 runtime isolation: profile=SNAPSHOT_ONLY,"
 )
 G6_RUNTIME_ISOLATION_MARKER = (
     "MCVulkanRT G6 runtime isolation: profile=SEMANTIC_ONLY, "
@@ -119,6 +115,13 @@ G7_RUNTIME_ISOLATION_MARKER = (
     "assetCompilationInstalled=true, sceneOwnerInstalled=false, "
     "frameOwnerInstalled=false, downstreamOwnersInstalled=false"
 )
+CAPTURE_FIRST_FRAME_MARKER = "MCVulkanRT capture-first frame="
+CAPTURE_FIRST_IMAGE_MARKER = "MCVulkanRT vanilla world frame written:"
+CAPTURE_FIRST_SCENE_READY_MARKER = "MCVulkanRT capture-first scene compiler: state=READY"
+CAPTURE_FIRST_DYNAMIC_READY_MARKER = "MCVulkanRT capture-first dynamic scene: state=READY"
+CAPTURE_FIRST_API_READY_MARKER = "MCVulkanRT capture-first API translation: state=READY"
+CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER = "MCVulkanRT capture-first Provider handoff: state=READY"
+CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER = "MCVulkanRT G5 Provider diagnostics:"
 SMOKE_SCREENSHOT_MARKER = "mcvulkanrt smoke screenshot saved:"
 SMOKE_AUTO_WORLD_MARKER = "mcvulkanrt smoke auto world creating:"
 VANILLA_MODEL_CAPTURE_MARKER = "vanilla model RT capture committed:"
@@ -128,7 +131,9 @@ MINECRAFT_VULKAN_BACKEND_MARKER = "backendName=Vulkan"
 RT_VISUAL_OUTPUT_DISABLED_MARKER = "rtVisualOutputGate{accepted=false, reason=visualOutputExperimentalDisabled"
 NVIDIA_DEVICE_MARKER = "device=NVIDIA"
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
-ISOLATED_WORLD_WINDOW_STAGES = frozenset({"g0", "g1", "g3", "g4", "g5", "g6", "g7"})
+CAPTURE_FIRST_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4", "g5"})
+CAPTURE_FIRST_REFERENCE_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4"})
+ISOLATED_WORLD_WINDOW_STAGES = frozenset({"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"})
 # Startup and resource reload are not part of the requested in-world observation interval. This
 # cap prevents a broken auto-entry path from waiting forever while still allowing a full 40 s
 # evidence window after the managed player has actually joined.
@@ -218,6 +223,43 @@ G7_EXPECTED_MARKERS = (
     G6_SEMANTIC_EXPRESSIBILITY_MARKER,
     G7_HOST_ASSET_COMPILATION_MARKER,
     G7_RUNTIME_ISOLATION_MARKER,
+)
+CAPTURE_FIRST_G0_EXPECTED_MARKERS = (
+    G0_REFERENCE_MARKER,
+    G0_RUNTIME_ISOLATION_MARKER,
+    CAPTURE_FIRST_FRAME_MARKER,
+)
+CAPTURE_FIRST_G1_EXPECTED_MARKERS = (
+    *CAPTURE_FIRST_G0_EXPECTED_MARKERS,
+    CAPTURE_FIRST_IMAGE_MARKER,
+)
+CAPTURE_FIRST_G2_EXPECTED_MARKERS = (
+    *CAPTURE_FIRST_G1_EXPECTED_MARKERS,
+    CAPTURE_FIRST_SCENE_READY_MARKER,
+)
+CAPTURE_FIRST_G3_EXPECTED_MARKERS = (
+    *CAPTURE_FIRST_G2_EXPECTED_MARKERS,
+    CAPTURE_FIRST_DYNAMIC_READY_MARKER,
+)
+CAPTURE_FIRST_G4_EXPECTED_MARKERS = (
+    *CAPTURE_FIRST_G3_EXPECTED_MARKERS,
+    CAPTURE_FIRST_API_READY_MARKER,
+)
+CAPTURE_FIRST_G5_EXPECTED_MARKERS = (
+    # G5 is the first capture-first stage that switches Minecraft's runtime
+    # profile from REFERENCE_ONLY to SNAPSHOT_ONLY. The cumulative functional
+    # evidence remains required, but the earlier profile marker must not be
+    # required: it would describe a profile that is intentionally no longer
+    # active and would make a valid G5 run fail on stale historical evidence.
+    G0_REFERENCE_MARKER,
+    CAPTURE_FIRST_FRAME_MARKER,
+    CAPTURE_FIRST_IMAGE_MARKER,
+    CAPTURE_FIRST_SCENE_READY_MARKER,
+    CAPTURE_FIRST_DYNAMIC_READY_MARKER,
+    CAPTURE_FIRST_API_READY_MARKER,
+    G5_RUNTIME_ISOLATION_MARKER,
+    CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER,
+    CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER,
 )
 G0_FORBIDDEN_DOWNSTREAM_MARKERS = (
     G2_AUTHORITY_MARKER,
@@ -329,6 +371,12 @@ REQUIRED_RT_RENDER_DISTANCE_CHUNKS = 32
 G0_RENDER_DISTANCE_CHUNKS = 10
 G0_MAX_RETAINED_HEAP_BYTES = 64 * 1024
 G1_MAX_RETAINED_HEAP_BYTES = 256 * 1024
+CAPTURE_FIRST_REFERENCE_MAX_RETAINED_HEAP_BYTES = G1_MAX_RETAINED_HEAP_BYTES
+# G2 deliberately retains one immutable mesh and one instance record per visible
+# section.  This is a bounded scene owner, not a staging leak; keep its diagnostic
+# budget separate from the G0/G1 capture-only budget so the gate measures the
+# contract it actually enables.
+G2_MAX_RETAINED_HEAP_BYTES = 512 * 1024
 G3_MAX_RETAINED_HEAP_BYTES = 16 * 1024 * 1024
 G4_MAX_RETAINED_HEAP_BYTES = 32 * 1024 * 1024
 G5_MAX_RETAINED_HEAP_BYTES = 48 * 1024 * 1024
@@ -1331,10 +1379,41 @@ def g1_retained_heap_reason(histogram_output: str | None) -> str:
     return ""
 
 
+def capture_first_reference_retained_heap_reason(
+    histogram_output: str | None,
+    max_retained_heap_bytes: int = CAPTURE_FIRST_REFERENCE_MAX_RETAINED_HEAP_BYTES,
+) -> str:
+    """Accepts bounded G0 capture IR while retaining G0's downstream-owner prohibition."""
+    if histogram_output is None:
+        return "classHistogramUnavailable"
+    retained_bytes = 0
+    for line in histogram_output.splitlines():
+        match = re.match(r"^\s*\d+:\s+(\d+)\s+(\d+)\s+(\S+)", line)
+        if match is None:
+            continue
+        class_name = match.group(3)
+        if not re.match(r"^\[*L?top\.ceroxe\.mcvulkanrt\.", class_name):
+            continue
+        forbidden = next(
+            (fragment for fragment in G0_FORBIDDEN_RETAINED_TYPE_FRAGMENTS if fragment in class_name),
+            "",
+        )
+        if forbidden:
+            return "downstreamRetainedType:" + forbidden
+        retained_bytes += int(match.group(2))
+    if retained_bytes > max_retained_heap_bytes:
+        return (
+            "captureFirstRetainedHeapBytes:"
+            f"{retained_bytes}>{max_retained_heap_bytes}"
+        )
+    return ""
+
+
 def render_distance_for_stage(stage: str) -> int:
-    if stage == "g0":
-        return G0_RENDER_DISTANCE_CHUNKS
-    if stage == "g1":
+    # Capture-first gates must share one world workload.  Increasing view distance
+    # at G3 would measure vanilla lighting/chunk-map expansion instead of the
+    # newly enabled owner, making cumulative performance comparisons invalid.
+    if stage in CAPTURE_FIRST_STAGES:
         return G0_RENDER_DISTANCE_CHUNKS
     if stage in {"g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
         return REQUIRED_RT_RENDER_DISTANCE_CHUNKS
@@ -1533,15 +1612,17 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
     production gate and must never be silently imposed on an earlier stage.
     """
     if stage == "g0":
-        return G0_EXPECTED_MARKERS
+        return CAPTURE_FIRST_G0_EXPECTED_MARKERS
     if stage == "g1":
-        return G1_EXPECTED_MARKERS
+        return CAPTURE_FIRST_G1_EXPECTED_MARKERS
+    if stage == "g2":
+        return CAPTURE_FIRST_G2_EXPECTED_MARKERS
     if stage == "g3":
-        return G3_EXPECTED_MARKERS
+        return CAPTURE_FIRST_G3_EXPECTED_MARKERS
     if stage == "g4":
-        return G4_EXPECTED_MARKERS
+        return CAPTURE_FIRST_G4_EXPECTED_MARKERS
     if stage == "g5":
-        return G5_EXPECTED_MARKERS
+        return CAPTURE_FIRST_G5_EXPECTED_MARKERS
     if stage == "g6":
         return G6_EXPECTED_MARKERS
     if stage == "g7":
@@ -1557,16 +1638,110 @@ def expected_markers_for_stage(stage: str) -> tuple[str, ...]:
 
 def requires_takeover_evidence(stage: str) -> bool:
     """Keep final visual cutover evidence owned by the G12 production gate."""
-    if stage not in {"g0", "g1", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production"
 
 
 def requires_nvidia_device_evidence(stage: str, override: bool | None) -> bool:
     """Default the Provider device identity gate to production, while preserving explicit overrides."""
-    if stage not in {"g0", "g1", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
+    if stage not in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}:
         raise ValueError(f"unsupported smoke gate stage: {stage}")
     return stage == "production" if override is None else override
+
+
+def capture_first_runtime_gate_stage(stage: str) -> str | None:
+    """Maps public capture-first stages onto the only matching Minecraft owner profile.
+
+    G0-G4 deliberately retain ``REFERENCE_ONLY``. The feature properties below enable capture,
+    compilation, and translation without starting the abandoned authority/registry chain. G5 is
+    the first stage that needs the historical snapshot owner solely because it owns the Provider
+    lifecycle and Vulkan submission lane.
+    """
+    if stage in CAPTURE_FIRST_REFERENCE_STAGES:
+        return "g0"
+    if stage == "g5":
+        return "g5"
+    return None
+
+
+def capture_first_jvm_properties(stage: str) -> tuple[str, ...]:
+    """Returns the monotonic feature prefix for one capture-first smoke stage."""
+    if stage not in CAPTURE_FIRST_STAGES:
+        return ()
+    properties: list[str] = []
+    if stage in {"g1", "g2", "g3", "g4", "g5"}:
+        properties.append("-Dmcvulkanrt.captureFirst.imageOracle=true")
+    if stage in {"g2", "g3", "g4", "g5"}:
+        properties.append("-Dmcvulkanrt.captureFirst.sceneCompiler=true")
+    if stage in {"g3", "g4", "g5"}:
+        properties.append("-Dmcvulkanrt.captureFirst.dynamicScene=true")
+    if stage in {"g4", "g5"}:
+        properties.append("-Dmcvulkanrt.captureFirst.apiTranslation=true")
+    if stage == "g5":
+        properties.append("-Dmcvulkanrt.captureFirst.provider=true")
+    return tuple(properties)
+
+
+def capture_first_smoke_reason(log_text: str, stage: str) -> str:
+    """Checks the terminal evidence of the active capture-first prefix.
+
+    Prefix markers alone are insufficient: a hook can be installed while every publication is
+    rejected. Each stage therefore checks the latest state-bearing line and fails closed on any
+    blocked publication, non-zero rejection counter, or missing completion/lease evidence.
+    """
+    if stage not in CAPTURE_FIRST_STAGES:
+        return ""
+    frame_lines = [line for line in log_text.splitlines() if CAPTURE_FIRST_FRAME_MARKER in line]
+    if not frame_lines:
+        return "captureFirstFrameEvidenceMissing"
+    frame = frame_lines[-1]
+    if "imageGate=" not in frame or "ready:true" not in frame:
+        return "captureFirstImageGateNotReady"
+    if re.search(r"\brejected=([1-9][0-9]*)\b", frame) or re.search(
+            r"\bcameraRejected=([1-9][0-9]*)\b", frame):
+        return "captureFirstFrameRejected"
+    if stage in {"g2", "g3", "g4", "g5"} and "pendingBytes=0" not in frame:
+        return "captureFirstScenePendingBytes"
+    if stage in {"g1", "g2", "g3", "g4", "g5"} and not marker_present(
+            log_text, CAPTURE_FIRST_IMAGE_MARKER):
+        return "captureFirstImageArtifactMissing"
+    if stage in {"g2", "g3", "g4", "g5"} and not marker_present(
+            log_text, CAPTURE_FIRST_SCENE_READY_MARKER):
+        return "captureFirstSceneCompilerReadyMissing"
+    if stage in {"g3", "g4", "g5"} and not marker_present(
+            log_text, CAPTURE_FIRST_DYNAMIC_READY_MARKER):
+        return "captureFirstDynamicSceneReadyMissing"
+    if stage in {"g4", "g5"} and not marker_present(
+            log_text, CAPTURE_FIRST_API_READY_MARKER):
+        return "captureFirstApiTranslationReadyMissing"
+    if "state=BLOCKED" in log_text and "capture-first" in log_text:
+        return "captureFirstBlockedPublication"
+    if stage == "g5":
+        handoff_lines = [line for line in log_text.splitlines()
+                         if CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER in line]
+        if not handoff_lines:
+            return "captureFirstProviderCompletionMissing"
+        diagnostics_lines = [line for line in log_text.splitlines()
+                             if CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER in line]
+        if not diagnostics_lines:
+            return "captureFirstProviderDiagnosticsMissing"
+        if not any(
+                re.search(r"completedFrameSequence=[0-9]+", line)
+                and re.search(r"gpuTiming=enabled:true/samples:[1-9][0-9]*", line)
+                for line in diagnostics_lines):
+            return "captureFirstProviderGpuTimingEvidenceMissing"
+        frame_audit = [line for line in log_text.splitlines()
+                       if "MCVulkanRT capture-first Provider frame: state=READY" in line]
+        if not frame_audit:
+            return "captureFirstProviderFrameEvidenceMissing"
+        if not any(
+                re.search(r"completedLeases=[1-9][0-9]*", line)
+                and re.search(r"scheduledDebt=0", line)
+                and re.search(r"lastCompletedSequence=[0-9]+", line)
+                for line in frame_audit):
+            return "captureFirstLeaseRetirementMissing"
+    return ""
 
 
 def apply_production_smoke_contract(args: argparse.Namespace) -> None:
@@ -1702,6 +1877,11 @@ def validate_g1_smoke_contract(args: argparse.Namespace) -> None:
     validate_g0_smoke_contract(args)
 
 
+def validate_g2_smoke_contract(args: argparse.Namespace) -> None:
+    """Keep G2 on the same complete G0/G1 world and memory contract."""
+    validate_g0_smoke_contract(args)
+
+
 def validate_g4_smoke_contract(args: argparse.Namespace) -> None:
     """Use the same real-world 40-second contract while allowing only G4-owned evidence."""
     validate_g3_smoke_contract(args)
@@ -1736,6 +1916,8 @@ def main() -> int:
         validate_g0_smoke_contract(args)
     elif args.gate_stage == "g1":
         validate_g1_smoke_contract(args)
+    elif args.gate_stage == "g2":
+        validate_g2_smoke_contract(args)
     elif args.gate_stage == "g3":
         validate_g3_smoke_contract(args)
     elif args.gate_stage == "g4":
@@ -1834,7 +2016,7 @@ def main() -> int:
             args.candidate_sha256,
             version_dir / "mods",
         )
-        if args.gate_stage in {"g0", "g1", "g3", "g4", "g5", "g6", "g7"} else None
+        if args.gate_stage in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"} else None
     )
 
     with metadata_path.open("r", encoding="utf-8") as handle:
@@ -1974,15 +2156,31 @@ def main() -> int:
         or args.require_fast_rt_warmup
         or args.enable_smoke_causality
     )
+    capture_first_gate_stage = capture_first_runtime_gate_stage(args.gate_stage)
+    capture_first_properties = list(capture_first_jvm_properties(args.gate_stage))
+    if args.gate_stage in {"g1", "g2", "g3", "g4", "g5"}:
+        capture_first_output_root = (
+            Path(tempfile.gettempdir()) / f"mcvulkanrt-capture-first-{uuid.uuid4().hex}"
+        )
+        capture_first_properties.extend((
+            f"-Dmcvulkanrt.captureFirst.vanillaFrame={capture_first_output_root / 'vanilla.png'}",
+            f"-Dmcvulkanrt.captureFirst.irDump={capture_first_output_root / 'frame.mcri'}",
+        ))
+    runtime_gate_stage = capture_first_gate_stage or (
+        args.gate_stage
+        if args.gate_stage in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"}
+        else None
+    )
     command = [
         str(java_exe),
         "-Dfile.encoding=UTF-8",
         "-Dmcvulkanrt.disableVulkanRtCapabilityProbe=false",
         *(
-            [f"-Dmcvulkanrt.smoke.gateStage={args.gate_stage}"]
-            if args.gate_stage in {"g0", "g1", "g3", "g4", "g5", "g6", "g7"}
+            [f"-Dmcvulkanrt.smoke.gateStage={runtime_gate_stage}"]
+            if runtime_gate_stage is not None
             else []
         ),
+        *capture_first_properties,
         *(["-XX:NativeMemoryTracking=summary"] if args.memory_audit else []),
         *(
             [
@@ -2233,7 +2431,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument(
         "--gate-stage",
-        choices=("g0", "g1", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"),
+        choices=("g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"),
         default=DEFAULT_GATE_STAGE,
         help=(
             "Select the cumulative evidence contract. g0 requires packaged build/API/SPI identity only; "
@@ -2982,7 +3180,7 @@ def should_auto_create_smoke_world(args: argparse.Namespace) -> bool:
     if args.quick_play_singleplayer.strip():
         return False
     return (
-        args.gate_stage in {"g0", "g3", "g5", "g6", "g7", "g10", "g11-environment", "production"}
+        args.gate_stage in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g10", "g11-environment", "production"}
         or args.smoke_dynamic_view
         or args.smoke_residency_traverse
         or args.smoke_block_mutation
@@ -3335,11 +3533,16 @@ def watch_process(
         reasons: list[tuple[str, str]] = []
         if not jfr_started:
             reasons.append(("jfr_smoke_log", jfr_error or "requiredJfrDidNotStart"))
-        if gate_stage in {"g0", "g1", "g3", "g4", "g5", "g6", "g7"}:
+        if gate_stage in {"g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"}:
             reference_reason = g0_runtime_reference_reason(log_text, g0_candidate_evidence)
             if reference_reason:
                 reasons.append((f"{gate_stage}_reference_smoke_log", reference_reason))
-            if gate_stage == "g0":
+            if gate_stage in CAPTURE_FIRST_STAGES:
+                isolation_reason = (
+                    g5_runtime_isolation_reason(log_text)
+                    if gate_stage == "g5" else g0_runtime_isolation_reason(log_text)
+                )
+            elif gate_stage == "g0":
                 isolation_reason = g0_runtime_isolation_reason(log_text)
             elif gate_stage == "g1":
                 isolation_reason = g1_runtime_isolation_reason(log_text)
@@ -3358,14 +3561,18 @@ def watch_process(
             memory_reason = runtime_audit.memory_evidence_reason()
             if memory_reason:
                 reasons.append((f"{gate_stage}_memory_evidence", memory_reason))
-            if gate_stage in {"g3", "g4", "g5", "g6", "g7"}:
+            if gate_stage in {"g2", "g3", "g4", "g5", "g6", "g7"}:
                 process_memory_reason = runtime_audit.process_memory_evidence_reason()
                 if process_memory_reason:
                     reasons.append(("g3_process_memory_evidence", process_memory_reason))
-            if gate_stage == "g0":
-                retained_heap_reason = g0_retained_heap_reason(runtime_audit.class_histogram_output())
-            elif gate_stage == "g1":
-                retained_heap_reason = g1_retained_heap_reason(runtime_audit.class_histogram_output())
+            if gate_stage in {"g0", "g1"}:
+                retained_heap_reason = capture_first_reference_retained_heap_reason(
+                    runtime_audit.class_histogram_output()
+                )
+            elif gate_stage == "g2":
+                retained_heap_reason = capture_first_reference_retained_heap_reason(
+                    runtime_audit.class_histogram_output(), G2_MAX_RETAINED_HEAP_BYTES
+                )
             elif gate_stage == "g3":
                 retained_heap_reason = g3_retained_heap_reason(runtime_audit.class_histogram_output())
             elif gate_stage == "g4":
@@ -3380,18 +3587,21 @@ def watch_process(
                 reasons.append((f"{gate_stage}_retained_heap", retained_heap_reason))
             if memory_audit_artifact is None:
                 reasons.append((f"{gate_stage}_memory_artifact", "missing"))
-        if gate_stage == "g3":
+            capture_reason = capture_first_smoke_reason(log_text, gate_stage)
+            if capture_reason:
+                reasons.append((f"{gate_stage}_capture_first", capture_reason))
+        if gate_stage not in CAPTURE_FIRST_STAGES and gate_stage == "g3":
             registry_reason = g3_registry_smoke_reason(log_text)
             if registry_reason:
                 reasons.append(("g3_registry_smoke_log", registry_reason))
-        if gate_stage == "g4":
+        if gate_stage not in CAPTURE_FIRST_STAGES and gate_stage == "g4":
             registry_reason = g3_registry_smoke_reason(log_text)
             if registry_reason:
                 reasons.append(("g4_registry_smoke_log", registry_reason))
             content_reason = g4_content_dependency_smoke_reason(log_text)
             if content_reason:
                 reasons.append(("g4_content_dependency_smoke_log", content_reason))
-        if gate_stage in {"g5", "g6"}:
+        if gate_stage not in CAPTURE_FIRST_STAGES and gate_stage in {"g5", "g6"}:
             registry_reason = g3_registry_smoke_reason(log_text)
             if registry_reason:
                 reasons.append((f"{gate_stage}_registry_smoke_log", registry_reason))

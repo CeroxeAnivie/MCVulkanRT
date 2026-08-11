@@ -2,11 +2,13 @@ package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.joml.Matrix4f;
+import org.joml.Vector3fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -18,6 +20,7 @@ import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
 import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntime;
+import top.ceroxe.rt.renderer.api.CameraState;
 
 /**
  * Capture-first G0 frame boundary. It intentionally contains no actor, semantic, API, or RT
@@ -81,6 +84,48 @@ abstract class CaptureFirstLevelExtractorMixin {
         RtPersistentSceneRuntime.submit(imageIr);
         RtDynamicSceneRuntime.submit(imageIr);
         if (RtRendererApiSceneRuntime.enabled()) RtRendererApiSceneRuntime.submit();
+        if (RtRendererApiSceneRuntime.providerEnabled() && cameraState.initialized) {
+            mcvulkanrt$offerProviderFrame(camera);
+        }
         RtTerrainCaptureReporter.reportIfDue();
+    }
+
+    /** Publishes only finite camera primitives; the Provider owner never retains Minecraft state. */
+    @Unique
+    private void mcvulkanrt$offerProviderFrame(Camera camera) {
+        try {
+            float projectionX = viewProjectionScratchProjectionX();
+            float projectionY = viewProjectionScratchProjectionY();
+            if (!Float.isFinite(projectionX) || !Float.isFinite(projectionY)
+                    || projectionX == 0.0F || projectionY == 0.0F) {
+                RtRendererApiSceneRuntime.rejectFrameInput("nonFiniteProjection");
+                return;
+            }
+            Vector3fc forward = camera.forwardVector();
+            Vector3fc left = camera.leftVector();
+            Vector3fc up = camera.upVector();
+            var position = camera.position();
+            CameraState state = CameraState.explicitBasis(position.x(), position.y(), position.z())
+                    .forward(forward.x(), forward.y(), forward.z())
+                    .right(-left.x(), -left.y(), -left.z())
+                    .up(up.x(), up.y(), up.z())
+                    .projectionTangents(
+                            1.0F / Math.abs(projectionX), 1.0F / Math.abs(projectionY))
+                    .build();
+            var window = Minecraft.getInstance().getWindow();
+            RtRendererApiSceneRuntime.submitFrame(window.getWidth(), window.getHeight(), state);
+        } catch (RuntimeException failure) {
+            RtRendererApiSceneRuntime.rejectFrameInput(failure.getClass().getSimpleName());
+        }
+    }
+
+    @Unique
+    private float viewProjectionScratchProjectionX() {
+        return levelRenderState.cameraRenderState.projectionMatrix.m00();
+    }
+
+    @Unique
+    private float viewProjectionScratchProjectionY() {
+        return levelRenderState.cameraRenderState.projectionMatrix.m11();
     }
 }

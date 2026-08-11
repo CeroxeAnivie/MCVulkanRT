@@ -281,6 +281,14 @@ tasks.register('rtRendererApiSceneRuntimeSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntimeSelfTest'
 }
 
+tasks.register('rtRendererApiProviderHandoffSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G5 non-blocking API-to-Provider ownership and retry gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiProviderHandoffSelfTest'
+}
+
 tasks.register('captureFirstG3Check') {
     group = 'verification'
     description = 'Runs the cumulative capture-first G0-G3 mechanical gate before G3 smoke.'
@@ -295,6 +303,16 @@ tasks.register('captureFirstG4Check') {
     dependsOn tasks.named('rtBlockAtlasAssemblerSelfTest')
     dependsOn tasks.named('rtRendererApiSceneTranslatorSelfTest')
     dependsOn tasks.named('rtRendererApiSceneRuntimeSelfTest')
+}
+
+tasks.register('captureFirstG5Check') {
+    group = 'verification'
+    description = 'Runs the cumulative G0-G5 capture-first Provider, completion, and lease-retirement gate.'
+    dependsOn tasks.named('captureFirstG4Check')
+    dependsOn tasks.named('rtRendererApiProviderHandoffSelfTest')
+    dependsOn tasks.named('rtRendererLifecycleSelfTest')
+    dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
+    dependsOn tasks.named('rtFrameCoordinatorSelfTest')
 }
 
 tasks.register('verifyG0RuntimeClosure') {

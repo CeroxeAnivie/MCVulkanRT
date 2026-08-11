@@ -44,15 +44,23 @@ public final class RtRendererApiSceneTranslator {
     private TextureEntry texture;
     private long lastPersistentSceneRevision = -1L;
     private long lastApiRevision = -1L;
+    private boolean resetPending;
 
-    /** Clears source-generation caches on world replacement; no API/provider object is retained. */
+    /**
+     * Starts a new source-world epoch without regressing the Provider revision clock.
+     *
+     * <p>The next successful transaction carries {@code resetScene()} and the complete new world.
+     * Keeping the API revision monotonic is mandatory because the Provider can still have accepted
+     * the previous world's last transaction. The reset flag is committed only after translation
+     * succeeds, so malformed first input cannot silently consume the world-reset obligation.</p>
+     */
     public synchronized void reset() {
         meshes = Map.of();
         materials = Map.of();
         instances = Map.of();
         texture = null;
         lastPersistentSceneRevision = -1L;
-        lastApiRevision = -1L;
+        resetPending = lastApiRevision >= 0L;
     }
 
     public synchronized RtApiSceneTranslation translate(
@@ -78,6 +86,8 @@ public final class RtRendererApiSceneTranslator {
             ApiIdAllocator instanceIds = ApiIdAllocator.forInstances(stagedInstances);
             long apiRevision = Math.incrementExact(lastApiRevision);
             SceneTransaction.Builder transaction = SceneTransaction.builder(apiRevision);
+            boolean emitReset = resetPending;
+            if (emitReset) transaction.resetScene();
             int textureUpserts = 0;
             int materialUpserts = 0;
             int meshUpserts = 0;
@@ -201,6 +211,7 @@ public final class RtRendererApiSceneTranslator {
             texture = stagedTexture;
             lastPersistentSceneRevision = persistent.sceneRevision();
             lastApiRevision = apiRevision;
+            if (emitReset) resetPending = false;
             return new RtApiSceneTranslation(
                     built, RtApiSceneFailureCode.NONE, "public API transaction validated",
                     textureUpserts, materialUpserts, meshUpserts, instanceUpserts,

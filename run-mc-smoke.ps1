@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('g0', 'g1', 'g3', 'g4', 'g5', 'g6', 'g7')]
+    [ValidateSet('g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7')]
     [string]$GateStage = 'g0',
     [ValidateRange(20, 120)]
     [int]$TimeoutSeconds = 40,

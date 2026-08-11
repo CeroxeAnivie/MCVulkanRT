@@ -59,6 +59,12 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "SpriteContentsAnimationMixin",
             "TextureAtlasSpriteAccessor"
     );
+    /** CPU capture hooks required only by the opt-in G5 public-API Provider lane. */
+    private static final Set<String> G5_PROVIDER_CAPTURE_MIXINS = Set.of(
+            "CaptureFirstLevelExtractorMixin",
+            "CaptureFirstTextureAtlasMixin",
+            "SectionRenderDispatcherRenderSectionCaptureMixin"
+    );
     /** The new G0 route proves only camera causality plus CPU-owned terrain capture. */
     private static final Set<String> CAPTURE_FIRST_MIXINS = Set.of(
             "CaptureFirstLevelExtractorMixin",
@@ -108,6 +114,9 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
 
     static boolean allowsMixin(RtClientRuntimeProfile profile, String mixinClassName) {
         String simpleName = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
+        boolean providerCapture = profile == RtClientRuntimeProfile.G5_SNAPSHOT_ONLY
+                && Boolean.getBoolean("mcvulkanrt.captureFirst.provider")
+                && Boolean.getBoolean("mcvulkanrt.captureFirst.apiTranslation");
         if (profile == RtClientRuntimeProfile.G0_REFERENCE_ONLY) {
             return CAPTURE_FIRST_MIXINS.contains(simpleName)
                     || (simpleName.equals("CaptureFirstLevelRendererMixin")
@@ -116,11 +125,16 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
         if (profile == RtClientRuntimeProfile.G1_LIFECYCLE_ONLY) {
             return G1_CAPTURE_MIXINS.contains(simpleName);
         }
-        if (G0_ONLY_CAPTURE_MIXINS.contains(simpleName)) {
+        if (G0_ONLY_CAPTURE_MIXINS.contains(simpleName)
+                && !(providerCapture && G5_PROVIDER_CAPTURE_MIXINS.contains(simpleName))) {
             return false;
         }
         if (simpleName.equals("CaptureFirstLevelRendererMixin")) {
-            return profile == RtClientRuntimeProfile.PRODUCTION;
+            // G5's normal Provider path has no framebuffer readback. The cumulative G1 Oracle
+            // explicitly opts into this isolated hook, so the G5 smoke can retain the same
+            // visual evidence without granting an ordinary G5 run a composition owner.
+            return profile == RtClientRuntimeProfile.PRODUCTION
+                    || providerCapture && Boolean.getBoolean(CAPTURE_FIRST_IMAGE_ORACLE_PROPERTY);
         }
         if (profile == RtClientRuntimeProfile.G2_AUTHORITY_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
@@ -138,7 +152,8 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
                 || profile == RtClientRuntimeProfile.G6_SEMANTIC_ONLY
                 || profile == RtClientRuntimeProfile.G7_ASSET_COMPILATION_ONLY) {
             return SHARED_AUTHORITY_MIXINS.contains(simpleName)
-                    || G5_SNAPSHOT_MIXINS.contains(simpleName);
+                    || G5_SNAPSHOT_MIXINS.contains(simpleName)
+                    || (providerCapture && G5_PROVIDER_CAPTURE_MIXINS.contains(simpleName));
         }
         if (!profile.installsProductionHooks()) return false;
         // Production already has the richer LevelExtractor/ModelManager hooks. Letting an
