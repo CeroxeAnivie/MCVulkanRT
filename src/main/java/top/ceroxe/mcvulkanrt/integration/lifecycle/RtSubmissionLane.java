@@ -228,6 +228,9 @@ final class RtSubmissionLane {
                 // Observe immediately so the completion and lifecycle snapshot cannot advertise
                 // zero lease debt after returning a live frame lease.
                 providerUsable = owner.refreshProviderEvidence(session);
+                if (providerUsable && owner.shouldSampleProviderDiagnostics()) {
+                    owner.recordProviderDiagnostics(session.diagnostics());
+                }
             }
         } catch (Throwable failure) {
             failureCode = mapCommandFailure(failure);

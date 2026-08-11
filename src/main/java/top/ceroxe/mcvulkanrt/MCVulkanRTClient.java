@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityFabricBindings;
 import top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObservers;
+import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateway;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameRuntime;
@@ -14,6 +15,7 @@ import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.semantic.RtRendererReferenceReporter;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.time.Duration;
 
 /** Fabric-owned process boundary for the renderer lifecycle. */
 public final class MCVulkanRTClient implements ClientModInitializer {
@@ -40,6 +42,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                     + "rendererOwnerInstalled=true, authorityObserversInstalled=true, "
                     + "registryInstalled=true, contentDependencyInstalled=true, "
                     + "snapshotFactoryInstalled=true, liveCaptureAuditInstalled=true, "
+                    + "providerOwnerEnabled=" + RtRendererApiSceneRuntime.providerEnabled()
+                    + ", framePresentationOwnersInstalled=false, "
                     + "downstreamOwnersInstalled=false";
     public static final String G6_RUNTIME_ISOLATION_MARKER =
             "MCVulkanRT G6 runtime isolation: profile=SEMANTIC_ONLY, "
@@ -142,6 +146,12 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 McAuthorityFabricBindings.installContentDependencyOnly();
             } else if (topology == RuntimeTopology.SNAPSHOT_ONLY) {
                 McAuthorityFabricBindings.installSnapshotOnly();
+                if (RtRendererApiSceneRuntime.providerEnabled()) {
+                    RtRendererApiSceneRuntime.installProvider(
+                            RtSceneApplyGateway.lifecycle(lifecycle),
+                            RtFrameGateway.lifecycle(lifecycle)
+                    );
+                }
             } else if (topology == RuntimeTopology.SEMANTIC_ONLY) {
                 McAuthorityFabricBindings.installSemanticOnly();
             } else if (topology == RuntimeTopology.ASSET_COMPILATION_ONLY) {
@@ -194,6 +204,14 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 failure = accumulate(failure, closeFailure);
             }
         }
+        if (owner.topology().installsProviderOwner()) {
+            if (!RtRendererApiSceneRuntime.closeProviderAndAwait(Duration.ofSeconds(5))) {
+                failure = accumulate(
+                        failure,
+                        new IllegalStateException("G5 Provider handoff cleanup did not complete")
+                );
+            }
+        }
         boolean lifecycleClosed = owner.lifecycle().closeAndAwait(
                 RtRendererLifecycle.DEFAULT_CLOSE_TIMEOUT);
         if (!lifecycleClosed) {
@@ -242,6 +260,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
         boolean installsAuthorityObservers() {
             return authorityObservers;
+        }
+
+        boolean installsProviderOwner() {
+            return this == SNAPSHOT_ONLY;
         }
     }
 

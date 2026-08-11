@@ -57,7 +57,34 @@ public final class RtRendererApiSceneRuntimeSelfTest {
                         changedPersistent, changedDynamic, texture,
                         changedPersistent, changedDynamic, reloaded),
                 "atlas generation was incorrectly skipped");
+        providerWorldResetIsAtomic(persistent, dynamic, texture);
         System.out.println("G4_API_RUNTIME_CONTENT_GATE_PASS cameraOnlySkipped=true resourceChangeQueued=true");
+    }
+
+    private static void providerWorldResetIsAtomic(
+            RtPersistentSceneSnapshot persistent,
+            RtDynamicSceneSnapshot dynamic,
+            RtResolvedTexture texture
+    ) {
+        RtRendererApiSceneTranslator translator = new RtRendererApiSceneTranslator();
+        RtApiSceneTranslation first = translator.translate(persistent, dynamic, texture);
+        check(first.passed(), "initial Provider transaction was blocked: " + first);
+        check(first.transaction().revision() == 0L && !first.transaction().reset(),
+                "initial Provider transaction used the wrong epoch contract");
+
+        translator.reset();
+        RtApiSceneTranslation reset = translator.translate(persistent, dynamic, texture);
+        check(reset.passed(), "world-reset Provider transaction was blocked: " + reset);
+        check(reset.transaction().revision() == 1L,
+                "world reset regressed the monotonic Provider revision");
+        check(reset.transaction().reset(),
+                "world reset did not atomically clear the previous Provider scene");
+
+        RtApiSceneTranslation next = translator.translate(persistent, dynamic, texture);
+        check(next.passed() && next.transaction().revision() == 2L,
+                "post-reset Provider revision did not continue monotonically");
+        check(!next.transaction().reset(),
+                "world-reset obligation leaked into a later transaction");
     }
 
     private static RtPersistentSceneSnapshot compile(
@@ -76,7 +103,9 @@ public final class RtRendererApiSceneRuntimeSelfTest {
                         MATERIAL_ID, 1L, 0, RtRasterSemantic.OPAQUE,
                         RtRenderIrTransform.identity(), true)),
                 List.of(new RtDynamicMaterial(MATERIAL_ID, 1L, TEXTURE_ID, 0, 0.0F, 0xffff_ffff)),
-                List.of(new RtDynamicTexture(TEXTURE_ID, revision, 0x1234L))));
+                List.of(new RtDynamicTexture(
+                        TEXTURE_ID, revision,
+                        (0x1234L ^ TEXTURE_ID) * 0x1000_0000_01B3L))));
         check(result.passed(), "dynamic fixture rejected: " + result);
         return result.snapshot();
     }

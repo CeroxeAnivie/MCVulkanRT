@@ -23,11 +23,10 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         self.assertEqual(run_mc_smoke.DEFAULT_EXPECTED_MARKERS, run_mc_smoke.G0_EXPECTED_MARKERS)
         self.assertEqual(
             run_mc_smoke.expected_markers_for_stage("g0"),
-            (
-                run_mc_smoke.G0_REFERENCE_MARKER,
-                run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER,
-            ),
+            run_mc_smoke.CAPTURE_FIRST_G0_EXPECTED_MARKERS,
         )
+        self.assertIn(run_mc_smoke.CAPTURE_FIRST_FRAME_MARKER,
+                      run_mc_smoke.CAPTURE_FIRST_G0_EXPECTED_MARKERS)
         self.assertFalse(run_mc_smoke.requires_takeover_evidence("g0"))
         self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g0", None))
         for marker in (
@@ -54,45 +53,39 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
         ):
             self.assertIn(marker, run_mc_smoke.G10_EXPECTED_MARKERS)
 
-    def test_g3_is_cumulative_and_excludes_g4_plus_owners(self) -> None:
+    def test_capture_first_g3_is_cumulative_through_dynamic_scene_without_legacy_owners(self) -> None:
         self.assertEqual(
             run_mc_smoke.expected_markers_for_stage("g3"),
-            run_mc_smoke.G3_EXPECTED_MARKERS,
+            run_mc_smoke.CAPTURE_FIRST_G3_EXPECTED_MARKERS,
         )
-        self.assertIn(run_mc_smoke.G0_REFERENCE_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
-        self.assertIn(run_mc_smoke.G2_AUTHORITY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
-        self.assertIn(run_mc_smoke.G3_REGISTRY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
-        self.assertEqual(
-            run_mc_smoke.g3_runtime_isolation_reason(
-                run_mc_smoke.G3_RUNTIME_ISOLATION_MARKER
-            ),
-            "",
-        )
-        self.assertNotIn(run_mc_smoke.G4_DEPENDENCY_MARKER, run_mc_smoke.G3_EXPECTED_MARKERS)
+        for marker in (
+            run_mc_smoke.CAPTURE_FIRST_FRAME_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_IMAGE_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_SCENE_READY_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_DYNAMIC_READY_MARKER,
+        ):
+            self.assertIn(marker, run_mc_smoke.CAPTURE_FIRST_G3_EXPECTED_MARKERS)
+        self.assertNotIn(run_mc_smoke.G2_AUTHORITY_MARKER,
+                         run_mc_smoke.CAPTURE_FIRST_G3_EXPECTED_MARKERS)
+        self.assertEqual(run_mc_smoke.capture_first_runtime_gate_stage("g3"), "g0")
 
-    def test_g4_is_cumulative_and_excludes_g5_plus_owners(self) -> None:
+    def test_capture_first_g4_is_cumulative_through_public_api_without_legacy_owners(self) -> None:
         self.assertEqual(
             run_mc_smoke.expected_markers_for_stage("g4"),
-            run_mc_smoke.G4_EXPECTED_MARKERS,
+            run_mc_smoke.CAPTURE_FIRST_G4_EXPECTED_MARKERS,
         )
         for marker in (
             run_mc_smoke.G0_REFERENCE_MARKER,
-            run_mc_smoke.G2_AUTHORITY_MARKER,
-            run_mc_smoke.G3_REGISTRY_MARKER,
-            run_mc_smoke.G4_DEPENDENCY_MARKER,
-            run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER,
+            run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_FRAME_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_SCENE_READY_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_DYNAMIC_READY_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_API_READY_MARKER,
         ):
-            self.assertIn(marker, run_mc_smoke.G4_EXPECTED_MARKERS)
-        self.assertEqual(
-            run_mc_smoke.g4_runtime_isolation_reason(
-                run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER
-            ),
-            "",
-        )
-        for marker in run_mc_smoke.G4_FORBIDDEN_DOWNSTREAM_MARKERS:
-            self.assertTrue(run_mc_smoke.g4_runtime_isolation_reason(
-                run_mc_smoke.G4_RUNTIME_ISOLATION_MARKER + "\n" + marker
-            ).startswith("g4ForbiddenDownstreamMarker:"))
+            self.assertIn(marker, run_mc_smoke.CAPTURE_FIRST_G4_EXPECTED_MARKERS)
+        self.assertEqual(run_mc_smoke.capture_first_runtime_gate_stage("g4"), "g0")
+        self.assertIn("-Dmcvulkanrt.captureFirst.apiTranslation=true",
+                      run_mc_smoke.capture_first_jvm_properties("g4"))
 
     def test_g4_tracker_parser_requires_terminal_zero_debt(self) -> None:
         line = (
@@ -114,21 +107,31 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
                       run_mc_smoke.g4_content_dependency_smoke_reason(
                           line.replace("tickets=0/peak:1", "tickets=1/peak:1")))
 
-    def test_g5_is_cumulative_and_requires_real_capture_without_g6_owners(self) -> None:
+    def test_capture_first_g5_is_cumulative_and_requires_provider_completion(self) -> None:
         self.assertEqual(
             run_mc_smoke.expected_markers_for_stage("g5"),
-            run_mc_smoke.G5_EXPECTED_MARKERS,
+            run_mc_smoke.CAPTURE_FIRST_G5_EXPECTED_MARKERS,
         )
         for marker in (
             run_mc_smoke.G0_REFERENCE_MARKER,
-            run_mc_smoke.G2_AUTHORITY_MARKER,
-            run_mc_smoke.G3_REGISTRY_MARKER,
-            run_mc_smoke.G4_DEPENDENCY_MARKER,
-            run_mc_smoke.G5_SNAPSHOT_MARKER,
-            run_mc_smoke.G5_LIVE_CAPTURE_AUDIT_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_FRAME_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_IMAGE_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_SCENE_READY_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_DYNAMIC_READY_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_API_READY_MARKER,
             run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_PROVIDER_HANDOFF_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_PROVIDER_DIAGNOSTICS_MARKER,
         ):
-            self.assertIn(marker, run_mc_smoke.G5_EXPECTED_MARKERS)
+            self.assertIn(marker, run_mc_smoke.CAPTURE_FIRST_G5_EXPECTED_MARKERS)
+        self.assertNotIn(
+            run_mc_smoke.G9_FRAME_ADMISSION_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_G5_EXPECTED_MARKERS,
+        )
+        self.assertNotIn(
+            run_mc_smoke.G0_RUNTIME_ISOLATION_MARKER,
+            run_mc_smoke.CAPTURE_FIRST_G5_EXPECTED_MARKERS,
+        )
         self.assertEqual(
             run_mc_smoke.g5_runtime_isolation_reason(
                 run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER
@@ -139,6 +142,17 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             self.assertTrue(run_mc_smoke.g5_runtime_isolation_reason(
                 run_mc_smoke.G5_RUNTIME_ISOLATION_MARKER + "\n" + marker
             ).startswith("g5ForbiddenDownstreamMarker:"))
+        self.assertEqual(run_mc_smoke.capture_first_runtime_gate_stage("g5"), "g5")
+        self.assertEqual(
+            run_mc_smoke.capture_first_jvm_properties("g5"),
+            (
+                "-Dmcvulkanrt.captureFirst.imageOracle=true",
+                "-Dmcvulkanrt.captureFirst.sceneCompiler=true",
+                "-Dmcvulkanrt.captureFirst.dynamicScene=true",
+                "-Dmcvulkanrt.captureFirst.apiTranslation=true",
+                "-Dmcvulkanrt.captureFirst.provider=true",
+            ),
+        )
         self.assertFalse(run_mc_smoke.requires_takeover_evidence("g5"))
         self.assertFalse(run_mc_smoke.requires_nvidia_device_evidence("g5", None))
 
@@ -504,6 +518,11 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             run_mc_smoke.render_distance_for_stage("g0"),
             run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS,
         )
+        for stage in ("g1", "g2", "g3", "g4", "g5"):
+            self.assertEqual(
+                run_mc_smoke.render_distance_for_stage(stage),
+                run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS,
+            )
         self.assertLess(
             run_mc_smoke.G0_RENDER_DISTANCE_CHUNKS,
             run_mc_smoke.render_distance_for_stage("g10"),
@@ -522,6 +541,43 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             + " top.ceroxe.mcvulkanrt.integration.semantic.UnexpectedRetention"
         )
         self.assertIn("mcvulkanrtRetainedHeapBytes", run_mc_smoke.g0_retained_heap_reason(oversized))
+
+    def test_capture_first_reference_retained_heap_allows_bounded_ir_only(self) -> None:
+        safe = (
+            " 1: 938 82544 top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrSection\n"
+            " 2: 938 15008 top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform"
+        )
+        self.assertEqual(run_mc_smoke.capture_first_reference_retained_heap_reason(safe), "")
+        forbidden = safe + "\n 3: 1 16 top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle"
+        self.assertEqual(
+            run_mc_smoke.capture_first_reference_retained_heap_reason(forbidden),
+            "downstreamRetainedType:RtRendererLifecycle",
+        )
+        oversized = (
+            " 1: 1 " + str(run_mc_smoke.CAPTURE_FIRST_REFERENCE_MAX_RETAINED_HEAP_BYTES + 1)
+            + " top.ceroxe.mcvulkanrt.integration.capture.UnexpectedRetention"
+        )
+        self.assertIn("captureFirstRetainedHeapBytes",
+                      run_mc_smoke.capture_first_reference_retained_heap_reason(oversized))
+        scene_compiler_owned = (
+            " 1: 941 82808 top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrSection\n"
+            " 2: 941 75280 top.ceroxe.mcvulkanrt.integration.scene.RtPersistentMesh\n"
+            " 3: 941 52696 top.ceroxe.mcvulkanrt.integration.scene.RtSceneInstance\n"
+            " 4: 941 15056 top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform"
+        )
+        self.assertEqual(
+            run_mc_smoke.capture_first_reference_retained_heap_reason(
+                scene_compiler_owned, run_mc_smoke.G2_MAX_RETAINED_HEAP_BYTES
+            ),
+            "",
+        )
+        self.assertIn(
+            "captureFirstRetainedHeapBytes",
+            run_mc_smoke.capture_first_reference_retained_heap_reason(
+                scene_compiler_owned + "\n 5: 1 1 top.ceroxe.mcvulkanrt.integration.scene.UnexpectedRetention",
+                1,
+            ),
+        )
 
     def test_production_stage_preserves_the_native_runtime_contract(self) -> None:
         markers = run_mc_smoke.expected_markers_for_stage("production")

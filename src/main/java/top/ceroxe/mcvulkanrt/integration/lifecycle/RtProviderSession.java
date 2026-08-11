@@ -4,6 +4,7 @@ import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 import top.ceroxe.rt.renderer.api.RayTracingRendererConfig;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
 import top.ceroxe.rt.renderer.api.RendererHealth;
+import top.ceroxe.rt.renderer.api.RendererDiagnostics;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
@@ -102,6 +103,11 @@ final class RtProviderSession {
 
     ProviderEvidence observe() {
         return observe(renderer);
+    }
+
+    /** Reads the immutable public diagnostics object on the Provider owner thread only. */
+    RendererDiagnostics diagnostics() {
+        return Objects.requireNonNull(renderer.diagnostics(), "renderer diagnostics");
     }
 
     CloseEvidence closeAndObserve() {

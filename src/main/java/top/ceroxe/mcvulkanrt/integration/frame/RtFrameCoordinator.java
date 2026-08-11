@@ -364,7 +364,25 @@ public final class RtFrameCoordinator implements AutoCloseable {
         return framesScheduled != 0L;
     }
 
-    synchronized boolean hasFailed() {
+    /**
+     * Advances Provider completion and lease polling without admitting a new frame.
+     *
+     * <p>G5 uses the coordinator as a backend-only completion owner. Keeping this maintenance
+     * path separate from {@link #capture} prevents a stale camera publication from manufacturing
+     * duplicate frame requests while a Vulkan lease is still outstanding.</p>
+     */
+    public synchronized void maintenance() {
+        if (closed || gateFailed) return;
+        completeSubmit();
+        completePoll();
+        if (ledger.size() != 0 && pollTicket == null) admitPoll();
+    }
+
+    public synchronized boolean hasPendingWork() {
+        return preparedRequest != null || submitTicket != null || pollTicket != null || ledger.size() != 0;
+    }
+
+    public synchronized boolean hasFailed() {
         return gateFailed;
     }
 

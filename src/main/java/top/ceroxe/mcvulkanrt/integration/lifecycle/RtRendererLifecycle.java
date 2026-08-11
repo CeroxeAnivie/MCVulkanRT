@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.integration.lifecycle;
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
 import top.ceroxe.rt.renderer.api.RayTracingRendererConfig;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
+import top.ceroxe.rt.renderer.api.RendererDiagnostics;
 import top.ceroxe.rt.renderer.api.RendererBootstrap;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * cannot bypass single-writer admission or reach Provider internals.</p>
  */
 public final class RtRendererLifecycle implements AutoCloseable {
+    private static final long PROVIDER_DIAGNOSTICS_INTERVAL_NANOS = 5_000_000_000L;
     public static final int DEFAULT_COMMAND_CAPACITY = 1 << 10;
     public static final Duration DEFAULT_CLOSE_TIMEOUT = Duration.ofSeconds(15);
 
@@ -52,6 +54,9 @@ public final class RtRendererLifecycle implements AutoCloseable {
     private volatile boolean cleanupComplete;
     private volatile boolean openFailureCleanupComplete = true;
     private volatile int inFlight;
+    private volatile RendererDiagnostics latestDiagnostics;
+    /** Submission-lane confined timestamp; checked before asking the Provider to build a snapshot. */
+    private long lastDiagnosticsSampleNanos;
 
     public static RtRendererLifecycle production() {
         RayTracingRendererConfig config = RayTracingRendererConfig.expertBuilder()
@@ -454,6 +459,25 @@ public final class RtRendererLifecycle implements AutoCloseable {
         outstandingGpuFrameLeases = evidence.outstandingGpuFrameLeases();
         nativeCleanupPending = evidence.nativeCleanupPending();
         deviceRecoveryPending = evidence.deviceRecoveryPending();
+    }
+
+    boolean shouldSampleProviderDiagnostics() {
+        long now = System.nanoTime();
+        if (lastDiagnosticsSampleNanos != 0L
+                && now - lastDiagnosticsSampleNanos < PROVIDER_DIAGNOSTICS_INTERVAL_NANOS) {
+            return false;
+        }
+        lastDiagnosticsSampleNanos = now;
+        return true;
+    }
+
+    void recordProviderDiagnostics(RendererDiagnostics diagnostics) {
+        latestDiagnostics = Objects.requireNonNull(diagnostics, "diagnostics");
+        RtProviderDiagnosticsReporter.report(rendererEpoch, diagnostics);
+    }
+
+    public RendererDiagnostics latestDiagnostics() {
+        return latestDiagnostics;
     }
 
     void markTerminalFailure(RtLifecycleFailureCode code, Throwable failure) {
