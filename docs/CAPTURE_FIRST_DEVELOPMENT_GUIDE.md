@@ -241,6 +241,50 @@ The JFR analyzer's automatic active boundary is specific to later RT replacement
 capture-first G0-G4 runs, analysis must use the timestamp of the first real managed-world extraction
 as `--active-start`; omitting that boundary is BLOCKED analysis, not a failed rendering run.
 
+## Final Submitted Candidate: G4-G6 Cumulative Smoke
+
+The following evidence belongs to the submitted revision `31db9134e291` (commit
+`31db9134`), not to a pre-commit build. All three runs used the same deployed JAR
+(`MCVulkanRT-0.1.0.jar`, SHA-256
+`562f901389e7e5c744efe75817e24af4c52c40632452037ef8483181fe0f213e`), automatic
+managed-world entry, 2560x1440, `-Xmx5G`, JFR, NMT, and the memory audit.
+
+- G4 (`mcvulkanrt-smoke-1786474719.jfr`, peak working set 1,958 MiB, NMT committed
+  1,436,504 KiB): G0 reference `PASS` with revision `31db9134e291`; persistent and
+  dynamic compilers reached `READY`; API translation produced 74 READY events; final
+  capture had 1,201 resident meshes/instances, `pendingBytes=0`, and zero capture,
+  commit, camera, or IR rejection. The active JFR window had 53 GC pauses totaling
+  253.008 ms, maximum 20.422 ms, with zero humongous GC, slow-frame candidate,
+  visible stall, or JFR data loss. No Provider owner is installed in G4.
+- G5 (`mcvulkanrt-smoke-1786474928.jfr`, peak working set 2,649 MiB, NMT committed
+  1,723,354 KiB): Provider diagnostics stayed `READY` with 1,188 resident meshes and
+  instances. The handoff admitted 11 transactions and completed 6 after five bounded
+  retries; `notReady=0`, `queueFull=0`, and shutdown closed with `scheduledDebt=0` and
+  `gateFailed=false`. The provider-active JFR boundary (after world/provider warm-up)
+  had 15 G1 pauses totaling 73.151 ms, maximum 16.386 ms, zero humongous GC,
+  slow-frame candidate, visible stall, or JFR data loss. The single 95.591 ms
+  `Heap Inspection Initiated GC` is caused by the explicit memory audit and is not a
+  runtime pause claim. The early `environmentNotReady` input refusals occur before
+  Provider readiness; they are bounded warm-up observations and never occur after the
+  Provider reports `READY`.
+- G6 (`mcvulkanrt-smoke-1786475198.jfr`, peak working set 2,732 MiB, NMT committed
+  1,783,471 KiB): world-composition final ledger closed with
+  `accepted=5746`, `closed=5746`, `presented=5833`, `compositions=5833`,
+  `postWorldReplays=5833`, `fps=113`, `targetMismatch=0`, and `failure=NONE`.
+  Provider shutdown closed with `scheduledDebt=0`, `gateFailed=false`; frame-environment
+  audit closed with 5,877 captures/publications and zero rejection. The active JFR
+  window had 10 G1 pauses totaling 62.364 ms, maximum 15.218 ms, plus one explicit
+  87.076 ms heap-inspection pause; humongous GC, slow-frame candidate, visible stall,
+  and JFR data loss were all zero.
+
+`blitMisses` in the G6 ledger are startup misses before the first history image exists;
+they are guarded by `historyReady` and do not increment `targetMismatch`. Stable samples
+after history initialization report `targetMismatch=0`, `failure=NONE`, and continuous
+world-layer composition. The working-set/NMT increase from G4 to G5/G6 is the expected
+Provider/Vulkan residency boundary; each run is internally stable, remains below the 5 GiB
+heap ceiling, and shows no active leak or unbounded host-side translator growth. These are
+measured bounds for this smoke world and hardware, not universal FPS or memory guarantees.
+
 ## Evidence Labels
 
 - `VERIFIED_MC`: direct CFR/runtime source evidence.
