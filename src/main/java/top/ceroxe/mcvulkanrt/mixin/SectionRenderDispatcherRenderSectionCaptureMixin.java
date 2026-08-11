@@ -31,10 +31,6 @@ import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntime;
 @Mixin(targets = "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection")
 abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
     @Unique
-    private static final ByteBuffer mcvulkanrt$EMPTY_INDEX_BUFFER =
-            ByteBuffer.allocate(0).asReadOnlyBuffer();
-
-    @Unique
     private final Map<CompiledSectionMesh, RtTerrainCaptureTransaction> mcvulkanrt$pendingCaptures =
             new IdentityHashMap<>();
 
@@ -105,20 +101,23 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
                 layer == ChunkSectionLayer.SOLID
                         ? RtTerrainCaptureRuntime.SOLID_LAYER
                         : RtTerrainCaptureRuntime.CUTOUT_LAYER);
-        RtTerrainCaptureRuntime.stageSection(
-                transaction,
-                layer == ChunkSectionLayer.SOLID
-                        ? RtTerrainCaptureRuntime.SOLID_LAYER
-                        : RtTerrainCaptureRuntime.CUTOUT_LAYER,
-                layout,
-                vertexBytes / stride,
-                indexBytes,
-                indexCount,
-                material,
-                new top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform(transform.get(new float[16])),
-                vertexBuffer,
-                indexBuffer == null ? mcvulkanrt$EMPTY_INDEX_BUFFER : indexBuffer
-        );
+        int captureLayer = layer == ChunkSectionLayer.SOLID
+                ? RtTerrainCaptureRuntime.SOLID_LAYER : RtTerrainCaptureRuntime.CUTOUT_LAYER;
+        var captureTransform = new top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrTransform(
+                transform.get(new float[16]));
+        int vertexCount = vertexBytes / stride;
+        if (indexBuffer == null) {
+            // Vanilla's null index buffer selects RenderSystem's shared sequential QUADS stream.
+            // Materialize that exact stream while the CPU vertex bytes are still owned here.
+            RtTerrainCaptureRuntime.stageSequentialQuads(
+                    transaction, captureLayer, layout, vertexCount,
+                    draw.hasCustomIndexBuffer() ? -1 : draw.indexCount(), material,
+                    captureTransform, vertexBuffer);
+        } else {
+            RtTerrainCaptureRuntime.stageSection(
+                    transaction, captureLayer, layout, vertexCount, indexBytes, indexCount,
+                    material, captureTransform, vertexBuffer, indexBuffer);
+        }
     }
 
     @Inject(method = "setSectionMesh", at = @At("RETURN"))

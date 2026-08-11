@@ -180,6 +180,11 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
     }
 
     @Override
+    public FrameSubmissionAttempt trySubmit(RenderFrameRequest request) {
+        return new FrameSubmitted(submit(request));
+    }
+
+    @Override
     public Optional<CpuFrame> pollLatestCpuFrame() {
         return Optional.empty();
     }
@@ -311,6 +316,11 @@ final class FakeRayTracingRenderer implements RayTracingRenderer {
         @Override
         public Optional<AcquireSignal> acquireSignal() {
             return Optional.empty();
+        }
+
+        @Override
+        public ConsumerCompletionCapabilities consumerCompletionCapabilities() {
+            return ConsumerCompletionCapabilities.cpuOnly();
         }
 
         @Override

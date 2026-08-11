@@ -59,6 +59,7 @@
     "SubmitNodeCollectionMixin",
     "TextureManagerMixin",
     "TextureAtlasAccessor",
+    "TextureAtlasSpriteAccessor",
     "TextureBindingAccessor",
     "VulkanGpuSurfaceMixin",
     "WeightedVariantsAccessor"

@@ -17,6 +17,7 @@ import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureReporter;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
 import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRuntime;
+import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntime;
 
 /**
  * Capture-first G0 frame boundary. It intentionally contains no actor, semantic, API, or RT
@@ -40,6 +41,7 @@ abstract class CaptureFirstLevelExtractorMixin {
         RtTerrainCaptureReporter.reset();
         RtPersistentSceneRuntime.reset();
         RtDynamicSceneRuntime.reset();
+        RtRendererApiSceneRuntime.reset();
     }
 
     @Inject(method = "extract", at = @At("HEAD"))
@@ -78,6 +80,7 @@ abstract class CaptureFirstLevelExtractorMixin {
         var imageIr = RtTerrainCaptureRuntime.latestImageRenderIr();
         RtPersistentSceneRuntime.submit(imageIr);
         RtDynamicSceneRuntime.submit(imageIr);
+        if (RtRendererApiSceneRuntime.enabled()) RtRendererApiSceneRuntime.submit();
         RtTerrainCaptureReporter.reportIfDue();
     }
 }

@@ -27,12 +27,24 @@ public final class RtDynamicSceneRuntime {
     }
 
     /** Resource reload is a real texture lifecycle event even when the active world is unchanged. */
-    public static synchronized void onBlockAtlasUploaded() {
-        if (!ENABLED) return;
+    public static synchronized long onBlockAtlasUploaded() {
+        return onBlockAtlasUploaded(0L);
+    }
+
+    public static synchronized long onBlockAtlasUploaded(long contentFingerprint) {
+        if (!ENABLED) return 0L;
         atlasRevision = increment(atlasRevision);
-        atlasFingerprint = mix(atlasFingerprint == 0L ? 0xCBF2_9CE4_8422_2325L : atlasFingerprint,
-                atlasRevision);
+        if (contentFingerprint != 0L) {
+            // The revision is already a separate generation field. Keep the exact detached
+            // payload fingerprint so G4 can prove that G3 describes the same atlas bytes.
+            atlasFingerprint = contentFingerprint;
+        } else {
+            long source = atlasFingerprint == 0L
+                    ? 0xCBF2_9CE4_8422_2325L : atlasFingerprint;
+            atlasFingerprint = mix(source, atlasRevision);
+        }
         lastSubmittedFrame = null;
+        return atlasRevision;
     }
 
     /** World replacement retires scene ownership but does not pretend the shared atlas reloaded. */
@@ -62,7 +74,8 @@ public final class RtDynamicSceneRuntime {
             }
             return;
         }
-        if (frame == lastSubmittedFrame && atlasRevision == lastSubmittedAtlasRevision) {
+        if (sameDynamicContent(frame, lastSubmittedFrame)
+                && atlasRevision == lastSubmittedAtlasRevision) {
             if (reportDue) reportReady(now, 0L);
             return;
         }
@@ -101,6 +114,26 @@ public final class RtDynamicSceneRuntime {
 
     public static synchronized RtDynamicSceneDiagnostics diagnostics() {
         return registry().diagnostics();
+    }
+
+    public static synchronized RtDynamicSceneSnapshot snapshot() {
+        return registry().snapshot();
+    }
+
+    public static synchronized long atlasRevision() {
+        return atlasRevision;
+    }
+
+    /**
+     * Camera publications are intentionally absent from G3. The capture runtime shares one
+     * immutable section list until geometry changes, so reference equality is a generation token,
+     * not a heuristic. Skipping here prevents camera-only frames from rebuilding and copying the
+     * complete dynamic resource closure.
+     */
+    static boolean sameDynamicContent(RtRenderIr candidate, RtRenderIr accepted) {
+        return candidate != null && accepted != null
+                && candidate.sceneRevision() == accepted.sceneRevision()
+                && candidate.sections() == accepted.sections();
     }
 
     private static void reportReady(long now, long compileNanos) {

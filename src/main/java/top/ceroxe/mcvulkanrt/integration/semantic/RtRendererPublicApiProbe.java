@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.semantic;
 
 import top.ceroxe.rt.renderer.api.CameraState;
+import top.ceroxe.rt.renderer.api.CardinalLightingState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.DirectionalDiffuseState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
@@ -28,6 +29,8 @@ import java.util.Properties;
 final class RtRendererPublicApiProbe {
     private static final String BUILD_METADATA = "/mcvulkanrt-build.properties";
     private static final String VERSION_PROPERTY = "rendererApiVersion";
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(
+            "MCVulkanRT/ReferenceAudit");
 
     private RtRendererPublicApiProbe() {
     }
@@ -58,18 +61,22 @@ final class RtRendererPublicApiProbe {
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.BASELINE_MISMATCH);
         }
         try {
-            verifyPublished052Contract();
-            return RtRendererCapabilityMatrix.audited052();
+            verifyPublished102Contract();
+            return RtRendererCapabilityMatrix.audited102();
         } catch (LinkageError linkageFailure) {
+            LOGGER.error("RTRendererAPI {} public contract linkage probe failed",
+                    apiVersion, linkageFailure);
             return RtRendererCapabilityMatrix.unavailable(
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.LINKAGE_FAILURE);
         } catch (RuntimeException contractFailure) {
+            LOGGER.error("RTRendererAPI {} public contract behavior probe failed",
+                    apiVersion, contractFailure);
             return RtRendererCapabilityMatrix.unavailable(
                     apiVersion, RtRendererCapabilityMatrix.ProbeStatus.CONTRACT_FAILURE);
         }
     }
 
-    private static void verifyPublished052Contract() {
+    private static void verifyPublished102Contract() {
         TextureAsset texture = TextureAsset.color(1L, 1, 1,
                 new byte[]{(byte) 0xff, (byte) 0x80, 0x40, (byte) 0xff});
         MaterialAsset masked = MaterialAsset.builder(2L)
@@ -117,10 +124,15 @@ final class RtRendererPublicApiProbe {
                 .ambient(0.4F)
                 .backFacePolicy(DirectionalDiffuseState.BackFacePolicy.FLIP_ON_BACK_FACE)
                 .build();
+        CardinalLightingState cardinalLighting = CardinalLightingState.objectSpace(
+                0.6F, 0.6F, 0.5F, 1.0F, 0.8F, 0.8F);
         InstanceRenderState primitiveRenderState = InstanceRenderState.builder()
                 .surfaceMask(0x01)
                 .overlayReceiverMask(0x01)
                 .directionalDiffuse(directionalDiffuse)
+                .build();
+        InstanceRenderState cardinalRenderState = InstanceRenderState.builder()
+                .cardinalLighting(cardinalLighting)
                 .build();
         PrimitiveInstance primitive = PrimitiveInstance.builder(mesh.id())
                 .renderState(primitiveRenderState)
@@ -179,6 +191,11 @@ final class RtRendererPublicApiProbe {
                         && primitiveBatch.primitives().getFirst().renderState()
                         .equals(primitiveRenderState)
                         && primitiveRenderState.directionalDiffuse().equals(directionalDiffuse)
+                        && cardinalRenderState.cardinalLighting().equals(cardinalLighting)
+                        && !cardinalRenderState.directionalDiffuse().enabled()
+                        && !primitiveRenderState.cardinalLighting().enabled()
+                        && cardinalLighting.coordinateSpace()
+                        == CardinalLightingState.CoordinateSpace.OBJECT
                         && directionalDiffuse.coordinateSpace()
                         == DirectionalDiffuseState.CoordinateSpace.WORLD
                         && directionalDiffuse.backFacePolicy()

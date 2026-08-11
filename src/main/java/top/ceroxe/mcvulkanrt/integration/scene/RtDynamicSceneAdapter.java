@@ -53,6 +53,7 @@ final class RtDynamicSceneAdapter {
         }
         return new RtDynamicSceneFrame(
                 publicationSequence, dynamicSceneRevision, source.sceneRevision(), textureRevision,
+                source.frameSequence(),
                 instances, List.copyOf(materials.values()), List.copyOf(textures.values())
         );
     }

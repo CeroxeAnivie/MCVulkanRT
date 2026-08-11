@@ -288,7 +288,7 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
     def test_g6_semantic_parser_requires_closed_and_conserved_ledgers(self) -> None:
         report = (
             "MCVulkanRT G6 semantic expressibility installed: scopeVerdict=PASS, "
-            "replacementReady=false, apiVersion=0.5.2, apiProbe=PASSED, "
+            "replacementReady=false, apiVersion=1.0.2, apiProbe=PASSED, "
             "apiCapabilities=supported:0x7fffff/unsupported:0x1f00000/unknown:0x0, "
             "snapshotCapabilityMask=7fff, features=68, classified=68, supported=33, "
             "blocked=35, unknown=0, missing=0, duplicate=0, "
@@ -360,13 +360,13 @@ class SmokeGateMarkerContractTest(unittest.TestCase):
             mod_version="0.1.0",
             revision="0123456789ab",
             epoch_millis="123",
-            renderer_api_version="0.5.2",
+            renderer_api_version="1.0.2",
             backend_service_registrations=1,
         )
         line = (
             "MCVulkanRT G0 reference audit installed: verdict=PASS, "
             "build=version:0.1.0/revision:0123456789ab/epochMillis:123, "
-            "apiVersion=0.5.2, apiProbe=PASSED, "
+            "apiVersion=1.0.2, apiProbe=PASSED, "
             "capabilities=known:27/supported:22/unsupported:5/unknown:0/"
             "supportedMask:0x7fffff/unsupportedMask:0x7800000, "
             "providerSpi=discovered:2/apiMajorCompatible:1/duplicateIds:0/"
@@ -698,14 +698,14 @@ class G0CandidateAndMemoryEvidenceTest(unittest.TestCase):
                 archive.writestr(
                     "mcvulkanrt-build.properties",
                     "version=0.1.0\nrevision=0123456789ab\nepochMillis=123\n"
-                    "rendererApiVersion=0.5.2\n",
+                    "rendererApiVersion=1.0.2\n",
                 )
                 for module, payload in nested.items():
-                    archive.writestr(f"META-INF/jars/{module}-0.5.2.jar", payload)
+                    archive.writestr(f"META-INF/jars/{module}-1.0.2.jar", payload)
             digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
             evidence = run_mc_smoke.inspect_g0_candidate_jar(candidate, digest, mods)
             self.assertEqual(evidence.sha256, digest)
-            self.assertEqual(evidence.renderer_api_version, "0.5.2")
+            self.assertEqual(evidence.renderer_api_version, "1.0.2")
             self.assertEqual(evidence.backend_service_registrations, 1)
 
             duplicate = mods / "duplicate.jar"

@@ -76,15 +76,16 @@ compiler consuming the real G1 image IR under the same 5 GiB/JFR/NMT evidence co
 
 ### G0 profile isolation
 
-The new route keeps `gate-stage g0` as the runtime profile for G0-G2 smoke. It is
+The new route keeps `gate-stage g0` as the runtime profile for G0-G4 smoke. It is
 `REFERENCE_ONLY`: the historical `RtRendererLifecycle`, Vulkan provider, submission thread, and
-Streamline initialization must not start before G4. G1 image capture and G2 scene compilation are
-independent opt-in properties:
+Streamline initialization must not start before G5. Capture-first G1-G4 stages are independent
+opt-in properties:
 
 ```text
 -Dmcvulkanrt.captureFirst.imageOracle=true
 -Dmcvulkanrt.captureFirst.sceneCompiler=true
 -Dmcvulkanrt.captureFirst.dynamicScene=true
+-Dmcvulkanrt.captureFirst.apiTranslation=true
 ```
 
 Using the historical `gate-stage g1` for this route is invalid evidence because it opens the old
@@ -129,8 +130,40 @@ are measured for this declared scene and remain a cumulative baseline against la
 G0 retained-heap diagnostic threshold is not a rendering verdict and the smoke launcher must not be
 edited to hide or manufacture it.
 
+The cumulative G4 smoke candidate `5751c3ad578e26401c8718e70b44d0f2e3350a9a5b58190d256b8a09b377d62d`
+used RTRendererAPI 1.0.2 and translated the real managed-world closure without opening a Provider.
+Three transactions covered 943 initial meshes/instances, 46 incremental meshes/instances, and 570
+later incremental meshes/instances; every custom `CaptureFirstApiTranslation` event passed on the
+single `mcvulkanrt-capture-api-translation` worker. There were no empty transactions, `BLOCKED`
+states, capture/camera rejections, slow-frame candidates, visible stalls, humongous GC events, or
+JFR data loss. The bounded runtime reported `pendingCapacity=1` and skipped 3,376 camera/frame-only
+publications by immutable content generation identity.
+
+G4 must not translate on the Render thread. The Render thread may publish only the newest immutable
+snapshot reference; one daemon consumer may execute one request while retaining at most one pending
+request. Camera/frame sequence changes are frame-request state, not scene-resource state, and must
+not manufacture empty `SceneTransaction`s. The G3 runtime therefore reuses its publication when the
+source scene revision, immutable section publication, and atlas revision are unchanged; G4 compares
+the shared immutable resource-map publications and resolved atlas object before queueing. A real
+mesh, instance, material, or texture generation still changes one of those identities and cannot be
+coalesced.
+
+Minecraft `long` identities may be negative while RTRendererAPI IDs are non-negative. Translation
+uses one transaction-local primitive occupancy ledger per API namespace. It preserves the existing
+`sourceId & Long.MAX_VALUE` mapping and collision probing, but builds occupancy once per atomic
+translation instead of allocating and scanning a boxed `HashSet<Long>` for every source ID. The
+ledger is discarded on failure; accepted entry caches retain the chosen IDs for replacement and
+retirement. JFR after this change contained no `allocateApiId`, `ApiIdAllocator`, or boxed-`Long`
+allocation/execution hotspot. World reset is serialized on the same worker as translation and must
+clear all translator caches and restart the API revision epoch before another world can publish.
+
+For this G4 run, the active phase had 44 GC pauses totaling 193.935 ms, maximum 23.672 ms, zero
+visible stalls, and zero humongous GC. Peak working set was 2,113 MiB with the mandatory 5 GiB heap;
+Java heap committed was 745,472 KiB and NMT committed was 1,551,549 KiB while the captured terrain
+held 164,840,392 bytes. These are measured values for this scene, not universal performance claims.
+
 The JFR analyzer's automatic active boundary is specific to later RT replacement markers. For
-capture-first G0-G3 runs, analysis must use the timestamp of the first real managed-world extraction
+capture-first G0-G4 runs, analysis must use the timestamp of the first real managed-world extraction
 as `--active-start`; omitting that boundary is BLOCKED analysis, not a failed rendering run.
 
 ## Evidence Labels

@@ -54,7 +54,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
     private volatile int inFlight;
 
     public static RtRendererLifecycle production() {
-        RayTracingRendererConfig config = RayTracingRendererConfig.defaults().toBuilder()
+        RayTracingRendererConfig config = RayTracingRendererConfig.expertBuilder()
                 .validationEnabled(Boolean.getBoolean("mcvulkanrt.renderer.validation"))
                 .gpuTimingsEnabled(true)
                 // G1 must not accidentally establish a CPU readback presentation path.
@@ -69,7 +69,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
             int traceCapacity
     ) {
         return new RtRendererLifecycle(
-                RendererBootstrap::open,
+                RendererBootstrap::openExpert,
                 config,
                 commandCapacity,
                 new RtLifecycleTrace(traceCapacity),
@@ -105,7 +105,7 @@ public final class RtRendererLifecycle implements AutoCloseable {
         submissionLane = new RtSubmissionLane(
                 this,
                 Objects.requireNonNull(rendererFactory, "rendererFactory"),
-                Objects.requireNonNull(rendererConfig, "rendererConfig").toBuilder()
+                Objects.requireNonNull(rendererConfig, "rendererConfig").copyBuilder()
                         .cpuFrameReadbackEnabled(false)
                         .build(),
                 commandCapacity,

@@ -12,6 +12,7 @@ import top.ceroxe.rt.renderer.api.FramePrimitiveBatch;
 import top.ceroxe.rt.renderer.api.LightmapState;
 import top.ceroxe.rt.renderer.api.PrimitiveInstance;
 import top.ceroxe.rt.renderer.api.RayTracingRenderer;
+import top.ceroxe.rt.renderer.api.SubmissionDeferralReason;
 import top.ceroxe.rt.renderer.api.RenderFrameRequest;
 import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
 import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
@@ -587,7 +588,8 @@ public final class RtFrameCoordinatorSelfTest {
             }
             if (deferSubmitOnce) {
                 deferSubmitOnce = false;
-                return ImmediateTicket.completed(new RayTracingRenderer.FrameSubmissionDeferred("pressure"));
+                return ImmediateTicket.completed(new RayTracingRenderer.FrameSubmissionDeferred(
+                        SubmissionDeferralReason.RESOURCE_PRESSURE, "pressure"));
             }
             lastScheduledSequence = request.sequence();
             lastScheduledRevision = request.minimumSceneRevision();
@@ -693,6 +695,9 @@ public final class RtFrameCoordinatorSelfTest {
             throw new UnsupportedOperationException("G9 never imports the lease");
         }
         @Override public Optional<AcquireSignal> acquireSignal() { return Optional.empty(); }
+        @Override public ConsumerCompletionCapabilities consumerCompletionCapabilities() {
+            return ConsumerCompletionCapabilities.cpuOnly();
+        }
         @Override public void release(ConsumerCompletion completion) {
             throw new UnsupportedOperationException("G9 does not submit consumer GPU work");
         }

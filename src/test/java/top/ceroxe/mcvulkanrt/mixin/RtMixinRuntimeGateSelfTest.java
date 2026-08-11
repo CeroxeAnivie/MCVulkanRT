@@ -39,7 +39,8 @@ public final class RtMixinRuntimeGateSelfTest {
             "SpriteAnimatedTextureAccessor",
             "SpriteAnimationFrameAccessor",
             "SpriteContentsAccessor",
-            "SpriteContentsAnimationMixin"
+            "SpriteContentsAnimationMixin",
+            "TextureAtlasSpriteAccessor"
     );
     private static final Set<String> PRODUCTION_ONLY_SAMPLES = Set.of(
             "GameRendererMixin",
@@ -52,7 +53,12 @@ public final class RtMixinRuntimeGateSelfTest {
             "CaptureFirstLevelExtractorMixin",
             "CaptureFirstGameRendererMixin",
             "CaptureFirstTextureAtlasMixin",
-            "SectionRenderDispatcherRenderSectionCaptureMixin"
+            "SectionRenderDispatcherRenderSectionCaptureMixin",
+            "SpriteAnimatedTextureAccessor",
+            "SpriteAnimationFrameAccessor",
+            "SpriteContentsAccessor",
+            "SpriteContentsAnimationMixin",
+            "TextureAtlasSpriteAccessor"
     );
     private static final String G1_IMAGE_CAPTURE = "CaptureFirstLevelRendererMixin";
 

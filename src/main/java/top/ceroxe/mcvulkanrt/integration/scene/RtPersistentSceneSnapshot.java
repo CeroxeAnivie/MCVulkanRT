@@ -8,6 +8,7 @@ import top.ceroxe.mcvulkanrt.integration.capture.RtRenderIrCamera;
 /** Immutable publication of persistent meshes plus the current frame's instance stream. */
 public final class RtPersistentSceneSnapshot {
     private final long frameSequence;
+    private final long sourceSceneRevision;
     private final long sceneRevision;
     private final RtRenderIrCamera camera;
     private final Map<Long, RtPersistentMesh> meshes;
@@ -19,6 +20,7 @@ public final class RtPersistentSceneSnapshot {
 
     private RtPersistentSceneSnapshot(
             long frameSequence,
+            long sourceSceneRevision,
             long sceneRevision,
             RtRenderIrCamera camera,
             Map<Long, RtPersistentMesh> meshes,
@@ -29,6 +31,10 @@ public final class RtPersistentSceneSnapshot {
             long fingerprint
     ) {
         this.frameSequence = frameSequence;
+        if (sourceSceneRevision < 0L) {
+            throw new IllegalArgumentException("source scene revision must not be negative");
+        }
+        this.sourceSceneRevision = sourceSceneRevision;
         this.sceneRevision = sceneRevision;
         this.camera = java.util.Objects.requireNonNull(camera, "camera");
         // The compiler passes maps that it has already copied and wrapped. Keeping those
@@ -43,6 +49,7 @@ public final class RtPersistentSceneSnapshot {
 
     static RtPersistentSceneSnapshot trusted(
             long frameSequence,
+            long sourceSceneRevision,
             long sceneRevision,
             RtRenderIrCamera camera,
             Map<Long, RtPersistentMesh> meshes,
@@ -53,13 +60,18 @@ public final class RtPersistentSceneSnapshot {
             long fingerprint
     ) {
         return new RtPersistentSceneSnapshot(
-                frameSequence, sceneRevision, camera, meshes, instances, materials, textures,
+                frameSequence, sourceSceneRevision, sceneRevision, camera, meshes, instances, materials, textures,
                 residentBytes, fingerprint
         );
     }
 
     public long frameSequence() {
         return frameSequence;
+    }
+
+    /** Revision of the source Render IR scene, distinct from the API publication revision. */
+    public long sourceSceneRevision() {
+        return sourceSceneRevision;
     }
 
     public long sceneRevision() {

@@ -23,7 +23,7 @@ final class RtLifecycleTestSupport {
             int traceCapacity,
             boolean requireInterop
     ) {
-        RayTracingRendererConfig config = RayTracingRendererConfig.defaults().toBuilder()
+        RayTracingRendererConfig config = RayTracingRendererConfig.expertBuilder()
                 .cpuFrameReadbackEnabled(false)
                 .build();
         return new RtRendererLifecycle(

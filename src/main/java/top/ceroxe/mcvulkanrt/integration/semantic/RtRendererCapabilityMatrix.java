@@ -9,8 +9,8 @@ public record RtRendererCapabilityMatrix(
         long unsupportedMask,
         ProbeStatus probeStatus
 ) {
-    public static final String AUDITED_API_VERSION = "0.5.2";
-    private static final long AUDITED_052_CAPABILITIES = RtRendererCapability.mask(
+    public static final String AUDITED_API_VERSION = "1.0.2";
+    private static final long AUDITED_102_CAPABILITIES = RtRendererCapability.mask(
             RtRendererCapability.TEXTURE_ASSET,
             RtRendererCapability.MATERIAL_ASSET,
             RtRendererCapability.MATERIAL_BLEND_MODES,
@@ -31,11 +31,11 @@ public record RtRendererCapabilityMatrix(
             RtRendererCapability.SURFACE_OVERLAY_DEPTH,
             RtRendererCapability.SURFACE_OVERLAY_MULTIPLY,
             RtRendererCapability.INSTANCE_DIRECTIONAL_DIFFUSE_LIGHTING,
+            RtRendererCapability.INSTANCE_DOMINANT_AXIS_LIGHTING,
             RtRendererCapability.VULKAN_FRAME_INTEROP_EXTENSION,
             RtRendererCapability.TRANSIENT_BATCH
     );
-    private static final long AUDITED_052_UNSUPPORTED = RtRendererCapability.mask(
-            RtRendererCapability.INSTANCE_DOMINANT_AXIS_LIGHTING,
+    private static final long AUDITED_102_UNSUPPORTED = RtRendererCapability.mask(
             RtRendererCapability.TEXTURE_SUBRESOURCE_PATCH,
             RtRendererCapability.SPRITE_ANIMATION_INDIRECTION,
             RtRendererCapability.INSTANCE_CUSTOM_PAYLOAD,
@@ -57,13 +57,19 @@ public record RtRendererCapabilityMatrix(
         }
     }
 
-    public static RtRendererCapabilityMatrix audited052() {
+    public static RtRendererCapabilityMatrix audited102() {
         return new RtRendererCapabilityMatrix(
                 AUDITED_API_VERSION,
-                AUDITED_052_CAPABILITIES,
-                AUDITED_052_UNSUPPORTED,
+                AUDITED_102_CAPABILITIES,
+                AUDITED_102_UNSUPPORTED,
                 ProbeStatus.PASSED
         );
+    }
+
+    /** Legacy call-site alias while the inactive pre-capture route is removed. */
+    @Deprecated(forRemoval = true)
+    public static RtRendererCapabilityMatrix audited052() {
+        return audited102();
     }
 
     static RtRendererCapabilityMatrix unavailable(String version, ProbeStatus status) {

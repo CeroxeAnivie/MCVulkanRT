@@ -23,24 +23,23 @@ final class RtSemanticContractSelfTestCases {
     }
 
     static void publishedMatrixAndPublicProbeAreExact() {
-        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited052();
+        RtRendererCapabilityMatrix matrix = RtRendererCapabilityMatrix.audited102();
         check(matrix.probeStatus() == RtRendererCapabilityMatrix.ProbeStatus.PASSED,
                 "audited matrix was not verified");
         check(RtRendererCapabilityMatrix.AUDITED_API_VERSION.equals(matrix.apiVersion()),
                 "audited API version drifted");
         for (RtRendererCapability capability : RtRendererCapability.values()) {
             boolean expected = switch (capability) {
-                case INSTANCE_DOMINANT_AXIS_LIGHTING,
-                     TEXTURE_SUBRESOURCE_PATCH,
+                case TEXTURE_SUBRESOURCE_PATCH,
                      SPRITE_ANIMATION_INDIRECTION,
                      INSTANCE_CUSTOM_PAYLOAD,
                      SKINNING_BUFFER -> false;
                 default -> true;
             };
             check(matrix.supports(capability) == expected,
-                    "0.5.2 capability fact drifted: " + capability);
+                    "1.0.2 capability fact drifted: " + capability);
             check(matrix.state(capability) != RtRendererCapabilityMatrix.CapabilityState.UNKNOWN,
-                    "0.5.2 capability remained UNKNOWN: " + capability);
+                    "1.0.2 capability remained UNKNOWN: " + capability);
         }
         check(matrix.unknownCount() == 0, "published capability matrix is not closed");
         RtRendererCapabilityMatrix unknown = matrix.withUnknown(RtRendererCapability.TEXTURE_ASSET);
@@ -52,7 +51,7 @@ final class RtSemanticContractSelfTestCases {
                         && unknownReport.blockedReasonCount(
                         RtSemanticBlockReason.API_CAPABILITY_UNKNOWN) == unknownReport.featureCount(),
                 "UNKNOWN capability evidence did not fail the complete semantic gate");
-        RtRendererCapabilityMatrix directProbe = RtRendererPublicApiProbe.probe("0.5.2");
+        RtRendererCapabilityMatrix directProbe = RtRendererPublicApiProbe.probe("1.0.2");
         check(directProbe.equals(matrix), "public renderer-api contract probe diverged");
         RtSemanticGateReport production = RtSemanticGate.production();
         check(production.capabilityMatrix().probeStatus()
