@@ -156,6 +156,10 @@ public final class RtPersistentSceneRuntime {
         return compiler().diagnostics();
     }
 
+    public static synchronized RtPersistentSceneSnapshot snapshot() {
+        return compiler().snapshot();
+    }
+
     private static RtPersistentSceneCompiler compiler() {
         return CompilerHolder.INSTANCE;
     }

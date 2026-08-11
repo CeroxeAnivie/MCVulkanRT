@@ -35,7 +35,7 @@ final class RtLifecycleFailureSelfTestCases {
         FakeRayTracingRenderer renderer = new FakeRayTracingRenderer(true);
         RtRendererLifecycle lifecycle = new RtRendererLifecycle(
                 ignored -> renderer,
-                RayTracingRendererConfig.defaults(),
+                RayTracingRendererConfig.expertBuilder().build(),
                 8,
                 new RtLifecycleTrace(64),
                 true,
@@ -85,7 +85,7 @@ final class RtLifecycleFailureSelfTestCases {
                     gpuOnlyConfigObserved.set(!config.cpuFrameReadbackEnabled());
                     return renderer;
                 },
-                RayTracingRendererConfig.defaults(),
+                RayTracingRendererConfig.expertBuilder().build(),
                 8,
                 new RtLifecycleTrace(64),
                 true
@@ -157,7 +157,7 @@ final class RtLifecycleFailureSelfTestCases {
     private static void nullProviderIsRejected() throws Exception {
         RtRendererLifecycle lifecycle = new RtRendererLifecycle(
                 ignored -> null,
-                RayTracingRendererConfig.defaults(),
+                RayTracingRendererConfig.expertBuilder().build(),
                 8,
                 new RtLifecycleTrace(64),
                 true

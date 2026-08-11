@@ -44,6 +44,27 @@ public record RtRenderIrTransform(float[] matrix) {
         return hash;
     }
 
+    /**
+     * Record-generated array equality would compare the backing matrix by identity.  The
+     * transform is an immutable value object at the capture boundary, so revision admission must
+     * treat independently materialized equal matrices as the same content.
+     */
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) return true;
+        if (!(other instanceof RtRenderIrTransform transform)) return false;
+        return sameBits(transform);
+    }
+
+    @Override
+    public int hashCode() {
+        int hash = 1;
+        for (float value : matrix) {
+            hash = 31 * hash + Float.floatToRawIntBits(value);
+        }
+        return hash;
+    }
+
     @Override
     public float[] matrix() {
         return matrix.clone();

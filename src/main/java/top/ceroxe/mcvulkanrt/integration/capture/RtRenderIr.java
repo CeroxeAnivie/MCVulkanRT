@@ -41,7 +41,7 @@ public record RtRenderIr(
         return total;
     }
 
-    /** Returns a fresh read-only view so callers cannot change the IR through a returned list. */
+    /** Returns the immutable section publication; callers cannot mutate it through this accessor. */
     public List<RtRenderIrSection> sections() {
         return sections;
     }

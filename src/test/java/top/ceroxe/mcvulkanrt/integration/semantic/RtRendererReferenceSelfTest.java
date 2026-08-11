@@ -28,7 +28,7 @@ public final class RtRendererReferenceSelfTest {
         RtRendererReferenceReporter.AuditSnapshot missingIdentity =
                 RtRendererReferenceReporter.audit(
                         missing,
-                        RtRendererCapabilityMatrix.audited052(),
+                        RtRendererCapabilityMatrix.audited102(),
                         productionProviders(production),
                         RtRendererReferenceReporter.Failure.NONE);
         check(missingIdentity.failure()
@@ -36,11 +36,11 @@ public final class RtRendererReferenceSelfTest {
                 "missing build identity did not fail closed");
 
         Properties mismatch = validMetadata();
-        mismatch.setProperty("rendererApiVersion", "0.5.1");
+        mismatch.setProperty("rendererApiVersion", "1.0.1");
         RtRendererReferenceReporter.AuditSnapshot versionMismatch =
                 RtRendererReferenceReporter.audit(
                         mismatch,
-                        RtRendererCapabilityMatrix.audited052(),
+                        RtRendererCapabilityMatrix.audited102(),
                         productionProviders(production),
                         RtRendererReferenceReporter.Failure.NONE);
         check(versionMismatch.failure()
@@ -50,7 +50,7 @@ public final class RtRendererReferenceSelfTest {
         RtRendererReferenceReporter.AuditSnapshot noProvider =
                 RtRendererReferenceReporter.audit(
                         validMetadata(),
-                        RtRendererCapabilityMatrix.audited052(),
+                        RtRendererCapabilityMatrix.audited102(),
                         new RtRendererReferenceReporter.ProviderInventory(0, 0, 0, 0, 0L, false),
                         RtRendererReferenceReporter.Failure.NONE);
         check(noProvider.failure() == RtRendererReferenceReporter.Failure.PROVIDER_MISSING,
@@ -270,7 +270,7 @@ public final class RtRendererReferenceSelfTest {
         properties.setProperty("version", "test");
         properties.setProperty("revision", "0123456789ab");
         properties.setProperty("epochMillis", "1");
-        properties.setProperty("rendererApiVersion", "0.5.2");
+        properties.setProperty("rendererApiVersion", "1.0.2");
         return properties;
     }
 

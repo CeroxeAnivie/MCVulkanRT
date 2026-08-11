@@ -145,7 +145,8 @@ public final class RtDynamicSceneRegistry {
         retiredTextureCount = saturatingAdd(retiredTextureCount, retiredTextureUpdates);
         snapshot = new RtDynamicSceneSnapshot(
                 lastFrameSequence, lastDynamicSceneRevision, lastTopologyRevision,
-                lastMaterialRevision, publishedInstances, publishedMaterials, publishedTextures,
+                lastMaterialRevision, frame.sourceFrameSequence(), publishedInstances,
+                publishedMaterials, publishedTextures,
                 fingerprint
         );
         return RtDynamicSceneCompileResult.pass(snapshot,

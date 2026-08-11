@@ -251,6 +251,70 @@ public final class RtTerrainCaptureRuntime {
     }
 
     /**
+     * Stages vanilla's implicit QUADS index stream as explicit indexed triangles.
+     *
+     * <p>Minecraft passes {@code indexBuffer == null} for the normal terrain path and binds the
+     * shared sequential QUADS buffer later. A null producer buffer therefore means implicit
+     * topology, never non-indexed geometry. Canonicalizing it here keeps every downstream gate on
+     * one lossless triangle contract and prevents the API translator from guessing a topology
+     * after the CPU ownership boundary.</p>
+     */
+    public static boolean stageSequentialQuads(
+            RtTerrainCaptureTransaction transaction,
+            int layerId,
+            RtVertexLayout layout,
+            int vertexCount,
+            int drawIndexCount,
+            RtMaterialBinding material,
+            RtRenderIrTransform transform,
+            ByteBuffer vertexBytes
+    ) {
+        if (transaction == null || transaction.closed() || transaction.failed()) return false;
+        long expectedIndexCount = (vertexCount / 4L) * 6L;
+        if (vertexCount <= 0 || (vertexCount & 3) != 0
+                || expectedIndexCount != drawIndexCount || expectedIndexCount > Integer.MAX_VALUE) {
+            return failSequential(transaction, RejectReason.METADATA);
+        }
+        int indexElementBytes = vertexCount <= 0x1_0000 ? Short.BYTES : Integer.BYTES;
+        long indexByteCount = expectedIndexCount * indexElementBytes;
+        long vertexByteCount = layout == null || vertexCount < 0
+                ? -1L : (long) layout.stride() * vertexCount;
+        if (vertexByteCount < 0L || vertexByteCount != (vertexBytes == null
+                ? -1L : vertexBytes.remaining())) {
+            return failSequential(transaction, RejectReason.BUFFER_SHAPE);
+        }
+        if (Math.addExact(vertexByteCount, indexByteCount) > RtRenderIrSection.MAX_SECTION_BYTES) {
+            return failSequential(transaction, RejectReason.SECTION_LIMIT);
+        }
+        ByteBuffer generated = ByteBuffer.allocateDirect(Math.toIntExact(indexByteCount))
+                .order(ByteOrder.nativeOrder());
+        for (int vertex = 0; vertex < vertexCount; vertex += 4) {
+            putSequentialIndex(generated, indexElementBytes, vertex);
+            putSequentialIndex(generated, indexElementBytes, vertex + 1);
+            putSequentialIndex(generated, indexElementBytes, vertex + 2);
+            putSequentialIndex(generated, indexElementBytes, vertex + 2);
+            putSequentialIndex(generated, indexElementBytes, vertex + 3);
+            putSequentialIndex(generated, indexElementBytes, vertex);
+        }
+        generated.flip();
+        return stageSection(
+                transaction, layerId, layout, vertexCount, indexElementBytes,
+                Math.toIntExact(expectedIndexCount), material, transform, vertexBytes, generated);
+    }
+
+    private static synchronized boolean failSequential(
+            RtTerrainCaptureTransaction transaction, RejectReason reason) {
+        reject(reason);
+        transaction.fail();
+        return false;
+    }
+
+    private static void putSequentialIndex(ByteBuffer target, int elementBytes, int value) {
+        if (elementBytes == Short.BYTES) target.putShort((short) value);
+        else target.putInt(value);
+    }
+
+    /**
      * Commits both terrain layers atomically. An absent layer is an explicit retirement, while a
      * candidate that never reached this method is discarded and cannot enter residency.
      */

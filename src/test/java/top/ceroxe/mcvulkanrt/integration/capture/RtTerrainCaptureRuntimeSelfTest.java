@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.capture;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /** Stable identity/revision and bounded ownership checks for the Minecraft capture registry. */
 public final class RtTerrainCaptureRuntimeSelfTest {
@@ -8,6 +9,7 @@ public final class RtTerrainCaptureRuntimeSelfTest {
     }
 
     public static void main(String[] args) {
+        sequentialQuadTopologySelfTest();
         cameraFrameContractSelfTest();
         sectionTransactionSelfTest();
         RtTerrainCaptureRuntime.reset();
@@ -120,6 +122,37 @@ public final class RtTerrainCaptureRuntimeSelfTest {
                 "invalid indexed payload was not rejected without residency: " + rejected);
         RtTerrainCaptureRuntime.reset();
         System.out.println("CAPTURE_RUNTIME_PASS captures=2 reuses=1 replacements=1");
+    }
+
+    private static void sequentialQuadTopologySelfTest() {
+        RtTerrainCaptureRuntime.reset();
+        RtTerrainCaptureTransaction transaction = RtTerrainCaptureRuntime.beginSectionTransaction(901L);
+        ByteBuffer vertices = ByteBuffer.allocateDirect(4 * 12);
+        check(RtTerrainCaptureRuntime.stageSequentialQuads(
+                        transaction, RtTerrainCaptureRuntime.SOLID_LAYER,
+                        new RtVertexLayout(12, 0, -1, -1, -1, -1), 4, 6,
+                        RtTerrainCaptureRuntime.materialBinding(RtTerrainCaptureRuntime.SOLID_LAYER),
+                        RtRenderIrTransform.identity(), vertices),
+                "implicit vanilla QUADS topology was not staged");
+        check(RtTerrainCaptureRuntime.commitSectionTransaction(transaction, 1),
+                "implicit vanilla QUADS topology was not committed");
+        RtRenderIrSection section = RtTerrainCaptureRuntime.snapshot().sections().get(0);
+        check(section.indexElementBytes() == Short.BYTES && section.indexCount() == 6,
+                "implicit QUADS were not normalized to six indexed triangle vertices");
+        ByteBuffer indices = section.indexBytes().order(ByteOrder.nativeOrder());
+        int[] expected = {0, 1, 2, 2, 3, 0};
+        for (int value : expected) check(Short.toUnsignedInt(indices.getShort()) == value,
+                "sequential QUADS index order diverged from vanilla: " + value);
+
+        RtTerrainCaptureTransaction malformed = RtTerrainCaptureRuntime.beginSectionTransaction(902L);
+        check(!RtTerrainCaptureRuntime.stageSequentialQuads(
+                        malformed, RtTerrainCaptureRuntime.SOLID_LAYER,
+                        new RtVertexLayout(12, 0, -1, -1, -1, -1), 5, 6,
+                        RtTerrainCaptureRuntime.materialBinding(RtTerrainCaptureRuntime.SOLID_LAYER),
+                        RtRenderIrTransform.identity(), ByteBuffer.allocateDirect(5 * 12)),
+                "non-quad-aligned implicit topology escaped validation");
+        check(!RtTerrainCaptureRuntime.commitSectionTransaction(malformed, 1),
+                "malformed implicit topology was committed");
     }
 
     private static void sectionTransactionSelfTest() {

@@ -17,7 +17,11 @@ public final class RtSemanticGate {
         return AuditedHolder.REPORT;
     }
 
-    /** Audited 0.5.2 renderer capabilities paired with the completed G11 input owners. */
+    public static RtSemanticGateReport audited102() {
+        return AuditedHolder.REPORT;
+    }
+
+    /** Audited 1.0.2 renderer capabilities paired with the completed legacy input owners. */
     public static RtSemanticGateReport auditedG11() {
         return AuditedG11Holder.REPORT;
     }
@@ -160,12 +164,12 @@ public final class RtSemanticGate {
 
     private static final class AuditedHolder {
         private static final RtSemanticGateReport REPORT =
-                evaluate(RtRendererCapabilityMatrix.audited052());
+                evaluate(RtRendererCapabilityMatrix.audited102());
     }
 
     private static final class AuditedG11Holder {
         private static final RtSemanticGateReport REPORT = evaluate(
-                RtRendererCapabilityMatrix.audited052(), RtSnapshotCapabilityMatrix.g11());
+                RtRendererCapabilityMatrix.audited102(), RtSnapshotCapabilityMatrix.g11());
     }
 
     private static final class RuntimeG6Holder {

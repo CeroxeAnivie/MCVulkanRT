@@ -202,6 +202,9 @@ public final class RtVulkanLeasePresenterSelfTest {
             throw new AssertionError("host-only mailbox must not touch native handles");
         }
         @Override public Optional<AcquireSignal> acquireSignal() { return Optional.empty(); }
+        @Override public ConsumerCompletionCapabilities consumerCompletionCapabilities() {
+            return ConsumerCompletionCapabilities.cpuOnly();
+        }
         @Override public void release(ConsumerCompletion completion) { state = LeaseState.RELEASED; }
         @Override public LeaseState state() { return state; }
         @Override public void close() {

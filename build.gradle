@@ -225,6 +225,14 @@ tasks.register('rtMinecraftImageOracleSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftImageOracleSelfTest'
 }
 
+tasks.register('rtBlockAtlasAssemblerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G4 pure CPU atlas padding, mip, ownership, and failure gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtBlockAtlasAssemblerSelfTest'
+}
+
 tasks.register('captureFirstCheck') {
     group = 'verification'
     description = 'Runs the minimum capture-first IR/oracle gate without Minecraft smoke.'
@@ -257,6 +265,22 @@ tasks.register('rtDynamicSceneRegistrySelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRegistrySelfTest'
 }
 
+tasks.register('rtRendererApiSceneTranslatorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G4 public RTRendererAPI scene translation and failure-isolation gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtRendererApiSceneTranslatorSelfTest'
+}
+
+tasks.register('rtRendererApiSceneRuntimeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G4 content-generation coalescing gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntimeSelfTest'
+}
+
 tasks.register('captureFirstG3Check') {
     group = 'verification'
     description = 'Runs the cumulative capture-first G0-G3 mechanical gate before G3 smoke.'
@@ -264,9 +288,18 @@ tasks.register('captureFirstG3Check') {
     dependsOn tasks.named('rtDynamicSceneRegistrySelfTest')
 }
 
+tasks.register('captureFirstG4Check') {
+    group = 'verification'
+    description = 'Runs the cumulative capture-first G0-G4 mechanical gate before G4 smoke.'
+    dependsOn tasks.named('captureFirstG3Check')
+    dependsOn tasks.named('rtBlockAtlasAssemblerSelfTest')
+    dependsOn tasks.named('rtRendererApiSceneTranslatorSelfTest')
+    dependsOn tasks.named('rtRendererApiSceneRuntimeSelfTest')
+}
+
 tasks.register('verifyG0RuntimeClosure') {
     group = 'verification'
-    description = 'Verifies the resolved RTRenderer 0.5.2 runtime closure and final nested candidate JAR.'
+    description = 'Verifies the resolved RTRenderer 1.0.2 runtime closure and final nested candidate JAR.'
     dependsOn tasks.named('remapJar')
     doLast {
         def expectedVersion = project.rt_renderer_version.toString()

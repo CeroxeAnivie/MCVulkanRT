@@ -97,7 +97,7 @@ public final class RtPersistentSceneCompiler {
             lastFrameFingerprint = frameFingerprint(frame, lastGeometryFingerprint);
             lastFailure = RtSceneFailureCode.NONE;
             publishedSnapshot = RtPersistentSceneSnapshot.trusted(
-                    frame.frameSequence(), sceneRevision, frame.camera(), publishedMeshes,
+                    frame.frameSequence(), frame.sceneRevision(), sceneRevision, frame.camera(), publishedMeshes,
                     publishedInstances, publishedMaterials, publishedTextures, residentBytes,
                     lastFrameFingerprint);
             return RtSceneCompileResult.pass(publishedSnapshot,
@@ -239,7 +239,7 @@ public final class RtPersistentSceneCompiler {
         reusedMeshes = saturatingAdd(reusedMeshes, frameReuses);
         lastFailure = RtSceneFailureCode.NONE;
         publishedSnapshot = RtPersistentSceneSnapshot.trusted(
-                frame.frameSequence(), sceneRevision, frame.camera(), publishedMeshes,
+                frame.frameSequence(), frame.sceneRevision(), sceneRevision, frame.camera(), publishedMeshes,
                 publishedInstances, publishedMaterials, publishedTextures, residentBytes,
                 frameFingerprint);
         String detail = "compiled meshes=" + meshes.size() + ", instances=" + instances.size()
@@ -300,7 +300,8 @@ public final class RtPersistentSceneCompiler {
         lastInputSections = java.util.List.of();
         lastFailure = RtSceneFailureCode.NONE;
         publishedSnapshot = RtPersistentSceneSnapshot.trusted(
-                lastFrameSequence, sceneRevision, publishedSnapshot.camera(), publishedMeshes,
+                lastFrameSequence, publishedSnapshot.sourceSceneRevision(), sceneRevision,
+                publishedSnapshot.camera(), publishedMeshes,
                 publishedInstances, publishedMaterials, publishedTextures, residentBytes, 0L);
         return RtSceneCompileResult.pass(publishedSnapshot,
                 "destroyed geometry count=" + retirements.size());

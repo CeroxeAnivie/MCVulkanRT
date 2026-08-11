@@ -56,21 +56,32 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "SpriteAnimatedTextureAccessor",
             "SpriteAnimationFrameAccessor",
             "SpriteContentsAccessor",
-            "SpriteContentsAnimationMixin"
+            "SpriteContentsAnimationMixin",
+            "TextureAtlasSpriteAccessor"
     );
     /** The new G0 route proves only camera causality plus CPU-owned terrain capture. */
     private static final Set<String> CAPTURE_FIRST_MIXINS = Set.of(
             "CaptureFirstLevelExtractorMixin",
             "CaptureFirstGameRendererMixin",
             "CaptureFirstTextureAtlasMixin",
-            "SectionRenderDispatcherRenderSectionCaptureMixin"
+            "SectionRenderDispatcherRenderSectionCaptureMixin",
+            "SpriteAnimatedTextureAccessor",
+            "SpriteAnimationFrameAccessor",
+            "SpriteContentsAccessor",
+            "SpriteContentsAnimationMixin",
+            "TextureAtlasSpriteAccessor"
     );
     private static final Set<String> G1_CAPTURE_MIXINS = Set.of(
             "CaptureFirstLevelExtractorMixin",
             "CaptureFirstGameRendererMixin",
             "CaptureFirstLevelRendererMixin",
             "CaptureFirstTextureAtlasMixin",
-            "SectionRenderDispatcherRenderSectionCaptureMixin"
+            "SectionRenderDispatcherRenderSectionCaptureMixin",
+            "SpriteAnimatedTextureAccessor",
+            "SpriteAnimationFrameAccessor",
+            "SpriteContentsAccessor",
+            "SpriteContentsAnimationMixin",
+            "TextureAtlasSpriteAccessor"
     );
     private static final Set<String> G0_ONLY_CAPTURE_MIXINS = Set.of(
             "CaptureFirstLevelExtractorMixin",

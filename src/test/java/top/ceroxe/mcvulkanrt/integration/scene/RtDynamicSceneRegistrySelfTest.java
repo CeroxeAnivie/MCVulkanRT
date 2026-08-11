@@ -26,6 +26,7 @@ public final class RtDynamicSceneRegistrySelfTest {
         rejectedRevivalPreservesTombstone();
         unreferencedUpdatePreservesTombstone();
         renderIrAdapterPreservesResolvedContracts();
+        cameraOnlyPublicationSkipsDynamicRebuild();
         PerformanceSample performance = steadyStatePerformance();
         System.out.printf(
                 "G3_DYNAMIC_HOST_PASS frames=%d framesPerSecond=%d elapsedMicros=%d "
@@ -213,6 +214,24 @@ public final class RtDynamicSceneRegistrySelfTest {
             rejected = true;
         }
         check(rejected, "adapter accepted one material identity with conflicting resolved bindings");
+    }
+
+    private static void cameraOnlyPublicationSkipsDynamicRebuild() {
+        RtRenderIrSection section = sourceSection(101L, 1L, 11L, 21L, 0, 0.0F);
+        List<RtRenderIrSection> stableSections = List.of(section);
+        RtRenderIr first = new RtRenderIr(
+                1L, 7L, new RtRenderIrCamera(identityMatrix(), 0.0, 180.0, 0.0), stableSections);
+        RtRenderIr cameraOnly = new RtRenderIr(
+                2L, 7L, new RtRenderIrCamera(identityMatrix(), 4.0, 180.0, 0.0), stableSections);
+        check(first.sections() == cameraOnly.sections(),
+                "immutable capture section publication lost its generation identity");
+        check(RtDynamicSceneRuntime.sameDynamicContent(cameraOnly, first),
+                "camera-only frame was classified as a dynamic scene change");
+
+        RtRenderIr geometryChanged = new RtRenderIr(
+                3L, 8L, cameraOnly.camera(), List.of(sourceSection(101L, 2L, 11L, 21L, 0, 0.0F)));
+        check(!RtDynamicSceneRuntime.sameDynamicContent(geometryChanged, cameraOnly),
+                "geometry generation was incorrectly coalesced as camera-only");
     }
 
     private static RtRenderIrSection sourceSection(
