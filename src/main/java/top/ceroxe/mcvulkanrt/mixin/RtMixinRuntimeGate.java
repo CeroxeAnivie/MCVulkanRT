@@ -31,6 +31,8 @@ public final class RtMixinRuntimeGate implements IMixinConfigPlugin {
             "GpuDeviceAccessor",
             "HudMixin",
             "LevelRendererMixin",
+            "QuadParticleFeatureRendererMixin",
+            "QuadParticlePreparedGroupAccessor",
             "RenderSetupAccessor",
             "RenderTypeAccessor",
             "RenderTypeFeatureGroupMixin",

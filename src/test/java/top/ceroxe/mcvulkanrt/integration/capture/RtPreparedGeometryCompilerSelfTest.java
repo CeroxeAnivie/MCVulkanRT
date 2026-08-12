@@ -107,7 +107,7 @@ public final class RtPreparedGeometryCompilerSelfTest {
             check(unchanged.status() == RtPreparedGeometryCompiler.Status.UNCHANGED,
                     "camera-only motion rebuilt final world geometry: " + unchanged);
 
-            RtPreparedGeometryDraw moved = draw(1L, -0.75F);
+            RtPreparedGeometryDraw moved = drawWithVertexDelta(1L, -1.0F, 0.25F);
             RtPreparedGeometryCompiler.Result changed = compiler.compile(
                     frame(3L, 1L, 101.0D, 64.0D, -50.0D, List.of(moved)), 7L
             );
@@ -116,7 +116,8 @@ public final class RtPreparedGeometryCompilerSelfTest {
                             && changed.snapshot().instanceCount() == 1
                             && changed.snapshot().materialCount() == 1
                             && changed.snapshot().material(0) == first.snapshot().material(0)
-                            && changed.snapshot().instance(0) == first.snapshot().instance(0),
+                            && !changed.snapshot().mesh(0).equals(first.snapshot().mesh(0))
+                            && changed.snapshot().instance(0).equals(first.snapshot().instance(0)),
                     "changed geometry did not retain a complete reusable closure: " + changed);
 
             RtPreparedGeometryDraw reloaded = draw(2L, -0.75F);
@@ -178,6 +179,17 @@ public final class RtPreparedGeometryCompilerSelfTest {
         return new RtPreparedGeometryDraw(
                 POSITION_ONLY, vertices(xOffset), new int[]{0, 1, 2},
                 material(generation), null
+        );
+    }
+
+    private static RtPreparedGeometryDraw drawWithVertexDelta(
+            long generation, float xOffset, float thirdVertexX
+    ) {
+        byte[] values = vertices(xOffset);
+        ByteBuffer buffer = ByteBuffer.wrap(values).order(ByteOrder.nativeOrder());
+        buffer.putFloat(24, thirdVertexX);
+        return new RtPreparedGeometryDraw(
+                POSITION_ONLY, values, new int[]{0, 1, 2}, material(generation), null
         );
     }
 

@@ -13,6 +13,7 @@ import org.joml.Matrix4f;
 import top.ceroxe.mcvulkanrt.mixin.StagedVertexBufferDrawAccessor;
 import net.minecraft.client.renderer.StagedVertexBuffer;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.particle.SingleQuadParticle;
 
 /** Render-thread capture of final vanilla-prepared world triangles. */
 public final class RtPreparedGeometryCapture {
@@ -22,6 +23,14 @@ public final class RtPreparedGeometryCapture {
 
     private static final IdentityHashMap<StagedVertexBuffer.Draw, MaterialFacts> MATERIALS =
             new IdentityHashMap<>();
+    /**
+     * A StagedVertexBuffer can be uploaded more than once while one vanilla world frame is being
+     * prepared.  Its draw list is retained by the buffer, so observing the same Draw twice would
+     * copy and compile identical final triangles twice.  The capture contract is one immutable
+     * sample per frame; identity is the only stable key here because Draw has no content id.
+     */
+    private static final IdentityHashMap<StagedVertexBuffer.Draw, Boolean> UPLOADED_DRAWS =
+            new IdentityHashMap<>();
     private static final ArrayList<RtPreparedGeometryDraw> CAPTURED = new ArrayList<>();
     private static long ownerThreadId;
     private static long frameSequence;
@@ -30,6 +39,13 @@ public final class RtPreparedGeometryCapture {
     private static double cameraY;
     private static double cameraZ;
     private static long retainedBytes;
+    private static long uploadedDraws;
+    private static long nonEmptyDraws;
+    private static long associatedDraws;
+    private static long capturedDraws;
+    private static long unassociatedDraws;
+    private static long unsupportedTopologies;
+    private static String firstUnassociatedFormat = "none";
     private static int skippedNonTriangles;
     private static boolean open;
     private static boolean invalid;
@@ -41,6 +57,7 @@ public final class RtPreparedGeometryCapture {
     public static void beginFrame(double x, double y, double z) {
         requireRenderThread();
         abortFrame();
+        UPLOADED_DRAWS.clear();
         frameSequence = frameSequence == Long.MAX_VALUE ? 1L : frameSequence + 1L;
         if (!RtPreparedGeometryRuntime.tryClaimCapture()) return;
         open = true;
@@ -69,7 +86,24 @@ public final class RtPreparedGeometryCapture {
                     RtPreparedMaterialCapture.capture(renderType, resourceGeneration);
             Matrix4f transform = RtPreparedMaterialCapture.textureTransform(renderType);
             MATERIALS.put(draw, new MaterialFacts(
-                    definition, transform == null ? null : transform.get(new float[16])));
+                    definition, transform == null ? null : transform.get(new float[16]),
+                    RtPreparedGeometrySourceContext.current()));
+        } catch (RuntimeException captureFailure) {
+            fail(detail(captureFailure));
+        }
+    }
+
+    public static void associateParticle(
+            StagedVertexBuffer.Draw draw,
+            SingleQuadParticle.Layer layer
+    ) {
+        if (!open || invalid || draw == null || layer == null) return;
+        requireRenderThread();
+        try {
+            RtPreparedMaterialDefinition definition = RtPreparedMaterialCapture.captureParticle(
+                    layer.textureAtlasLocation(), layer.translucent(), resourceGeneration);
+            MATERIALS.put(draw, new MaterialFacts(
+                    definition, null, RtMinecraftContentSource.PARTICLE));
         } catch (RuntimeException captureFailure) {
             fail(detail(captureFailure));
         }
@@ -81,16 +115,33 @@ public final class RtPreparedGeometryCapture {
         try {
             for (StagedVertexBuffer.Draw draw : draws) {
                 if (draw == null) continue;
-                MaterialFacts material = MATERIALS.get(draw);
-                if (material == null) continue;
+                if (UPLOADED_DRAWS.put(draw, Boolean.TRUE) != null) continue;
+                uploadedDraws++;
                 StagedVertexBufferDrawAccessor access = (StagedVertexBufferDrawAccessor) draw;
+                int vertexCount = access.mcvulkanrt$vertexCount();
+                if (vertexCount <= 0) continue;
+                nonEmptyDraws++;
+                MaterialFacts material = MATERIALS.get(draw);
+                RtMinecraftContentSourceLedger.markUploaded(
+                        material == null ? RtMinecraftContentSource.UNKNOWN : material.source);
+                if (material == null) {
+                    unassociatedDraws++;
+                    RtMinecraftContentSourceLedger.markUnassociated(
+                            RtPreparedGeometrySourceContext.current());
+                    if ("none".equals(firstUnassociatedFormat)) {
+                        VertexFormat unknown = access.mcvulkanrt$format();
+                        firstUnassociatedFormat = unknown == null ? "null" : unknown.toString();
+                    }
+                    continue;
+                }
+                associatedDraws++;
                 PrimitiveTopology topology = access.mcvulkanrt$primitiveTopology();
                 if (!RtPreparedGeometryTopology.triangular(topology)) {
                     skippedNonTriangles++;
+                    unsupportedTopologies++;
+                    RtMinecraftContentSourceLedger.markUnsupported(material.source);
                     continue;
                 }
-                int vertexCount = access.mcvulkanrt$vertexCount();
-                if (vertexCount <= 0) continue;
                 VertexFormat format = access.mcvulkanrt$format();
                 RtVertexLayout layout = layout(format);
                 int byteCount = Math.multiplyExact(vertexCount, layout.stride());
@@ -110,6 +161,8 @@ public final class RtPreparedGeometryCapture {
                 // vertex and index byte before handing the immutable frame to its worker.
                 CAPTURED.add(RtPreparedGeometryDraw.takeOwnership(
                         layout, vertices, indices, material.definition, material.textureTransform));
+                capturedDraws++;
+                RtMinecraftContentSourceLedger.markCaptured(material.source);
                 retainedBytes += drawBytes;
             }
         } catch (RuntimeException captureFailure) {
@@ -139,6 +192,7 @@ public final class RtPreparedGeometryCapture {
 
     private static void clearFrame() {
         MATERIALS.clear();
+        UPLOADED_DRAWS.clear();
         CAPTURED.clear();
         retainedBytes = 0L;
         skippedNonTriangles = 0;
@@ -216,6 +270,16 @@ public final class RtPreparedGeometryCapture {
 
     private record MaterialFacts(
             RtPreparedMaterialDefinition definition,
-            float[] textureTransform
+            float[] textureTransform,
+            RtMinecraftContentSource source
     ) { }
+
+    public static synchronized Diagnostics diagnostics() {
+        return new Diagnostics(uploadedDraws, nonEmptyDraws, associatedDraws, capturedDraws,
+                unassociatedDraws, unsupportedTopologies, firstUnassociatedFormat);
+    }
+
+    public record Diagnostics(long uploaded, long nonEmpty, long associated, long captured,
+                              long unassociated, long unsupportedTopology,
+                              String firstUnassociatedFormat) { }
 }

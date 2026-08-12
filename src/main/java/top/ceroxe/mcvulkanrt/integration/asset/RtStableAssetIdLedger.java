@@ -4,7 +4,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** Stable API ID namespaces; bounded reload-scoped actor ordinals never enter the global maps. */
+/** Stable API ID namespaces for the direct capture-first compiler. */
 public final class RtStableAssetIdLedger {
     private static final int MAX_IDS_PER_NAMESPACE = 1 << 20;
     private static final long COUNTER_MASK = (1L << 58) - 1L;
@@ -20,38 +20,6 @@ public final class RtStableAssetIdLedger {
 
     public static synchronized long material(String key) {
         return allocate(MATERIALS, 2L, key);
-    }
-
-    public static long actorTexture(int generationOrdinal) {
-        return generationScoped(3L, generationOrdinal);
-    }
-
-    public static long actorMaterial(int generationOrdinal) {
-        return generationScoped(4L, generationOrdinal);
-    }
-
-    public static long actorMesh(int generationOrdinal) {
-        return generationScoped(5L, generationOrdinal);
-    }
-
-    public static long actorInstance(int generationOrdinal) {
-        return generationScoped(6L, generationOrdinal);
-    }
-
-    public static long transientTexture(int generationOrdinal) {
-        return generationScoped(7L, generationOrdinal);
-    }
-
-    public static long transientMaterial(int generationOrdinal) {
-        return generationScoped(8L, generationOrdinal);
-    }
-
-    public static long transientMesh(int generationOrdinal) {
-        return generationScoped(9L, generationOrdinal);
-    }
-
-    public static long transientInstance(int generationOrdinal) {
-        return generationScoped(10L, generationOrdinal);
     }
 
     /** IDs owned by the capture-first final-geometry lane. */

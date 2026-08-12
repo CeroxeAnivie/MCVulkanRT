@@ -135,7 +135,11 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                     }
                 }
             }
-            if (!freshFrame && !historyReady) {
+            // A history image is only a latency fallback for a stable display cadence. During
+            // world/ camera updates it is stale by definition; copying it over vanilla freezes
+            // the visible world and hides the real readiness failure. Keep mainRenderTarget
+            // untouched until a fresh RT lease has been submitted for this pass.
+            if (!freshFrame) {
                 surfaceBlitMisses++;
                 publishHud();
                 return false;
@@ -174,18 +178,25 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
                         vulkanHistoryTexture.getWidth(0),
                         vulkanHistoryTexture.getHeight(0)
                 );
-                // The session now owns CPU-fence leases or has already released/closed the
-                // external-semaphore fast path. The presenter must not touch it after transfer.
-                presentingLease = null;
-                gpuSubmissions++;
-                if (outcome == RtVulkanPresentationSession.SubmitOutcome.EXTERNAL_SEMAPHORE) {
-                    externalSemaphoreReleases++;
+                if (outcome == RtVulkanPresentationSession.SubmitOutcome.BUSY) {
+                    // No GPU context was available and no ownership transfer occurred. Keep the
+                    // exact lease for the next display pass; the existing history image remains
+                    // valid and is copied below without blocking the render thread.
+                    queuedLease = presentingLease;
+                    presentingLease = null;
+                    freshFrame = false;
+                } else {
+                    // The session now owns CPU-fence leases or has already released/closed the
+                    // external-semaphore fast path. The presenter must not touch it after transfer.
+                    presentingLease = null;
+                    gpuSubmissions++;
+                    if (outcome == RtVulkanPresentationSession.SubmitOutcome.EXTERNAL_SEMAPHORE) {
+                        externalSemaphoreReleases++;
+                    }
+                    historyReady = true;
+                    lastFrameSequence = descriptor.frameSequence();
+                    lastRenderedSceneRevision = descriptor.renderedSceneRevision();
                 }
-                historyReady = true;
-                lastFrameSequence = descriptor.frameSequence();
-                lastRenderedSceneRevision = descriptor.renderedSceneRevision();
-            } else {
-                repeatedWorldCompositions++;
             }
 
             // This copy is appended after LevelRenderer's world commands and before vanilla's
@@ -285,6 +296,10 @@ final class RtVulkanLeasePresenter implements AutoCloseable {
         if (blocked && !semanticBlocked) dropHistory();
         semanticBlocked = blocked;
         publishHud();
+    }
+
+    synchronized boolean semanticBlocked() {
+        return semanticBlocked;
     }
 
     synchronized RtPresentationGateSnapshot snapshot() {

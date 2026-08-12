@@ -16,11 +16,11 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureReporter;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
-import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntime;
-import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryCapture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryRuntime;
+import top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftContentSourceLedger;
+import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometrySourceContext;
 import top.ceroxe.mcvulkanrt.integration.environment.RtCaptureFirstFrameEnvironmentRuntime;
 
 /**
@@ -46,11 +46,11 @@ abstract class CaptureFirstLevelExtractorMixin {
     private void mcvulkanrt$resetCaptureRegistry(ClientLevel level, CallbackInfo callback) {
         RtCaptureFirstFrameEnvironmentRuntime.levelChanged(level != null);
         RtPreparedGeometryCapture.abortFrame();
+        RtPreparedGeometrySourceContext.resetFrame();
+        RtMinecraftContentSourceLedger.reset();
         RtPreparedGeometryRuntime.reset();
         RtTerrainCaptureRuntime.reset();
         RtTerrainCaptureReporter.reset();
-        RtPersistentSceneRuntime.reset();
-        RtDynamicSceneRuntime.reset();
         RtRendererApiSceneRuntime.reset();
     }
 
@@ -61,6 +61,7 @@ abstract class CaptureFirstLevelExtractorMixin {
             float deltaPartialTick,
             CallbackInfo callback
     ) {
+        RtPreparedGeometrySourceContext.resetFrame();
         RtTerrainCaptureRuntime.beginFrame();
     }
 
@@ -90,10 +91,8 @@ abstract class CaptureFirstLevelExtractorMixin {
         // The stationary image oracle remains a separate G1 evidence path. Runtime scene owners
         // must consume the newest valid resident closure while chunks are still arriving;
         // otherwise the eight-frame oracle stability requirement freezes G2/G3 publication.
-        var runtimeIr = RtTerrainCaptureRuntime.latestRuntimeRenderIr();
-        RtPersistentSceneRuntime.submit(runtimeIr);
-        RtDynamicSceneRuntime.submit(runtimeIr);
         RtRendererApiSceneRuntime.submitAtExtractionBoundary();
+        RtPreparedGeometrySourceContext.resetFrame();
         RtTerrainCaptureReporter.reportIfDue();
     }
 }

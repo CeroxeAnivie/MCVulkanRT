@@ -8,8 +8,7 @@ import top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntime;
 import top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycle;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateway;
 import top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime;
-import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
-import top.ceroxe.mcvulkanrt.integration.semantic.RtRendererReferenceReporter;
+import top.ceroxe.mcvulkanrt.integration.api.RtSceneApplyGateway;
 import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryRuntime;
 import top.ceroxe.mcvulkanrt.integration.environment.RtCaptureFirstFrameEnvironmentRuntime;
 import top.ceroxe.mcvulkanrt.integration.smoke.RtSmokeLifecycle;
@@ -44,7 +43,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public void onInitializeClient() {
         RtClientRuntimeProfile profile = RtClientRuntimeProfile.current();
         profile.initialize(
-                RtRendererReferenceReporter::reportInstalled,
+                () -> LOGGER.info("MCVulkanRT capture-first API surface installed"),
                 this::installProviderRuntime,
                 this::installWorldCompositionRuntime
         );
@@ -90,7 +89,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                     );
                 }
                 RtPresentationRuntime.install();
-                RtPresentationRuntime.readinessBlocked(false);
+                // G6 remains blocked until the first image-gated terrain/prepared closure has
+                // been translated and accepted by the Provider.  Installing the presenter alone
+                // is not evidence that a complete RT world exists.
+                RtPresentationRuntime.readinessBlocked(true);
                 RtRendererApiSceneRuntime.installProvider(
                         RtSceneApplyGateway.lifecycle(lifecycle),
                         RtFrameGateway.lifecycle(lifecycle),

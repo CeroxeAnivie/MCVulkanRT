@@ -762,7 +762,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
         RtLifecycleFailureCode normalizedCode = code == null || code == RtLifecycleFailureCode.NONE
                 ? RtLifecycleFailureCode.COMMAND_FAILED : code;
         if (gateFailed) {
-            LOGGER.error("{} secondary failure: code={}", RtFrameReporter.RUNTIME_MARKER,
+            LOGGER.error("MCVulkanRT frame secondary failure: code={}",
                     normalizedCode, failure);
             return;
         }
@@ -770,7 +770,7 @@ public final class RtFrameCoordinator implements AutoCloseable {
         lastFailureCode = normalizedCode;
         lastFailureType = failure == null ? "unknown" : failure.getClass().getName();
         lastFailureMessage = boundedFailureMessage(failure);
-        LOGGER.error("{} failed: code={}", RtFrameReporter.RUNTIME_MARKER,
+        LOGGER.error("MCVulkanRT frame failed: code={}",
                 normalizedCode, failure);
     }
 

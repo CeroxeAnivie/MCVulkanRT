@@ -7,7 +7,11 @@ import net.minecraft.client.renderer.feature.submit.SubmitNode;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.presentation.RtPreparedFeatureGroup;
+import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometrySourceContext;
 
 import java.util.List;
 
@@ -23,6 +27,26 @@ abstract class FeaturePreparedGroupMixin implements RtPreparedFeatureGroup {
             List<SubmitNode> submits
     );
 
+    @Inject(method = "prepare", at = @At("HEAD"))
+    private void mcvulkanrt$beginSource(
+            FeatureFrameContext context,
+            FeatureRendererMap featureRenderers,
+            List<SubmitNode> submits,
+            CallbackInfo callback
+    ) {
+        RtPreparedGeometrySourceContext.begin(featureType);
+    }
+
+    @Inject(method = "prepare", at = @At("RETURN"))
+    private void mcvulkanrt$endSource(
+            FeatureFrameContext context,
+            FeatureRendererMap featureRenderers,
+            List<SubmitNode> submits,
+            CallbackInfo callback
+    ) {
+        RtPreparedGeometrySourceContext.end();
+    }
+
     @Override
     public FeatureRendererType<?> mcvulkanrt$featureType() {
         return featureType;
@@ -34,6 +58,11 @@ abstract class FeaturePreparedGroupMixin implements RtPreparedFeatureGroup {
             FeatureRendererMap featureRenderers,
             List<SubmitNode> submits
     ) {
-        execute(context, featureRenderers, submits);
+        RtPreparedGeometrySourceContext.begin(featureType);
+        try {
+            execute(context, featureRenderers, submits);
+        } finally {
+            RtPreparedGeometrySourceContext.end();
+        }
     }
 }

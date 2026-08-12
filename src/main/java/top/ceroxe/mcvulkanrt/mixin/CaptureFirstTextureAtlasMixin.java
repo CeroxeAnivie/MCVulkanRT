@@ -10,7 +10,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaBlockAtlasCapture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaBlockAtlasPayloadCapture;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVanillaAtlasPayloadCapture;
-import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRuntime;
 
 /** Captures the resolved block atlas only for explicit G1 replay diagnostics. */
 @Mixin(TextureAtlas.class)
@@ -53,11 +52,9 @@ abstract class CaptureFirstTextureAtlasMixin {
             mcvulkanrt$pendingPreparedGeometryPayload = null;
         }
         if (TextureAtlas.LOCATION_BLOCKS.equals(atlas.location())) {
-            long revision = RtDynamicSceneRuntime.onBlockAtlasUploaded(
-                    mcvulkanrt$pendingPayload == null ? 0L
-                            : mcvulkanrt$pendingPayload.fingerprint());
-            if (mcvulkanrt$pendingPayload != null && revision > 0L) {
-                RtVanillaBlockAtlasPayloadCapture.commit(mcvulkanrt$pendingPayload, revision);
+            if (mcvulkanrt$pendingPayload != null) {
+                RtVanillaBlockAtlasPayloadCapture.commit(mcvulkanrt$pendingPayload,
+                        System.nanoTime());
             }
             mcvulkanrt$pendingPayload = null;
         }

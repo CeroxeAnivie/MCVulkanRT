@@ -46,6 +46,11 @@ public final class RtPreparedGeometryRuntime {
         return LATEST.getAcquire();
     }
 
+    public static synchronized Diagnostics diagnostics() {
+        return new Diagnostics(accepted, unchanged, coalesced, pendingRetries, blocked,
+                captureRejected, pending != null, scheduled, lastFailure);
+    }
+
     /** Claims one non-blocking capture permit issued by the downstream RT frame owner. */
     public static boolean tryClaimCapture() {
         return CAPTURE_DEMAND.tryClaim();
@@ -214,6 +219,17 @@ public final class RtPreparedGeometryRuntime {
     private static long increment(long value) {
         return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
     }
+
+    public record Diagnostics(
+            long accepted,
+            long unchanged,
+            long coalesced,
+            long pendingRetries,
+            long blocked,
+            long captureRejected,
+            boolean pending,
+            boolean scheduled,
+            String lastFailure) { }
 
     private static final class WorkerHolder {
         private static final ScheduledExecutorService EXECUTOR =
