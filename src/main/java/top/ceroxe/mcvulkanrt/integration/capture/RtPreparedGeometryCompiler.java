@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import top.ceroxe.mcvulkanrt.integration.asset.RtRgba8;
 import top.ceroxe.mcvulkanrt.integration.asset.RtStableAssetIdLedger;
+import top.ceroxe.rt.renderer.api.AffineTransform;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.MeshAsset;
 import top.ceroxe.rt.renderer.api.SceneInstance;
@@ -29,6 +30,14 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
     private long activeResourceGeneration;
     private long sceneRevision;
     private int activeDrawCount;
+    /*
+     * Vanilla's staged vertices are camera-relative.  Keeping a fixed world anchor lets the
+     * persistent mesh remain identical while the camera moves; adding the live camera directly
+     * to every vertex made ordinary mouse motion look like a full scene rebuild.
+     */
+    private double anchorCameraX;
+    private double anchorCameraY;
+    private double anchorCameraZ;
 
     Result compile(RtPreparedGeometryFrame frame, long levelEpoch) {
         if (frame.draws().size() > MAX_DRAWS) {
@@ -40,6 +49,11 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
                     && frame.resourceGeneration() < activeResourceGeneration) {
                 return Result.blocked("prepared resource generation regressed");
             }
+        }
+        if (sceneRevision == 0L || resourceGenerationChanged) {
+            anchorCameraX = frame.cameraX();
+            anchorCameraY = frame.cameraY();
+            anchorCameraZ = frame.cameraZ();
         }
 
         ArrayList<ResolvedDraw> resolved = new ArrayList<>(frame.draws().size());
@@ -80,29 +94,39 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         Arrays.fill(stagedFingerprints, 0L);
         Arrays.fill(stagedMeshes, null);
         Arrays.fill(stagedInstances, null);
-        boolean geometryChanged = activeDrawCount != resolved.size();
+        boolean meshChanged = activeDrawCount != resolved.size();
+        boolean instanceChanged = false;
         for (int slot = 0; slot < resolved.size(); slot++) {
             ResolvedDraw draw = resolved.get(slot);
             long fingerprint = fingerprint(draw, frame);
             stagedFingerprints[slot] = fingerprint;
             long meshId = RtStableAssetIdLedger.preparedMesh(slot + 1);
             if (slot >= activeDrawCount || activeFingerprints[slot] != fingerprint) {
-                stagedMeshes[slot] = mesh(meshId, draw, frame);
-                geometryChanged = true;
+                Placement placement = placement(draw.draw, frame);
+                stagedMeshes[slot] = meshWithAnchor(meshId, draw, frame, placement);
+                meshChanged = true;
             } else {
                 stagedMeshes[slot] = activeMeshes[slot];
             }
-            if (slot >= activeDrawCount) {
+            Placement placement = placement(draw.draw, frame);
+            SceneInstance nextInstance = SceneInstance.builder(
+                    RtStableAssetIdLedger.preparedInstance(slot + 1), meshId
+            ).transform(placement.transform()).mobility(SceneInstance.Mobility.DYNAMIC).build();
+            boolean nextInstanceChanged = slot >= activeDrawCount
+                    || !nextInstance.equals(activeInstances[slot]);
+            if (slot >= activeDrawCount || resourceGenerationChanged || nextInstanceChanged) {
                 stagedInstances[slot] = SceneInstance.builder(
                         RtStableAssetIdLedger.preparedInstance(slot + 1), meshId
-                ).build();
+                ).transform(placement.transform()).mobility(SceneInstance.Mobility.DYNAMIC).build();
             } else {
                 stagedInstances[slot] = activeInstances[slot];
             }
+            if (nextInstanceChanged) instanceChanged = true;
         }
 
-        boolean changed = sceneRevision == 0L || resourceGenerationChanged
-                || materialChanged || geometryChanged;
+        boolean persistentChanged = sceneRevision == 0L || resourceGenerationChanged
+                || materialChanged || meshChanged;
+        boolean changed = persistentChanged || instanceChanged;
         if (!changed) {
             return Result.unchanged(resolved.size(), skipped, frame.retainedBytes());
         }
@@ -119,7 +143,7 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         activeDrawCount = resolved.size();
         activeResourceGeneration = frame.resourceGeneration();
 
-        sceneRevision = Math.incrementExact(sceneRevision);
+        if (persistentChanged) sceneRevision = Math.incrementExact(sceneRevision);
         RtPreparedSceneSnapshot snapshot = new RtPreparedSceneSnapshot(
                 sceneRevision, frame.frameSequence(), levelEpoch, frame.resourceGeneration(),
                 textures.toArray(TextureAsset[]::new),
@@ -140,6 +164,9 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         activeResourceGeneration = 0L;
         sceneRevision = 0L;
         activeDrawCount = 0;
+        anchorCameraX = 0.0D;
+        anchorCameraY = 0.0D;
+        anchorCameraZ = 0.0D;
         materialCompiler.reset();
     }
 
@@ -157,6 +184,30 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
             ResolvedDraw resolved,
             RtPreparedGeometryFrame frame
     ) {
+        return mesh(meshId, resolved, frame, new Placement(0.0D, 0.0D, 0.0D,
+                AffineTransform.identity()), false, 0.0D, 0.0D, 0.0D);
+    }
+
+    private MeshAsset meshWithAnchor(
+            long meshId,
+            ResolvedDraw resolved,
+            RtPreparedGeometryFrame frame,
+            Placement placement
+    ) {
+        return mesh(meshId, resolved, frame, placement, true,
+                anchorCameraX, anchorCameraY, anchorCameraZ);
+    }
+
+    private static MeshAsset mesh(
+            long meshId,
+            ResolvedDraw resolved,
+            RtPreparedGeometryFrame frame,
+            Placement placement,
+            boolean normalize,
+            double anchorX,
+            double anchorY,
+            double anchorZ
+    ) {
         RtPreparedGeometryDraw draw = resolved.draw;
         RtVertexLayout layout = draw.layout();
         byte[] bytes = draw.ownedVertexBytes();
@@ -171,13 +222,24 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         for (int vertex = 0; vertex < vertexCount; vertex++) {
             int base = vertex * layout.stride();
             int position = vertex * 3;
-            positions[position] = world(vertices.getFloat(base + layout.positionOffset()), frame.cameraX());
-            positions[position + 1] = world(
-                    vertices.getFloat(base + layout.positionOffset() + 4), frame.cameraY()
-            );
-            positions[position + 2] = world(
-                    vertices.getFloat(base + layout.positionOffset() + 8), frame.cameraZ()
-            );
+            float rawX = vertices.getFloat(base + layout.positionOffset());
+            float rawY = vertices.getFloat(base + layout.positionOffset() + 4);
+            float rawZ = vertices.getFloat(base + layout.positionOffset() + 8);
+            if (normalize) {
+                // Camera-relative final vertices are converted to a stable local mesh. The first
+                // vertex is the instance origin; camera/world coordinates never enter mesh bytes.
+                int origin = layout.positionOffset();
+                float originX = vertices.getFloat(origin);
+                float originY = vertices.getFloat(origin + 4);
+                float originZ = vertices.getFloat(origin + 8);
+                positions[position] = rawX - originX;
+                positions[position + 1] = rawY - originY;
+                positions[position + 2] = rawZ - originZ;
+            } else {
+                positions[position] = world(rawX, frame.cameraX(), anchorX);
+                positions[position + 1] = world(rawY, frame.cameraY(), anchorY);
+                positions[position + 2] = world(rawZ, frame.cameraZ(), anchorZ);
+            }
             if (uvs != null) {
                 long uvBits = transformedUvBits(
                         vertices.getFloat(base + layout.uvOffset()),
@@ -222,24 +284,26 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         return builder.build();
     }
 
-    private static long fingerprint(ResolvedDraw resolved, RtPreparedGeometryFrame frame) {
+    private long fingerprint(ResolvedDraw resolved, RtPreparedGeometryFrame frame) {
         RtPreparedGeometryDraw draw = resolved.draw;
         RtVertexLayout layout = draw.layout();
         ByteBuffer vertices = ByteBuffer.wrap(draw.ownedVertexBytes()).order(ByteOrder.nativeOrder());
         float[] transform = draw.ownedTextureTransform();
+        Placement placement = placement(draw, frame);
         long hash = mix(FNV_OFFSET, resolved.materialId);
         hash = mix(hash, draw.vertexCount());
         for (int vertex = 0; vertex < draw.vertexCount(); vertex++) {
             int base = vertex * layout.stride();
-            hash = mix(hash, Float.floatToRawIntBits(world(
-                    vertices.getFloat(base + layout.positionOffset()), frame.cameraX()
-            )));
-            hash = mix(hash, Float.floatToRawIntBits(world(
-                    vertices.getFloat(base + layout.positionOffset() + 4), frame.cameraY()
-            )));
-            hash = mix(hash, Float.floatToRawIntBits(world(
-                    vertices.getFloat(base + layout.positionOffset() + 8), frame.cameraZ()
-            )));
+            int origin = layout.positionOffset();
+            float originX = vertices.getFloat(origin);
+            float originY = vertices.getFloat(origin + 4);
+            float originZ = vertices.getFloat(origin + 8);
+            hash = mix(hash, Float.floatToRawIntBits(
+                    vertices.getFloat(base + layout.positionOffset()) - originX));
+            hash = mix(hash, Float.floatToRawIntBits(
+                    vertices.getFloat(base + layout.positionOffset() + 4) - originY));
+            hash = mix(hash, Float.floatToRawIntBits(
+                    vertices.getFloat(base + layout.positionOffset() + 8) - originZ));
             if (layout.uvOffset() >= 0) {
                 long uvBits = transformedUvBits(
                         vertices.getFloat(base + layout.uvOffset()),
@@ -262,10 +326,43 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
         return hash == 0L ? 1L : hash;
     }
 
-    private static float world(float cameraRelative, double camera) {
-        double value = cameraRelative + camera;
+    private AffineTransform anchorTransform() {
+        return new AffineTransform(new float[]{
+                1.0F, 0.0F, 0.0F, finiteFloat(anchorCameraX),
+                0.0F, 1.0F, 0.0F, finiteFloat(anchorCameraY),
+                0.0F, 0.0F, 1.0F, finiteFloat(anchorCameraZ)
+        });
+    }
+
+    private Placement placement(RtPreparedGeometryDraw draw, RtPreparedGeometryFrame frame) {
+        RtVertexLayout layout = draw.layout();
+        ByteBuffer vertices = ByteBuffer.wrap(draw.ownedVertexBytes()).order(ByteOrder.nativeOrder());
+        int base = layout.positionOffset();
+        double x = anchored(vertices.getFloat(base), frame.cameraX(), anchorCameraX);
+        double y = anchored(vertices.getFloat(base + 4), frame.cameraY(), anchorCameraY);
+        double z = anchored(vertices.getFloat(base + 8), frame.cameraZ(), anchorCameraZ);
+        return new Placement(x, y, z, new AffineTransform(new float[]{
+                1.0F, 0.0F, 0.0F, finiteFloat(anchorCameraX + x),
+                0.0F, 1.0F, 0.0F, finiteFloat(anchorCameraY + y),
+                0.0F, 0.0F, 1.0F, finiteFloat(anchorCameraZ + z)
+        }));
+    }
+
+    private static float world(float cameraRelative, double camera, double anchor) {
+        return anchored(cameraRelative, camera, anchor);
+    }
+
+    private static float anchored(float cameraRelative, double camera, double anchor) {
+        double value = cameraRelative + camera - anchor;
         if (!Double.isFinite(value) || value < -Float.MAX_VALUE || value > Float.MAX_VALUE) {
             throw new IllegalArgumentException("prepared world position is not finite");
+        }
+        return (float) value;
+    }
+
+    private static float finiteFloat(double value) {
+        if (!Double.isFinite(value) || value < -Float.MAX_VALUE || value > Float.MAX_VALUE) {
+            throw new IllegalArgumentException("prepared camera anchor is not representable");
         }
         return (float) value;
     }
@@ -297,6 +394,8 @@ final class RtPreparedGeometryCompiler implements AutoCloseable {
     private static long mix(long hash, long value) {
         return (hash ^ value) * FNV_PRIME;
     }
+
+    private record Placement(double x, double y, double z, AffineTransform transform) { }
 
     @Override
     public void close() {

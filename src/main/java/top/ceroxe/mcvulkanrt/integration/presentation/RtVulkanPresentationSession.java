@@ -64,7 +64,13 @@ final class RtVulkanPresentationSession implements AutoCloseable {
             int destinationHeight
     ) {
         requireOpen();
+        // This method runs from Minecraft's render thread.  A busy context is normal when the
+        // RT producer is briefly ahead of the shared graphics queue; waiting here would stall
+        // the entire client behind a GPU fence and turn ordinary backpressure into multi-second
+        // input/render freezes.  The caller keeps the lease queued and reuses the last history
+        // image for this display interval.
         FrameContext context = acquireContext();
+        if (context == null) return SubmitOutcome.BUSY;
         RtVulkanSemaphore.ImportedAcquire acquire = null;
         RtVulkanSemaphore.ExportedCompletion completion = null;
         boolean submitted = false;
@@ -206,13 +212,20 @@ final class RtVulkanPresentationSession implements AutoCloseable {
 
     private FrameContext acquireContext() {
         retireCompleted();
-        FrameContext context = contexts[nextContext];
-        nextContext = (nextContext + 1) % contexts.length;
-        if (context.inFlight) waitAndRetire(context);
-        checkVk(VK10.vkResetFences(device, context.fence), "vkResetFences.presentation");
-        checkVk(VK10.vkResetCommandBuffer(context.commandBuffer, 0),
-                "vkResetCommandBuffer.presentation");
-        return context;
+        // Scan the bounded ring instead of treating the round-robin candidate as the only
+        // option.  A completed context may sit behind a still-running one; returning BUSY in
+        // that case would add avoidable frame drops while the non-blocking rule is preserved.
+        for (int offset = 0; offset < contexts.length; offset++) {
+            int index = (nextContext + offset) % contexts.length;
+            FrameContext context = contexts[index];
+            if (context.inFlight) continue;
+            nextContext = (index + 1) % contexts.length;
+            checkVk(VK10.vkResetFences(device, context.fence), "vkResetFences.presentation");
+            checkVk(VK10.vkResetCommandBuffer(context.commandBuffer, 0),
+                    "vkResetCommandBuffer.presentation");
+            return context;
+        }
+        return null;
     }
 
     private void waitAndRetire(FrameContext context) {
@@ -400,7 +413,9 @@ final class RtVulkanPresentationSession implements AutoCloseable {
 
     enum SubmitOutcome {
         EXTERNAL_SEMAPHORE,
-        CPU_FENCE
+        CPU_FENCE,
+        /** No presentation context was free; the caller must retain the lease and retry later. */
+        BUSY
     }
 
     private static final class FrameContext {

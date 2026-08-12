@@ -23,6 +23,21 @@ capture-first frame environment is published by a bounded two-slot owner directl
 boundary: final prepared triangles are the source of truth, and no legacy semantic observer is
 allowed to reconstruct or gate them.
 
+### Route correction from runtime evidence
+
+The durable rule is narrower than rebuilding a Minecraft scene: copy the final CPU-owned vanilla
+draw bytes and metadata once, translate only the changed closure, and hand the resulting public
+API transaction to the Provider. Terrain is translated in full only when its scene revision or
+resource generation changes. Prepared entity, particle, item, block-model, fire, shadow, leash,
+outline, name-tag, moving-block, breaking-decal, text, and debug geometry must never cause a
+world-wide terrain scan. The Provider window is bounded, but it never holds the Minecraft
+extraction thread hostage.
+
+Sky, cloud, weather, and world-border renderers in Minecraft 26.2 currently own GPU-only buffers
+at their draw boundary. Until a public CPU-owned adapter exists for those buffers, the capture
+ledger records them as explicit `unsupported` sources. They are not counted as captured, and a
+smoke run cannot claim complete world coverage while any required source remains in that state.
+
 Terrain capture belongs around `SectionRenderDispatcher.CompileTask` while `MeshData` still owns
 CPU bytes. `LevelRenderer.prepareChunkRenders()` is too late: it only has GPU slices, offsets, and
 index counts. Capture must copy the CPU bytes before the staging slice is closed; GPU readback is
@@ -49,6 +64,24 @@ supplies a paired atlas/IR/frame artifact, but image acceptance follows the huma
 not blind pixel equality: terrain structure, camera/height, material semantics, and obvious color
 errors are hard requirements; sky, clouds, water, GUI, hand, screen effects, global fog/lighting
 drift, and fine screenshot sampling noise are not. Any larger visible discrepancy remains a block.
+
+### Runtime evidence matrix
+
+Every cumulative smoke must export one correlated sample for each layer below. The sample is valid
+only when its frame/scene revision and world epoch agree:
+
+| Layer | Required evidence | Performance guard |
+| --- | --- | --- |
+| CPU capture | terrain/prepared bytes, source counts, unknown/unassociated counts | bounded frame bytes/draws; no per-draw logging |
+| Prepared compiler | accepted, unchanged, retries, blocked, resource generation | latest-wins queue; no growing pending debt |
+| API translation | full/prepared-only translations, terrain upserts, decoded bytes | prepared-only has zero terrain decode/upserts |
+| Provider handoff | admission, completion, retry, P50/P95/max completion latency | P95 and max below the 100 ms interaction budget |
+| GPU/presentation | GPU-shared path, submissions, completed leases, target transitions/mismatch | no readback, no target mismatch, zero shutdown debt |
+| Process | JFR GC/stalls, NMT, peak working set, Java heap | smoke heap limit 5 GiB; no new allocation funnel |
+
+The logger and optional JFR event are aggregate, rate-limited evidence. They are diagnostic
+outputs, never scheduling inputs, so observability cannot create the performance regression it is
+measuring.
 
 ## Cumulative Gates
 

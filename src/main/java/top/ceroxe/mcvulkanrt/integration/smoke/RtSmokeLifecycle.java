@@ -55,12 +55,9 @@ public final class RtSmokeLifecycle {
     private static void applyThirdPersonWorkload(Minecraft client) {
         if (thirdPersonApplied || !Boolean.getBoolean(THIRD_PERSON_PROPERTY)) return;
         client.options.setCameraType(CameraType.THIRD_PERSON_BACK);
-        // The smoke workload is a render-chain observation, not a physics test. A reused managed
-        // save can contain a player above terrain from a previous visual run; allowing gravity to
-        // move that player would continuously change the visible section set and prevent the
-        // capture-first image gate from ever reaching a stable initial frame.
-        client.player.setNoGravity(true);
-        client.player.setDeltaMovement(0.0, 0.0, 0.0);
+        // Earlier smoke builds persisted NoGravity=true in the reusable managed save. Restore the
+        // vanilla player invariant once, without continuously steering position or velocity.
+        client.player.setNoGravity(false);
         thirdPersonApplied = true;
         LOGGER.info(THIRD_PERSON_MARKER);
     }

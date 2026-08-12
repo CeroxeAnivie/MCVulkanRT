@@ -110,6 +110,32 @@ final class RtPreparedMaterialCapture {
         return matrix;
     }
 
+    static synchronized RtPreparedMaterialDefinition captureParticle(
+            Identifier atlas,
+            boolean translucent,
+            long generation
+    ) {
+        Objects.requireNonNull(atlas, "atlas");
+        activate(generation);
+        String location = atlas.toString();
+        MaterialKey key = new MaterialKey(
+                "particle/" + (translucent ? "translucent" : "opaque") + "/" + location,
+                "minecraft:particle", location,
+                translucent ? RtPreparedBlendMode.TRANSLUCENT : RtPreparedBlendMode.OPAQUE,
+                RtPreparedSampler.SOURCE_DEFAULT, -1.0F,
+                false, false, true, false, true,
+                false, false, false, 1, false, true, 0, 0x0f, 0.0F, 0.0F
+        );
+        RtPreparedMaterialDefinition known = SEMANTICS.get(key);
+        if (known != null) return known;
+        if (SEMANTICS.size() == CAPACITY) {
+            throw new IllegalStateException("prepared material catalog capacity exhausted");
+        }
+        known = key.definition(resourceGeneration, SEMANTICS.size());
+        SEMANTICS.put(key, known);
+        return known;
+    }
+
     private static void activate(long generation) {
         if (generation <= 0L) {
             throw new IllegalArgumentException("resource generation must be positive");

@@ -177,14 +177,6 @@ tasks.named('test') {
     failOnNoDiscoveredTests = false
 }
 
-tasks.register('rtRendererReferenceSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G0 build identity, public API/SPI, tri-state capability, and fault gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtRendererReferenceSelfTest'
-}
-
 tasks.register('rtCaptureFirstOracleSelfTest', JavaExec) {
     group = 'verification'
     description = 'Runs the host-only capture-first Render IR ownership and replay-oracle gate.'
@@ -242,61 +234,11 @@ tasks.register('captureFirstCheck') {
     dependsOn tasks.named('rtMinecraftImageOracleSelfTest')
 }
 
-tasks.register('rtPersistentSceneCompilerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the backend-neutral persistent mesh/instance lifecycle and failure gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneCompilerSelfTest'
-}
-
-tasks.register('rtPersistentSceneRuntimeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G2 atomic stable-IR publication gate across eager geometry retirements.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntimeSelfTest'
-    systemProperty 'mcvulkanrt.captureFirst.sceneCompiler', 'true'
-}
-
 tasks.register('captureFirstG2Check') {
     group = 'verification'
     description = 'Runs the cumulative capture-first G0-G2 mechanical gate before G2 smoke.'
     dependsOn tasks.named('captureFirstCheck')
-    dependsOn tasks.named('rtPersistentSceneCompilerSelfTest')
-    dependsOn tasks.named('rtPersistentSceneRuntimeSelfTest')
-}
-
-tasks.register('rtDynamicSceneRegistrySelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the isolated G3 dynamic instance/material/texture ownership gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneRegistrySelfTest'
-}
-
-tasks.register('rtRendererApiSceneTranslatorSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G4 public RTRendererAPI scene translation and failure-isolation gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.scene.RtRendererApiSceneTranslatorSelfTest'
-}
-
-tasks.register('rtRendererApiSceneRuntimeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G4 content-generation coalescing gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiSceneRuntimeSelfTest'
-}
-
-tasks.register('rtRendererApiProviderHandoffSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G5 non-blocking API-to-Provider ownership and retry gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtRendererApiProviderHandoffSelfTest'
+    dependsOn tasks.named('rtTerrainCaptureRuntimeSelfTest')
 }
 
 tasks.register('rtPreparedGeometryCompilerSelfTest', JavaExec) {
@@ -305,6 +247,22 @@ tasks.register('rtPreparedGeometryCompilerSelfTest', JavaExec) {
     dependsOn testClasses
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryCompilerSelfTest'
+}
+
+tasks.register('rtCaptureFrameBundleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the G6 terrain/prepared frame alignment contract gate.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtCaptureFrameBundleSelfTest'
+}
+
+tasks.register('rtMinecraftContentSourceLedgerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the bounded Minecraft source ledger reset and explicit-gap contract.'
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftContentSourceLedgerSelfTest'
 }
 
 tasks.register('rtCaptureFirstResourceGenerationSelfTest', JavaExec) {
@@ -319,7 +277,7 @@ tasks.register('captureFirstG3Check') {
     group = 'verification'
     description = 'Runs the cumulative capture-first G0-G3 mechanical gate before G3 smoke.'
     dependsOn tasks.named('captureFirstG2Check')
-    dependsOn tasks.named('rtDynamicSceneRegistrySelfTest')
+    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
 }
 
 tasks.register('captureFirstG4Check') {
@@ -327,18 +285,15 @@ tasks.register('captureFirstG4Check') {
     description = 'Runs the cumulative capture-first G0-G4 mechanical gate before G4 smoke.'
     dependsOn tasks.named('captureFirstG3Check')
     dependsOn tasks.named('rtBlockAtlasAssemblerSelfTest')
-    dependsOn tasks.named('rtRendererApiSceneTranslatorSelfTest')
-    dependsOn tasks.named('rtRendererApiSceneRuntimeSelfTest')
+    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
 }
 
 tasks.register('captureFirstG5Check') {
     group = 'verification'
     description = 'Runs the cumulative G0-G5 capture-first Provider, completion, and lease-retirement gate.'
     dependsOn tasks.named('captureFirstG4Check')
-    dependsOn tasks.named('rtRendererApiProviderHandoffSelfTest')
     dependsOn tasks.named('rtRendererLifecycleSelfTest')
     dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
-    dependsOn tasks.named('rtFrameCoordinatorSelfTest')
 }
 
 tasks.register('verifyG0RuntimeClosure') {
@@ -400,7 +355,6 @@ tasks.register('verifyG0RuntimeClosure') {
 tasks.register('g0Check') {
     group = 'verification'
     description = 'Runs only the cumulative G0 mechanical gate before its independent Minecraft smoke.'
-    dependsOn tasks.named('rtRendererReferenceSelfTest')
     dependsOn tasks.named('verifyG0RuntimeClosure')
 }
 
@@ -428,14 +382,6 @@ tasks.register('g1Check') {
     dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
 }
 
-tasks.register('mcAuthorityObserverSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the host-only G2 authority transport, fault, allocation, and throughput gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.McAuthorityObserverSelfTest'
-}
-
 tasks.register('rtMixinRuntimeGateSelfTest', JavaExec) {
     group = 'verification'
     description = 'Proves cumulative G0-G2 Mixin runtime isolation and duplicate-hook exclusion.'
@@ -448,70 +394,25 @@ tasks.register('g2Check') {
     group = 'verification'
     description = 'Runs the cumulative G0+G1+G2 mechanical gate before the G2 Minecraft smoke.'
     dependsOn tasks.named('g1Check')
-    dependsOn tasks.named('mcAuthorityObserverSelfTest')
     dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
 }
-
-tasks.register('rtAuthorityRegistrySelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G3 registry convergence, ABA, fault, diagnostic, and joint G2-G3 performance gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtAuthorityRegistrySelfTest'
-    // The measured burst deliberately materializes a 65x65x24 persistent registry. Prevent
-    // the standalone JVM's tiny adaptive startup heap from inserting expansion GC into a
-    // sub-3ms host timing gate; Minecraft itself runs this path inside a multi-GB client heap.
-    minHeapSize = '512m'
-    maxHeapSize = '1g'
-}
-
 tasks.register('g3Check') {
     group = 'verification'
     description = 'Runs the cumulative G0+G1+G2+G3 mechanical gate before the G3 Minecraft smoke.'
     dependsOn tasks.named('g2Check')
-    dependsOn tasks.named('rtAuthorityRegistrySelfTest')
+    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
 }
-
-tasks.register('rtContentDependencySelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G4 content, light-ticket, dependency-fanout, stamp, and throughput gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtContentDependencySelfTest'
-    minHeapSize = '512m'
-    maxHeapSize = '1g'
-}
-
 tasks.register('g4Check') {
     group = 'verification'
     description = 'Runs the cumulative G0+G1+G2+G3+G4 mechanical gate before the G4 Minecraft smoke.'
     dependsOn tasks.named('g3Check')
-    dependsOn tasks.named('rtContentDependencySelfTest')
+    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
 }
-
-tasks.register('rtSnapshotFactorySelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G5 immutable snapshot, fault, bounded-memory, and cumulative G4-G5 performance gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtSnapshotFactorySelfTest'
-    minHeapSize = '512m'
-    maxHeapSize = '1g'
-}
-
 tasks.register('g5Check') {
     group = 'verification'
     description = 'Runs the cumulative G0+G1+G2+G3+G4+G5 mechanical gate before the G5 Minecraft smoke.'
     dependsOn tasks.named('g4Check')
-    dependsOn tasks.named('rtSnapshotFactorySelfTest')
-}
-
-tasks.register('rtSemanticGateSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G6 exhaustive classification, fault, public-API boundary, and cold-path performance gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.semantic.RtSemanticGateSelfTest'
+    dependsOn tasks.named('rtRendererLifecycleSelfTest')
 }
 
 tasks.register('g6Check') {
@@ -521,138 +422,29 @@ tasks.register('g6Check') {
     dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
     dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
     dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
-    dependsOn tasks.named('rtFrameEnvironmentSelfTest')
     dependsOn tasks.named('rtFinalProjectionTranslatorSelfTest')
     dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
-}
-
-tasks.register('rtSceneTransactionSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G8 atomic transaction, acceptance, reset/removal, fault, ownership, and performance gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.authority.RtSceneTransactionSelfTest'
-    minHeapSize = '512m'
-    maxHeapSize = '1g'
-    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
-}
-
-tasks.register('rtFrameCoordinatorSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G9 frame admission, rendered-revision and lease ownership gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.frame.RtFrameCoordinatorSelfTest'
+    dependsOn tasks.named('rtMinecraftContentSourceLedgerSelfTest')
+    dependsOn tasks.named('rtCaptureFrameBundleSelfTest')
 }
 
 tasks.register('rtVulkanLeasePresenterSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs the G10 lease mailbox, supersession, failure and ownership gate.'
+    description = 'Runs the capture-first lease mailbox, supersession, failure and ownership gate.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.integration.presentation.RtVulkanLeasePresenterSelfTest'
 }
 
-tasks.register('rtFrameEnvironmentSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G11 host frame-environment atomicity, lifetime, observability, and hot-path performance gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.environment.RtFrameEnvironmentSelfTest'
-    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
-}
-
 tasks.register('rtFinalProjectionTranslatorSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs the G12 lossless final-projection translation and fail-closed warp oracle.'
+    description = 'Runs the capture-first final-projection translation and fail-closed warp oracle.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.integration.environment.RtFinalProjectionTranslatorSelfTest'
 }
 
-tasks.register('rtActorRenderStateSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G11 actor generation, offscreen, atomicity and hot-path performance gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.actor.RtActorRenderStateSelfTest'
-    systemProperty 'mcvulkanrt.takeoverFlightRecorder.enabled', 'true'
-}
-
-tasks.register('rtActorSceneCompilerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G11 actor scene CPU oracle, removal/ABA and instance-only performance gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.actor.RtActorSceneCompilerSelfTest'
-}
-
-tasks.register('rtAssetResourceReloadSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G11 two-phase resource reload, rollback and activation gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.asset.RtAssetResourceReloadSelfTest'
-}
-
-tasks.register('rtTransientFrameOwnerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G11 transient lifetime, transition, ownership and bounded-budget gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientFrameOwnerSelfTest'
-}
-
-tasks.register('rtTransientSceneCompilerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 transient geometry Oracle and atomic scene-acceptance gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientSceneCompilerSelfTest'
-}
-
-tasks.register('rtTransientHostPreparationSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 API-neutral transient preflight, Oracle and rollback gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtTransientHostPreparationSelfTest'
-}
-
-tasks.register('rtFramePrimitiveGeometryOracleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 CFR-derived breaking, shadow and moving-block geometry Oracle.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitiveGeometryOracleSelfTest'
-}
-
-tasks.register('rtFramePrimitiveTransactionSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 frame-primitive rollback, history and residency transaction gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitiveTransactionSelfTest'
-}
-
-tasks.register('rtFramePrimitivePerformanceSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 mixed 0x31 allocation, latency and retained-owner gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.transientstate.RtFramePrimitivePerformanceSelfTest'
-}
-
-tasks.register('rtReplacementReadinessGateSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G12 initial-cutover, world-transition and post-cutover stability gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.release.RtReplacementReadinessGateSelfTest'
-}
-
 tasks.named('check') {
-    dependsOn tasks.named('rtRendererReferenceSelfTest')
     dependsOn tasks.named('verifyG0RuntimeClosure')
     dependsOn tasks.named('g6Check')
 }

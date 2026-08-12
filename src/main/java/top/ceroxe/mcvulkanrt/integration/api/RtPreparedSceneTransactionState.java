@@ -7,11 +7,14 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntFunction;
 import java.util.function.ToLongFunction;
 import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedSceneSnapshot;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
+import top.ceroxe.rt.renderer.api.FramePrimitiveBatch;
 import top.ceroxe.rt.renderer.api.MeshAsset;
+import top.ceroxe.rt.renderer.api.PrimitiveInstance;
 import top.ceroxe.rt.renderer.api.SceneInstance;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.TextureAsset;
@@ -31,11 +34,20 @@ final class RtPreparedSceneTransactionState {
     private Map<Long, MaterialAsset> materials = Map.of();
     private Map<Long, MeshAsset> meshes = Map.of();
     private Map<Long, SceneInstance> instances = Map.of();
+    private long resourceGeneration;
 
     Plan plan(RtPreparedSceneSnapshot snapshot, long terrainTextureId) {
         RtPreparedAssetIds.collect(snapshot, terrainTextureId);
+        long candidateGeneration = snapshot == null ? 0L : snapshot.resourceGeneration();
+        // TextureAsset deliberately has no value equality in the public API. Within one detached
+        // Minecraft resource generation, a stable texture id is the content identity; comparing
+        // object identity here would turn every wrapper publication into a persistent Provider
+        // upload and starve frame submission. A generation change still starts from an empty
+        // baseline so changed bytes can never be silently retained.
+        Map<Long, TextureAsset> acceptedTextures = candidateGeneration == resourceGeneration
+                ? textures : Map.of();
         AssetPlan<TextureAsset> texturePlan = assetPlan(
-                textures, snapshot == null ? 0 : snapshot.textureCount(),
+                acceptedTextures, snapshot == null ? 0 : snapshot.textureCount(),
                 snapshot == null ? ignored -> null : snapshot::texture, TextureAsset::id);
         AssetPlan<MaterialAsset> materialPlan = assetPlan(
                 materials, snapshot == null ? 0 : snapshot.materialCount(),
@@ -52,10 +64,11 @@ final class RtPreparedSceneTransactionState {
                 || instancePlan.active().size() > MAX_ASSETS_PER_KIND) {
             throw new IllegalArgumentException("prepared scene exceeds bounded cache limits");
         }
-        return new Plan(texturePlan, materialPlan, meshPlan, instancePlan);
+        return new Plan(candidateGeneration, texturePlan, materialPlan, meshPlan, instancePlan);
     }
 
     void commit(Plan plan) {
+        resourceGeneration = plan.resourceGeneration();
         textures = plan.textures().active();
         materials = plan.materials().active();
         meshes = plan.meshes().active();
@@ -63,6 +76,7 @@ final class RtPreparedSceneTransactionState {
     }
 
     void reset() {
+        resourceGeneration = 0L;
         textures = Map.of();
         materials = Map.of();
         meshes = Map.of();
@@ -81,7 +95,12 @@ final class RtPreparedSceneTransactionState {
             T candidate = candidateAt.apply(index);
             long id = idOf.applyAsLong(candidate);
             active.put(id, candidate);
-            if (accepted.get(id) != candidate) upserts.add(candidate);
+            // Texture identity is handled by the generation-scoped baseline above. For all other
+            // assets retain the API value-equality contract so actual mesh/material mutations
+            // remain visible to the Provider.
+            if (!accepted.containsKey(id) || !Objects.equals(accepted.get(id), candidate)) {
+                upserts.add(candidate);
+            }
         }
         long[] removals = new long[accepted.size()];
         int removalCount = 0;
@@ -93,6 +112,7 @@ final class RtPreparedSceneTransactionState {
     }
 
     record Plan(
+            long resourceGeneration,
             AssetPlan<TextureAsset> textures,
             AssetPlan<MaterialAsset> materials,
             AssetPlan<MeshAsset> meshes,
@@ -130,14 +150,31 @@ final class RtPreparedSceneTransactionState {
         int textureUpserts() { return textures.upserts().size(); }
         int materialUpserts() { return materials.upserts().size(); }
         int meshUpserts() { return meshes.upserts().size(); }
-        int instanceUpserts() { return instances.upserts().size(); }
+        int instanceUpserts() { return 0; }
+
+        boolean hasPersistentChanges() {
+            return !textures.upserts().isEmpty() || textures.removals().length != 0
+                    || !materials.upserts().isEmpty() || materials.removals().length != 0
+                    || !meshes.upserts().isEmpty() || meshes.removals().length != 0;
+        }
+
+        boolean hasPersistentRemovals() {
+            return textures.removals().length != 0 || materials.removals().length != 0
+                    || meshes.removals().length != 0;
+        }
+
+        FramePrimitiveBatch primitiveBatch() {
+            FramePrimitiveBatch.Builder batch = FramePrimitiveBatch.builder();
+            for (SceneInstance instance : instances.active().values()) {
+                batch.add(PrimitiveInstance.from(instance));
+            }
+            return batch.build();
+        }
 
         void appendTo(SceneTransaction.Builder transaction) {
             for (TextureAsset asset : textures.upserts()) transaction.upsert(asset);
             for (MaterialAsset asset : materials.upserts()) transaction.upsert(asset);
             for (MeshAsset asset : meshes.upserts()) transaction.upsert(asset);
-            for (SceneInstance asset : instances.upserts()) transaction.upsert(asset);
-            for (long id : instances.removals()) transaction.removeInstance(id);
             for (long id : meshes.removals()) transaction.removeMesh(id);
             for (long id : materials.removals()) transaction.removeMaterial(id);
             for (long id : textures.removals()) transaction.removeTexture(id);

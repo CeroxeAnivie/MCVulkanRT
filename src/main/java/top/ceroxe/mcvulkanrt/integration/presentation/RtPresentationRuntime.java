@@ -75,6 +75,11 @@ public final class RtPresentationRuntime {
         readinessBlocked(blocked);
     }
 
+    public static boolean isReadinessBlocked() {
+        RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
+        return presenter == null || presenter.semanticBlocked();
+    }
+
     public static RtPresentationGateSnapshot snapshot() {
         RtVulkanLeasePresenter presenter = ACTIVE.getAcquire();
         return presenter == null ? null : presenter.snapshot();

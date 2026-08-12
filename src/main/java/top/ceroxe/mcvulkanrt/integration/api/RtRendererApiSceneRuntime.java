@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.integration.api;
 
 import java.time.Duration;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -8,711 +9,325 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.RtClientRuntimeProfile;
 import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryRuntime;
-import top.ceroxe.mcvulkanrt.integration.capture.RtResolvedTexture;
-import top.ceroxe.mcvulkanrt.integration.capture.RtPreparedSceneSnapshot;
+import top.ceroxe.mcvulkanrt.integration.frame.RtFrameBlockReason;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameCoordinator;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateway;
-import top.ceroxe.mcvulkanrt.integration.frame.RtFrameLeaseSink;
-import top.ceroxe.mcvulkanrt.integration.frame.RtFrameBlockReason;
 import top.ceroxe.mcvulkanrt.integration.frame.RtFrameGateSnapshot;
-import top.ceroxe.mcvulkanrt.integration.scene.RtDynamicSceneSnapshot;
-import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneSnapshot;
-import top.ceroxe.mcvulkanrt.integration.scene.RtSceneApplyGateway;
+import top.ceroxe.mcvulkanrt.integration.frame.RtFrameLeaseSink;
 import top.ceroxe.rt.renderer.api.CameraState;
 import top.ceroxe.rt.renderer.api.DepthProjectionState;
 import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
 import top.ceroxe.rt.renderer.api.FramePrimitiveBatch;
 import top.ceroxe.rt.renderer.api.LightmapState;
+import top.ceroxe.rt.renderer.api.SceneTransaction;
 
-/** Optional G4 host adapter; it translates a complete scene but never starts a provider or GPU. */
+/** Direct latest-wins capture-first scene and frame publication. */
 public final class RtRendererApiSceneRuntime {
     public static final String ENABLE_PROPERTY = "mcvulkanrt.captureFirst.apiTranslation";
     public static final String PROVIDER_ENABLE_PROPERTY = "mcvulkanrt.captureFirst.provider";
-    private static final long REPORT_INTERVAL_NANOS = 5_000_000_000L;
-    private static final long PROVIDER_FRAME_REPORT_INTERVAL_NANOS = 5_000_000_000L;
-    private static final long PROVIDER_RETRY_DELAY_MILLIS = 2L;
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/CaptureFirst");
-    private static final boolean CAPTURE_FIRST_G6 =
-            RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION;
-    private static final boolean ENABLED = CAPTURE_FIRST_G6 || Boolean.getBoolean(ENABLE_PROPERTY);
+    private static final boolean ENABLED = true;
     private static final boolean PROVIDER_ENABLED =
-            CAPTURE_FIRST_G6 || Boolean.getBoolean(PROVIDER_ENABLE_PROPERTY);
-    private static final RtRendererApiSceneTranslator TRANSLATOR =
-            new RtRendererApiSceneTranslator();
-    private static RtCaptureFrameBundle lastAttemptedBundle;
-    private static TranslationRequest pendingRequest;
-    private static boolean workerScheduled;
-    private static long worldEpoch;
-    /** Accessed only by the single translation worker. */
-    private static long workerEpoch = -1L;
-    private static long lastReportNanos;
-    private static long lastQueueReportNanos;
-    private static long lastProviderHandoffReportNanos;
-    private static State lastState;
-    private static RtApiSceneFailureCode lastFailureCode;
-    private static String lastFailureDetail;
-    private static long queuedRequests;
-    private static long coalescedRequests;
-    private static long contentReuseSkips;
-    private static RtRendererApiProviderHandoff providerHandoff;
-    private static RtFrameCoordinator providerFrameCoordinator;
-    private static ProviderFrameInput pendingProviderFrame;
-    private static long acceptedProviderSceneRevision = -1L;
-    private static long providerSceneResetCount;
-    private static long providerFrameCoalesced;
-    private static long providerFrameInputRejected;
-    private static String lastProviderFrameInputRejection = "none";
-    private static boolean providerPumpScheduled;
-    private static long lastProviderFrameReportNanos;
-    private static boolean providerCloseRequested;
-    private static boolean providerCloseFailed;
-    private static String providerCloseFailureDetail = "none";
-    private static long lastCaptureDemandCompletedSequence = -1L;
+            Boolean.getBoolean(PROVIDER_ENABLE_PROPERTY)
+                    || RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION;
+    private static final RtRendererApiSceneTranslator TRANSLATOR = new RtRendererApiSceneTranslator();
+    private static final ScheduledExecutorService EXECUTOR = Executors.newSingleThreadScheduledExecutor(
+            task -> { Thread t = new Thread(task, "mcvulkanrt-capture-first-publish"); t.setDaemon(true); return t; });
+    private static RtRendererApiProviderHandoff handoff;
+    private static RtFrameCoordinator frameCoordinator;
+    private static ProviderFrameInput pendingFrame;
+    private static FramePrimitiveBatch pendingPrimitiveBatch = FramePrimitiveBatch.empty();
+    private static long pendingPrimitivePublicationId;
+    private static long pendingPrimitiveSceneRevision = -1L;
+    private static long nextPrimitivePublicationId;
+    private static RtCaptureFrameBundle pendingBundle;
+    /** Translation retained after the bounded handoff window refused ownership. */
+    private static RtApiSceneTranslation pendingTranslation;
+    private static RtCaptureFrameBundle lastQueuedBundle;
+    private static long epoch;
+    private static long acceptedRevision = -1L;
+    private static long sceneResetCount;
+    private static boolean initialCompositionAuthorized;
+    private static boolean compositionAuthorized;
+    private static boolean scheduled;
+    private static boolean closing;
 
-    private RtRendererApiSceneRuntime() {
+    private RtRendererApiSceneRuntime() { }
+
+    public static boolean enabled() { return ENABLED; }
+    public static boolean providerEnabled() { return ENABLED && PROVIDER_ENABLED; }
+
+    /** Low-frequency immutable diagnostics for the capture-first reporter; never used for flow control. */
+    public static synchronized Diagnostics diagnostics() {
+        RtRendererApiProviderHandoff.Snapshot handoffSnapshot = handoff == null ? null : handoff.snapshot();
+        RtRendererApiSceneTranslator.Diagnostics translation = TRANSLATOR.diagnostics();
+        return new Diagnostics(
+                translation.fullTranslations(), translation.preparedOnlyTranslations(),
+                translation.fullTerrainMeshUpserts(), translation.fullTerrainInstanceUpserts(),
+                handoffSnapshot == null ? -1L : handoffSnapshot.completionSamples(),
+                handoffSnapshot == null ? -1L : handoffSnapshot.completionP50Nanos(),
+                handoffSnapshot == null ? -1L : handoffSnapshot.completionP95Nanos(),
+                handoffSnapshot == null ? -1L : handoffSnapshot.completionMaxNanos(),
+                acceptedRevision, sceneResetCount);
     }
-
-    public static boolean enabled() {
-        return ENABLED;
-    }
-
-    public static boolean providerEnabled() {
-        return ENABLED && PROVIDER_ENABLED;
-    }
-
-    /**
-     * Submits the complete terrain/dynamic publication produced at the extraction boundary.
-     *
-     * <p>G4 and G5 have no prepared-world-geometry dependency, so this is their authoritative
-     * scene submission point. G6 must wait until {@code FeatureRenderDispatcher.prepareFrame}
-     * has completed; admitting it here would pair the current terrain closure with the previous
-     * prepared-geometry frame.</p>
-     */
     public static void submitAtExtractionBoundary() {
-        if (!acceptsExtractionBoundary(RtClientRuntimeProfile.current())) return;
-        submit();
+        if (RtClientRuntimeProfile.current() != RtClientRuntimeProfile.G6_WORLD_COMPOSITION) submit();
     }
-
     static boolean acceptsExtractionBoundary(RtClientRuntimeProfile profile) {
         return profile != RtClientRuntimeProfile.G6_WORLD_COMPOSITION;
     }
 
-    /** Installs the G5 Provider handoff; all calls after installation stay on the translator worker. */
+    public static synchronized void installProvider(RtSceneApplyGateway gateway, RtFrameGateway frames) {
+        installProvider(gateway, frames, RtFrameLeaseSink.unavailable());
+    }
+
     public static synchronized void installProvider(
-            RtSceneApplyGateway gateway,
-            RtFrameGateway frameGateway
-    ) {
-        installProvider(gateway, frameGateway, RtFrameLeaseSink.unavailable());
+            RtSceneApplyGateway gateway, RtFrameGateway frames, RtFrameLeaseSink leaseSink) {
+        if (!providerEnabled()) throw new IllegalStateException("capture-first Provider is disabled");
+        if (handoff != null) throw new IllegalStateException("Provider installed twice");
+        handoff = new RtRendererApiProviderHandoff(Objects.requireNonNull(gateway, "gateway"));
+        frameCoordinator = new RtFrameCoordinator(Objects.requireNonNull(frames, "frames"),
+                Objects.requireNonNull(leaseSink, "leaseSink"));
+        closing = false;
+        schedule();
     }
 
-    /** Installs the Provider lane with an explicit downstream lease owner for G6 composition. */
-    public static synchronized void installProvider(
-            RtSceneApplyGateway gateway,
-            RtFrameGateway frameGateway,
-            RtFrameLeaseSink leaseSink
-    ) {
-        if (!providerEnabled()) {
-            throw new IllegalStateException(
-                    "G5 Provider requires both " + ENABLE_PROPERTY + " and "
-                            + PROVIDER_ENABLE_PROPERTY);
-        }
-        if (providerHandoff != null) {
-            throw new IllegalStateException("G5 Provider handoff was installed twice");
-        }
-        providerCloseRequested = false;
-        providerCloseFailed = false;
-        providerCloseFailureDetail = "none";
-        providerHandoff = new RtRendererApiProviderHandoff(gateway);
-        providerFrameCoordinator = new RtFrameCoordinator(
-                frameGateway, java.util.Objects.requireNonNull(leaseSink, "leaseSink"));
-        pendingProviderFrame = null;
-        acceptedProviderSceneRevision = -1L;
-        providerSceneResetCount = 0L;
-        providerFrameCoalesced = 0L;
-        providerFrameInputRejected = 0L;
-        lastProviderFrameInputRejection = "none";
-        lastProviderFrameReportNanos = 0L;
-        lastCaptureDemandCompletedSequence = -1L;
-        scheduleWorker();
-    }
-
-    /** Records malformed camera input without allowing a render-thread diagnostic to crash MC. */
-    public static synchronized void rejectFrameInput(String detail) {
-        providerFrameInputRejected = increment(providerFrameInputRejected);
-        lastProviderFrameInputRejection = detail == null || detail.isBlank() ? "unknown" : detail;
-        if (providerFrameInputRejected <= 4L
-                || (providerFrameInputRejected & (providerFrameInputRejected - 1L)) == 0L) {
-            LOGGER.warn("MCVulkanRT capture-first Provider frame input rejected: count={} detail={}",
-                    providerFrameInputRejected, lastProviderFrameInputRejection);
-        }
-    }
-
-    /** Offers the newest real Minecraft camera; one immutable input is retained while busy. */
-    public static synchronized void submitFrame(int width, int height, CameraState camera) {
-        submitFrame(
-                width, height, camera,
-                EnvironmentState.neutral(), LightmapState.fullIntensity(),
-                DistanceFogState.disabled(), DepthProjectionState.unknown(),
-                0L, 0L
-        );
-    }
-
-    /**
-     * Offers one complete immutable Minecraft frame environment to the Provider lane.
-     *
-     * <p>Sky, lightmap, fog and camera-medium semantics are frame inputs, not scene assets. They
-     * therefore travel with the newest coalesced frame and never manufacture a scene
-     * transaction.</p>
-     */
-    public static synchronized void submitFrame(
-            int width,
-            int height,
-            CameraState camera,
-            EnvironmentState environment,
-            LightmapState lightmap,
-            DistanceFogState fog,
-            DepthProjectionState depthProjection,
-            long environmentLevelEpoch,
-            long environmentRevision
-    ) {
-        if (!providerEnabled() || providerFrameCoordinator == null) return;
-        if (width <= 0 || height <= 0) {
-            throw new IllegalArgumentException("G5 Provider frame dimensions must be positive");
-        }
-        boolean identifiesEnvironment = environmentLevelEpoch != 0L || environmentRevision != 0L;
-        if (identifiesEnvironment
-                && (environmentLevelEpoch <= 0L || environmentRevision <= 0L)) {
-            throw new IllegalArgumentException(
-                    "environment epoch and revision must both be positive"
-            );
-        }
-        pendingProviderFrame = new ProviderFrameInput(
-                width, height,
-                java.util.Objects.requireNonNull(camera, "camera"),
-                java.util.Objects.requireNonNull(environment, "environment"),
-                java.util.Objects.requireNonNull(lightmap, "lightmap"),
-                java.util.Objects.requireNonNull(fog, "fog"),
-                java.util.Objects.requireNonNull(depthProjection, "depthProjection"),
-                environmentLevelEpoch, environmentRevision
-        );
-        providerFrameCoalesced = increment(providerFrameCoalesced);
-        scheduleWorker();
-    }
-
-    /** Schedules handoff closure on the same worker that owns Provider admission state. */
-    public static synchronized void closeProvider() {
-        if (providerHandoff == null) return;
-        providerCloseRequested = true;
-        scheduleWorker();
-    }
-
-    /** Stops new G5 admissions and proves that the handoff released every retained reference. */
-    public static boolean closeProviderAndAwait(Duration timeout) {
-        if (timeout == null || timeout.isNegative()) {
-            throw new IllegalArgumentException("Provider handoff close timeout must be non-negative");
-        }
-        long remaining = timeout.toNanos();
-        long started = System.nanoTime();
-        synchronized (RtRendererApiSceneRuntime.class) {
-            if (providerHandoff == null) return !providerCloseFailed;
-            providerCloseRequested = true;
-            scheduleWorker();
-            while (providerHandoff != null) {
-                if (remaining <= 0L) return false;
-                try {
-                    long millis = remaining / 1_000_000L;
-                    int nanos = (int) (remaining % 1_000_000L);
-                    RtRendererApiSceneRuntime.class.wait(millis, nanos);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return false;
+    public static synchronized void submit() {
+        if (!ENABLED || closing) return;
+        RtCaptureFrameBundle candidate = RtCaptureFrameBundle.capture(
+                RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION);
+        if (!candidate.complete()) {
+            if (RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION) {
+                // A transient prepared snapshot may legitimately lag one render frame. Once a
+                // terrain/image generation has been admitted, that lag must not blank or freeze
+                // the already valid RT world. Revoke only when the persistent terrain closure is
+                // absent or has changed; the next complete prepared snapshot will be published.
+                boolean terrainStillMatches = candidate.terrainComplete()
+                        && lastQueuedBundle != null
+                        && candidate.sameTerrainContent(lastQueuedBundle);
+                if (!compositionAuthorized || !terrainStillMatches) {
+                    compositionAuthorized = false;
+                    top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime
+                            .readinessBlocked(true);
                 }
-                long elapsed = System.nanoTime() - started;
-                remaining = elapsed < 0L ? 0L : timeout.toNanos() - elapsed;
             }
-            return !providerCloseFailed;
+            return;
         }
+        if (compositionAuthorized && candidate.sameTranslatableContent(lastQueuedBundle)) return;
+        if (RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION) {
+            // Dynamic prepared geometry (entities, particles, block entities) is a normal
+            // per-frame update. It must not revoke a completed terrain admission; doing so turns
+            // every moving entity into a full-screen BLOCK state. Only a new persistent terrain
+            // or texture generation requires the bounded vanilla fallback window.
+            boolean persistentTerrainChanged = lastQueuedBundle == null
+                    || !candidate.sameTerrainContent(lastQueuedBundle);
+            if (!compositionAuthorized || persistentTerrainChanged) {
+                top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime
+                        .readinessBlocked(true);
+                compositionAuthorized = false;
+            }
+        }
+        lastQueuedBundle = candidate;
+        pendingBundle = candidate;
+        schedule();
     }
 
     public static synchronized void reset() {
-        if (!ENABLED) return;
-        worldEpoch = worldEpoch == Long.MAX_VALUE ? 0L : worldEpoch + 1L;
-        // The caller publishes a reset-only request and advances the epoch immediately. An
-        // in-flight worker may finish decoding the old immutable publication, but its epoch check
-        // below makes that result non-publishable; no compiler owner is mutated from this thread.
-        pendingRequest = new TranslationRequest(worldEpoch, null, true);
-        lastAttemptedBundle = null;
-        providerSceneResetCount = increment(providerSceneResetCount);
-        acceptedProviderSceneRevision = -1L;
-        pendingProviderFrame = null;
-        lastReportNanos = 0L;
-        lastQueueReportNanos = 0L;
-        lastProviderHandoffReportNanos = 0L;
-        lastState = null;
-        lastFailureCode = null;
-        lastFailureDetail = null;
-        queuedRequests = 0L;
-        coalescedRequests = 0L;
-        contentReuseSkips = 0L;
-        lastCaptureDemandCompletedSequence = -1L;
-        scheduleWorker();
-    }
-
-    /** Attempts one atomic translation only when one of the three source publications changed. */
-    public static synchronized void submit() {
-        if (!ENABLED) return;
-        RtCaptureFrameBundle bundle = RtCaptureFrameBundle.capture();
-        long now = System.nanoTime();
-        if (!bundle.complete()) {
-            if (lastState != State.WAITING
-                    || lastReportNanos == 0L || now - lastReportNanos >= REPORT_INTERVAL_NANOS) {
-                LOGGER.info("MCVulkanRT capture-first API translation: state=WAITING reason={} "+
-                                "persistent={} dynamic={} texture={} prepared={}",
-                        bundle.persistent() == null ? "persistent_snapshot" : bundle.dynamic() == null
-                                ? "dynamic_snapshot" : bundle.texture() == null
-                                ? "block_atlas_payload" : "prepared_geometry",
-                        bundle.persistent() != null, bundle.dynamic() != null,
-                        bundle.texture() != null, bundle.preparedGeometry() != null);
-                lastReportNanos = now;
-                lastState = State.WAITING;
-            }
-            return;
-        }
-        if (bundle.sameTranslatableContent(lastAttemptedBundle)) {
-            contentReuseSkips = increment(contentReuseSkips);
-            return;
-        }
-        lastAttemptedBundle = bundle;
-        if (pendingRequest != null && !pendingRequest.resetOnly()) {
-            coalescedRequests = increment(coalescedRequests);
-        }
-        pendingRequest = new TranslationRequest(worldEpoch, bundle, false);
-        queuedRequests = increment(queuedRequests);
-        if (lastQueueReportNanos == 0L
-                || now - lastQueueReportNanos >= REPORT_INTERVAL_NANOS) {
-            LOGGER.info("MCVulkanRT capture-first API translation: state=QUEUED sourceFrame={} "
-                            + "persistentRevision={} dynamicRevision={} epoch={} queued={} "
-                            + "coalesced={} contentReuseSkips={} pendingCapacity=1",
-                    bundle.persistent().frameSequence(), bundle.persistent().sceneRevision(),
-                    bundle.dynamic().dynamicSceneRevision(), worldEpoch, queuedRequests,
-                    coalescedRequests, contentReuseSkips);
-            lastQueueReportNanos = now;
-        }
-        scheduleWorker();
-    }
-
-    private static void scheduleWorker() {
-        if (workerScheduled) return;
-        workerScheduled = true;
-        WorkerHolder.EXECUTOR.execute(RtRendererApiSceneRuntime::drain);
-    }
-
-    /** Drains only the newest immutable publication; intermediate snapshots are coalesced. */
-    private static void drain() {
-        while (true) {
-            TranslationRequest request;
-            synchronized (RtRendererApiSceneRuntime.class) {
-                closeProviderOnWorkerLocked();
-                driveProviderFramesLocked();
-                request = pendingRequest;
-                boolean providerBlocked = providerHandoff != null && providerHandoff.blocksTranslation();
-                boolean frameBlocked = request != null && blocksG6TranslationLocked();
-                if (request != null && (providerBlocked || frameBlocked)) {
-                    if (providerHandoff != null) {
-                        scheduleProviderPumpLocked();
-                    }
-                    workerScheduled = false;
-                    return;
-                }
-                pendingRequest = null;
-                if (request == null) {
-                    driveProviderFramesLocked();
-                    closeProviderOnWorkerLocked();
-                    workerScheduled = false;
-                    return;
-                }
-            }
-            if (workerEpoch != request.epoch()) {
-                TRANSLATOR.reset();
-                workerEpoch = request.epoch();
-            }
-            if (request.resetOnly()) continue;
-            translate(request);
-        }
-    }
-
-    private static void translate(TranslationRequest request) {
-        long started = System.nanoTime();
-        RtApiSceneTranslation result;
-        try {
-            RtCaptureFrameBundle bundle = request.bundle();
-            result = TRANSLATOR.translate(
-                    bundle.persistent(), bundle.dynamic(), bundle.texture(),
-                    bundle.preparedGeometry());
-        } catch (RuntimeException failure) {
-            String detail = failure.getMessage() == null
-                    ? failure.getClass().getSimpleName() : failure.getMessage();
-            result = RtApiSceneTranslation.blocked(
-                    RtApiSceneFailureCode.API_CONTRACT_REJECTION,
-                    "translation worker failed without publishing: " + detail);
-        }
-        long elapsed = System.nanoTime() - started;
-        synchronized (RtRendererApiSceneRuntime.class) {
-            // A completed translation from a replaced world must never publish evidence or state.
-            if (request.epoch() != worldEpoch) {
-                return;
-            }
-            RtRendererApiSceneJfrEvent.emit(
-                    request.bundle().persistent(), request.bundle().dynamic(), result, elapsed);
-            RtRendererApiProviderHandoff.HandoffResult handoffResult = null;
-            if (providerHandoff != null && result.passed()) {
-                handoffResult = providerHandoff.submit(result);
-                recordHandoffCompletionLocked();
-                if (providerHandoff.blocksTranslation()) scheduleProviderPumpLocked();
-            }
-            driveProviderFramesLocked();
-            report(request, result, elapsed, System.nanoTime(), handoffResult);
-        }
-    }
-
-    private static void report(
-            TranslationRequest request,
-            RtApiSceneTranslation result,
-            long elapsed,
-            long now,
-            RtRendererApiProviderHandoff.HandoffResult handoffResult
-    ) {
-        if (result.passed()) {
-            if (lastState != State.READY || lastReportNanos == 0L
-                    || now - lastReportNanos >= REPORT_INTERVAL_NANOS) {
-                LOGGER.info("MCVulkanRT capture-first API translation: state=READY sourceFrame={} "+
-                                "apiRevision={} textureUpserts={} materialUpserts={} meshUpserts={} " +
-                                "instanceUpserts={} decodedVertexBytes={} translateNanos={} queued={} " +
-                                "coalesced={} contentReuseSkips={} preparedOnly={} pendingCapacity=1",
-                        request.bundle().persistent().frameSequence(), result.transaction().revision(),
-                        result.textureUpserts(), result.materialUpserts(), result.meshUpserts(),
-                        result.instanceUpserts(), result.decodedVertexBytes(), elapsed, queuedRequests,
-                        coalescedRequests, contentReuseSkips, TRANSLATOR.preparedOnlyTranslations());
-                lastReportNanos = now;
-            }
-            if (handoffResult != null) {
-                reportProviderHandoffLocked(handoffResult, now);
-            }
-            lastState = State.READY;
-            lastFailureCode = null;
-            lastFailureDetail = null;
-        } else if (lastState != State.BLOCKED
-                || result.failureCode() != lastFailureCode
-                || !result.detail().equals(lastFailureDetail)
-                || lastReportNanos == 0L || now - lastReportNanos >= REPORT_INTERVAL_NANOS) {
-            LOGGER.error("MCVulkanRT capture-first API translation: state=BLOCKED sourceFrame={} "+
-                            "code={} detail={} translateNanos={}",
-                    request.bundle().persistent().frameSequence(), result.failureCode(), result.detail(), elapsed);
-            lastReportNanos = now;
-            lastState = State.BLOCKED;
-            lastFailureCode = result.failureCode();
-            lastFailureDetail = result.detail();
-        }
-    }
-
-    private static void runProviderPump() {
-        synchronized (RtRendererApiSceneRuntime.class) {
-            providerPumpScheduled = false;
-            if (providerHandoff == null) return;
-            if (providerCloseRequested) {
-                closeProviderOnWorkerLocked();
-                return;
-            }
-            RtRendererApiProviderHandoff.HandoffResult result = providerHandoff.pump();
-            recordHandoffCompletionLocked();
-            driveProviderFramesLocked();
-            boolean pendingTranslationReady = pendingRequest != null
-                    && !providerHandoff.blocksTranslation()
-                    && !blocksG6TranslationLocked();
-            if (pendingTranslationReady) {
-                scheduleWorker();
-            } else if (providerHandoff.blocksTranslation()
-                    || blocksG6TranslationLocked()
-                    || pendingProviderFrame != null
-                    || providerFrameCoordinator != null && providerFrameCoordinator.hasPendingWork()) {
-                scheduleProviderPumpLocked();
-            }
-            reportProviderHandoffLocked(result, System.nanoTime());
-        }
-    }
-
-    private static void scheduleProviderPumpLocked() {
-        if (providerPumpScheduled || providerHandoff == null || providerCloseRequested) return;
-        providerPumpScheduled = true;
-        WorkerHolder.EXECUTOR.schedule(
-                RtRendererApiSceneRuntime::runProviderPump,
-                PROVIDER_RETRY_DELAY_MILLIS,
-                TimeUnit.MILLISECONDS
-        );
-    }
-
-    private static void closeProviderOnWorkerLocked() {
-        if (providerHandoff == null || !providerCloseRequested) return;
-        if (providerFrameCoordinator != null) {
-            try {
-                providerFrameCoordinator.close();
-                RtFrameGateSnapshot closedFrameOwner = providerFrameCoordinator.snapshot();
-                reportClosedProviderFrame(closedFrameOwner);
-                if (closedFrameOwner.gateFailed()) {
-                    recordProviderCloseFailureLocked(
-                            "frame owner closed with " + closedFrameOwner.lastFailureCode()
-                                    + ": " + closedFrameOwner.lastFailureMessage(),
-                            null
-                    );
-                }
-            } catch (Throwable failure) {
-                recordProviderCloseFailureLocked("frame owner close threw", failure);
-            }
-            providerFrameCoordinator = null;
-        }
-        RtRendererApiProviderHandoff.Snapshot provider = providerHandoff.snapshot();
-        LOGGER.info("MCVulkanRT capture-first Provider handoff: state=CLOSED "
-                        + "admitted={} completed={} retries={} notReady={} queueFull={}",
-                provider.admittedTransactions(), provider.completedTransactions(),
-                provider.retriedTransactions(), provider.rejectedNotReady(),
-                provider.rejectedQueueFull());
-        try {
-            providerHandoff.close();
-        } catch (Throwable failure) {
-            recordProviderCloseFailureLocked("Provider handoff close threw", failure);
-        }
-        providerHandoff = null;
-        providerCloseRequested = false;
-        pendingRequest = null;
-        pendingProviderFrame = null;
-        lastCaptureDemandCompletedSequence = -1L;
-        lastAttemptedBundle = null;
-        LOGGER.info("MCVulkanRT capture-first API translation: state=CLOSED queued={} "
-                        + "coalesced={} contentReuseSkips={} preparedOnly={} pendingCapacity=0",
-                queuedRequests, coalescedRequests, contentReuseSkips,
-                TRANSLATOR.preparedOnlyTranslations());
+        epoch = epoch == Long.MAX_VALUE ? 1L : epoch + 1L;
+        pendingBundle = null;
+        pendingTranslation = null;
+        lastQueuedBundle = null;
+        pendingFrame = null;
+        pendingPrimitiveBatch = FramePrimitiveBatch.empty();
+        pendingPrimitivePublicationId = 0L;
+        pendingPrimitiveSceneRevision = -1L;
+        acceptedRevision = -1L;
+        initialCompositionAuthorized = false;
+        compositionAuthorized = false;
+        sceneResetCount++;
         TRANSLATOR.reset();
-        RtRendererApiSceneRuntime.class.notifyAll();
+        RtPreparedGeometryRuntime.reset();
+        schedule();
     }
 
-    /**
-     * Emits the authoritative post-close frame ledger. This is deliberately distinct from the
-     * periodic READY sample: a bounded smoke ends by closing the owner, so the zero-debt proof is
-     * only valid after {@link RtFrameCoordinator#close()} has drained and discarded its ledger.
-     */
-    private static void reportClosedProviderFrame(RtFrameGateSnapshot frame) {
-        if (frame == null) return;
-        LOGGER.info("MCVulkanRT capture-first Provider frame: state=CLOSED "
-                        + "framesScheduled={} completedLeases={} leasesClosed={} "
-                        + "scheduledDebt={} maximumScheduledDebt={} pollCommands={} "
-                        + "pollNotReady={} lastCompletedSequence={} lastRenderedSceneRevision={} "
-                        + "submitP95Nanos={} pollP95Nanos={} gateFailed={}",
-                frame.framesScheduled(), frame.completedLeases(), frame.leasesClosed(),
-                frame.scheduledDebt(), frame.maximumScheduledDebt(), frame.pollCommands(),
-                frame.pollNotReady(), frame.lastCompletedSequence(), frame.lastRenderedSceneRevision(),
-                frame.submitP95Nanos(), frame.pollP95Nanos(), frame.gateFailed());
+    public static synchronized void submitFrame(int width, int height, CameraState camera) {
+        submitFrame(width, height, camera, EnvironmentState.neutral(), LightmapState.fullIntensity(),
+                DistanceFogState.disabled(), DepthProjectionState.unknown(), 0L, 0L);
     }
 
-    private static void recordProviderCloseFailureLocked(String detail, Throwable failure) {
-        providerCloseFailed = true;
-        providerCloseFailureDetail = detail == null || detail.isBlank() ? "unknown" : detail;
-        if (failure == null) {
-            LOGGER.error("MCVulkanRT capture-first Provider close: state=BLOCKED detail={}",
-                    providerCloseFailureDetail);
-        } else {
-            LOGGER.error("MCVulkanRT capture-first Provider close: state=BLOCKED detail={}",
-                    providerCloseFailureDetail, failure);
+    public static synchronized void submitFrame(
+            int width, int height, CameraState camera, EnvironmentState environment,
+            LightmapState lightmap, DistanceFogState fog, DepthProjectionState depthProjection,
+            long levelEpoch, long revision) {
+        if (!providerEnabled() || frameCoordinator == null) return;
+        if (width <= 0 || height <= 0) throw new IllegalArgumentException("frame dimensions must be positive");
+        pendingFrame = new ProviderFrameInput(width, height, Objects.requireNonNull(camera),
+                Objects.requireNonNull(environment), Objects.requireNonNull(lightmap),
+                Objects.requireNonNull(fog), Objects.requireNonNull(depthProjection), levelEpoch, revision);
+        // Final world-feature geometry contains moving entities and particles. Re-arm exactly one
+        // capture for the next vanilla frame; the demand owner coalesces repeated frame offers.
+        RtPreparedGeometryRuntime.requestCapture();
+        schedule();
+    }
+
+    public static synchronized void rejectFrameInput(String detail) {
+        LOGGER.warn("MCVulkanRT capture-first frame input rejected: {}", detail == null ? "unknown" : detail);
+    }
+
+    public static synchronized void closeProvider() {
+        closing = true;
+        schedule();
+    }
+
+    public static boolean closeProviderAndAwait(Duration timeout) {
+        if (timeout == null || timeout.isNegative()) throw new IllegalArgumentException("invalid close timeout");
+        long end = System.nanoTime() + timeout.toNanos();
+        synchronized (RtRendererApiSceneRuntime.class) { closing = true; schedule(); }
+        while (System.nanoTime() < end) {
+            synchronized (RtRendererApiSceneRuntime.class) {
+                if (handoff == null) return true;
+            }
+            Thread.yield();
         }
+        return false;
     }
 
-    private static void recordHandoffCompletionLocked() {
-        if (providerHandoff != null) {
-            long completed = providerHandoff.lastCompletedRevision();
-            if (completed >= 0L) {
-                acceptedProviderSceneRevision = completed;
+    private static synchronized void schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        EXECUTOR.execute(RtRendererApiSceneRuntime::drain);
+    }
+
+    private static void drain() {
+        RtCaptureFrameBundle bundle;
+        RtApiSceneTranslation translation;
+        synchronized (RtRendererApiSceneRuntime.class) {
+            scheduled = false;
+            if (handoff == null) return;
+            handoff.pump();
+            acceptedRevision = Math.max(acceptedRevision, handoff.lastCompletedRevision());
+            if (handoff.blocksTranslation()) {
+                scheduleAfterDelay();
+                return;
+            }
+            translation = pendingTranslation;
+            if (translation == null) {
+                bundle = pendingBundle;
+                pendingBundle = null;
+            } else {
+                bundle = null;
+            }
+        }
+        if (translation == null && bundle != null) {
+            translation = TRANSLATOR.translate(bundle);
+        }
+        if (translation != null) {
+            synchronized (RtRendererApiSceneRuntime.class) {
+                if (translation.passed()) {
+                    boolean needsSceneAdmission = translation.transaction().hasChanges();
+                    RtRendererApiProviderHandoff.HandoffResult handoffResult = needsSceneAdmission
+                            ? handoff.submit(translation)
+                            : RtRendererApiProviderHandoff.HandoffResult.completed(
+                                    translation.transaction().revision());
+                    if (handoffResult.ownedByHandoff()) {
+                        pendingTranslation = null;
+                        pendingPrimitiveBatch = translation.primitiveBatch();
+                        pendingPrimitivePublicationId = pendingPrimitiveBatch.isEmpty()
+                                ? 0L : ++nextPrimitivePublicationId;
+                        pendingPrimitiveSceneRevision = translation.transaction().revision();
+                    } else {
+                        pendingTranslation = translation;
+                    }
+                    if (handoffResult.state() == RtRendererApiProviderHandoff.State.BLOCKED) {
+                        LOGGER.error("MCVulkanRT Provider scene blocked: {}", handoffResult.detail());
+                    }
+                } else {
+                    pendingTranslation = null;
+                    LOGGER.error("MCVulkanRT direct translation blocked: {}", translation.detail());
+                }
+            }
+        }
+        synchronized (RtRendererApiSceneRuntime.class) {
+            if (handoff != null) {
+                handoff.pump();
+                acceptedRevision = Math.max(acceptedRevision, handoff.lastCompletedRevision());
+                if (RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION
+                        && pendingTranslation == null && pendingBundle == null
+                        && pendingPrimitiveSceneRevision >= 0L
+                        && acceptedRevision >= pendingPrimitiveSceneRevision) {
+                    // Provider completion, not queue admission, is the display authorization.
+                    top.ceroxe.mcvulkanrt.integration.presentation.RtPresentationRuntime
+                            .readinessBlocked(false);
+                    initialCompositionAuthorized = true;
+                    compositionAuthorized = true;
+                }
+                driveFrameLocked();
+                if (closing && handoff.isDrained()) {
+                    // The scene handoff being drained does not prove that the frame coordinator
+                    // has no outstanding poll ticket or completed-frame lease.  Close that owner
+                    // before releasing the Provider session; otherwise the final poll can leave
+                    // one GPU lease attached to the renderer even though presentation reports
+                    // its own ledger as balanced.
+                    if (frameCoordinator != null) {
+                        frameCoordinator.close();
+                        frameCoordinator = null;
+                    }
+                    handoff.close();
+                    handoff = null;
+                    RtRendererApiSceneRuntime.class.notifyAll();
+                } else if (pendingTranslation != null || pendingBundle != null
+                        || pendingFrame != null || !handoff.isDrained()) {
+                    EXECUTOR.schedule(RtRendererApiSceneRuntime::drain, 2L, TimeUnit.MILLISECONDS);
+                    scheduled = true;
+                }
             }
         }
     }
 
-    private static void reportProviderHandoffLocked(
-            RtRendererApiProviderHandoff.HandoffResult result,
-            long now
-    ) {
-        if (result == null || providerHandoff == null) return;
-        if (result.state() == RtRendererApiProviderHandoff.State.BLOCKED) {
-            LOGGER.error("MCVulkanRT capture-first Provider handoff: state=BLOCKED code={} detail={}",
-                    result.failureCode(), result.detail());
-            return;
+    private static void scheduleAfterDelay() {
+        if (scheduled) return;
+        scheduled = true;
+        EXECUTOR.schedule(RtRendererApiSceneRuntime::drain, 2L, TimeUnit.MILLISECONDS);
+    }
+
+    private static void driveFrameLocked() {
+        if (frameCoordinator == null || pendingFrame == null || acceptedRevision < 0L) return;
+        if (RtClientRuntimeProfile.current() == RtClientRuntimeProfile.G6_WORLD_COMPOSITION
+                && !compositionAuthorized) return;
+        frameCoordinator.maintenance();
+        ProviderFrameInput input = pendingFrame;
+        boolean primitiveReady = acceptedRevision >= pendingPrimitiveSceneRevision;
+        FramePrimitiveBatch primitives = primitiveReady ? pendingPrimitiveBatch : FramePrimitiveBatch.empty();
+        long publicationId = primitiveReady ? pendingPrimitivePublicationId : 0L;
+        boolean owned = frameCoordinator.capture(input.width, input.height, input.camera,
+                input.environment, input.lightmap, input.fog, acceptedRevision, sceneResetCount,
+                RtFrameBlockReason.NONE, false, primitives, publicationId,
+                input.levelEpoch, input.revision, input.depthProjection);
+        if (owned) {
+            pendingFrame = null;
+            if (primitiveReady) {
+                pendingPrimitiveBatch = FramePrimitiveBatch.empty();
+                pendingPrimitivePublicationId = 0L;
+                pendingPrimitiveSceneRevision = -1L;
+            }
         }
-        if (lastProviderHandoffReportNanos != 0L
-                && now - lastProviderHandoffReportNanos < REPORT_INTERVAL_NANOS) return;
-        lastProviderHandoffReportNanos = now;
-        RtRendererApiProviderHandoff.Snapshot provider = providerHandoff.snapshot();
-        LOGGER.info("MCVulkanRT capture-first Provider handoff: state={} revision={} detail={} "
-                        + "admitted={} completed={} retries={} notReady={} queueFull={}",
-                result.state(), result.revision(), result.detail(),
-                provider.admittedTransactions(), provider.completedTransactions(),
-                provider.retriedTransactions(), provider.rejectedNotReady(),
-                provider.rejectedQueueFull());
-    }
-
-    private static void driveProviderFramesLocked() {
-        if (providerFrameCoordinator == null || providerHandoff == null
-                || providerHandoff.blocksTranslation()
-                ) return;
-        providerFrameCoordinator.maintenance();
-        reportProviderFrameLocked();
-        RtFrameGateSnapshot frame = providerFrameCoordinator.snapshot();
-        requestPreparedCaptureAfterCompletionLocked(frame);
-        if (pendingRequest != null && !blocksG6TranslationLocked()) return;
-        if (pendingProviderFrame == null || acceptedProviderSceneRevision < 0L
-                || providerFrameCoordinator.hasFailed()) return;
-        ProviderFrameInput input = pendingProviderFrame;
-        boolean owned = providerFrameCoordinator.capture(
-                input.width(), input.height(), input.camera(),
-                input.environment(), input.lightmap(), input.fog(),
-                acceptedProviderSceneRevision, providerSceneResetCount,
-                RtFrameBlockReason.NONE, false,
-                FramePrimitiveBatch.empty(), 0L,
-                input.environmentLevelEpoch(), input.environmentRevision(),
-                input.depthProjection()
-        );
-        if (owned) pendingProviderFrame = null;
-        providerFrameCoordinator.maintenance();
-        requestPreparedCaptureAfterCompletionLocked(providerFrameCoordinator.snapshot());
-        reportProviderFrameLocked();
-    }
-
-    private static boolean blocksG6TranslationLocked() {
-        if (providerFrameCoordinator == null) return false;
-        RtFrameGateSnapshot frame = providerFrameCoordinator.snapshot();
-        return RtProviderSceneFramePacer.blocksNextScene(
-                CAPTURE_FIRST_G6, providerFrameCoordinator.hasPendingWork(),
-                acceptedProviderSceneRevision, frame.completedLeases(),
-                frame.lastRenderedSceneRevision()
-        );
-    }
-
-    private static void requestPreparedCaptureAfterCompletionLocked(RtFrameGateSnapshot frame) {
-        if (!CAPTURE_FIRST_G6 || frame.completedLeases() == 0L
-                || frame.lastCompletedSequence() == lastCaptureDemandCompletedSequence) return;
-        lastCaptureDemandCompletedSequence = frame.lastCompletedSequence();
-        RtPreparedGeometryRuntime.requestCapture();
-    }
-
-    /** Emits G5 completion and lease evidence without reusing the old G9 marker. */
-    private static void reportProviderFrameLocked() {
-        if (providerFrameCoordinator == null) return;
-        var frame = providerFrameCoordinator.snapshot();
-        long now = System.nanoTime();
-        if (frame.gateFailed()) {
-            LOGGER.error("MCVulkanRT capture-first Provider frame: state=BLOCKED "
-                            + "completedLeases={} scheduledDebt={} maximumScheduledDebt={} "
-                            + "lastFailure={}/{}/{}",
-                    frame.completedLeases(), frame.scheduledDebt(), frame.maximumScheduledDebt(),
-                    frame.lastFailureCode(), frame.lastFailureType(), frame.lastFailureMessage());
-            return;
-        }
-        if (frame.completedLeases() == 0L
-                || lastProviderFrameReportNanos != 0L
-                && now - lastProviderFrameReportNanos < PROVIDER_FRAME_REPORT_INTERVAL_NANOS) {
-            return;
-        }
-        lastProviderFrameReportNanos = now;
-        LOGGER.info("MCVulkanRT capture-first Provider frame: state=READY "
-                        + "framesScheduled={} completedLeases={} leasesClosed={} "
-                        + "scheduledDebt={} maximumScheduledDebt={} pollCommands={} "
-                        + "pollNotReady={} lastCompletedSequence={} lastRenderedSceneRevision={} "
-                        + "submitP95Nanos={} pollP95Nanos={}",
-                frame.framesScheduled(), frame.completedLeases(), frame.leasesClosed(),
-                frame.scheduledDebt(), frame.maximumScheduledDebt(), frame.pollCommands(),
-                frame.pollNotReady(), frame.lastCompletedSequence(), frame.lastRenderedSceneRevision(),
-                frame.submitP95Nanos(), frame.pollP95Nanos());
-    }
-
-    private record TranslationRequest(
-            long epoch,
-            RtCaptureFrameBundle bundle,
-            boolean resetOnly
-    ) {
     }
 
     private record ProviderFrameInput(
-            int width,
-            int height,
-            CameraState camera,
-            EnvironmentState environment,
-            LightmapState lightmap,
-            DistanceFogState fog,
-            DepthProjectionState depthProjection,
-            long environmentLevelEpoch,
-            long environmentRevision
-    ) {
-    }
+            int width, int height, CameraState camera, EnvironmentState environment,
+            LightmapState lightmap, DistanceFogState fog, DepthProjectionState depthProjection,
+            long levelEpoch, long revision) { }
 
-    /**
-     * Tests whether two publications describe the same API-owned resource generations. Camera and
-     * frame-sequence changes are deliberately excluded: they belong to the later frame-request
-     * adapter and must not manufacture empty SceneTransactions.
-     */
-    static boolean sameTranslatableContent(
-            RtPersistentSceneSnapshot previousPersistent,
-            RtDynamicSceneSnapshot previousDynamic,
-            RtResolvedTexture previousTexture,
-            RtPersistentSceneSnapshot candidatePersistent,
-            RtDynamicSceneSnapshot candidateDynamic,
-            RtResolvedTexture candidateTexture
-    ) {
-        return sameTranslatableContent(
-                previousPersistent, previousDynamic, previousTexture,
-                null, candidatePersistent, candidateDynamic, candidateTexture, null);
-    }
-
-    static boolean sameTranslatableContent(
-            RtPersistentSceneSnapshot previousPersistent,
-            RtDynamicSceneSnapshot previousDynamic,
-            RtResolvedTexture previousTexture,
-            RtPreparedSceneSnapshot previousPrepared,
-            RtPersistentSceneSnapshot candidatePersistent,
-            RtDynamicSceneSnapshot candidateDynamic,
-            RtResolvedTexture candidateTexture,
-            RtPreparedSceneSnapshot candidatePrepared
-    ) {
-        return previousPersistent != null && previousDynamic != null && previousTexture != null
-                && candidatePersistent != null && candidateDynamic != null && candidateTexture != null
-                && previousTexture == candidateTexture
-                && previousPersistent.meshes() == candidatePersistent.meshes()
-                && previousPersistent.instances() == candidatePersistent.instances()
-                && previousPersistent.materials() == candidatePersistent.materials()
-                && previousPersistent.textures() == candidatePersistent.textures()
-                && previousDynamic.instances() == candidateDynamic.instances()
-                && previousDynamic.materials() == candidateDynamic.materials()
-                && previousDynamic.textures() == candidateDynamic.textures()
-                && previousPrepared == candidatePrepared;
-    }
-
-    private static long increment(long value) {
-        return value == Long.MAX_VALUE ? Long.MAX_VALUE : value + 1L;
-    }
-
-    private enum State {
-        WAITING,
-        QUEUED,
-        READY,
-        BLOCKED
-    }
-
-    /** Keeps the G4 worker and its thread absent from every earlier capture-first profile. */
-    private static final class WorkerHolder {
-        private static final ScheduledExecutorService EXECUTOR =
-                Executors.newSingleThreadScheduledExecutor(task -> {
-            Thread thread = new Thread(task, "mcvulkanrt-capture-api-translation");
-            thread.setDaemon(true);
-            return thread;
-        });
-
-        private WorkerHolder() {
-        }
-    }
+    public record Diagnostics(
+            long fullTranslations,
+            long preparedOnlyTranslations,
+            long fullTerrainMeshUpserts,
+            long fullTerrainInstanceUpserts,
+            long providerCompletionSamples,
+            long providerCompletionP50Nanos,
+            long providerCompletionP95Nanos,
+            long providerCompletionMaxNanos,
+            long acceptedRevision,
+            long sceneResetCount) { }
 }

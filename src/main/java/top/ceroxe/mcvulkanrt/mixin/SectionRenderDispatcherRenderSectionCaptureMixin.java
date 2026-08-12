@@ -22,7 +22,6 @@ import top.ceroxe.mcvulkanrt.integration.capture.RtMaterialBinding;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntime;
 import top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureTransaction;
 import top.ceroxe.mcvulkanrt.integration.capture.RtVertexLayout;
-import top.ceroxe.mcvulkanrt.integration.scene.RtPersistentSceneRuntime;
 
 /**
  * Thin probe at the last CPU-owned terrain boundary. It observes MeshData bytes before vanilla
@@ -50,7 +49,6 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
         long retiredSectionNode = getSectionNode();
         mcvulkanrt$sectionNodeAssigned = false;
         RtTerrainCaptureRuntime.removeSection(retiredSectionNode);
-        RtPersistentSceneRuntime.reconcileSection(retiredSectionNode, 0);
     }
 
     @Inject(method = "setSectionNode", at = @At("RETURN"))
@@ -145,9 +143,6 @@ abstract class SectionRenderDispatcherRenderSectionCaptureMixin {
             committed = RtTerrainCaptureRuntime.commitSectionTransaction(transaction, -1);
         } else {
             committed = RtTerrainCaptureRuntime.commitSectionTransaction(transaction, expectedLayers);
-        }
-        if (committed) {
-            RtPersistentSceneRuntime.reconcileSection(getSectionNode(), expectedLayers);
         }
     }
 
