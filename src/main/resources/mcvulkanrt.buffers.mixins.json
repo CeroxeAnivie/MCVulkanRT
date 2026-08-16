@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "top.ceroxe.mcvulkanrt.mixin.buffers",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "MCVulkanRTMappedViewMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,40 @@
+package top.ceroxe.mcvulkanrt.mixin.opengl;
+
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import java.nio.ByteBuffer;
+import java.util.List;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
+import top.ceroxe.mcvulkanrt.capture.BorrowedMappedViewState;
+
+@Mixin(targets = "com.mojang.blaze3d.opengl.GlTransientMemory$Fallback", remap = false)
+public abstract class MCVulkanRTGlFallbackTransientMemoryMixin {
+    @Inject(method = "allocateStaging", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$stagingAllocated(long size, long alignment, int usage, long minimumAllocation,
+            long elementSize, CallbackInfoReturnable<GpuBufferSlice.MappedView> callback) {
+        GpuBufferSlice.MappedView mappedView = callback.getReturnValue();
+        ((BorrowedMappedViewState)(Object)mappedView).mcvulkanrt$markWritable();
+        BorrowedCaptureRuntime.get().transientSliceAllocated(mappedView.slice(), true);
+    }
+
+    @Inject(method = "allocateGpu", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$gpuAllocated(long size, long alignment, int usage, long minimumAllocation,
+            long elementSize, CallbackInfoReturnable<GpuBufferSlice> callback) {
+        BorrowedCaptureRuntime.get().transientSliceAllocated(callback.getReturnValue(), false);
+    }
+
+    @Inject(method = "uploadGpu", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$uploaded(List<ByteBuffer> sources, long alignment, int usage,
+            long minimumAllocation, long elementSize, CallbackInfoReturnable<GpuBufferSlice> callback) {
+        BorrowedCaptureRuntime.get().transientUploaded(sources, callback.getReturnValue(), null, alignment);
+    }
+
+    @Inject(method = "multiUploadGpu", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$multiUploaded(List<ByteBuffer> sources, long alignment, int usage,
+            CallbackInfoReturnable<List<GpuBufferSlice>> callback) {
+        BorrowedCaptureRuntime.get().transientUploaded(sources, null, callback.getReturnValue(), alignment);
+    }
+}
