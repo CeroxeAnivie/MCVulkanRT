@@ -1,13 +1,18 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7')]
-    [string]$GateStage = 'g0',
     [ValidateRange(20, 120)]
     [int]$TimeoutSeconds = 40,
     [ValidateRange(320, 7680)]
     [int]$Width = 2560,
     [ValidateRange(240, 4320)]
     [int]$Height = 1440,
+    [string]$WorldId = 'mcvulkanrt-smoke-reuse',
+    [switch]$PerformanceOnly,
+    [switch]$Baseline,
+    [switch]$AutoRotate,
+    [switch]$FrameObservation,
+    [switch]$LowObservation,
+    [switch]$FullObservation,
     [switch]$DryRun
 )
 
@@ -15,89 +20,588 @@ $ErrorActionPreference = 'Stop'
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+function Fail([string]$Message) {
+    throw $Message
+}
+
+if ($AutoRotate) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class MCVulkanRTSmokeInput {
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BringWindowToTop(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint attachThread, uint attachToThread, bool attach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
+
+    public static bool FocusWindow(IntPtr window) {
+        if (window == IntPtr.Zero) return false;
+        uint currentThread = GetCurrentThreadId();
+        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+        uint targetThread = GetWindowThreadProcessId(window, IntPtr.Zero);
+        bool foregroundAttached = false;
+        bool targetAttached = false;
+        try {
+            if (foregroundThread != 0 && foregroundThread != currentThread) {
+                foregroundAttached = AttachThreadInput(currentThread, foregroundThread, true);
+            }
+            if (targetThread != 0 && targetThread != currentThread && targetThread != foregroundThread) {
+                targetAttached = AttachThreadInput(currentThread, targetThread, true);
+            }
+            ShowWindowAsync(window, 9);
+            BringWindowToTop(window);
+            return SetForegroundWindow(window);
+        } finally {
+            if (targetAttached) AttachThreadInput(currentThread, targetThread, false);
+            if (foregroundAttached) AttachThreadInput(currentThread, foregroundThread, false);
+        }
+    }
+}
+'@
+}
+
+function Capture-NativeMemory([string]$Jcmd, [int]$ProcessId, [string]$Target) {
+    if (-not (Test-Path -LiteralPath $Jcmd -PathType Leaf)) { return $false }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Jcmd
+    $start.Arguments = "$ProcessId VM.native_memory summary"
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.UseShellExecute = $false
+    $diagnostic = [Diagnostics.Process]::new()
+    $diagnostic.StartInfo = $start
+    [void]$diagnostic.Start()
+    $output = $diagnostic.StandardOutput.ReadToEnd() + $diagnostic.StandardError.ReadToEnd()
+    $diagnostic.WaitForExit()
+    [IO.File]::WriteAllText($Target, $output, [Text.UTF8Encoding]::new($false))
+    return ($diagnostic.ExitCode -eq 0 -and $output -match 'Native Memory Tracking')
+}
+
+function Get-FpsSummary([string]$Java, [string]$Recording) {
+    $jfr = Join-Path (Split-Path $Java -Parent) 'jfr.exe'
+    if (-not (Test-Path -LiteralPath $jfr -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $Recording -PathType Leaf)) { return $null }
+    $output = & $jfr print --events minecraft.ClientFps $Recording 2>$null | Out-String
+    $samples = @([regex]::Matches($output, '(?m)^\s*fps = (\d+)\s*$') | ForEach-Object {
+        [int]$_.Groups[1].Value
+    } | Where-Object { $_ -gt 0 })
+    # Both arms discard the same first three positive samples so class loading
+    # and initial chunk admission do not bias the steady-state comparison.
+    if ($samples.Count -gt 3) { $samples = @($samples[3..($samples.Count - 1)]) }
+    if ($samples.Count -eq 0) { return $null }
+    $sorted = @($samples | Sort-Object)
+    $median = $sorted[[Math]::Floor(($sorted.Count - 1) * 0.5)]
+    $p95 = $sorted[[Math]::Ceiling(($sorted.Count - 1) * 0.95)]
+    return [pscustomobject]@{
+        Samples = $samples.Count
+        Minimum = $sorted[0]
+        Median = $median
+        P95 = $p95
+        Maximum = $sorted[-1]
+    }
+}
+
+function Get-PresentedFpsSummary([string]$CsvPath) {
+    if (-not (Test-Path -LiteralPath $CsvPath -PathType Leaf)) { return $null }
+    $rows = @(Import-Csv -LiteralPath $CsvPath | Where-Object {
+        $interval = 0.0
+        [double]::TryParse([string]$_.'msBetweenDisplayChange',
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$interval) -and $interval -gt 0.0
+    })
+    if ($rows.Count -eq 0) { return $null }
+    $latestTime = @($rows | ForEach-Object { [double]$_.'CPUStartTime' } | Measure-Object -Maximum).Maximum
+    $steadyRows = @($rows | Where-Object { [double]$_.'CPUStartTime' -ge ($latestTime - 10.0) })
+    if ($steadyRows.Count -lt 30) { $steadyRows = $rows }
+    $fpsSamples = @($steadyRows | ForEach-Object {
+        1000.0 / [double]$_.'msBetweenDisplayChange'
+    } | Sort-Object)
+    if ($fpsSamples.Count -eq 0) { return $null }
+    return [pscustomobject]@{
+        Samples = $fpsSamples.Count
+        Minimum = [Math]::Round($fpsSamples[0], 2)
+        Median = [Math]::Round($fpsSamples[[Math]::Floor(($fpsSamples.Count - 1) * 0.5)], 2)
+        P95 = [Math]::Round($fpsSamples[[Math]::Ceiling(($fpsSamples.Count - 1) * 0.95)], 2)
+        Maximum = [Math]::Round($fpsSamples[-1], 2)
+    }
+}
+
+function Resolve-Java {
+    $candidate = Get-Command java.exe -ErrorAction SilentlyContinue
+    if ($null -eq $candidate) { Fail 'Java 25 executable was not found on PATH.' }
+    $path = [IO.Path]::GetFullPath($candidate.Source)
+    $versionInfo = [Diagnostics.ProcessStartInfo]::new()
+    $versionInfo.FileName = $path
+    $versionInfo.Arguments = '-version'
+    $versionInfo.RedirectStandardOutput = $true
+    $versionInfo.RedirectStandardError = $true
+    $versionInfo.UseShellExecute = $false
+    $versionProcess = [Diagnostics.Process]::new()
+    $versionProcess.StartInfo = $versionInfo
+    [void]$versionProcess.Start()
+    $versionProcess.WaitForExit()
+    $version = $versionProcess.StandardOutput.ReadToEnd() + $versionProcess.StandardError.ReadToEnd()
+    if ($version -notmatch 'version "25') { Fail "Minecraft 26.2 requires Java 25; resolved $path with $version" }
+    return $path
+}
+
+function Get-LibraryPath([object]$Library) {
+    $artifact = $Library.downloads.artifact
+    if ($null -ne $artifact -and $artifact.path) { return [string]$artifact.path }
+    $parts = ([string]$Library.name).Split(':')
+    if ($parts.Count -lt 3) { return $null }
+    $group = $parts[0].Replace('.', [IO.Path]::DirectorySeparatorChar)
+    $name = $parts[1]
+    $version = $parts[2]
+    $classifier = if ($parts.Count -ge 4) { '-' + $parts[3] } else { '' }
+    return (Join-Path (Join-Path (Join-Path $group $name) $version) "$name-$version$classifier.jar")
+}
+
+function Rule-Allowed([object]$Library) {
+    if ($null -eq $Library.rules) { return $true }
+    $allowed = $false
+    foreach ($rule in $Library.rules) {
+        if ($null -ne $rule.os -and $rule.os.name -and $rule.os.name -ne 'windows') { continue }
+        if ($null -ne $rule.features -and $rule.features.PSObject.Properties.Count -gt 0) { continue }
+        $allowed = ([string]$rule.action -eq 'allow')
+    }
+    return $allowed
+}
+
+function Expand-Value([string]$Value, [hashtable]$Variables) {
+    $result = $Value
+    foreach ($key in $Variables.Keys) { $result = $result.Replace('${' + $key + '}', [string]$Variables[$key]) }
+    return $result
+}
+
+function Expand-Arguments([object[]]$Items, [hashtable]$Variables, [hashtable]$Features) {
+    $result = [Collections.Generic.List[string]]::new()
+    foreach ($item in $Items) {
+        if ($item -is [string]) { [void]$result.Add((Expand-Value $item $Variables)); continue }
+        if ($null -eq $item -or $null -eq $item.value) { continue }
+        $allowed = $true
+        if ($null -ne $item.rules) {
+            $allowed = $false
+            foreach ($rule in $item.rules) {
+                if ($null -ne $rule.os -and $rule.os.name -and $rule.os.name -ne 'windows') { continue }
+                $matchesFeatures = $true
+                if ($null -ne $rule.features) {
+                    foreach ($property in $rule.features.PSObject.Properties) {
+                        if ([bool]$Features[$property.Name] -ne [bool]$property.Value) {
+                            $matchesFeatures = $false
+                            break
+                        }
+                    }
+                }
+                if (-not $matchesFeatures) { continue }
+                $allowed = ([string]$rule.action -eq 'allow')
+            }
+        }
+        if (-not $allowed) { continue }
+        if ($item.value -is [array]) { foreach ($part in $item.value) { [void]$result.Add((Expand-Value ([string]$part) $Variables)) } }
+        else { [void]$result.Add((Expand-Value ([string]$item.value) $Variables)) }
+    }
+    return $result.ToArray()
+}
+
+if ($Width -ne 2560 -or $Height -ne 1440) { Fail 'Capture smoke resolution is fixed at 2560x1440.' }
+if ($Baseline -and -not $PerformanceOnly) { Fail '-Baseline is valid only with -PerformanceOnly.' }
 $repositoryRoot = $PSScriptRoot
-# Windows PowerShell 5.1 decodes a UTF-8 script without a BOM through the active
-# ANSI code page. Keep the source ASCII-only so the fixed Unicode game path is
-# reconstructed identically under both Windows PowerShell 5.1 and PowerShell 7.
 $gameUserDirectory = -join ([char[]](0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
-$versionDirectory = Join-Path "D:\$gameUserDirectory" 'soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
-$gradleProperties = Join-Path $repositoryRoot 'gradle.properties'
-if (-not (Test-Path -LiteralPath $gradleProperties -PathType Leaf)) {
-    throw "Gradle properties are missing: $gradleProperties"
-}
-$modVersionLine = Get-Content -LiteralPath $gradleProperties -Encoding UTF8 |
-    Where-Object { $_ -match '^\s*mod_version\s*=\s*(\S+)\s*$' } |
-    Select-Object -First 1
-if ($null -eq $modVersionLine -or $modVersionLine -notmatch '^\s*mod_version\s*=\s*(\S+)\s*$') {
-    throw "mod_version is missing or malformed in $gradleProperties"
-}
-$modVersion = $Matches[1]
-$artifactName = "MCVulkanRT-$modVersion.jar"
-$sourceJar = Join-Path $repositoryRoot "build\libs\$artifactName"
-$deployedJar = Join-Path $versionDirectory "mods\$artifactName"
+$versionDirectory = Join-Path (Join-Path 'D:\' $gameUserDirectory) 'soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
+$metadataPath = Join-Path $versionDirectory '26.2-RT-TEST.json'
+$minecraftRoot = Split-Path (Split-Path $versionDirectory -Parent) -Parent
+$librariesDirectory = Join-Path $minecraftRoot 'libraries'
+$assetsDirectory = Join-Path $minecraftRoot 'assets'
+$worldDirectory = Join-Path (Join-Path $versionDirectory 'saves') $WorldId
+$sourceJar = Join-Path $repositoryRoot 'build\libs\MCVulkanRT-0.1.0.jar'
+$deployedJar = Join-Path (Join-Path $versionDirectory 'mods') 'MCVulkanRT-0.1.0.jar'
+$reportPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}.json" -f [Guid]::NewGuid().ToString('N'))
+$jfrPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}.jfr" -f [Guid]::NewGuid().ToString('N'))
+$nmtPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-nmt.txt" -f [Guid]::NewGuid().ToString('N'))
+$launcherLog = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-launcher.log" -f [Guid]::NewGuid().ToString('N'))
+$launcherErrorLog = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-launcher.err.log" -f [Guid]::NewGuid().ToString('N'))
+$presentMon = 'D:\PresentMon\PresentMon-2.5.1-x64.exe'
+$presentCsv = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-present.csv" -f [Guid]::NewGuid().ToString('N'))
+$presentStdout = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-present.out.log" -f [Guid]::NewGuid().ToString('N'))
+$presentStderr = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-present.err.log" -f [Guid]::NewGuid().ToString('N'))
+$presentSessionName = "MCVulkanRT-{0}" -f [Guid]::NewGuid().ToString('N')
 
-if (-not $DryRun) {
-    # The host gates compile classes but do not imply that the remapped Loom
-    # artifact is current. Always materialize the candidate from this source
-    # tree before deployment; otherwise a previous build/libs JAR can silently
-    # run and invalidate every subsequent smoke observation.
-    $gradleWrapper = Join-Path $repositoryRoot 'gradlew.bat'
-    if (-not (Test-Path -LiteralPath $gradleWrapper -PathType Leaf)) {
-        throw "Gradle wrapper is missing: $gradleWrapper"
-    }
-    Write-Output "buildingRemappedJar=$sourceJar"
-    & $gradleWrapper 'remapJar' '--console=plain'
-    if ($LASTEXITCODE -ne 0) {
-        throw "remapJar failed with exit code $LASTEXITCODE"
-    }
-}
-if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) {
-    throw "Remapped jar is missing after build: $sourceJar"
-}
-if (-not $DryRun) {
-    $modsDirectory = Split-Path -Parent $deployedJar
-    if (-not (Test-Path -LiteralPath $modsDirectory -PathType Container)) {
-        New-Item -ItemType Directory -Path $modsDirectory -Force | Out-Null
-    }
-    Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
-}
-$sourceHash = (Get-FileHash -LiteralPath $sourceJar -Algorithm SHA256).Hash
-$deployedHash = if ($DryRun) {
-    $sourceHash
-} else {
-    (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash
-}
-if ($sourceHash -ne $deployedHash) {
-    throw "Deployed remapped jar hash mismatch: source=$sourceHash deployed=$deployedHash"
-}
-Write-Output "deployedRemappedJar=$deployedJar"
-Write-Output "deployedRemappedJarSha256=$deployedHash"
+if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { Fail "Minecraft metadata is missing: $metadataPath" }
+if (-not (Test-Path -LiteralPath $presentMon -PathType Leaf)) { Fail "PresentMon is missing: $presentMon" }
+if (-not (Test-Path -LiteralPath $worldDirectory -PathType Container)) { Fail "Smoke world is missing: $worldDirectory" }
+if (-not (Test-Path -LiteralPath (Join-Path $worldDirectory 'level.dat') -PathType Leaf)) { Fail "Smoke world has no level.dat: $worldDirectory" }
 
-$smokeArguments = @(
-    (Join-Path $repositoryRoot 'tools\run_mc_smoke.py')
-    '--gate-stage', $GateStage
-    '--version-dir', $versionDirectory
-    '--candidate-jar', $deployedJar
-    '--candidate-sha256', $deployedHash
-    '--timeout', $TimeoutSeconds.ToString()
-    '--width', $Width.ToString()
-    '--height', $Height.ToString()
-    '--max-heap', '5G'
-    '--auto-create-smoke-world'
-    '--memory-audit'
-)
-if ($GateStage -eq 'g6') {
-    # Third person makes the real local-player model, shadow and related vanilla world submits
-    # deterministic G6 workload. No actor or transient payload is injected by the harness.
-    $smokeArguments += '--smoke-third-person'
-}
+& (Join-Path $repositoryRoot 'gradlew.bat') 'captureAuditCheck' '--no-daemon' '--console=plain'
+if ($LASTEXITCODE -ne 0) { Fail "captureAuditCheck failed with exit code $LASTEXITCODE" }
+if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) { Fail "Candidate JAR is missing: $sourceJar" }
+New-Item -ItemType Directory -Force -Path (Split-Path $deployedJar -Parent) | Out-Null
+Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
+$candidateHash = (Get-FileHash -LiteralPath $sourceJar -Algorithm SHA256).Hash.ToLowerInvariant()
+$deployedHash = (Get-FileHash -LiteralPath $deployedJar -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($candidateHash -ne $deployedHash) { Fail "Candidate/deployed hash mismatch: $candidateHash / $deployedHash" }
 
+$metadata = Get-Content -LiteralPath $metadataPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$classpathEntries = [Collections.Generic.List[string]]::new()
+foreach ($library in $metadata.libraries) {
+    if (-not (Rule-Allowed $library)) { continue }
+    $relative = Get-LibraryPath $library
+    if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+    $libraryFile = Join-Path $librariesDirectory $relative
+    if (-not (Test-Path -LiteralPath $libraryFile -PathType Leaf)) { Fail "Classpath library is missing: $libraryFile" }
+    [void]$classpathEntries.Add([IO.Path]::GetFullPath($libraryFile))
+}
+$minecraftJar = Join-Path $versionDirectory '26.2-RT-TEST.jar'
+if (-not (Test-Path -LiteralPath $minecraftJar -PathType Leaf)) { Fail "Minecraft JAR is missing: $minecraftJar" }
+[void]$classpathEntries.Add([IO.Path]::GetFullPath($minecraftJar))
+$classpath = $classpathEntries -join [IO.Path]::PathSeparator
+$java = Resolve-Java
+$natives = Join-Path ([IO.Path]::GetTempPath()) 'mcvulkanrt-capture-natives'
+foreach ($child in @('java','jna','lwjgl','netty')) { New-Item -ItemType Directory -Force -Path (Join-Path $natives $child) | Out-Null }
+$quickPlayDirectory = Join-Path $versionDirectory 'logs\mcvulkanrt-capture'
+New-Item -ItemType Directory -Force -Path $quickPlayDirectory | Out-Null
+$quickPlayPath = Join-Path $quickPlayDirectory ("quickplay-{0}.json" -f [Guid]::NewGuid().ToString('N'))
+$variables = @{
+    auth_player_name = 'CodexCapture'
+    auth_uuid = ([Guid]::NewGuid().ToString('N'))
+    auth_access_token = '0'
+    auth_xuid = '0'
+    clientid = '0'
+    version_name = '26.2-RT-TEST'
+    version_type = 'MCVulkanRT capture audit'
+    game_directory = $versionDirectory
+    assets_root = $assetsDirectory
+    assets_index_name = [string]$metadata.assetIndex.id
+    natives_directory = $natives
+    launcher_name = 'MCVulkanRT-CaptureAudit'
+    launcher_version = '1'
+    classpath = $classpath
+    resolution_width = "$Width"
+    resolution_height = "$Height"
+    quickPlayPath = $quickPlayPath
+    quickPlaySingleplayer = $WorldId
+    quickPlayMultiplayer = ''
+    quickPlayRealms = ''
+}
+$features = @{
+    has_custom_resolution = $true
+    has_quick_plays_support = $true
+    is_demo_user = $false
+    is_quick_play_singleplayer = $true
+    is_quick_play_multiplayer = $false
+    is_quick_play_realms = $false
+}
+$jvm = Expand-Arguments $metadata.arguments.jvm $variables $features
+$game = Expand-Arguments $metadata.arguments.game $variables $features
+$normalizedGame = [Collections.Generic.List[string]]::new()
+for ($index = 0; $index -lt $game.Count; $index++) {
+    if ($game[$index] -eq '--graphicsBackend') { $index++; continue }
+    [void]$normalizedGame.Add($game[$index])
+}
+[void]$normalizedGame.Add('--graphicsBackend')
+[void]$normalizedGame.Add('opengl')
+$normalizedJvm = [Collections.Generic.List[string]]::new()
+for ($index = 0; $index -lt $jvm.Count; $index++) {
+    if ($jvm[$index] -eq '-cp') { $index++; continue }
+    if ($jvm[$index] -match '^-Xm[xs]' -or $jvm[$index] -eq $classpath) { continue }
+    [void]$normalizedJvm.Add($jvm[$index])
+}
+$command = [Collections.Generic.List[string]]::new()
+# JVM startup and world admission consume part of the harness timeout. Keep a
+# fixed margin so the in-game readiness gate can request an orderly shutdown
+# before the outer harness ever considers closing the window.
+$shutdownAfterSeconds = [Math]::Max(12, [Math]::Min(24, $TimeoutSeconds - 12))
+[void]$command.Add($java)
+foreach ($argument in @(
+    '-Xms1G', '-Xmx5G', '-Dfile.encoding=UTF-8', '-XX:NativeMemoryTracking=summary',
+    "-XX:StartFlightRecording=name=MCVulkanRTCapture,settings=profile,disk=true,maxsize=256m,stackdepth=64,dumponexit=true,filename=$jfrPath"
+)) { [void]$command.Add($argument) }
+if (-not $Baseline) {
+    # The terminal relay is active from its first mixin hit and deliberately has
+    # no asynchronous audit consumer or in-mod smoke controller.
+    if ($FullObservation) {
+        [void]$command.Add('-Dmcvulkanrt.capture.verifyBindingState=true')
+    }
+}
+foreach ($argument in $normalizedJvm) { [void]$command.Add($argument) }
+foreach ($argument in @('-cp', $classpath, [string]$metadata.mainClass)) { [void]$command.Add($argument) }
+foreach ($argument in $normalizedGame) { [void]$command.Add($argument) }
+
+Write-Output "candidateSha256=$candidateHash"
+Write-Output "mode=$(if ($Baseline) { 'baseline' } elseif ($PerformanceOnly) { 'capture-performance' } else { 'capture-smoke' })"
+Write-Output "deployedJar=$deployedJar"
+Write-Output "graphicsBackend=opengl"
+Write-Output "autoRotate=$AutoRotate"
+Write-Output "frameObservation=$FrameObservation"
+Write-Output "lowObservation=$LowObservation"
+Write-Output "fullObservation=$FullObservation"
+Write-Output "smokeShutdownAfterSeconds=$shutdownAfterSeconds"
+Write-Output "world=$worldDirectory"
+Write-Output "captureReport=$reportPath"
+Write-Output "jfr=$jfrPath"
+Write-Output "nmt=$nmtPath"
+Write-Output "presentMonCsv=$presentCsv"
+Write-Output "presentMonStdout=$presentStdout"
+Write-Output "presentMonStderr=$presentStderr"
+Write-Output "presentMonSession=$presentSessionName"
 if ($DryRun) {
-    Write-Output ('smokeCommand=' + (($smokeArguments | ForEach-Object {
-        if ($_ -match '\s') { '"' + $_ + '"' } else { $_ }
-    }) -join ' '))
+    Write-Output ('command=' + (($command | ForEach-Object { if ([string]::IsNullOrWhiteSpace([string]$_)) { '""' } elseif ([string]$_ -match '\s') { '"' + [string]$_ + '"' } else { [string]$_ } }) -join ' '))
     exit 0
 }
 
-& python @smokeArguments
-exit $LASTEXITCODE
+$launchArguments = @($command[1..($command.Count - 1)] | ForEach-Object {
+    $value = [string]$_
+    if ($value -match '[\s"]') { '"' + $value.Replace('"', '\"') + '"' } else { $value }
+})
+$process = $null
+$presentProcess = $null
+$disabledJar = $null
+$nmtCaptured = $false
+$terminatedByHarness = $false
+$exitedBeforeDeadline = $false
+$autoRotationSteps = 0
+$autoRotationFocusAttempts = 0
+$autoRotationReady = $false
+$nextAutoRotationProbe = Get-Date
+try {
+    if ($Baseline) {
+        $disabledJar = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-disabled-{0}.jar" -f [Guid]::NewGuid().ToString('N'))
+        $resolvedDeployed = [IO.Path]::GetFullPath($deployedJar)
+        $resolvedMods = [IO.Path]::GetFullPath((Join-Path $versionDirectory 'mods'))
+        if (-not $resolvedDeployed.StartsWith($resolvedMods + [IO.Path]::DirectorySeparatorChar,
+                [StringComparison]::OrdinalIgnoreCase)) { Fail "Refusing to disable JAR outside mods: $resolvedDeployed" }
+        Move-Item -LiteralPath $resolvedDeployed -Destination $disabledJar
+    }
+    $process = Start-Process -FilePath $java -ArgumentList $launchArguments -WorkingDirectory $versionDirectory -RedirectStandardOutput $launcherLog -RedirectStandardError $launcherErrorLog -PassThru
+    # Start-Process can release its native handle before ExitCode is first read.
+    # Pinning the handle while the JVM is alive preserves the real OS exit status.
+    $null = $process.Handle
+    $presentArguments = @(
+        '--process_id', [string]$process.Id,
+        '--output_file', $presentCsv,
+        '--v1_metrics',
+        '--exclude_dropped',
+        '--no_track_gpu',
+        '--no_track_input',
+        '--no_console_stats',
+        '--timed', [string]$TimeoutSeconds,
+        '--terminate_after_timed',
+        '--session_name', $presentSessionName
+    )
+    $presentProcess = Start-Process -FilePath $presentMon -ArgumentList $presentArguments `
+        -RedirectStandardOutput $presentStdout -RedirectStandardError $presentStderr -PassThru -WindowStyle Hidden
+    $null = $presentProcess.Handle
+    $startedAt = Get-Date
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $nmtDeadline = $startedAt.AddSeconds([Math]::Max(7, $shutdownAfterSeconds - 5))
+    while ((Get-Date) -lt $deadline -and -not $process.HasExited) {
+        if (-not $nmtCaptured -and ((Get-Date) -ge $nmtDeadline)) {
+            $jcmd = Join-Path (Split-Path $java -Parent) 'jcmd.exe'
+            $nmtCaptured = Capture-NativeMemory $jcmd $process.Id $nmtPath
+        }
+        if ($AutoRotate -and -not $autoRotationReady -and (Get-Date) -ge $nextAutoRotationProbe) {
+            $nextAutoRotationProbe = (Get-Date).AddMilliseconds(250)
+            $liveLogPath = Join-Path $versionDirectory 'logs\latest.log'
+            $joinedWorld = (Test-Path -LiteralPath $liveLogPath -PathType Leaf) -and
+                ((Get-Content -LiteralPath $liveLogPath -Raw -Encoding UTF8) -match 'CodexCapture joined the game')
+            if ($joinedWorld) {
+                $process.Refresh()
+                $autoRotationFocusAttempts++
+                if ([MCVulkanRTSmokeInput]::FocusWindow($process.MainWindowHandle)) {
+                    $autoRotationReady = $true
+                }
+            }
+        }
+        if ($autoRotationReady) {
+            [MCVulkanRTSmokeInput]::mouse_event(0x0001, 1, 0, 0, [UIntPtr]::Zero)
+            $autoRotationSteps++
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    $exitedBeforeDeadline = $process.HasExited
+    if (-not $process.HasExited) {
+        $process.Refresh()
+        $closeRequested = $process.CloseMainWindow()
+        if ($closeRequested) {
+            try { $process.WaitForExit(15000) | Out-Null } catch {}
+        }
+        if (-not $process.HasExited) {
+            Stop-Process -Id $process.Id -Force
+            $process.WaitForExit()
+            $terminatedByHarness = $true
+        }
+    }
+    if (-not $nmtCaptured) {
+        $jcmd = Join-Path (Split-Path $java -Parent) 'jcmd.exe'
+        if (-not $process.HasExited) { $nmtCaptured = Capture-NativeMemory $jcmd $process.Id $nmtPath }
+    }
+} finally {
+    if ($null -ne $process -and -not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $presentProcess -and -not $presentProcess.HasExited) {
+        $stopArguments = @('--session_name', $presentSessionName, '--terminate_existing_session')
+        try {
+            $stopProcess = Start-Process -FilePath $presentMon -ArgumentList $stopArguments `
+                -PassThru -WindowStyle Hidden
+            $stopProcess.WaitForExit(10000) | Out-Null
+            $presentProcess.WaitForExit(10000) | Out-Null
+        } catch {}
+    }
+    if ($null -ne $presentProcess -and -not $presentProcess.HasExited) {
+        Stop-Process -Id $presentProcess.Id -Force -ErrorAction SilentlyContinue
+        $presentProcess.WaitForExit()
+    }
+    if ($null -ne $disabledJar -and (Test-Path -LiteralPath $disabledJar -PathType Leaf)) {
+        Move-Item -LiteralPath $disabledJar -Destination $deployedJar -Force
+    }
+}
+$process = if ($null -eq $process) { Fail 'Minecraft process was not started.' } else { $process }
+$process.WaitForExit()
+$process.Refresh()
+$processExitCode = $process.ExitCode
+if ($null -ne $presentProcess -and -not $presentProcess.HasExited) {
+    try { $presentProcess.WaitForExit(15000) | Out-Null } catch {}
+}
+if ($null -ne $presentProcess -and -not $presentProcess.HasExited) {
+    Stop-Process -Id $presentProcess.Id -Force -ErrorAction SilentlyContinue
+    $presentProcess.WaitForExit()
+}
+$presentExitCode = if ($null -eq $presentProcess) { -1 } else { $presentProcess.Refresh(); $presentProcess.ExitCode }
+$presentError = if (Test-Path -LiteralPath $presentStderr -PathType Leaf) {
+    Get-Content -LiteralPath $presentStderr -Raw -Encoding UTF8
+} else { '' }
+
+$logPath = Join-Path $versionDirectory 'logs\latest.log'
+$log = if (Test-Path -LiteralPath $logPath -PathType Leaf) { Get-Content -LiteralPath $logPath -Raw -Encoding UTF8 } else { '' }
+$launcher = ''
+if (Test-Path -LiteralPath $launcherLog -PathType Leaf) { $launcher += Get-Content -LiteralPath $launcherLog -Raw -Encoding UTF8 }
+if (Test-Path -LiteralPath $launcherErrorLog -PathType Leaf) { $launcher += Get-Content -LiteralPath $launcherErrorLog -Raw -Encoding UTF8 }
+$reportPresent = Test-Path -LiteralPath $reportPath -PathType Leaf
+$report = if ($reportPresent) { Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+$required = if ($Baseline) {
+    @('CodexCapture joined the game')
+} else {
+    @('terminal submission relay active from first mixin hit', 'terminal capture:', 'CodexCapture joined the game')
+}
+$missing = @($required | Where-Object { $log -notmatch [regex]::Escape($_) -and $launcher -notmatch [regex]::Escape($_) })
+$capturePattern = 'terminal capture: submissions=(\d+), passes=(\d+), draws=(\d+), direct=(\d+), multi=(\d+), indirect=(\d+), resourceCreates=(\d+), resourceWrites=(\d+), binds=(\d+), presents=(\d+), borrowedBytes=(\d+), rejected=(\d+), copied=(\d+), cow=(\d+), deferred=(\d+), background=(\d+)'
+$captureMatches = @([regex]::Matches($log + "`n" + $launcher, $capturePattern))
+$capture = if ($captureMatches.Count -gt 0) { $captureMatches[-1] } else { $null }
+$stateCheckMatches = @([regex]::Matches($log + "`n" + $launcher, 'stateChecks=(\d+)'))
+$stateChecks = if ($stateCheckMatches.Count -gt 0) {
+    [long]$stateCheckMatches[-1].Groups[1].Value
+} else { 0L }
+$reportValid = $false
+if ($Baseline) {
+    $reportValid = -not $reportPresent -and $log -notmatch 'terminal submission relay active from first mixin hit'
+} elseif ($null -ne $capture) {
+    $reportValid = ([long]$capture.Groups[1].Value -gt 0 -and
+        [long]$capture.Groups[2].Value -gt 0 -and
+        [long]$capture.Groups[3].Value -gt 0 -and
+        [long]$capture.Groups[7].Value -gt 0 -and
+        [long]$capture.Groups[8].Value -gt 0 -and
+        [long]$capture.Groups[9].Value -gt 0 -and
+        [long]$capture.Groups[10].Value -gt 0 -and
+        [long]$capture.Groups[12].Value -eq 0 -and
+        [long]$capture.Groups[13].Value -eq 0 -and
+        [long]$capture.Groups[14].Value -eq 0 -and
+        [long]$capture.Groups[15].Value -eq 0 -and
+        [long]$capture.Groups[16].Value -eq 0)
+}
+Write-Output "processExitCode=$processExitCode"
+Write-Output "reportPresent=$reportPresent"
+Write-Output "reportValid=$reportValid"
+Write-Output "jfrPresent=$(Test-Path -LiteralPath $jfrPath -PathType Leaf)"
+Write-Output "nmtPresent=$nmtCaptured"
+Write-Output "terminatedByHarness=$terminatedByHarness"
+Write-Output "exitedBeforeDeadline=$exitedBeforeDeadline"
+Write-Output "autoRotationSteps=$autoRotationSteps"
+Write-Output "autoRotationFocusAttempts=$autoRotationFocusAttempts"
+Write-Output "presentMonExitCode=$presentExitCode"
+Write-Output "presentMonEventsLost=$($presentError -match 'ETW events were lost')"
+Write-Output "captureStateChecks=$stateChecks"
+$javaToolOptionsBeforeJfr = $env:JAVA_TOOL_OPTIONS
+try {
+    # JAVA_TOOL_OPTIONS is useful for the Gradle JVM workaround, but jfr.exe
+    # echoes it to stderr. PowerShell then turns that diagnostic into a native
+    # command error even when the recording is valid. Keep the evidence parser
+    # independent from build-only JVM options.
+    Remove-Item Env:JAVA_TOOL_OPTIONS -ErrorAction SilentlyContinue
+    $fps = Get-FpsSummary $java $jfrPath
+} finally {
+    if ($null -eq $javaToolOptionsBeforeJfr) {
+        Remove-Item Env:JAVA_TOOL_OPTIONS -ErrorAction SilentlyContinue
+    } else {
+        $env:JAVA_TOOL_OPTIONS = $javaToolOptionsBeforeJfr
+    }
+}
+if ($null -ne $fps) {
+    Write-Output "clientFpsSamples=$($fps.Samples)"
+    Write-Output "clientFpsMinimum=$($fps.Minimum)"
+    Write-Output "clientFpsMedian=$($fps.Median)"
+    Write-Output "clientFpsP95=$($fps.P95)"
+    Write-Output "clientFpsMaximum=$($fps.Maximum)"
+}
+$presentedFps = Get-PresentedFpsSummary $presentCsv
+if ($null -ne $presentedFps) {
+    Write-Output "presentedFpsSamples=$($presentedFps.Samples)"
+    Write-Output "presentedFpsMinimum=$($presentedFps.Minimum)"
+    Write-Output "presentedFpsMedian=$($presentedFps.Median)"
+    Write-Output "presentedFpsP95=$($presentedFps.P95)"
+    Write-Output "presentedFpsMaximum=$($presentedFps.Maximum)"
+}
+if ($missing.Count -gt 0) { Write-Output ('missingRuntimeEvidence=' + ($missing -join ',')) }
+if ($null -ne $capture) {
+    Write-Output "captureSubmissions=$($capture.Groups[1].Value)"
+    Write-Output "capturePasses=$($capture.Groups[2].Value)"
+    Write-Output "captureDraws=$($capture.Groups[3].Value)"
+    Write-Output "captureDirectDraws=$($capture.Groups[4].Value)"
+    Write-Output "captureMultiDraws=$($capture.Groups[5].Value)"
+    Write-Output "captureIndirectDraws=$($capture.Groups[6].Value)"
+    Write-Output "captureResourceCreates=$($capture.Groups[7].Value)"
+    Write-Output "captureResourceWrites=$($capture.Groups[8].Value)"
+    Write-Output "captureBindings=$($capture.Groups[9].Value)"
+    Write-Output "capturePresents=$($capture.Groups[10].Value)"
+    Write-Output "captureBorrowedBytes=$($capture.Groups[11].Value)"
+    Write-Output "captureRejected=$($capture.Groups[12].Value)"
+    Write-Output "captureCopied=$($capture.Groups[13].Value)"
+    Write-Output "captureCow=$($capture.Groups[14].Value)"
+    Write-Output "captureDeferred=$($capture.Groups[15].Value)"
+    Write-Output "captureBackground=$($capture.Groups[16].Value)"
+}
+if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or -not $reportValid -or
+    ($AutoRotate -and $autoRotationSteps -lt 200) -or $presentExitCode -ne 0 -or
+    $presentError -match 'ETW events were lost' -or
+    ($FullObservation -and $stateChecks -le 0L) -or
+    -not (Test-Path -LiteralPath $jfrPath -PathType Leaf) -or -not $nmtCaptured -or $null -eq $fps -or
+    $null -eq $presentedFps) {
+    Write-Output 'CAPTURE_SMOKE=BLOCKED'
+    exit 1
+}
+Write-Output 'CAPTURE_SMOKE=PASS'

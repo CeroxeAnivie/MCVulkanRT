@@ -3,12 +3,7 @@
   "id": "${mod_id}",
   "version": "${version}",
   "name": "${mod_name}",
-  "description": "Minecraft 26.2 Vulkan RT host with a gated renderer lifecycle.",
-  "authors": [
-    "Codex"
-  ],
-  "contact": {},
-  "license": "All-Rights-Reserved",
+  "description": "Synchronous zero-copy relay for Minecraft's terminal OpenGL submission transaction.",
   "environment": "client",
   "entrypoints": {
     "client": [
@@ -16,11 +11,11 @@
     ]
   },
   "mixins": [
-    "mcvulkanrt.mixins.json"
+    "mcvulkanrt.mixins.json",
+    "mcvulkanrt.buffers.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=${loader_version}",
-    "fabric-lifecycle-events-v1": "${lifecycle_version}",
     "minecraft": "${minecraft}",
     "java": ">=${java_version}"
   }

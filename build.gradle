@@ -6,27 +6,6 @@ plugins {
 group = project.mod_group
 version = project.mod_version
 
-def buildRevision = providers.exec {
-    commandLine 'git', 'rev-parse', '--verify', '--short=12', 'HEAD'
-    ignoreExitValue = true
-}.standardOutput.asText.map { output ->
-    def revision = output.trim()
-    revision.isEmpty() ? 'unknown' : revision
-}.getOrElse('unknown')
-def buildEpochMillis = System.currentTimeMillis().toString()
-def resourceExpansionProperties = [
-        version           : project.version,
-        mod_id            : project.mod_id,
-        mod_name          : project.mod_name,
-        minecraft         : project.minecraft_version,
-        loader_version    : project.loader_version,
-        lifecycle_version : project.fabric_lifecycle_events_version,
-        renderer_api_version: project.rt_renderer_version,
-        java_version      : project.java_version,
-        build_revision    : buildRevision,
-        build_epoch_millis: buildEpochMillis
-].asImmutable()
-
 base {
     archivesName = project.archives_base_name
 }
@@ -36,35 +15,11 @@ loom {
     enableTransitiveAccessWideners = false
 }
 
-def rtRendererCoordinate = "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
-def fabricLifecycleCoordinate = "net.fabricmc.fabric-api:fabric-lifecycle-events-v1:${project.fabric_lifecycle_events_version}"
-def sharedLwjglVersion = '3.4.2'
-def rtRendererRuntime = configurations.create('rtRendererRuntime') {
+def rendererApiCoordinate = "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+def rendererApiAudit = configurations.create('rendererApiAudit') {
     canBeConsumed = false
     canBeResolved = true
-    transitive = true
-    attributes {
-        // A resolvable configuration without a Usage attribute may select apiElements. That
-        // silently drops renderer-core from the artifact set even though normal runtimeClasspath
-        // still sees it, producing a mod that tests successfully but cannot load its Provider.
-        attribute(
-                org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
-                objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_RUNTIME)
-        )
-        attribute(
-                org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
-                objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
-        )
-        attribute(
-                org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
-                objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR)
-        )
-    }
-}
-def fabricLifecycleRuntime = configurations.create('fabricLifecycleRuntime') {
-    canBeConsumed = false
-    canBeResolved = true
-    transitive = true
+    transitive = false
     attributes {
         attribute(
                 org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
@@ -78,64 +33,19 @@ def fabricLifecycleRuntime = configurations.create('fabricLifecycleRuntime') {
                 org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
                 objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR)
         )
-    }
-}
-
-configurations.configureEach {
-    resolutionStrategy.eachDependency { details ->
-        if (details.requested.group == 'org.lwjgl') {
-            // Minecraft and the RT provider share one JVM and native process.
-            // Mixing LWJGL module versions breaks callback and struct ABIs before
-            // either renderer can initialize, so the complete family is atomic.
-            details.useVersion(sharedLwjglVersion)
-            details.because('all LWJGL modules in the shared client process must use one ABI')
-        }
     }
 }
 
 dependencies {
-    implementation rtRendererCoordinate
-    add('rtRendererRuntime', rtRendererCoordinate)
-    implementation fabricLifecycleCoordinate
-    add('fabricLifecycleRuntime', fabricLifecycleCoordinate)
-
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings files('gradle/mappings/minecraft-26.1-empty-named.jar')
+    mappings files('gradle/mappings/minecraft-26.2-empty-named.jar')
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-}
 
-// Loom's include bucket is deliberately non-resolvable and non-transitive. Once
-// Loom has finished configuring its repositories, derive independent module
-// dependencies from the public API's runtimeElements graph. This preserves each
-// artifact's component identity (required by processIncludeJars) without naming
-// or compiling against an implementation module in this project.
-afterEvaluate {
-    def rendererArtifacts = rtRendererRuntime.resolvedConfiguration.resolvedArtifacts
-    def lifecycleArtifacts = fabricLifecycleRuntime.resolvedConfiguration.resolvedArtifacts
-    def minecraftLwjglArtifacts = configurations.runtimeClasspath
-            .resolvedConfiguration
-            .resolvedArtifacts
-            .findAll { artifact -> artifact.moduleVersion.id.group == 'org.lwjgl' }
-    (rendererArtifacts + lifecycleArtifacts + minecraftLwjglArtifacts)
-            .unique { artifact -> artifact.file.absolutePath }
-            .findAll { artifact ->
-                !artifact.file.name.contains('natives-windows-arm64')
-                        && !artifact.file.name.contains('natives-windows-x86')
-            }
-            .sort { left, right -> left.file.name <=> right.file.name }
-            .each { artifact ->
-                def component = artifact.moduleVersion.id
-                def notation = [
-                        group     : component.group,
-                        name      : artifact.name,
-                        version   : component.version,
-                        classifier: artifact.classifier,
-                        ext       : artifact.extension
-                ].findAll { key, value -> value != null }
-                dependencies.add('include', notation) {
-                    transitive = false
-                }
-            }
+    // The capture audit does not load a renderer Provider. The API artifact is
+    // resolved independently so its exact public-contract version remains a
+    // mechanically verified project input without entering the candidate JAR.
+    compileOnly rendererApiCoordinate
+    add('rendererApiAudit', rendererApiCoordinate)
 }
 
 java {
@@ -155,21 +65,40 @@ def nativeRuntimeJvmArgs = [
         '--enable-native-access=ALL-UNNAMED',
         '--sun-misc-unsafe-memory-access=allow'
 ]
+
 tasks.withType(JavaExec).configureEach {
     jvmArgs nativeRuntimeJvmArgs
 }
+
 tasks.withType(Test).configureEach {
     jvmArgs nativeRuntimeJvmArgs
 }
 
+def buildRevision = providers.exec {
+    commandLine 'git', 'rev-parse', '--verify', '--short=12', 'HEAD'
+    ignoreExitValue = true
+}.standardOutput.asText.map { output ->
+    def revision = output.trim()
+    revision.isEmpty() ? 'unknown' : revision
+}.getOrElse('unknown')
+
+def resourceProperties = [
+        version             : project.version,
+        mod_id              : project.mod_id,
+        mod_name            : project.mod_name,
+        minecraft           : project.minecraft_version,
+        loader_version      : project.loader_version,
+        renderer_api_version: project.rt_renderer_version,
+        java_version        : project.java_version,
+        build_revision      : buildRevision,
+        build_epoch_millis  : System.currentTimeMillis().toString()
+].asImmutable()
+
 tasks.withType(ProcessResources).configureEach {
     filteringCharset = 'UTF-8'
-    inputs.properties(resourceExpansionProperties)
-    filesMatching('fabric.mod.json') {
-        expand(resourceExpansionProperties)
-    }
-    filesMatching('mcvulkanrt-build.properties') {
-        expand(resourceExpansionProperties)
+    inputs.properties(resourceProperties)
+    filesMatching(['fabric.mod.json', 'mcvulkanrt-build.properties']) {
+        expand(resourceProperties)
     }
 }
 
@@ -177,274 +106,176 @@ tasks.named('test') {
     failOnNoDiscoveredTests = false
 }
 
-tasks.register('rtCaptureFirstOracleSelfTest', JavaExec) {
+tasks.register('borrowedCaptureArchitectureSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs the host-only capture-first Render IR ownership and replay-oracle gate.'
-    dependsOn testClasses
+    description = 'Verifies that the terminal relay cannot retain borrowed submission payloads.'
+    dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtCaptureFirstOracleSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.capture.BorrowedCaptureArchitectureSelfTest'
 }
 
-tasks.register('rtTerrainCaptureRuntimeSelfTest', JavaExec) {
+tasks.register('mixinTargetBytecodeSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Runs stable terrain identity, revision, reuse, and bounded registry checks.'
-    dependsOn testClasses
+    description = 'Verifies every mixin target descriptor and physical-call injection point against Minecraft bytecode.'
+    dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtTerrainCaptureRuntimeSelfTest'
+    mainClass = 'top.ceroxe.mcvulkanrt.capture.MixinTargetBytecodeSelfTest'
 }
 
-tasks.register('rtOpenGlReplaySelfTest', JavaExec) {
+tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
-    description = 'Runs the isolated real OpenGL host replay smoke for a minimal IR triangle.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtOpenGlReplaySelfTest'
-}
-
-tasks.register('rtMinecraftOpenGlReplay', JavaExec) {
-    group = 'verification'
-    description = 'Replays a real Minecraft capture-first IR and atlas through an isolated OpenGL context.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftOpenGlReplay'
-}
-
-tasks.register('rtMinecraftImageOracleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the bounded exact PNG oracle contract for vanilla and replay frames.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftImageOracleSelfTest'
-}
-
-tasks.register('rtBlockAtlasAssemblerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G4 pure CPU atlas padding, mip, ownership, and failure gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtBlockAtlasAssemblerSelfTest'
-}
-
-tasks.register('captureFirstCheck') {
-    group = 'verification'
-    description = 'Runs the minimum capture-first IR/oracle gate without Minecraft smoke.'
-    dependsOn tasks.named('rtCaptureFirstOracleSelfTest')
-    dependsOn tasks.named('rtTerrainCaptureRuntimeSelfTest')
-    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
-    dependsOn tasks.named('rtMinecraftImageOracleSelfTest')
-}
-
-tasks.register('captureFirstG2Check') {
-    group = 'verification'
-    description = 'Runs the cumulative capture-first G0-G2 mechanical gate before G2 smoke.'
-    dependsOn tasks.named('captureFirstCheck')
-    dependsOn tasks.named('rtTerrainCaptureRuntimeSelfTest')
-}
-
-tasks.register('rtPreparedGeometryCompilerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the direct G6 final-geometry topology, coordinate, delta, and bound gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtPreparedGeometryCompilerSelfTest'
-}
-
-tasks.register('rtCaptureFrameBundleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the G6 terrain/prepared frame alignment contract gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.api.RtCaptureFrameBundleSelfTest'
-}
-
-tasks.register('rtMinecraftContentSourceLedgerSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the bounded Minecraft source ledger reset and explicit-gap contract.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtMinecraftContentSourceLedgerSelfTest'
-}
-
-tasks.register('rtCaptureFirstResourceGenerationSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the direct capture-first resource generation invalidation gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.capture.RtCaptureFirstResourceGenerationSelfTest'
-}
-
-tasks.register('captureFirstG3Check') {
-    group = 'verification'
-    description = 'Runs the cumulative capture-first G0-G3 mechanical gate before G3 smoke.'
-    dependsOn tasks.named('captureFirstG2Check')
-    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
-}
-
-tasks.register('captureFirstG4Check') {
-    group = 'verification'
-    description = 'Runs the cumulative capture-first G0-G4 mechanical gate before G4 smoke.'
-    dependsOn tasks.named('captureFirstG3Check')
-    dependsOn tasks.named('rtBlockAtlasAssemblerSelfTest')
-    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
-}
-
-tasks.register('captureFirstG5Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0-G5 capture-first Provider, completion, and lease-retirement gate.'
-    dependsOn tasks.named('captureFirstG4Check')
-    dependsOn tasks.named('rtRendererLifecycleSelfTest')
-    dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
-}
-
-tasks.register('verifyG0RuntimeClosure') {
-    group = 'verification'
-    description = 'Verifies the resolved RTRenderer 1.0.2 runtime closure and final nested candidate JAR.'
-    dependsOn tasks.named('remapJar')
+    description = 'Mechanically verifies physical-command coverage and rejects copy/deferred capture mechanisms.'
+    inputs.files(fileTree('src/main/java'))
     doLast {
-        def expectedVersion = project.rt_renderer_version.toString()
-        def expectedModules = ['renderer-api', 'renderer-core', 'renderer-nvidia'] as Set
-        def rendererArtifacts = rtRendererRuntime.resolvedConfiguration.resolvedArtifacts
-                .findAll { artifact -> artifact.moduleVersion.id.group == 'top.ceroxe.rt' }
-        def resolvedModules = rendererArtifacts.collect { artifact -> artifact.name } as Set
-        if (resolvedModules != expectedModules) {
-            throw new GradleException(
-                    "G0 RTRenderer runtime closure mismatch: expected=${expectedModules.sort()} "
-                            + "actual=${resolvedModules.sort()}")
-        }
-        rendererArtifacts.each { artifact ->
-            if (artifact.moduleVersion.id.version != expectedVersion) {
-                throw new GradleException(
-                        "G0 mixed RTRenderer versions: ${artifact.name}="
-                                + artifact.moduleVersion.id.version + " expected=${expectedVersion}")
+        def encoderMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.java')
+                .getText('UTF-8')
+        def requiredTargets = [
+                ['method = "createRenderPass"', 1],
+                ['method = "clearColorTexture"', 1],
+                ['method = "clearColorAndDepthTextures(', 2],
+                ['method = "clearDepthTexture"', 1],
+                ['method = "writeToBuffer"', 1],
+                ['method = "copyToBuffer"', 1],
+                ['method = "writeToTexture"', 1],
+                ['method = "copyBufferToTexture"', 1],
+                ['method = "copyTextureToBuffer(', 1],
+                ['method = "copyTextureToTexture"', 1],
+                ['method = "presentTexture"', 1],
+                ['method = "drawFromBuffers"', 1],
+                ['method = "executeDraws"', 1],
+                ['method = "executeDrawIndirect"', 1],
+                ['method = "lambda$executeDrawMultiple$0"', 1],
+                ['method = "submitRenderPass"', 1],
+                ['method = "createFence"', 1],
+                ['method = "awaitSubmit"', 1],
+                ['method = "submit"', 1]
+        ]
+        requiredTargets.each { target ->
+            def token = target[0]
+            def expected = target[1]
+            def actual = encoderMixin.count(token)
+            if (actual != expected) {
+                throw new GradleException("Physical capture target mismatch: token=${token}, expected=${expected}, actual=${actual}")
             }
         }
 
+        def mainSources = fileTree('src/main/java').matching { include '**/*.java' }.files.collect {
+            it.getText('UTF-8')
+        }.join('\n')
+        def forbidden = [
+                'System.arraycopy',
+                'Arrays.copyOf',
+                'ByteBuffer.allocate',
+                'MemoryUtil.memAlloc',
+                'CompletableFuture',
+                'ExecutorService',
+                'BlockingQueue',
+                'ConcurrentLinkedQueue',
+                'new Thread('
+        ]
+        forbidden.each { token ->
+            if (mainSources.contains(token)) {
+                throw new GradleException("Borrowed capture source contains forbidden mechanism: ${token}")
+            }
+        }
+        def targetPackageMixins = fileTree('src/main/java/com/mojang').matching {
+            include '**/MCVulkanRT*.java'
+        }.files
+        if (!targetPackageMixins.isEmpty()) {
+            throw new GradleException("Mixin sources must not occupy a Minecraft target package: ${targetPackageMixins}")
+        }
+        logger.lifecycle("BORROWED_CAPTURE_SOURCES_VERIFIED physicalTargets=${requiredTargets.size()} forbiddenHits=0")
+    }
+}
+
+tasks.register('verifyRendererApiVersion') {
+    group = 'verification'
+    description = 'Proves that the generic renderer API resolves exactly to the configured version.'
+    doLast {
+        def expectedVersion = project.rt_renderer_version.toString()
+        def artifacts = rendererApiAudit.resolvedConfiguration.resolvedArtifacts
+        if (artifacts.size() != 1) {
+            throw new GradleException("Expected one renderer API artifact, resolved ${artifacts.size()}")
+        }
+        def artifact = artifacts.first()
+        def component = artifact.moduleVersion.id
+        if (component.group != 'top.ceroxe.rt' || artifact.name != 'renderer-api'
+                || component.version != expectedVersion) {
+            throw new GradleException(
+                    "Renderer API mismatch: resolved=${component.group}:${artifact.name}:${component.version} "
+                            + "expected=top.ceroxe.rt:renderer-api:${expectedVersion}")
+        }
+        logger.lifecycle("RENDERER_API_RESOLVED module=renderer-api version=${component.version} file=${artifact.file.name}")
+    }
+}
+
+tasks.register('verifyCaptureCandidate') {
+    group = 'verification'
+    description = 'Checks that the remapped candidate contains only the new submission-capture integration contract.'
+    dependsOn tasks.named('remapJar')
+    doLast {
         def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
         def archive = new java.util.zip.ZipFile(candidate)
         try {
-            expectedModules.each { module ->
-                def nested = "META-INF/jars/${module}-${expectedVersion}.jar"
-                if (archive.getEntry(nested) == null) {
-                    throw new GradleException("G0 final candidate is missing nested runtime artifact: ${nested}")
+            def required = [
+                    'fabric.mod.json',
+                    'mcvulkanrt.mixins.json',
+                    'mcvulkanrt.buffers.mixins.json',
+                    'top/ceroxe/mcvulkanrt/capture/BorrowedCaptureRuntime.class',
+                    'top/ceroxe/mcvulkanrt/capture/BorrowedSubmissionObserver.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlRenderPassMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlPersistentTransientMemoryMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlFallbackTransientMemoryMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlBufferDirectMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlFenceMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlQueryPoolMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlSamplerMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureViewMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTTextureBindingMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/buffers/MCVulkanRTMappedViewMixin.class'
+            ]
+            required.each { path ->
+                if (archive.getEntry(path) == null) {
+                    throw new GradleException("Capture candidate is missing ${path}")
                 }
+            }
+            def forbiddenPrefixes = [
+                    'top/ceroxe/mcvulkanrt/integration/',
+                    'META-INF/jars/renderer-core-',
+                    'META-INF/jars/renderer-nvidia-'
+            ]
+            def forbidden = archive.entries().find { entry ->
+                forbiddenPrefixes.any { prefix -> entry.name.startsWith(prefix) }
+            }
+            if (forbidden != null) {
+                throw new GradleException("Capture candidate contains forbidden legacy/runtime entry ${forbidden.name}")
+            }
+            def targetPackageMixin = archive.entries().find { entry ->
+                entry.name.startsWith('com/mojang/') && entry.name.contains('MCVulkanRT')
+            }
+            if (targetPackageMixin != null) {
+                throw new GradleException("Capture candidate places a mixin in a Minecraft target package: ${targetPackageMixin.name}")
             }
         } finally {
             archive.close()
         }
-
-        def sha256 = { File file ->
-            def digest = java.security.MessageDigest.getInstance('SHA-256')
-            file.withInputStream { stream ->
-                byte[] buffer = new byte[1024 * 1024]
-                int read
-                while ((read = stream.read(buffer)) >= 0) {
-                    if (read > 0) digest.update(buffer, 0, read)
-                }
-            }
-            digest.digest().collect { byte value -> String.format('%02x', value & 0xff) }.join()
-        }
-        rendererArtifacts.sort { left, right -> left.name <=> right.name }.each { artifact ->
-            logger.lifecycle(
-                    "G0_RUNTIME_ARTIFACT module=${artifact.name} version=${expectedVersion} "
-                            + "sha256=${sha256(artifact.file)}")
-        }
-        logger.lifecycle("G0_CANDIDATE_JAR path=${candidate} sha256=${sha256(candidate)}")
+        logger.lifecycle("CAPTURE_CANDIDATE_VERIFIED path=${candidate} bytes=${candidate.length()}")
     }
 }
 
-tasks.register('g0Check') {
+tasks.register('captureAuditCheck') {
     group = 'verification'
-    description = 'Runs only the cumulative G0 mechanical gate before its independent Minecraft smoke.'
-    dependsOn tasks.named('verifyG0RuntimeClosure')
-}
-
-tasks.register('rtRendererLifecycleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the host-only G1 lifecycle, concurrency, teardown, and throughput gate.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererLifecycleSelfTest'
-}
-
-tasks.register('rtRendererProviderLifecycleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Opens and closes the published RTRenderer provider without Minecraft.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.lifecycle.RtRendererProviderLifecycleSelfTest'
-}
-
-tasks.register('g1Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1 mechanical gate before the G1 Minecraft smoke.'
-    dependsOn tasks.named('g0Check')
-    dependsOn tasks.named('rtRendererLifecycleSelfTest')
-    dependsOn tasks.named('rtRendererProviderLifecycleSelfTest')
-}
-
-tasks.register('rtMixinRuntimeGateSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Proves cumulative G0-G2 Mixin runtime isolation and duplicate-hook exclusion.'
-    dependsOn testClasses
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.mixin.RtMixinRuntimeGateSelfTest'
-}
-
-tasks.register('g2Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2 mechanical gate before the G2 Minecraft smoke.'
-    dependsOn tasks.named('g1Check')
-    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
-}
-tasks.register('g3Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2+G3 mechanical gate before the G3 Minecraft smoke.'
-    dependsOn tasks.named('g2Check')
-    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
-}
-tasks.register('g4Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2+G3+G4 mechanical gate before the G4 Minecraft smoke.'
-    dependsOn tasks.named('g3Check')
-    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
-}
-tasks.register('g5Check') {
-    group = 'verification'
-    description = 'Runs the cumulative G0+G1+G2+G3+G4+G5 mechanical gate before the G5 Minecraft smoke.'
-    dependsOn tasks.named('g4Check')
-    dependsOn tasks.named('rtRendererLifecycleSelfTest')
-}
-
-tasks.register('g6Check') {
-    group = 'verification'
-    description = 'Runs the cumulative capture-first G0-G6 dynamic world and composition gate before the G6 Minecraft smoke.'
-    dependsOn tasks.named('captureFirstG5Check')
-    dependsOn tasks.named('rtPreparedGeometryCompilerSelfTest')
-    dependsOn tasks.named('rtCaptureFirstResourceGenerationSelfTest')
-    dependsOn tasks.named('rtVulkanLeasePresenterSelfTest')
-    dependsOn tasks.named('rtFinalProjectionTranslatorSelfTest')
-    dependsOn tasks.named('rtMixinRuntimeGateSelfTest')
-    dependsOn tasks.named('rtMinecraftContentSourceLedgerSelfTest')
-    dependsOn tasks.named('rtCaptureFrameBundleSelfTest')
-}
-
-tasks.register('rtVulkanLeasePresenterSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the capture-first lease mailbox, supersession, failure and ownership gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.presentation.RtVulkanLeasePresenterSelfTest'
-}
-
-tasks.register('rtFinalProjectionTranslatorSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the capture-first final-projection translation and fail-closed warp oracle.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.integration.environment.RtFinalProjectionTranslatorSelfTest'
+    description = 'Runs all host-side submission-capture mechanical gates before Minecraft smoke.'
+    dependsOn tasks.named('borrowedCaptureArchitectureSelfTest')
+    dependsOn tasks.named('mixinTargetBytecodeSelfTest')
+    dependsOn tasks.named('verifyBorrowedCaptureSources')
+    dependsOn tasks.named('verifyRendererApiVersion')
+    dependsOn tasks.named('verifyCaptureCandidate')
 }
 
 tasks.named('check') {
-    dependsOn tasks.named('verifyG0RuntimeClosure')
-    dependsOn tasks.named('g6Check')
+    dependsOn tasks.named('captureAuditCheck')
 }

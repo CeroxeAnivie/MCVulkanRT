@@ -1,0 +1,511 @@
+package top.ceroxe.mcvulkanrt.capture;
+
+import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.IndexType;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.systems.GpuQueryPool;
+import com.mojang.blaze3d.systems.RenderPassDescriptor;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
+import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.blaze3d.textures.GpuTextureView;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.util.List;
+import java.util.Objects;
+import java.util.OptionalDouble;
+import org.joml.Vector4fc;
+import org.lwjgl.PointerBuffer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Synchronous relay for Minecraft's terminal OpenGL submission transaction.
+ * It owns only counters and the observer reference; it never owns submitted
+ * resources, arrays, buffers, pass state, or deferred work.
+ */
+public final class BorrowedCaptureRuntime {
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Capture");
+    private static final BorrowedCaptureRuntime INSTANCE = new BorrowedCaptureRuntime();
+    private static final boolean VERIFY_BINDING_STATE =
+            Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
+
+    private final long[] surfaceHits = new long[CaptureSurface.values().length];
+    private volatile BorrowedSubmissionObserver observer = BorrowedSubmissionObserver.NOOP;
+    private volatile boolean installationReported;
+    private Thread submissionThread;
+    private long borrowedBytes;
+    private long rejectedEvents;
+    private long verifiedStateChecks;
+
+    private BorrowedCaptureRuntime() {
+    }
+
+    public static BorrowedCaptureRuntime get() {
+        return INSTANCE;
+    }
+
+    public static void install() {
+        if (!INSTANCE.installationReported) {
+            INSTANCE.installationReported = true;
+            LOGGER.info("terminal submission relay active from first mixin hit; borrowedBytesCopied=0, gpuCowBytes=0, deferredBorrow=0, backgroundBorrowConsumer=0, bindingVerification={}",
+                    VERIFY_BINDING_STATE);
+        }
+    }
+
+    public void setObserver(BorrowedSubmissionObserver observer) {
+        if (totalSurfaceHits() != 0L) {
+            throw new IllegalStateException("Capture observer must be installed before the first terminal event");
+        }
+        this.observer = Objects.requireNonNull(observer, "observer");
+    }
+
+    public void bufferCreated(GpuBuffer buffer, int usage, long size, ByteBuffer initialData) {
+        enter(CaptureSurface.BUFFER_CREATE);
+        require(buffer != null && size >= 0L, "invalid buffer creation");
+        if (initialData != null) borrowedBytes += initialData.remaining();
+        observer.bufferCreated(buffer, usage, size, initialData);
+    }
+
+    public void textureCreated(GpuTexture texture, int usage, GpuFormat format, int width, int height,
+            int depthOrLayers, int mipLevels) {
+        enter(CaptureSurface.TEXTURE_CREATE);
+        require(texture != null && format != null && width > 0 && height > 0 && depthOrLayers > 0 && mipLevels > 0,
+                "invalid texture creation");
+        observer.textureCreated(texture, usage, format, width, height, depthOrLayers, mipLevels);
+    }
+
+    public void textureViewCreated(GpuTextureView view, GpuTexture texture, int baseMipLevel, int mipLevels) {
+        enter(CaptureSurface.TEXTURE_VIEW_CREATE);
+        require(view != null && texture != null && baseMipLevel >= 0 && mipLevels > 0, "invalid texture view creation");
+        observer.textureViewCreated(view, texture, baseMipLevel, mipLevels);
+    }
+
+    public void samplerCreated(GpuSampler sampler, AddressMode addressModeU, AddressMode addressModeV,
+            FilterMode minFilter, FilterMode magFilter, int maxAnisotropy, OptionalDouble maxLod) {
+        enter(CaptureSurface.SAMPLER_CREATE);
+        require(sampler != null && addressModeU != null && addressModeV != null && minFilter != null
+                && magFilter != null && maxAnisotropy > 0 && maxLod != null, "invalid sampler creation");
+        observer.samplerCreated(sampler, addressModeU, addressModeV, minFilter, magFilter, maxAnisotropy, maxLod);
+    }
+
+    public void queryPoolCreated(GpuQueryPool pool, int size) {
+        enter(CaptureSurface.QUERY_POOL_CREATE);
+        require(pool != null && size > 0, "invalid query-pool creation");
+        observer.queryPoolCreated(pool, size);
+    }
+
+    public void transientSliceAllocated(GpuBufferSlice slice, boolean cpuMapped) {
+        enter(CaptureSurface.TRANSIENT_SLICE_ALLOCATE);
+        require(validSlice(slice), "invalid transient slice");
+        observer.transientSliceAllocated(slice, cpuMapped);
+    }
+
+    public void transientUploaded(List<ByteBuffer> sources, GpuBufferSlice destination,
+            List<GpuBufferSlice> destinations, long alignment) {
+        enter(CaptureSurface.TRANSIENT_UPLOAD);
+        require(sources != null && alignment > 0L && (destination != null) != (destinations != null),
+                "invalid transient upload");
+        if (destination != null) {
+            require(validSlice(destination), "invalid transient upload destination");
+        } else {
+            require(destinations.size() == sources.size(), "transient multi-upload cardinality mismatch");
+            for (GpuBufferSlice slice : destinations) require(validSlice(slice), "invalid transient upload slice");
+        }
+        for (ByteBuffer source : sources) {
+            require(source != null, "null transient upload source");
+            borrowedBytes += source.remaining();
+        }
+        observer.transientUploaded(sources, destination, destinations, alignment);
+    }
+
+    public void resourceClosed(Object resource, CaptureResourceKind kind) {
+        enter(CaptureSurface.RESOURCE_CLOSE);
+        require(resource != null && kind != null, "invalid resource close");
+        observer.resourceClosed(resource, kind);
+    }
+
+    public void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data) {
+        enter(CaptureSurface.MAPPED_BUFFER_COMMIT);
+        require(validSlice(slice) && data != null && data.capacity() >= slice.length(), "invalid mapped-buffer commit");
+        borrowedBytes += slice.length();
+        observer.mappedBufferCommitted(slice, data);
+    }
+
+    public void renderPassCreated(RenderPassDescriptor descriptor, Object pass) {
+        enter(CaptureSurface.RENDER_PASS_CREATE);
+        require(descriptor != null && descriptor.renderArea != null && pass instanceof BorrowedRenderPassView,
+                "render pass is missing its borrowed state view");
+        BorrowedRenderPassView view = (BorrowedRenderPassView)pass;
+        if (VERIFY_BINDING_STATE) {
+            verify(descriptor.colorAttachments().size() == view.mcvulkanrt$colorAttachmentCount(),
+                    "render-pass color attachments diverged from its descriptor");
+            verify((descriptor.depthAttachment() != null) == view.mcvulkanrt$hasDepthAttachment(),
+                    "render-pass depth attachment diverged from its descriptor");
+        }
+        observer.renderPassCreated(descriptor, view);
+    }
+
+    public void renderPassEnded() {
+        enter(CaptureSurface.RENDER_PASS_END);
+        observer.renderPassEnded();
+    }
+
+    public void pipelineBound(Object pass, RenderPipeline pipeline) {
+        enter(CaptureSurface.PIPELINE_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(pipeline != null && view.mcvulkanrt$compiledPipeline() != null,
+                "pipeline binding did not resolve a compiled pipeline");
+        if (VERIFY_BINDING_STATE) {
+            verify(view.mcvulkanrt$pipelineDescription() == pipeline,
+                    "captured pipeline differs from the compiled pass pipeline");
+        }
+        observer.pipelineBound(view, pipeline);
+    }
+
+    public void textureBound(Object pass, String name, GpuTextureView textureView, GpuSampler sampler) {
+        enter(CaptureSurface.TEXTURE_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(name != null && (sampler == null || textureView != null), "invalid texture binding");
+        if (VERIFY_BINDING_STATE) {
+            Object binding = view.mcvulkanrt$textureBindings().get(name);
+            if (sampler == null) {
+                verify(binding == null, "removed texture binding remains in the render pass");
+            } else {
+                verify(binding instanceof BorrowedTextureBindingView,
+                        "texture binding is missing its borrowed state view");
+                BorrowedTextureBindingView bindingView = (BorrowedTextureBindingView)binding;
+                verify(bindingView.mcvulkanrt$textureView() == textureView
+                                && bindingView.mcvulkanrt$sampler() == sampler,
+                        "captured texture/sampler pair differs from the render-pass binding");
+            }
+        }
+        observer.textureBound(view, name, textureView, sampler);
+    }
+
+    public void uniformBufferBound(Object pass, String name, GpuBuffer value) {
+        enter(CaptureSurface.UNIFORM_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(name != null && value != null, "invalid uniform-buffer binding");
+        if (VERIFY_BINDING_STATE) {
+            GpuBufferSlice bound = view.mcvulkanrt$uniforms().get(name);
+            verify(bound != null && bound.buffer() == value && bound.offset() == 0L
+                            && bound.length() == value.size(),
+                    "captured uniform buffer differs from the render-pass binding");
+        }
+        observer.uniformBufferBound(view, name, value);
+    }
+
+    public void uniformSliceBound(Object pass, String name, GpuBufferSlice value) {
+        enter(CaptureSurface.UNIFORM_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(name != null && validSlice(value), "invalid uniform-slice binding");
+        if (VERIFY_BINDING_STATE) {
+            verify(Objects.equals(view.mcvulkanrt$uniforms().get(name), value),
+                    "captured uniform slice differs from the render-pass binding");
+        }
+        observer.uniformSliceBound(view, name, value);
+    }
+
+    public void vertexBufferBound(Object pass, int slot, GpuBufferSlice value) {
+        enter(CaptureSurface.VERTEX_BUFFER_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(slot >= 0 && slot < view.mcvulkanrt$vertexBuffers().length && (value == null || validSlice(value)),
+                "invalid vertex-buffer binding");
+        if (VERIFY_BINDING_STATE) {
+            verify(Objects.equals(view.mcvulkanrt$vertexBuffers()[slot], value),
+                    "captured vertex buffer differs from the render-pass binding");
+        }
+        observer.vertexBufferBound(view, slot, value);
+    }
+
+    public void indexBufferBound(Object pass, GpuBuffer value, IndexType indexType) {
+        enter(CaptureSurface.INDEX_BUFFER_BIND);
+        BorrowedRenderPassView view = requirePass(pass);
+        require(indexType != null, "missing index type");
+        if (VERIFY_BINDING_STATE) {
+            verify(view.mcvulkanrt$indexBuffer() == value && view.mcvulkanrt$indexType() == indexType,
+                    "captured index binding differs from the render-pass binding");
+        }
+        observer.indexBufferBound(view, value, indexType);
+    }
+
+    public void scissorChanged(Object pass) {
+        enter(CaptureSurface.SCISSOR_CHANGE);
+        BorrowedRenderPassView view = requirePass(pass);
+        observer.scissorChanged(view, view.mcvulkanrt$scissorEnabled(), view.mcvulkanrt$scissorX(),
+                view.mcvulkanrt$scissorY(), view.mcvulkanrt$scissorWidth(), view.mcvulkanrt$scissorHeight());
+    }
+
+    public void clearColor(GpuTexture texture, Vector4fc color) {
+        enter(CaptureSurface.CLEAR_COLOR);
+        require(texture != null && color != null, "invalid color clear");
+        observer.clearColor(texture, color);
+    }
+
+    public void clearColorAndDepth(GpuTexture colorTexture, Vector4fc color, GpuTexture depthTexture,
+            double depth, boolean regional, int x, int y, int width, int height) {
+        enter(CaptureSurface.CLEAR_COLOR_DEPTH);
+        require(colorTexture != null && color != null && depthTexture != null
+                && (!regional || width > 0 && height > 0), "invalid color/depth clear");
+        observer.clearColorAndDepth(colorTexture, color, depthTexture, depth, regional, x, y, width, height);
+    }
+
+    public void clearDepth(GpuTexture texture, double depth) {
+        enter(CaptureSurface.CLEAR_DEPTH);
+        require(texture != null, "invalid depth clear");
+        observer.clearDepth(texture, depth);
+    }
+
+    public void bufferWritten(GpuBufferSlice destination, ByteBuffer source) {
+        enter(CaptureSurface.BUFFER_WRITE);
+        require(validSlice(destination) && source != null && source.remaining() <= destination.length(),
+                "invalid buffer write");
+        borrowedBytes += source.remaining();
+        observer.bufferWritten(destination, source);
+    }
+
+    public void bufferCopied(GpuBufferSlice source, GpuBufferSlice destination) {
+        enter(CaptureSurface.BUFFER_COPY);
+        require(validSlice(source) && validSlice(destination) && source.length() <= destination.length(),
+                "invalid buffer copy");
+        observer.bufferCopied(source, borrowedMappedMemory(source.buffer()), destination);
+    }
+
+    public void textureWritten(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer,
+            int destinationX, int destinationY, int width, int height) {
+        enter(CaptureSurface.TEXTURE_WRITE);
+        require(destination != null && source != null && mipLevel >= 0 && depthOrLayer >= 0 && destinationX >= 0
+                && destinationY >= 0 && width > 0 && height > 0, "invalid texture write");
+        borrowedBytes += source.remaining();
+        observer.textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
+    }
+
+    public void bufferCopiedToTexture(GpuBufferSlice source, int sourceX, int sourceY, int sourceWidth,
+            int sourceHeight, GpuTexture destination, int destinationX, int destinationY, int copyWidth,
+            int copyHeight, int mipLevel, int arrayLayer) {
+        enter(CaptureSurface.BUFFER_TO_TEXTURE_COPY);
+        require(validSlice(source) && destination != null && sourceX >= 0 && sourceY >= 0 && sourceWidth > 0
+                && sourceHeight > 0 && destinationX >= 0 && destinationY >= 0 && copyWidth > 0 && copyHeight > 0
+                && mipLevel >= 0 && arrayLayer >= 0, "invalid buffer-to-texture copy");
+        observer.bufferCopiedToTexture(source, sourceX, sourceY, sourceWidth, sourceHeight, destination,
+                destinationX, destinationY, copyWidth, copyHeight, mipLevel, arrayLayer);
+    }
+
+    public void textureCopiedToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback,
+            int mipLevel, int x, int y, int width, int height) {
+        enter(CaptureSurface.TEXTURE_TO_BUFFER_COPY);
+        require(source != null && destination != null && callback != null && offset >= 0L && mipLevel >= 0
+                && x >= 0 && y >= 0 && width > 0 && height > 0, "invalid texture-to-buffer copy");
+        observer.textureCopiedToBuffer(source, destination, offset, callback, mipLevel, x, y, width, height);
+    }
+
+    public void textureCopied(GpuTexture source, GpuTexture destination, int mipLevel, int destinationX,
+            int destinationY, int sourceX, int sourceY, int width, int height) {
+        enter(CaptureSurface.TEXTURE_COPY);
+        require(source != null && destination != null && mipLevel >= 0 && destinationX >= 0 && destinationY >= 0
+                && sourceX >= 0 && sourceY >= 0 && width > 0 && height > 0, "invalid texture copy");
+        observer.textureCopied(source, destination, mipLevel, destinationX, destinationY, sourceX, sourceY, width, height);
+    }
+
+    public void dynamicUniformBound(Object pass, String name, GpuBufferSlice value) {
+        enter(CaptureSurface.DYNAMIC_UNIFORM_BIND);
+        require(pass instanceof BorrowedRenderPassView && name != null && validSlice(value),
+                "invalid dynamic uniform binding");
+        observer.dynamicUniformBound((BorrowedRenderPassView)pass, name, value);
+    }
+
+    public void directDraw(Object pass, Object compiledPipeline, int baseVertex, int firstIndex, int count,
+            IndexType indexType, int instanceCount, int firstInstance) {
+        enter(CaptureSurface.DIRECT_DRAW);
+        BorrowedRenderPassView view = requireDrawState(pass, count, instanceCount);
+        require(firstIndex >= 0 && firstInstance >= 0 && view.mcvulkanrt$compiledPipeline() == compiledPipeline,
+                "direct draw does not reference the pass's compiled pipeline");
+        if (VERIFY_BINDING_STATE) verifiedStateChecks++;
+        observer.directDraw(view, baseVertex, firstIndex, count, indexType, instanceCount, firstInstance);
+    }
+
+    public void multiDraw(Object pass, IndexType indexType, PointerBuffer firstIndexOffsets, IntBuffer counts,
+            IntBuffer vertexOffsets, int drawCount) {
+        enter(CaptureSurface.MULTI_DRAW);
+        BorrowedRenderPassView view = requireDrawState(pass, drawCount, 1);
+        require(counts != null && vertexOffsets != null && drawCount >= 0 && counts.remaining() >= drawCount
+                && vertexOffsets.remaining() >= drawCount
+                && (indexType == null || firstIndexOffsets != null && firstIndexOffsets.remaining() >= drawCount),
+                "invalid multi-draw packet");
+        borrowedBytes += (long)counts.remaining() * Integer.BYTES;
+        borrowedBytes += (long)vertexOffsets.remaining() * Integer.BYTES;
+        if (firstIndexOffsets != null) borrowedBytes += (long)firstIndexOffsets.remaining() * Long.BYTES;
+        observer.multiDraw(view, indexType, firstIndexOffsets, counts, vertexOffsets, drawCount);
+    }
+
+    public void indirectDraw(Object pass, IndexType indexType, GpuBuffer commands, long offset, int drawCount) {
+        enter(CaptureSurface.INDIRECT_DRAW);
+        BorrowedRenderPassView view = requireDrawState(pass, drawCount, 1);
+        require(commands != null && offset >= 0L, "invalid indirect draw packet");
+        observer.indirectDraw(view, indexType, commands, offset, drawCount);
+    }
+
+    public void presented(GpuTextureView textureView, int swapchainWidth, int swapchainHeight) {
+        enter(CaptureSurface.PRESENT);
+        require(textureView != null && swapchainWidth > 0 && swapchainHeight > 0, "invalid presentation packet");
+        observer.presented(textureView, swapchainWidth, swapchainHeight);
+    }
+
+    public void timestampWritten(GpuQueryPool pool, int index) {
+        enter(CaptureSurface.TIMESTAMP_WRITE);
+        require(pool != null && index >= 0 && index < pool.size(), "invalid timestamp write");
+        observer.timestampWritten(pool, index);
+    }
+
+    public void fenceCreated(Object fence) {
+        enter(CaptureSurface.FENCE_CREATE);
+        require(fence != null, "invalid fence creation");
+        observer.fenceCreated(fence);
+    }
+
+    public void fenceAwaited(long submitIndex, long timeoutNanos, boolean completed) {
+        enter(CaptureSurface.FENCE_AWAIT);
+        require(submitIndex >= 0L && timeoutNanos >= 0L, "invalid fence wait");
+        observer.fenceAwaited(submitIndex, timeoutNanos, completed);
+    }
+
+    public void submitted(long submitIndex) {
+        enter(CaptureSurface.SUBMIT);
+        require(submitIndex >= 0L, "invalid submit index");
+        observer.submitted(submitIndex);
+        long submissions = surfaceHits[CaptureSurface.SUBMIT.ordinal()];
+        if ((submissions & 255L) == 0L) {
+            LOGGER.info("terminal capture: submissions={}, passes={}, draws={}, direct={}, multi={}, indirect={}, resourceCreates={}, resourceWrites={}, binds={}, presents={}, borrowedBytes={}, rejected={}, copied=0, cow=0, deferred=0, background=0, stateChecks={}",
+                    submissions, surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()], drawCount(),
+                    surfaceHits[CaptureSurface.DIRECT_DRAW.ordinal()], surfaceHits[CaptureSurface.MULTI_DRAW.ordinal()],
+                    surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()], resourceCreateCount(), resourceWriteCount(),
+                    bindingCount(), surfaceHits[CaptureSurface.PRESENT.ordinal()], borrowedBytes, rejectedEvents,
+                    verifiedStateChecks);
+        }
+    }
+
+    public void resourceOwnerClosed(Object owner, CaptureResourceKind kind) {
+        CaptureSurface surface = kind == CaptureResourceKind.ENCODER
+                ? CaptureSurface.ENCODER_CLOSE : CaptureSurface.DEVICE_CLOSE;
+        enter(surface);
+        require(owner != null, "invalid owner close");
+        observer.resourceOwnerClosed(owner, kind);
+    }
+
+    public Snapshot snapshot() {
+        return new Snapshot(surfaceHits[CaptureSurface.SUBMIT.ordinal()],
+                surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()], drawCount(), borrowedBytes,
+                rejectedEvents, 0L, 0L, 0L, 0L);
+    }
+
+    public long surfaceHits(CaptureSurface surface) {
+        return surfaceHits[Objects.requireNonNull(surface, "surface").ordinal()];
+    }
+
+    /**
+     * Returns Minecraft's existing whole-buffer mapping when one is active.
+     * The returned view is borrowed and is invalid outside the current callback.
+     */
+    public static ByteBuffer borrowedMappedMemory(GpuBuffer buffer) {
+        return buffer instanceof BorrowedBufferMemoryView view ? view.mcvulkanrt$mappedMemory() : null;
+    }
+
+    private BorrowedRenderPassView requireDrawState(Object pass, int count, int instanceCount) {
+        require(pass instanceof BorrowedRenderPassView && count >= 0 && instanceCount > 0,
+                "draw is missing final render-pass state");
+        BorrowedRenderPassView view = (BorrowedRenderPassView)pass;
+        require(view.mcvulkanrt$compiledPipeline() != null && view.mcvulkanrt$pipelineDescription() != null
+                && view.mcvulkanrt$vertexBuffers() != null && view.mcvulkanrt$uniforms() != null
+                && view.mcvulkanrt$textureBindings() != null, "draw state is incomplete");
+        return view;
+    }
+
+    private BorrowedRenderPassView requirePass(Object pass) {
+        require(pass instanceof BorrowedRenderPassView, "render-pass state view is missing");
+        return (BorrowedRenderPassView)pass;
+    }
+
+    private long drawCount() {
+        return surfaceHits[CaptureSurface.DIRECT_DRAW.ordinal()]
+                + surfaceHits[CaptureSurface.MULTI_DRAW.ordinal()]
+                + surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()];
+    }
+
+    private long resourceCreateCount() {
+        return surfaceHits[CaptureSurface.BUFFER_CREATE.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_CREATE.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_VIEW_CREATE.ordinal()]
+                + surfaceHits[CaptureSurface.SAMPLER_CREATE.ordinal()]
+                + surfaceHits[CaptureSurface.QUERY_POOL_CREATE.ordinal()]
+                + surfaceHits[CaptureSurface.TRANSIENT_SLICE_ALLOCATE.ordinal()];
+    }
+
+    private long resourceWriteCount() {
+        return surfaceHits[CaptureSurface.MAPPED_BUFFER_COMMIT.ordinal()]
+                + surfaceHits[CaptureSurface.TRANSIENT_UPLOAD.ordinal()]
+                + surfaceHits[CaptureSurface.BUFFER_WRITE.ordinal()]
+                + surfaceHits[CaptureSurface.BUFFER_COPY.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_WRITE.ordinal()]
+                + surfaceHits[CaptureSurface.BUFFER_TO_TEXTURE_COPY.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_TO_BUFFER_COPY.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_COPY.ordinal()];
+    }
+
+    private long bindingCount() {
+        return surfaceHits[CaptureSurface.PIPELINE_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.TEXTURE_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.UNIFORM_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.DYNAMIC_UNIFORM_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.VERTEX_BUFFER_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.INDEX_BUFFER_BIND.ordinal()]
+                + surfaceHits[CaptureSurface.SCISSOR_CHANGE.ordinal()];
+    }
+
+    private void enter(CaptureSurface surface) {
+        Thread current = Thread.currentThread();
+        if (submissionThread == null) {
+            submissionThread = current;
+        } else if (submissionThread != current) {
+            reject("terminal submission crossed threads");
+        }
+        ++surfaceHits[surface.ordinal()];
+    }
+
+    private void require(boolean condition, String message) {
+        if (!condition) reject(message);
+    }
+
+    private void verify(boolean condition, String message) {
+        require(condition, message);
+        verifiedStateChecks++;
+    }
+
+    private long totalSurfaceHits() {
+        long total = 0L;
+        for (long hitCount : surfaceHits) total += hitCount;
+        return total;
+    }
+
+    private void reject(String message) {
+        ++rejectedEvents;
+        throw new IllegalStateException("Capture integrity failure: " + message);
+    }
+
+    private static boolean validSlice(GpuBufferSlice slice) {
+        return slice != null && slice.buffer() != null && slice.offset() >= 0L && slice.length() >= 0L
+                && slice.offset() <= slice.buffer().size() && slice.length() <= slice.buffer().size() - slice.offset();
+    }
+
+    public record Snapshot(long submissions, long passes, long draws, long borrowedBytes, long rejected,
+            long borrowedBytesCopied, long gpuCowBytes, long deferredBorrow, long backgroundBorrowConsumer) {
+        public boolean structurallyValid() {
+            return submissions > 0L && passes > 0L && draws > 0L && rejected == 0L
+                    && borrowedBytesCopied == 0L && gpuCowBytes == 0L && deferredBorrow == 0L
+                    && backgroundBorrowConsumer == 0L;
+        }
+    }
+}
