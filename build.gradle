@@ -41,9 +41,9 @@ dependencies {
     mappings files('gradle/mappings/minecraft-26.2-empty-named.jar')
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-    // The capture audit does not load a renderer Provider. The API artifact is
-    // resolved independently so its exact public-contract version remains a
-    // mechanically verified project input without entering the candidate JAR.
+    // Semantic capture stays platform-neutral. Resolve the public contract so
+    // its exact version remains mechanically verified, but do not put it on
+    // the client runtime until the separate renderer integration exists.
     compileOnly rendererApiCoordinate
     add('rendererApiAudit', rendererApiCoordinate)
 }
@@ -144,6 +144,14 @@ tasks.register('semanticReplayOracleSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticReplayOracleSelfTest'
+}
+
+tasks.register('semanticFrameTraceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies deterministic, bounded, fail-closed semantic frame trace artifacts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticFrameTraceSelfTest'
 }
 
 tasks.register('identityResourceTableSelfTest', JavaExec) {
@@ -350,6 +358,9 @@ tasks.register('verifyCaptureCandidate') {
                     'top/ceroxe/mcvulkanrt/semantic/SemanticCommandSink.class',
                     'top/ceroxe/mcvulkanrt/semantic/SemanticCommandFanout.class',
                     'top/ceroxe/mcvulkanrt/semantic/SemanticReplayOracle.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticFrameTraceFormat.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticFrameTraceWriter.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticFrameTraceVerifier.class',
                     'top/ceroxe/mcvulkanrt/bridge/IdentityResourceTable.class',
                     'top/ceroxe/mcvulkanrt/bridge/MinecraftSemanticMappings.class',
                     'top/ceroxe/mcvulkanrt/bridge/SemanticSubmissionAdapter.class',
@@ -412,6 +423,7 @@ tasks.register('semanticFoundationCheck') {
     dependsOn tasks.named('semanticAssetOwnershipSelfTest')
     dependsOn tasks.named('semanticCommandStreamSelfTest')
     dependsOn tasks.named('semanticReplayOracleSelfTest')
+    dependsOn tasks.named('semanticFrameTraceSelfTest')
     dependsOn tasks.named('identityResourceTableSelfTest')
     dependsOn tasks.named('minecraftSemanticMappingsSelfTest')
     dependsOn tasks.named('pipelineExecutableCatalogSelfTest')

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.nio.file.Path;
 import java.util.Objects;
 
 /**
@@ -45,6 +46,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private final SemanticReplayResources resources;
     private final SemanticReplayBindingState bindings;
     private final boolean includeContentBytes;
+    private final SemanticFrameTraceWriter traceWriter;
     private RenderPassState activePass;
     private boolean dynamicUniformPending;
     private boolean sourceClosed;
@@ -55,15 +57,36 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private long currentFingerprint = SemanticFingerprint.begin();
     private long lastSubmissionFingerprint;
     private long lastSubmissionCommandCount;
+    private boolean traceAwaitingSeal;
+    private int currentPresentationCount;
+    private int pendingPresentationCount;
+    private long currentPresentedResource = -1L;
+    private long pendingPresentedResource = -1L;
+    private int currentPresentedWidth;
+    private int currentPresentedHeight;
+    private int pendingPresentedWidth;
+    private int pendingPresentedHeight;
+    private long currentCommandKinds;
 
     public SemanticReplayOracle(int maximumResources, boolean includeContentBytes) {
         this(maximumResources, 256, includeContentBytes);
     }
 
     public SemanticReplayOracle(int maximumResources, int maximumNamedBindings, boolean includeContentBytes) {
+        this(maximumResources, maximumNamedBindings, includeContentBytes, null);
+    }
+
+    public SemanticReplayOracle(int maximumResources, int maximumNamedBindings, Path tracePath, long maximumTraceBytes) {
+        this(maximumResources, maximumNamedBindings, true,
+                SemanticFrameTraceWriter.open(Objects.requireNonNull(tracePath, "tracePath"), maximumTraceBytes));
+    }
+
+    private SemanticReplayOracle(int maximumResources, int maximumNamedBindings, boolean includeContentBytes,
+            SemanticFrameTraceWriter traceWriter) {
         resources = new SemanticReplayResources(maximumResources);
         bindings = new SemanticReplayBindingState(maximumNamedBindings);
         this.includeContentBytes = includeContentBytes;
+        this.traceWriter = traceWriter;
     }
 
     @Override
@@ -248,6 +271,9 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     public void resourceReleasedAfterSubmission(SemanticResourceId id) {
         requireSourceOpen();
         if (activePass != null) throw new IllegalStateException("Post-submit release crossed an active pass");
+        if (traceWriter != null && !traceAwaitingSeal) {
+            rejectTrace("Post-submit release has no unsealed submission");
+        }
         rejectBoundResource(id);
         resources.close(id);
         lastSubmissionFingerprint = SemanticFingerprint.addResource(
@@ -447,6 +473,16 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         currentFingerprint = SemanticFingerprint.addResource(currentFingerprint, textureView);
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, width);
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, height);
+        if (traceWriter != null) {
+            try {
+                currentPresentationCount = Math.incrementExact(currentPresentationCount);
+            } catch (ArithmeticException overflow) {
+                rejectTrace("Semantic presentation count overflowed");
+            }
+            currentPresentedResource = textureView.value();
+            currentPresentedWidth = width;
+            currentPresentedHeight = height;
+        }
     }
 
     @Override
@@ -462,8 +498,38 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         lastSubmissionCommandCount = commandCount;
         lastSubmitIndex = submitIndex;
         ++submissions;
+        if (traceWriter != null) {
+            traceAwaitingSeal = true;
+            pendingPresentationCount = currentPresentationCount;
+            pendingPresentedResource = currentPresentedResource;
+            pendingPresentedWidth = currentPresentedWidth;
+            pendingPresentedHeight = currentPresentedHeight;
+            currentPresentationCount = 0;
+            currentPresentedResource = -1L;
+            currentPresentedWidth = 0;
+            currentPresentedHeight = 0;
+        }
         currentCommandCount = 0L;
         currentFingerprint = SemanticFingerprint.begin();
+        currentCommandKinds = 0L;
+    }
+
+    /**
+     * Publishes the just-completed submission only after its transient resources
+     * have been synchronously released. This keeps the retained-resource count
+     * and digest on the same physical submission boundary.
+     */
+    public void sealCompletedSubmissionTrace() {
+        if (traceWriter == null) return;
+        if (!traceAwaitingSeal) rejectTrace("Semantic submission trace was sealed more than once");
+        traceWriter.recordSubmission(lastSubmitIndex, lastSubmissionCommandCount, lastSubmissionFingerprint,
+                resources.size(), pendingPresentationCount, pendingPresentedResource,
+                pendingPresentedWidth, pendingPresentedHeight);
+        traceAwaitingSeal = false;
+        pendingPresentationCount = 0;
+        pendingPresentedResource = -1L;
+        pendingPresentedWidth = 0;
+        pendingPresentedHeight = 0;
     }
 
     @Override
@@ -487,17 +553,15 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
 
     @Override
     public void commandSourceClosed(boolean device) {
-        if (sourceClosed) {
-            resources.clearOnSourceClose();
-            bindings.clear();
-            return;
-        }
         command(SOURCE_CLOSE);
         if (activePass != null) throw new IllegalStateException("Replay source closed with an active pass");
-        sourceClosed = true;
         bindings.clear();
-        resources.clearOnSourceClose();
         currentFingerprint = SemanticFingerprint.addBoolean(currentFingerprint, device);
+        if (!device) return;
+        sourceClosed = true;
+        int invalidatedResources = resources.size();
+        resources.clearOnSourceClose();
+        completeTraceOnDeviceClose(invalidatedResources);
     }
 
     public State state() {
@@ -546,9 +610,13 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
 
     private void command(long tag) {
         requireSourceOpen();
+        if (traceWriter != null && traceAwaitingSeal) {
+            rejectTrace("A new semantic command arrived before the previous submission was sealed");
+        }
         ++currentCommandCount;
         ++totalCommandCount;
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, tag);
+        if (traceWriter != null) currentCommandKinds |= 1L << tag;
     }
 
     private void requirePass() {
@@ -571,6 +639,19 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
             }
         }
         if (bindings.references(id)) throw new IllegalStateException("Replay cannot close a bound resource");
+    }
+
+    private void completeTraceOnDeviceClose(int invalidatedResources) {
+        if (traceWriter == null) return;
+        if (traceAwaitingSeal) rejectTrace("Device closed with an unsealed semantic submission");
+        if (currentCommandCount <= 0L || currentCommandKinds == 0L) {
+            rejectTrace("Device closed without a terminal semantic transaction");
+        }
+        traceWriter.complete(currentCommandCount, currentFingerprint, currentCommandKinds, invalidatedResources);
+    }
+
+    private void rejectTrace(String message) {
+        traceWriter.reject(message);
     }
 
     public record State(boolean renderPassActive, boolean dynamicUniformPending, boolean sourceClosed,

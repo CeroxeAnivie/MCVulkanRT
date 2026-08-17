@@ -15,6 +15,8 @@ import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,10 +62,9 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     // A fresh fully visible terrain scene legitimately exceeds 1 GiB of distinct live GPU content.
     // This remains a finite guardrail; callers can lower or raise it explicitly for diagnostics.
     private static final long DEFAULT_MAXIMUM_OWNED_BYTES = 2L << 30;
+    private static final long DEFAULT_MAXIMUM_TRACE_BYTES = 64L << 20;
     private static final boolean VERIFY_FULL_DRAW_STATE =
             Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
-    private static final boolean ENABLE_REPLAY_ORACLE = VERIFY_FULL_DRAW_STATE
-            || Boolean.getBoolean("mcvulkanrt.semantic.replay");
 
     private final IdentityResourceTable resources;
     private final OwnedSemanticAssets assets;
@@ -84,12 +85,19 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
                 "mcvulkanrt.semantic.maximumNamedBindings", DEFAULT_MAXIMUM_NAMED_BINDINGS);
         long maximumOwnedBytes = nonNegativeLongProperty(
                 "mcvulkanrt.semantic.maximumOwnedBytes", DEFAULT_MAXIMUM_OWNED_BYTES);
+        Path tracePath = optionalPathProperty("mcvulkanrt.semantic.tracePath");
+        long maximumTraceBytes = positiveLongProperty(
+                "mcvulkanrt.semantic.maximumTraceBytes", DEFAULT_MAXIMUM_TRACE_BYTES);
         resources = new IdentityResourceTable(maximumResources);
         assets = new OwnedSemanticAssets(maximumResources, maximumOwnedBytes);
         stateCatalog = new SemanticStateCatalog(maximumPipelines);
         ledger = new SemanticLedger();
-        oracle = new SemanticReplayOracle(maximumResources, maximumNamedBindings, VERIFY_FULL_DRAW_STATE);
-        SemanticCommandSink sink = ENABLE_REPLAY_ORACLE
+        oracle = tracePath == null
+                ? new SemanticReplayOracle(maximumResources, maximumNamedBindings, VERIFY_FULL_DRAW_STATE)
+                : new SemanticReplayOracle(maximumResources, maximumNamedBindings, tracePath, maximumTraceBytes);
+        boolean enableReplayOracle = VERIFY_FULL_DRAW_STATE
+                || Boolean.getBoolean("mcvulkanrt.semantic.replay") || tracePath != null;
+        SemanticCommandSink sink = enableReplayOracle
                 ? new SemanticCommandFanout(ledger, oracle) : ledger;
         stream = new SynchronousSemanticStream(assets, stateCatalog, sink, maximumNamedBindings);
         executables = new PipelineExecutableCatalog(maximumPipelines);
@@ -434,6 +442,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         while (resources.hasTransientBuffers()) {
             stream.releaseResourceAfterSubmission(resources.removeLastTransientBuffer());
         }
+        oracle.sealCompletedSubmissionTrace();
         if ((ledger.submissions() & 255L) == 0L) reportState();
     }
 
@@ -609,6 +618,22 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         long value = Long.getLong(name, fallback);
         if (value < 0L) throw new IllegalArgumentException(name + " must be non-negative");
         return value;
+    }
+
+    private static long positiveLongProperty(String name, long fallback) {
+        long value = Long.getLong(name, fallback);
+        if (value <= 0L) throw new IllegalArgumentException(name + " must be positive");
+        return value;
+    }
+
+    private static Path optionalPathProperty(String name) {
+        String value = System.getProperty(name);
+        if (value == null || value.isBlank()) return null;
+        try {
+            return Path.of(value);
+        } catch (InvalidPathException invalid) {
+            throw new IllegalArgumentException(name + " is not a valid path", invalid);
+        }
     }
 
     public record State(int liveResources, int mappedPipelines, SynchronousSemanticStream.State stream,
