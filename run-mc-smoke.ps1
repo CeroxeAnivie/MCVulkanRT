@@ -30,6 +30,17 @@ using System;
 using System.Runtime.InteropServices;
 
 public static class MCVulkanRTSmokeInput {
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
+
+    public struct FocusResult {
+        public IntPtr Target;
+        public IntPtr ForegroundBefore;
+        public IntPtr ForegroundAfter;
+        public bool CandidateMatched;
+        public bool InputQueuesAttached;
+        public bool Activated;
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr window);
@@ -46,39 +57,83 @@ public static class MCVulkanRTSmokeInput {
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AttachThreadInput(uint attachThread, uint attachToThread, bool attach);
 
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
 
-    public static bool FocusWindow(IntPtr window) {
-        if (window == IntPtr.Zero) return false;
-        uint currentThread = GetCurrentThreadId();
-        uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
-        uint targetThread = GetWindowThreadProcessId(window, IntPtr.Zero);
-        bool foregroundAttached = false;
-        bool targetAttached = false;
-        try {
-            if (foregroundThread != 0 && foregroundThread != currentThread) {
-                foregroundAttached = AttachThreadInput(currentThread, foregroundThread, true);
-            }
-            if (targetThread != 0 && targetThread != currentThread && targetThread != foregroundThread) {
-                targetAttached = AttachThreadInput(currentThread, targetThread, true);
-            }
-            ShowWindowAsync(window, 9);
-            BringWindowToTop(window);
-            return SetForegroundWindow(window);
-        } finally {
-            if (targetAttached) AttachThreadInput(currentThread, targetThread, false);
-            if (foregroundAttached) AttachThreadInput(currentThread, foregroundThread, false);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr window);
+
+    private static IntPtr discoveredWindow;
+    private static uint discoveryProcessId;
+
+    public static FocusResult FocusProcessWindow(uint processId, IntPtr candidate) {
+        FocusResult result = new FocusResult();
+        IntPtr target = IsProcessWindow(candidate, processId) ? candidate : FindProcessWindow(processId);
+        result.Target = target;
+        result.CandidateMatched = target != IntPtr.Zero;
+        result.ForegroundBefore = GetForegroundWindow();
+        if (target == IntPtr.Zero || !IsWindowVisible(target)) {
+            result.ForegroundAfter = GetForegroundWindow();
+            return result;
         }
+        if (result.ForegroundBefore == target) {
+            result.ForegroundAfter = target;
+            result.Activated = true;
+            return result;
+        }
+        uint ignoredProcessId;
+        uint foregroundThread = GetWindowThreadProcessId(result.ForegroundBefore, out ignoredProcessId);
+        uint targetThread = GetWindowThreadProcessId(target, out ignoredProcessId);
+        try {
+            if (foregroundThread != 0 && targetThread != 0 && foregroundThread != targetThread) {
+                result.InputQueuesAttached = AttachThreadInput(foregroundThread, targetThread, true);
+            }
+            ShowWindowAsync(target, 9);
+            BringWindowToTop(target);
+            SetFocus(target);
+            SetForegroundWindow(target);
+            result.ForegroundAfter = GetForegroundWindow();
+            result.Activated = result.ForegroundAfter == target;
+            return result;
+        } finally {
+            if (result.InputQueuesAttached) AttachThreadInput(foregroundThread, targetThread, false);
+        }
+    }
+
+    private static bool IsProcessWindow(IntPtr window, uint processId) {
+        if (window == IntPtr.Zero || !IsWindowVisible(window)) return false;
+        uint ownerProcessId;
+        GetWindowThreadProcessId(window, out ownerProcessId);
+        return ownerProcessId == processId;
+    }
+
+    private static IntPtr FindProcessWindow(uint processId) {
+        discoveryProcessId = processId;
+        discoveredWindow = IntPtr.Zero;
+        EnumWindows(FindProcessWindowCallback, IntPtr.Zero);
+        return discoveredWindow;
+    }
+
+    private static bool FindProcessWindowCallback(IntPtr window, IntPtr parameter) {
+        if (IsProcessWindow(window, discoveryProcessId)) {
+            discoveredWindow = window;
+            return false;
+        }
+        return true;
     }
 }
 '@
@@ -277,6 +332,7 @@ $deployedJar = Join-Path (Join-Path $versionDirectory 'mods') 'MCVulkanRT-0.1.0.
 $reportPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}.json" -f [Guid]::NewGuid().ToString('N'))
 $jfrPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}.jfr" -f [Guid]::NewGuid().ToString('N'))
 $nmtPath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-nmt.txt" -f [Guid]::NewGuid().ToString('N'))
+$tracePath = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-semantic.trace" -f [Guid]::NewGuid().ToString('N'))
 $launcherLog = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-launcher.log" -f [Guid]::NewGuid().ToString('N'))
 $launcherErrorLog = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-launcher.err.log" -f [Guid]::NewGuid().ToString('N'))
 $presentMon = 'D:\PresentMon\PresentMon-2.5.1-x64.exe'
@@ -379,6 +435,8 @@ if (-not $Baseline) {
     # no asynchronous audit consumer or in-mod smoke controller.
     if ($FullObservation) {
         [void]$command.Add('-Dmcvulkanrt.capture.verifyBindingState=true')
+        [void]$command.Add("-Dmcvulkanrt.semantic.tracePath=$tracePath")
+        [void]$command.Add('-Dmcvulkanrt.semantic.maximumTraceBytes=67108864')
     }
 }
 foreach ($argument in $normalizedJvm) { [void]$command.Add($argument) }
@@ -398,6 +456,7 @@ Write-Output "world=$worldDirectory"
 Write-Output "captureReport=$reportPath"
 Write-Output "jfr=$jfrPath"
 Write-Output "nmt=$nmtPath"
+Write-Output "semanticTrace=$tracePath"
 Write-Output "presentMonCsv=$presentCsv"
 Write-Output "presentMonStdout=$presentStdout"
 Write-Output "presentMonStderr=$presentStderr"
@@ -420,6 +479,11 @@ $exitedBeforeDeadline = $false
 $presentationStoppedBeforeShutdown = $false
 $autoRotationSteps = 0
 $autoRotationFocusAttempts = 0
+$autoRotationWindowMisses = 0
+$autoRotationQueueAttachments = 0
+$autoRotationForegroundDenied = 0
+$autoRotationLastTarget = 0L
+$autoRotationLastForeground = 0L
 $autoRotationReady = $false
 $nextAutoRotationProbe = Get-Date
 try {
@@ -466,8 +530,15 @@ try {
             if ($joinedWorld) {
                 $process.Refresh()
                 $autoRotationFocusAttempts++
-                if ([MCVulkanRTSmokeInput]::FocusWindow($process.MainWindowHandle)) {
+                $focus = [MCVulkanRTSmokeInput]::FocusProcessWindow([uint32]$process.Id, $process.MainWindowHandle)
+                $autoRotationLastTarget = $focus.Target.ToInt64()
+                $autoRotationLastForeground = $focus.ForegroundAfter.ToInt64()
+                if ($focus.InputQueuesAttached) { $autoRotationQueueAttachments++ }
+                if (-not $focus.CandidateMatched) { $autoRotationWindowMisses++ }
+                if ($focus.Activated) {
                     $autoRotationReady = $true
+                } elseif ($focus.CandidateMatched) {
+                    $autoRotationForegroundDenied++
                 }
             }
         }
@@ -538,6 +609,14 @@ $presentExitCode = if ($null -eq $presentProcess) { -1 } else { $presentProcess.
 $presentError = if (Test-Path -LiteralPath $presentStderr -PathType Leaf) {
     Get-Content -LiteralPath $presentStderr -Raw -Encoding UTF8
 } else { '' }
+$traceExitCode = 0
+$traceVerifierOutput = ''
+$tracePresent = Test-Path -LiteralPath $tracePath -PathType Leaf
+$tracePartialPresent = Test-Path -LiteralPath ($tracePath + '.partial') -PathType Leaf
+if ($FullObservation -and $tracePresent) {
+    $traceVerifierOutput = (& $java '-cp' $sourceJar 'top.ceroxe.mcvulkanrt.semantic.SemanticFrameTraceVerifier' $tracePath 2>&1 | Out-String).Trim()
+    $traceExitCode = $LASTEXITCODE
+}
 
 $logPath = Join-Path $versionDirectory 'logs\latest.log'
 $log = if (Test-Path -LiteralPath $logPath -PathType Leaf) { Get-Content -LiteralPath $logPath -Raw -Encoding UTF8 } else { '' }
@@ -617,9 +696,18 @@ Write-Output "exitedBeforeDeadline=$exitedBeforeDeadline"
 Write-Output "presentationStoppedBeforeShutdown=$presentationStoppedBeforeShutdown"
 Write-Output "autoRotationSteps=$autoRotationSteps"
 Write-Output "autoRotationFocusAttempts=$autoRotationFocusAttempts"
+Write-Output "autoRotationWindowMisses=$autoRotationWindowMisses"
+Write-Output "autoRotationQueueAttachments=$autoRotationQueueAttachments"
+Write-Output "autoRotationForegroundDenied=$autoRotationForegroundDenied"
+Write-Output "autoRotationLastTarget=$autoRotationLastTarget"
+Write-Output "autoRotationLastForeground=$autoRotationLastForeground"
 Write-Output "presentMonExitCode=$presentExitCode"
 Write-Output "presentMonEventsLost=$($presentError -match 'ETW events were lost')"
 Write-Output "captureStateChecks=$stateChecks"
+Write-Output "semanticTracePresent=$tracePresent"
+Write-Output "semanticTracePartialPresent=$tracePartialPresent"
+Write-Output "semanticTraceVerifierExitCode=$traceExitCode"
+if (-not [string]::IsNullOrWhiteSpace($traceVerifierOutput)) { Write-Output $traceVerifierOutput }
 $javaToolOptionsBeforeJfr = $env:JAVA_TOOL_OPTIONS
 try {
     # JAVA_TOOL_OPTIONS is useful for the Gradle JVM workaround, but jfr.exe
@@ -700,6 +788,7 @@ if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or
     (-not $exitedBeforeDeadline -and -not $presentationStoppedBeforeShutdown) -or
     $presentError -match 'ETW events were lost' -or
     ($FullObservation -and $stateChecks -le 0L) -or
+    ($FullObservation -and (-not $tracePresent -or $tracePartialPresent -or $traceExitCode -ne 0)) -or
     -not (Test-Path -LiteralPath $jfrPath -PathType Leaf) -or -not $nmtCaptured -or $null -eq $fps -or
     $null -eq $presentedFps) {
     Write-Output 'CAPTURE_SMOKE=BLOCKED'
