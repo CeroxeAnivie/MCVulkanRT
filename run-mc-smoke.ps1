@@ -101,6 +101,23 @@ function Capture-NativeMemory([string]$Jcmd, [int]$ProcessId, [string]$Target) {
     return ($diagnostic.ExitCode -eq 0 -and $output -match 'Native Memory Tracking')
 }
 
+function Stop-PresentationCapture([string]$PresentMon, [string]$SessionName,
+    [Diagnostics.Process]$PresentationProcess) {
+    if ($null -eq $PresentationProcess) { return $true }
+    $PresentationProcess.Refresh()
+    if ($PresentationProcess.HasExited) { return $true }
+    try {
+        $stopArguments = @('--session_name', $SessionName, '--terminate_existing_session')
+        $stopProcess = Start-Process -FilePath $PresentMon -ArgumentList $stopArguments -PassThru -WindowStyle Hidden
+        $stopProcess.WaitForExit(10000) | Out-Null
+        $PresentationProcess.WaitForExit(10000) | Out-Null
+        $PresentationProcess.Refresh()
+        return $PresentationProcess.HasExited
+    } catch {
+        return $false
+    }
+}
+
 function Get-FpsSummary([string]$Java, [string]$Recording) {
     $jfr = Join-Path (Split-Path $Java -Parent) 'jfr.exe'
     if (-not (Test-Path -LiteralPath $jfr -PathType Leaf) -or
@@ -135,8 +152,24 @@ function Get-PresentedFpsSummary([string]$CsvPath) {
             [ref]$interval) -and $interval -gt 0.0
     })
     if ($rows.Count -eq 0) { return $null }
-    $latestTime = @($rows | ForEach-Object { [double]$_.'CPUStartTime' } | Measure-Object -Maximum).Maximum
-    $steadyRows = @($rows | Where-Object { [double]$_.'CPUStartTime' -ge ($latestTime - 10.0) })
+    # PresentMon 2.x emits TimeInSeconds while older builds expose
+    # CPUStartTime. A missing time axis must block the run rather than silently
+    # folding loading frames into a value presented as steady-state FPS.
+    $timeProperty = @('CPUStartTime', 'TimeInSeconds') | Where-Object {
+        $rows[0].PSObject.Properties.Name -contains $_
+    } | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($timeProperty)) { return $null }
+    $timestampedRows = @($rows | Where-Object {
+        $time = 0.0
+        [double]::TryParse([string]$_.$timeProperty,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$time)
+    })
+    if ($timestampedRows.Count -eq 0) { return $null }
+    $latestTime = @($timestampedRows | ForEach-Object { [double]$_.$timeProperty } |
+        Measure-Object -Maximum).Maximum
+    $steadyRows = @($timestampedRows | Where-Object { [double]$_.$timeProperty -ge ($latestTime - 10.0) })
     if ($steadyRows.Count -lt 30) { $steadyRows = $rows }
     $fpsSamples = @($steadyRows | ForEach-Object {
         1000.0 / [double]$_.'msBetweenDisplayChange'
@@ -257,8 +290,8 @@ if (-not (Test-Path -LiteralPath $presentMon -PathType Leaf)) { Fail "PresentMon
 if (-not (Test-Path -LiteralPath $worldDirectory -PathType Container)) { Fail "Smoke world is missing: $worldDirectory" }
 if (-not (Test-Path -LiteralPath (Join-Path $worldDirectory 'level.dat') -PathType Leaf)) { Fail "Smoke world has no level.dat: $worldDirectory" }
 
-& (Join-Path $repositoryRoot 'gradlew.bat') 'captureAuditCheck' '--no-daemon' '--console=plain'
-if ($LASTEXITCODE -ne 0) { Fail "captureAuditCheck failed with exit code $LASTEXITCODE" }
+& (Join-Path $repositoryRoot 'gradlew.bat') 'captureAuditCheck' 'semanticFoundationCheck' '--no-daemon' '--console=plain'
+if ($LASTEXITCODE -ne 0) { Fail "static verification failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) { Fail "Candidate JAR is missing: $sourceJar" }
 New-Item -ItemType Directory -Force -Path (Split-Path $deployedJar -Parent) | Out-Null
 Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
@@ -384,6 +417,7 @@ $disabledJar = $null
 $nmtCaptured = $false
 $terminatedByHarness = $false
 $exitedBeforeDeadline = $false
+$presentationStoppedBeforeShutdown = $false
 $autoRotationSteps = 0
 $autoRotationFocusAttempts = 0
 $autoRotationReady = $false
@@ -445,6 +479,14 @@ try {
     }
     $exitedBeforeDeadline = $process.HasExited
     if (-not $process.HasExited) {
+        # Stop the recorder while Minecraft is still rendering, so expected
+        # window teardown frames cannot be reported as in-world FPS stalls.
+        $presentationStoppedBeforeShutdown = Stop-PresentationCapture $presentMon $presentSessionName $presentProcess
+        if (-not $presentationStoppedBeforeShutdown) {
+            Stop-Process -Id $presentProcess.Id -Force -ErrorAction SilentlyContinue
+            $presentProcess.WaitForExit()
+            $presentationStoppedBeforeShutdown = $true
+        }
         $process.Refresh()
         $closeRequested = $process.CloseMainWindow()
         if ($closeRequested) {
@@ -507,20 +549,32 @@ $report = if ($reportPresent) { Get-Content -LiteralPath $reportPath -Raw -Encod
 $required = if ($Baseline) {
     @('CodexCapture joined the game')
 } else {
-    @('terminal submission relay active from first mixin hit', 'terminal capture:', 'CodexCapture joined the game')
+    @('terminal submission relay active from first mixin hit', 'terminal capture:', 'semantic stream:',
+        'CodexCapture joined the game')
 }
 $missing = @($required | Where-Object { $log -notmatch [regex]::Escape($_) -and $launcher -notmatch [regex]::Escape($_) })
 $capturePattern = 'terminal capture: submissions=(\d+), passes=(\d+), draws=(\d+), direct=(\d+), multi=(\d+), indirect=(\d+), resourceCreates=(\d+), resourceWrites=(\d+), binds=(\d+), presents=(\d+), borrowedBytes=(\d+), rejected=(\d+), copied=(\d+), cow=(\d+), deferred=(\d+), background=(\d+)'
 $captureMatches = @([regex]::Matches($log + "`n" + $launcher, $capturePattern))
 $capture = if ($captureMatches.Count -gt 0) { $captureMatches[-1] } else { $null }
+$semanticPattern = 'semantic stream: submissions=(\d+), directDraws=(\d+), indirectPackets=(\d+), indirectDraws=(\d+), bindings=(\d+), resourcesLive=(\d+), resourcesRegistered=(\d+), resourcesClosed=(\d+), pipelines=(\d+), borrowedWrites=(\d+), borrowedBytes=(\d+), promotedWrites=(\d+), promotedChanges=(\d+), promotedUnchanged=(\d+), sourceBytesCopied=(\d+), ownedBytes=(\d+), history=(\d+), deferred=(\d+), transientLive=(\d+), preparedPipelines=(\d+), replayCommands=(\d+), replayFingerprint=(-?\d+), replayResources=(\d+), replayDynamicPending=(true|false)'
+$semanticMatches = @([regex]::Matches($log + "`n" + $launcher, $semanticPattern))
+$semantic = if ($semanticMatches.Count -gt 0) { $semanticMatches[-1] } else { $null }
 $stateCheckMatches = @([regex]::Matches($log + "`n" + $launcher, 'stateChecks=(\d+)'))
 $stateChecks = if ($stateCheckMatches.Count -gt 0) {
     [long]$stateCheckMatches[-1].Groups[1].Value
 } else { 0L }
 $reportValid = $false
+$replayEvidenceValid = $true
+if ($FullObservation) {
+    $replayEvidenceValid = $null -ne $semantic -and
+        [long]$semantic.Groups[21].Value -gt 0 -and
+        [long]$semantic.Groups[22].Value -ne 0 -and
+        [long]$semantic.Groups[23].Value -gt 0 -and
+        $semantic.Groups[24].Value -eq 'false'
+}
 if ($Baseline) {
     $reportValid = -not $reportPresent -and $log -notmatch 'terminal submission relay active from first mixin hit'
-} elseif ($null -ne $capture) {
+} elseif ($null -ne $capture -and $null -ne $semantic) {
     $reportValid = ([long]$capture.Groups[1].Value -gt 0 -and
         [long]$capture.Groups[2].Value -gt 0 -and
         [long]$capture.Groups[3].Value -gt 0 -and
@@ -532,7 +586,26 @@ if ($Baseline) {
         [long]$capture.Groups[13].Value -eq 0 -and
         [long]$capture.Groups[14].Value -eq 0 -and
         [long]$capture.Groups[15].Value -eq 0 -and
-        [long]$capture.Groups[16].Value -eq 0)
+        [long]$capture.Groups[16].Value -eq 0 -and
+        [long]$semantic.Groups[1].Value -gt 0 -and
+        ([long]$semantic.Groups[2].Value + [long]$semantic.Groups[4].Value) -gt 0 -and
+        [long]$semantic.Groups[5].Value -gt 0 -and
+        [long]$semantic.Groups[6].Value -gt 0 -and
+        [long]$semantic.Groups[7].Value -gt 0 -and
+        [long]$semantic.Groups[8].Value -ge 0 -and
+        ([long]$semantic.Groups[7].Value - [long]$semantic.Groups[8].Value) -eq [long]$semantic.Groups[6].Value -and
+        [long]$semantic.Groups[9].Value -gt 0 -and
+        [long]$semantic.Groups[10].Value -gt 0 -and
+        [long]$semantic.Groups[11].Value -gt 0 -and
+        [long]$semantic.Groups[12].Value -gt 0 -and
+        [long]$semantic.Groups[13].Value -gt 0 -and
+        [long]$semantic.Groups[14].Value -ge 0 -and
+        [long]$semantic.Groups[15].Value -gt 0 -and
+        [long]$semantic.Groups[16].Value -gt 0 -and
+        [long]$semantic.Groups[17].Value -eq 0 -and
+        [long]$semantic.Groups[18].Value -eq 0 -and
+        [long]$semantic.Groups[19].Value -eq 0 -and
+        [long]$semantic.Groups[20].Value -gt 0 -and $replayEvidenceValid)
 }
 Write-Output "processExitCode=$processExitCode"
 Write-Output "reportPresent=$reportPresent"
@@ -541,6 +614,7 @@ Write-Output "jfrPresent=$(Test-Path -LiteralPath $jfrPath -PathType Leaf)"
 Write-Output "nmtPresent=$nmtCaptured"
 Write-Output "terminatedByHarness=$terminatedByHarness"
 Write-Output "exitedBeforeDeadline=$exitedBeforeDeadline"
+Write-Output "presentationStoppedBeforeShutdown=$presentationStoppedBeforeShutdown"
 Write-Output "autoRotationSteps=$autoRotationSteps"
 Write-Output "autoRotationFocusAttempts=$autoRotationFocusAttempts"
 Write-Output "presentMonExitCode=$presentExitCode"
@@ -595,8 +669,35 @@ if ($null -ne $capture) {
     Write-Output "captureDeferred=$($capture.Groups[15].Value)"
     Write-Output "captureBackground=$($capture.Groups[16].Value)"
 }
+if ($null -ne $semantic) {
+    Write-Output "semanticSubmissions=$($semantic.Groups[1].Value)"
+    Write-Output "semanticDirectDraws=$($semantic.Groups[2].Value)"
+    Write-Output "semanticIndirectPackets=$($semantic.Groups[3].Value)"
+    Write-Output "semanticIndirectDraws=$($semantic.Groups[4].Value)"
+    Write-Output "semanticBindings=$($semantic.Groups[5].Value)"
+    Write-Output "semanticResourcesLive=$($semantic.Groups[6].Value)"
+    Write-Output "semanticResourcesRegistered=$($semantic.Groups[7].Value)"
+    Write-Output "semanticResourcesClosed=$($semantic.Groups[8].Value)"
+    Write-Output "semanticPipelines=$($semantic.Groups[9].Value)"
+    Write-Output "semanticBorrowedWrites=$($semantic.Groups[10].Value)"
+    Write-Output "semanticBorrowedBytes=$($semantic.Groups[11].Value)"
+    Write-Output "semanticPromotedWrites=$($semantic.Groups[12].Value)"
+    Write-Output "semanticPromotedChanges=$($semantic.Groups[13].Value)"
+    Write-Output "semanticPromotedUnchanged=$($semantic.Groups[14].Value)"
+    Write-Output "semanticSourceBytesCopied=$($semantic.Groups[15].Value)"
+    Write-Output "semanticOwnedBytes=$($semantic.Groups[16].Value)"
+    Write-Output "semanticHistory=$($semantic.Groups[17].Value)"
+    Write-Output "semanticDeferred=$($semantic.Groups[18].Value)"
+    Write-Output "semanticTransientLive=$($semantic.Groups[19].Value)"
+    Write-Output "semanticPreparedPipelines=$($semantic.Groups[20].Value)"
+    Write-Output "semanticReplayCommands=$($semantic.Groups[21].Value)"
+    Write-Output "semanticReplayFingerprint=$($semantic.Groups[22].Value)"
+    Write-Output "semanticReplayResources=$($semantic.Groups[23].Value)"
+    Write-Output "semanticReplayDynamicPending=$($semantic.Groups[24].Value)"
+}
 if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or -not $reportValid -or
     ($AutoRotate -and $autoRotationSteps -lt 200) -or $presentExitCode -ne 0 -or
+    (-not $exitedBeforeDeadline -and -not $presentationStoppedBeforeShutdown) -or
     $presentError -match 'ETW events were lost' -or
     ($FullObservation -and $stateChecks -le 0L) -or
     -not (Test-Path -LiteralPath $jfrPath -PathType Leaf) -or -not $nmtCaptured -or $null -eq $fps -or

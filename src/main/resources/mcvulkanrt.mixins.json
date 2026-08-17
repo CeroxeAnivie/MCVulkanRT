@@ -8,11 +8,13 @@
     "MCVulkanRTGlCommandEncoderMixin",
     "MCVulkanRTGlDeviceMixin",
     "MCVulkanRTGlFallbackTransientMemoryMixin",
+    "MCVulkanRTGlFallbackAllocationMixin",
     "MCVulkanRTGlFenceMixin",
     "MCVulkanRTGlPersistentTransientMemoryMixin",
     "MCVulkanRTGlQueryPoolMixin",
     "MCVulkanRTGlRenderPassMixin",
     "MCVulkanRTGlSamplerMixin",
+    "MCVulkanRTShaderCompilationKeyAccessor",
     "MCVulkanRTGlTextureMixin",
     "MCVulkanRTGlTextureViewMixin",
     "MCVulkanRTTextureBindingMixin"

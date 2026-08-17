@@ -7,6 +7,7 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.GpuQueryPool;
 import com.mojang.blaze3d.systems.RenderPassDescriptor;
+import com.mojang.blaze3d.shaders.ShaderType;
 import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
@@ -16,6 +17,8 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.List;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.resources.Identifier;
 import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
 
@@ -50,6 +53,15 @@ public interface BorrowedSubmissionObserver {
     default void transientSliceAllocated(GpuBufferSlice slice, boolean cpuMapped) {
     }
 
+    /**
+     * Reports a fallback allocator's backing buffer. The fallback path creates
+     * this {@link GpuBuffer} below {@code GlDevice.createBuffer}, so it cannot
+     * be observed by the normal persistent-buffer creation hook. It remains a
+     * live handle until the allocator rotates and closes the backing block.
+     */
+    default void transientBackingCreated(GpuBuffer buffer, int usage, long size) {
+    }
+
     default void transientUploaded(List<ByteBuffer> sources, GpuBufferSlice destination,
             List<GpuBufferSlice> destinations, long alignment) {
     }
@@ -64,6 +76,16 @@ public interface BorrowedSubmissionObserver {
     }
 
     default void renderPassEnded() {
+    }
+
+    default void shaderExecutablePrepared(Identifier shader, ShaderType type, ShaderDefines defines,
+            String source) {
+    }
+
+    default void pipelineExecutablePrepared(RenderPipeline pipeline) {
+    }
+
+    default void pipelineCacheCleared() {
     }
 
     default void pipelineBound(BorrowedRenderPassView pass, RenderPipeline pipeline) {
