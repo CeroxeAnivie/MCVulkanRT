@@ -70,6 +70,9 @@ public final class MixinTargetBytecodeSelfTest {
                 {"createBuffer", "(Ljava/util/function/Supplier;IJ)Lcom/mojang/blaze3d/buffers/GpuBuffer;"},
                 {"createBuffer", "(Ljava/util/function/Supplier;ILjava/nio/ByteBuffer;)Lcom/mojang/blaze3d/buffers/GpuBuffer;"},
                 {"createTimestampQueryPool", "(I)Lcom/mojang/blaze3d/systems/GpuQueryPool;"},
+                {"clearPipelineCache", "()V"},
+                {"compileShader", "(Lcom/mojang/blaze3d/opengl/GlDevice$ShaderCompilationKey;Lcom/mojang/blaze3d/shaders/ShaderSource;)Lcom/mojang/blaze3d/opengl/GlShaderModule;"},
+                {"compilePipeline", "(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lcom/mojang/blaze3d/shaders/ShaderSource;)Lcom/mojang/blaze3d/opengl/GlRenderPipeline;"},
                 {"close", "()V"}
         };
         requireMethods(shape, methods);
@@ -85,6 +88,7 @@ public final class MixinTargetBytecodeSelfTest {
         requireMethods(read("com/mojang/blaze3d/opengl/GlTransientMemory$PersistentMapping"), persistentMethods);
 
         String[][] fallbackMethods = {
+                {"allocateGlBlock", "(J)Lcom/mojang/blaze3d/opengl/GlTransientMemory$Fallback$GlAllocation;"},
                 {"allocateStaging", "(JJIJJ)Lcom/mojang/blaze3d/buffers/GpuBufferSlice$MappedView;"},
                 {"allocateGpu", "(JJIJJ)Lcom/mojang/blaze3d/buffers/GpuBufferSlice;"},
                 {"uploadGpu", "(Ljava/util/List;JIJJ)Lcom/mojang/blaze3d/buffers/GpuBufferSlice;"},

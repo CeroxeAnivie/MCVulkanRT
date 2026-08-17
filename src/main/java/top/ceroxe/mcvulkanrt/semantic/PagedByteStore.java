@@ -1,0 +1,374 @@
+package top.ceroxe.mcvulkanrt.semantic;
+
+import java.nio.ByteBuffer;
+import java.util.BitSet;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Objects;
+
+/** Sparse, bounded current-content storage shared by all semantic resources. */
+final class PagedByteStore {
+    private final long maximumOwnedBytes;
+    private final int pageSize;
+    private final byte[] transferScratch;
+    private final Map<ContentKey, PagedContent> contentByPlane = new HashMap<>();
+    private long ownedBytes;
+
+    PagedByteStore(long maximumOwnedBytes, int pageSize) {
+        this.maximumOwnedBytes = maximumOwnedBytes;
+        this.pageSize = pageSize;
+        this.transferScratch = new byte[pageSize];
+    }
+
+    WriteResult promote(SemanticContentSlice destination, long capacity, BorrowedByteWindow source) {
+        int length = Math.toIntExact(destination.length());
+        if (source.length() != length) {
+            throw new IllegalArgumentException("Borrowed byte count differs from the destination slice");
+        }
+        if (length == 0) return WriteResult.UNCHANGED;
+        ContentKey key = new ContentKey(destination.resource(), destination.plane());
+        PagedContent content = contentByPlane.get(key);
+        long additional = requiredPageCharge(content, capacity, destination.offset(), destination.length());
+        reserve(additional);
+        content = contentByPlane.computeIfAbsent(key, ignored -> new PagedContent());
+        ensurePages(content, capacity, destination.offset(), destination.length());
+        // Read each borrowed range once. The scratch page lets us compare the
+        // previous owned bytes and publish changed bytes without the old
+        // compare-then-copy double scan that ran on every upload.
+        if (!copyBorrowedBytesIfChanged(content, destination.offset(), source, 0, length)) {
+            return WriteResult.UNCHANGED;
+        }
+        ownedBytes = Math.addExact(ownedBytes, additional);
+        return new WriteResult(true, length, additional);
+    }
+
+    WriteResult promoteTexture(SemanticResourceDescriptor.Texture texture, SemanticTextureRegion destination,
+            BorrowedByteWindow source) {
+        int texelBytes = texture.format().byteSize();
+        int rowBytes = Math.multiplyExact(destination.width(), texelBytes);
+        int sourceLength = Math.multiplyExact(rowBytes, destination.height());
+        if (source.length() != sourceLength) {
+            throw new IllegalArgumentException("Borrowed byte count differs from the texture region");
+        }
+        int plane = texture.plane(destination.mipLevel(), destination.layer());
+        int rowStride = Math.multiplyExact(texture.mipWidth(destination.mipLevel()), texelBytes);
+        long firstRowOffset = Math.multiplyExact((long)destination.y(), rowStride)
+                + Math.multiplyExact((long)destination.x(), texelBytes);
+        ContentKey key = new ContentKey(destination.texture(), plane);
+        PagedContent content = contentByPlane.get(key);
+        long capacity = texture.contentPlaneCapacity(plane);
+        long additional = requiredTexturePageCharge(content, capacity, firstRowOffset, rowStride,
+                rowBytes, destination.height());
+        reserve(additional);
+        content = contentByPlane.computeIfAbsent(key, ignored -> new PagedContent());
+        boolean changed = false;
+        for (int row = 0; row < destination.height(); ++row) {
+            long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
+            ensurePages(content, capacity, rowOffset, rowBytes);
+            changed |= copyBorrowedBytesIfChanged(content, rowOffset, source,
+                    Math.multiplyExact(row, rowBytes), rowBytes);
+        }
+        if (!changed) return WriteResult.UNCHANGED;
+        ownedBytes = Math.addExact(ownedBytes, additional);
+        return new WriteResult(true, sourceLength, additional);
+    }
+
+    WriteResult copy(SemanticContentSlice source, SemanticContentSlice destination, long destinationCapacity) {
+        if (source.length() != destination.length()) {
+            throw new IllegalArgumentException("Resource copy lengths differ");
+        }
+        requireKnown(source);
+        if (source.length() == 0L || ownedRangesEqual(source, destination)) return WriteResult.UNCHANGED;
+        ContentKey destinationKey = new ContentKey(destination.resource(), destination.plane());
+        PagedContent destinationContent = contentByPlane.get(destinationKey);
+        long additional = requiredPageCharge(destinationContent, destinationCapacity,
+                destination.offset(), destination.length());
+        reserve(additional);
+        destinationContent = contentByPlane.computeIfAbsent(destinationKey, ignored -> new PagedContent());
+        ensurePages(destinationContent, destinationCapacity, destination.offset(), destination.length());
+        PagedContent sourceContent = contentByPlane.get(new ContentKey(source.resource(), source.plane()));
+        boolean samePlane = source.resource().equals(destination.resource()) && source.plane() == destination.plane();
+        copyOwnedBytes(sourceContent, source.offset(), destinationContent, destination.offset(),
+                source.length(), samePlane);
+        ownedBytes = Math.addExact(ownedBytes, additional);
+        return new WriteResult(true, 0L, additional);
+    }
+
+    void read(SemanticContentSlice source, ByteBuffer destination) {
+        Objects.requireNonNull(destination, "destination");
+        requireKnown(source);
+        int length = Math.toIntExact(source.length());
+        if (destination.remaining() < length) {
+            throw new IllegalArgumentException("Destination does not have enough remaining bytes");
+        }
+        PagedContent content = contentByPlane.get(new ContentKey(source.resource(), source.plane()));
+        long absoluteOffset = source.offset();
+        int written = 0;
+        while (written < length) {
+            OwnedPage page = content.pages.get(absoluteOffset / pageSize);
+            int pageOffset = (int)(absoluteOffset % pageSize);
+            int chunk = Math.min(length - written, page.data.length - pageOffset);
+            destination.put(page.data, pageOffset, chunk);
+            absoluteOffset += chunk;
+            written += chunk;
+        }
+    }
+
+    void invalidate(SemanticContentSlice slice) {
+        invalidateRange(new ContentKey(slice.resource(), slice.plane()), slice.offset(), slice.length());
+    }
+
+    void invalidateTexture(SemanticResourceDescriptor.Texture texture, SemanticTextureRegion region) {
+        int texelBytes = texture.format().byteSize();
+        int rowBytes = Math.multiplyExact(region.width(), texelBytes);
+        int rowStride = Math.multiplyExact(texture.mipWidth(region.mipLevel()), texelBytes);
+        long firstRowOffset = Math.multiplyExact((long)region.y(), rowStride)
+                + Math.multiplyExact((long)region.x(), texelBytes);
+        ContentKey key = new ContentKey(region.texture(), texture.plane(region.mipLevel(), region.layer()));
+        for (int row = 0; row < region.height(); ++row) {
+            long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
+            invalidateRange(key, rowOffset, rowBytes);
+        }
+    }
+
+    void invalidateResource(SemanticResourceId resource) {
+        releaseResource(resource);
+    }
+
+    void releaseResource(SemanticResourceId resource) {
+        Iterator<Map.Entry<ContentKey, PagedContent>> iterator = contentByPlane.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<ContentKey, PagedContent> entry = iterator.next();
+            if (!entry.getKey().resource.equals(resource)) continue;
+            release(entry.getValue());
+            iterator.remove();
+        }
+    }
+
+    long ownedBytes() {
+        return ownedBytes;
+    }
+
+    private long requiredPageCharge(PagedContent content, long capacity, long offset, long length) {
+        if (length == 0L) return 0L;
+        long firstPage = offset / pageSize;
+        long lastPage = (offset + length - 1L) / pageSize;
+        long charge = 0L;
+        for (long pageIndex = firstPage; pageIndex <= lastPage; ++pageIndex) {
+            if (content == null || !content.pages.containsKey(pageIndex)) {
+                charge = Math.addExact(charge, OwnedPage.charge(pageLength(capacity, pageIndex)));
+            }
+        }
+        return charge;
+    }
+
+    private long requiredTexturePageCharge(PagedContent content, long capacity, long firstRowOffset,
+            int rowStride, int rowBytes, int height) {
+        long charge = 0L;
+        long lastCountedPage = -1L;
+        for (int row = 0; row < height; ++row) {
+            long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
+            long firstPage = rowOffset / pageSize;
+            long lastPage = (rowOffset + rowBytes - 1L) / pageSize;
+            for (long pageIndex = Math.max(firstPage, lastCountedPage + 1L);
+                    pageIndex <= lastPage; ++pageIndex) {
+                if (content == null || !content.pages.containsKey(pageIndex)) {
+                    charge = Math.addExact(charge, OwnedPage.charge(pageLength(capacity, pageIndex)));
+                }
+            }
+            lastCountedPage = Math.max(lastCountedPage, lastPage);
+        }
+        return charge;
+    }
+
+    private void reserve(long additional) {
+        if (additional > maximumOwnedBytes - ownedBytes) {
+            throw new IllegalStateException("Semantic owned-byte capacity exceeded: " + maximumOwnedBytes);
+        }
+    }
+
+    private void ensurePages(PagedContent content, long capacity, long offset, long length) {
+        if (length == 0L) return;
+        long firstPage = offset / pageSize;
+        long lastPage = (offset + length - 1L) / pageSize;
+        for (long pageIndex = firstPage; pageIndex <= lastPage; ++pageIndex) {
+            int bytes = pageLength(capacity, pageIndex);
+            content.pages.computeIfAbsent(pageIndex, ignored -> new OwnedPage(bytes));
+        }
+    }
+
+    private int pageLength(long capacity, long pageIndex) {
+        long pageStart = Math.multiplyExact(pageIndex, pageSize);
+        return Math.toIntExact(Math.min(pageSize, capacity - pageStart));
+    }
+
+    private boolean copyBorrowedBytesIfChanged(PagedContent content, long offset, BorrowedByteWindow source,
+            int sourceOffset, int length) {
+        long absoluteOffset = offset;
+        int copied = 0;
+        boolean changed = false;
+        while (copied < length) {
+            OwnedPage page = content.pages.get(absoluteOffset / pageSize);
+            int pageOffset = (int)(absoluteOffset % pageSize);
+            int chunk = Math.min(length - copied, page.data.length - pageOffset);
+            source.copyTo(sourceOffset + copied, transferScratch, 0, chunk);
+            boolean known = page.known.nextClearBit(pageOffset) >= pageOffset + chunk;
+            if (!known || !bytesEqual(page.data, pageOffset, transferScratch, 0, chunk)) {
+                changed = true;
+                System.arraycopy(transferScratch, 0, page.data, pageOffset, chunk);
+                page.known.set(pageOffset, pageOffset + chunk);
+            }
+            absoluteOffset += chunk;
+            copied += chunk;
+        }
+        return changed;
+    }
+
+    private static boolean bytesEqual(byte[] left, int leftOffset, byte[] right, int rightOffset, int length) {
+        return Arrays.mismatch(left, leftOffset, leftOffset + length,
+                right, rightOffset, rightOffset + length) < 0;
+    }
+
+    private void requireKnown(SemanticContentSlice slice) {
+        if (slice.length() == 0L) return;
+        PagedContent content = contentByPlane.get(new ContentKey(slice.resource(), slice.plane()));
+        if (content == null) throw new IllegalStateException("Source content has not been promoted");
+        long absoluteOffset = slice.offset();
+        long remaining = slice.length();
+        while (remaining > 0L) {
+            OwnedPage page = content.pages.get(absoluteOffset / pageSize);
+            if (page == null) throw new IllegalStateException("Source content has an unknown page");
+            int pageOffset = (int)(absoluteOffset % pageSize);
+            int chunk = (int)Math.min(remaining, page.data.length - pageOffset);
+            if (page.known.nextClearBit(pageOffset) < pageOffset + chunk) {
+                throw new IllegalStateException("Source content has unknown bytes");
+            }
+            absoluteOffset += chunk;
+            remaining -= chunk;
+        }
+    }
+
+    private boolean ownedRangesEqual(SemanticContentSlice source, SemanticContentSlice destination) {
+        PagedContent sourceContent = contentByPlane.get(new ContentKey(source.resource(), source.plane()));
+        PagedContent destinationContent = contentByPlane.get(
+                new ContentKey(destination.resource(), destination.plane()));
+        if (destinationContent == null) return false;
+        long sourceOffset = source.offset();
+        long destinationOffset = destination.offset();
+        long remaining = source.length();
+        while (remaining > 0L) {
+            OwnedPage sourcePage = sourceContent.pages.get(sourceOffset / pageSize);
+            OwnedPage destinationPage = destinationContent.pages.get(destinationOffset / pageSize);
+            if (destinationPage == null) return false;
+            int sourceInPage = (int)(sourceOffset % pageSize);
+            int destinationInPage = (int)(destinationOffset % pageSize);
+            int chunk = (int)Math.min(remaining,
+                    Math.min(sourcePage.data.length - sourceInPage, destinationPage.data.length - destinationInPage));
+            if (destinationPage.known.nextClearBit(destinationInPage) < destinationInPage + chunk) return false;
+            for (int i = 0; i < chunk; ++i) {
+                if (sourcePage.data[sourceInPage + i] != destinationPage.data[destinationInPage + i]) return false;
+            }
+            sourceOffset += chunk;
+            destinationOffset += chunk;
+            remaining -= chunk;
+        }
+        return true;
+    }
+
+    private void copyOwnedBytes(PagedContent source, long sourceOffset, PagedContent destination,
+            long destinationOffset, long length, boolean samePlane) {
+        boolean backwards = samePlane && destinationOffset > sourceOffset && destinationOffset < sourceOffset + length;
+        long processed = 0L;
+        while (processed < length) {
+            int chunk = (int)Math.min(transferScratch.length, length - processed);
+            long logicalOffset = backwards ? length - processed - chunk : processed;
+            readIntoScratch(source, sourceOffset + logicalOffset, chunk);
+            writeFromScratch(destination, destinationOffset + logicalOffset, chunk);
+            processed += chunk;
+        }
+    }
+
+    private void readIntoScratch(PagedContent source, long offset, int length) {
+        int copied = 0;
+        while (copied < length) {
+            OwnedPage page = source.pages.get(offset / pageSize);
+            int pageOffset = (int)(offset % pageSize);
+            int chunk = Math.min(length - copied, page.data.length - pageOffset);
+            System.arraycopy(page.data, pageOffset, transferScratch, copied, chunk);
+            offset += chunk;
+            copied += chunk;
+        }
+    }
+
+    private void writeFromScratch(PagedContent destination, long offset, int length) {
+        int copied = 0;
+        while (copied < length) {
+            OwnedPage page = destination.pages.get(offset / pageSize);
+            int pageOffset = (int)(offset % pageSize);
+            int chunk = Math.min(length - copied, page.data.length - pageOffset);
+            System.arraycopy(transferScratch, copied, page.data, pageOffset, chunk);
+            page.known.set(pageOffset, pageOffset + chunk);
+            offset += chunk;
+            copied += chunk;
+        }
+    }
+
+    private void invalidateRange(ContentKey key, long offset, long length) {
+        PagedContent content = contentByPlane.get(key);
+        if (content == null || length == 0L) return;
+        long absoluteOffset = offset;
+        long remaining = length;
+        while (remaining > 0L) {
+            long pageIndex = absoluteOffset / pageSize;
+            int pageOffset = (int)(absoluteOffset % pageSize);
+            OwnedPage page = content.pages.get(pageIndex);
+            int pageCapacity = page != null ? page.data.length : pageSize;
+            int chunk = (int)Math.min(remaining, pageCapacity - pageOffset);
+            if (page != null) {
+                page.known.clear(pageOffset, pageOffset + chunk);
+                if (page.known.isEmpty()) {
+                    content.pages.remove(pageIndex);
+                    ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+                }
+            }
+            absoluteOffset += chunk;
+            remaining -= chunk;
+        }
+        if (content.pages.isEmpty()) contentByPlane.remove(key);
+    }
+
+    private void release(PagedContent content) {
+        for (OwnedPage page : content.pages.values()) {
+            ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+        }
+    }
+
+    record WriteResult(boolean changed, long sourceBytesCopied, long newlyOwnedBytes) {
+        private static final WriteResult UNCHANGED = new WriteResult(false, 0L, 0L);
+    }
+
+    private record ContentKey(SemanticResourceId resource, int plane) {
+    }
+
+    private static final class PagedContent {
+        private final Map<Long, OwnedPage> pages = new HashMap<>();
+    }
+
+    private static final class OwnedPage {
+        private final byte[] data;
+        private final BitSet known;
+        private final long charge;
+
+        private OwnedPage(int bytes) {
+            this.data = new byte[bytes];
+            this.known = new BitSet(bytes);
+            this.charge = charge(bytes);
+        }
+
+        private static long charge(int bytes) {
+            return Math.addExact(bytes, (bytes + 7L) / 8L);
+        }
+    }
+}

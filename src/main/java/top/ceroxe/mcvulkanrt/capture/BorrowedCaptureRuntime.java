@@ -7,6 +7,7 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.GpuQueryPool;
 import com.mojang.blaze3d.systems.RenderPassDescriptor;
+import com.mojang.blaze3d.shaders.ShaderType;
 import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
@@ -17,6 +18,8 @@ import java.nio.IntBuffer;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.resources.Identifier;
 import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
 import org.slf4j.Logger;
@@ -104,6 +107,17 @@ public final class BorrowedCaptureRuntime {
         observer.transientSliceAllocated(slice, cpuMapped);
     }
 
+    /**
+     * Fallback transient memory creates its block buffer directly through
+     * BufferStorage. Treat that physical allocation as a buffer-creation event
+     * so its later Direct.close callback has a matching identity-table entry.
+     */
+    public void transientBackingCreated(GpuBuffer buffer, int usage, long size) {
+        enter(CaptureSurface.BUFFER_CREATE);
+        require(buffer != null && size >= 0L, "invalid transient backing creation");
+        observer.transientBackingCreated(buffer, usage, size);
+    }
+
     public void transientUploaded(List<ByteBuffer> sources, GpuBufferSlice destination,
             List<GpuBufferSlice> destinations, long alignment) {
         enter(CaptureSurface.TRANSIENT_UPLOAD);
@@ -152,6 +166,25 @@ public final class BorrowedCaptureRuntime {
     public void renderPassEnded() {
         enter(CaptureSurface.RENDER_PASS_END);
         observer.renderPassEnded();
+    }
+
+    public void shaderExecutablePrepared(Identifier shader, ShaderType type, ShaderDefines defines,
+            String source) {
+        enter(CaptureSurface.SHADER_EXECUTABLE_PREPARE);
+        require(shader != null && type != null && defines != null && source != null,
+                "invalid prepared shader executable");
+        observer.shaderExecutablePrepared(shader, type, defines, source);
+    }
+
+    public void pipelineExecutablePrepared(RenderPipeline pipeline) {
+        enter(CaptureSurface.PIPELINE_EXECUTABLE_PREPARE);
+        require(pipeline != null, "invalid prepared pipeline executable");
+        observer.pipelineExecutablePrepared(pipeline);
+    }
+
+    public void pipelineCacheCleared() {
+        enter(CaptureSurface.PIPELINE_CACHE_CLEAR);
+        observer.pipelineCacheCleared();
     }
 
     public void pipelineBound(Object pass, RenderPipeline pipeline) {
@@ -280,7 +313,13 @@ public final class BorrowedCaptureRuntime {
         enter(CaptureSurface.TEXTURE_WRITE);
         require(destination != null && source != null && mipLevel >= 0 && depthOrLayer >= 0 && destinationX >= 0
                 && destinationY >= 0 && width > 0 && height > 0, "invalid texture write");
-        borrowedBytes += source.remaining();
+        long requiredBytes = Math.multiplyExact(Math.multiplyExact((long)width, height),
+                destination.getFormat().blockSize());
+        require(source.remaining() >= requiredBytes, "texture source does not cover its destination region");
+        // OpenGL consumes only the configured rectangle. Accounting an unused
+        // suffix as captured input would make the capture ledger overstate the
+        // actual submitted transaction and weaken the no-loss audit.
+        borrowedBytes += requiredBytes;
         observer.textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
     }
 

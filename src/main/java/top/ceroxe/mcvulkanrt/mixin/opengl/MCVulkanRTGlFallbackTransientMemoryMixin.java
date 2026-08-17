@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.mixin.opengl;
 
+import com.mojang.blaze3d.opengl.GlBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -18,6 +19,16 @@ public abstract class MCVulkanRTGlFallbackTransientMemoryMixin {
         GpuBufferSlice.MappedView mappedView = callback.getReturnValue();
         ((BorrowedMappedViewState)(Object)mappedView).mcvulkanrt$markWritable();
         BorrowedCaptureRuntime.get().transientSliceAllocated(mappedView.slice(), true);
+    }
+
+    @Inject(method = "allocateGlBlock", at = @At("RETURN"), remap = false)
+    private void mcvulkanrt$backingAllocated(long size, CallbackInfoReturnable<?> callback) {
+        Object allocation = callback.getReturnValue();
+        if (!(allocation instanceof MCVulkanRTGlFallbackAllocationAccessor view)) {
+            throw new IllegalStateException("Fallback transient allocation accessor was not applied");
+        }
+        GlBuffer buffer = view.mcvulkanrt$glBuffer();
+        BorrowedCaptureRuntime.get().transientBackingCreated(buffer, 40, size);
     }
 
     @Inject(method = "allocateGpu", at = @At("RETURN"), remap = false)

@@ -1,0 +1,248 @@
+package top.ceroxe.mcvulkanrt.semantic;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Bounded ownership boundary for persistent platform-independent resources.
+ * It keeps one current content version per resource and delegates sparse bytes
+ * to a paged store; no previous version or command history is retained.
+ */
+public final class OwnedSemanticAssets {
+    public static final int DEFAULT_PAGE_SIZE = 64 * 1024;
+
+    private final int maximumResources;
+    private final long maximumOwnedBytes;
+    private final PagedByteStore byteStore;
+    private final Map<SemanticResourceId, ResourceEntry> resources = new HashMap<>();
+    private long changedPromotions;
+    private long unchangedPromotions;
+    private long sourceBytesCopied;
+    private long internalTransferBytes;
+    private long externalMutations;
+
+    public OwnedSemanticAssets(int maximumResources, long maximumOwnedBytes) {
+        this(maximumResources, maximumOwnedBytes, DEFAULT_PAGE_SIZE);
+    }
+
+    public OwnedSemanticAssets(int maximumResources, long maximumOwnedBytes, int pageSize) {
+        if (maximumResources <= 0 || maximumOwnedBytes < 0L || pageSize < 256
+                || Integer.bitCount(pageSize) != 1) {
+            throw new IllegalArgumentException("Invalid semantic asset limits");
+        }
+        this.maximumResources = maximumResources;
+        this.maximumOwnedBytes = maximumOwnedBytes;
+        this.byteStore = new PagedByteStore(maximumOwnedBytes, pageSize);
+    }
+
+    public void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(descriptor, "descriptor");
+        if (resources.containsKey(id)) {
+            throw new IllegalStateException("Resource is already registered: " + id.value());
+        }
+        if (resources.size() >= maximumResources) {
+            throw new IllegalStateException("Semantic resource capacity exceeded: " + maximumResources);
+        }
+        ResourceEntry texture = null;
+        int updatedDependentViews = 0;
+        if (descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            texture = requireOpenResource(view.texture());
+            if (!(texture.descriptor instanceof SemanticResourceDescriptor.Texture textureDescriptor)
+                    || view.baseMipLevel() > textureDescriptor.mipLevels() - view.mipLevels()) {
+                throw new IllegalArgumentException("Texture view does not fit its texture");
+            }
+            updatedDependentViews = Math.incrementExact(texture.dependentViews);
+        }
+        resources.put(id, new ResourceEntry(descriptor));
+        // Commit the dependency only after the view entry is published. A
+        // failed map mutation therefore cannot strand a phantom dependency
+        // that keeps texture storage alive forever.
+        if (texture != null) texture.dependentViews = updatedDependentViews;
+    }
+
+    public SemanticResourceDescriptor descriptor(SemanticResourceId id) {
+        return requireOpenResource(id).descriptor;
+    }
+
+    public long contentVersion(SemanticResourceId id) {
+        return requireOpenResource(id).contentVersion;
+    }
+
+    public ContentPromotion promote(SemanticContentSlice destination, BorrowedByteWindow source) {
+        Objects.requireNonNull(source, "source");
+        ResourceEntry entry = requireStorage(destination);
+        PagedByteStore.WriteResult result = byteStore.promote(destination,
+                entry.descriptor.contentPlaneCapacity(destination.plane()), source);
+        return recordPromotion(entry, result);
+    }
+
+    public ContentPromotion promoteTexture(SemanticTextureRegion destination, BorrowedByteWindow source) {
+        Objects.requireNonNull(destination, "destination");
+        Objects.requireNonNull(source, "source");
+        ResourceEntry entry = requireOpenResource(destination.texture());
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalArgumentException("Texture promotion destination is not a texture");
+        }
+        validateTextureRegion(texture, destination);
+        return recordPromotion(entry, byteStore.promoteTexture(texture, destination, source));
+    }
+
+    public ContentPromotion copy(SemanticContentSlice source, SemanticContentSlice destination) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(destination, "destination");
+        ResourceEntry sourceEntry = requireStorage(source);
+        ResourceEntry destinationEntry = requireStorage(destination);
+        PagedByteStore.WriteResult result = byteStore.copy(source, destination,
+                destinationEntry.descriptor.contentPlaneCapacity(destination.plane()));
+        if (!result.changed()) {
+            return new ContentPromotion(destinationEntry.contentVersion, false, 0L, 0L);
+        }
+        internalTransferBytes = Math.addExact(internalTransferBytes, source.length());
+        destinationEntry.contentVersion = Math.incrementExact(destinationEntry.contentVersion);
+        return new ContentPromotion(destinationEntry.contentVersion, true, 0L, result.newlyOwnedBytes());
+    }
+
+    public void read(SemanticContentSlice source, ByteBuffer destination) {
+        requireStorage(source);
+        byteStore.read(source, destination);
+    }
+
+    public long markExternallyModified(SemanticResourceId id) {
+        ResourceEntry entry = requireOpenResource(id);
+        if (entry.descriptor.contentPlaneCount() == 0) {
+            throw new IllegalArgumentException("Resource does not contain mutable storage");
+        }
+        byteStore.invalidateResource(id);
+        return recordExternalMutation(entry);
+    }
+
+    public long markExternallyModified(SemanticContentSlice slice) {
+        ResourceEntry entry = requireStorage(slice);
+        byteStore.invalidate(slice);
+        return recordExternalMutation(entry);
+    }
+
+    public long markExternallyModified(SemanticTextureRegion region) {
+        Objects.requireNonNull(region, "region");
+        ResourceEntry entry = requireOpenResource(region.texture());
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalArgumentException("Modified texture region is not a texture");
+        }
+        validateTextureRegion(texture, region);
+        byteStore.invalidateTexture(texture, region);
+        return recordExternalMutation(entry);
+    }
+
+    public void close(SemanticResourceId id) {
+        Objects.requireNonNull(id, "id");
+        ResourceEntry entry = requireOpenResource(id);
+        entry.sourceClosed = true;
+        if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            releaseResource(id);
+            ResourceEntry texture = requireRetainedResource(view.texture());
+            if (texture.dependentViews <= 0) {
+                throw new IllegalStateException("Texture-view dependency accounting underflow");
+            }
+            --texture.dependentViews;
+            if (texture.sourceClosed && texture.dependentViews == 0) releaseResource(view.texture());
+            return;
+        }
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture) || entry.dependentViews == 0) {
+            releaseResource(id);
+        }
+    }
+
+    public State state() {
+        return new State(resources.size(), byteStore.ownedBytes(), maximumResources, maximumOwnedBytes,
+                changedPromotions, unchangedPromotions, sourceBytesCopied, internalTransferBytes,
+                externalMutations);
+    }
+
+    private ContentPromotion recordPromotion(ResourceEntry entry, PagedByteStore.WriteResult result) {
+        if (!result.changed()) {
+            ++unchangedPromotions;
+            return new ContentPromotion(entry.contentVersion, false, 0L, 0L);
+        }
+        ++changedPromotions;
+        sourceBytesCopied = Math.addExact(sourceBytesCopied, result.sourceBytesCopied());
+        entry.contentVersion = Math.incrementExact(entry.contentVersion);
+        return new ContentPromotion(entry.contentVersion, true, result.sourceBytesCopied(),
+                result.newlyOwnedBytes());
+    }
+
+    private long recordExternalMutation(ResourceEntry entry) {
+        entry.contentVersion = Math.incrementExact(entry.contentVersion);
+        ++externalMutations;
+        return entry.contentVersion;
+    }
+
+    private ResourceEntry requireStorage(SemanticContentSlice slice) {
+        Objects.requireNonNull(slice, "slice");
+        ResourceEntry entry = requireOpenResource(slice.resource());
+        if (slice.plane() >= entry.descriptor.contentPlaneCount()) {
+            throw new IllegalArgumentException("Content plane is out of range");
+        }
+        long capacity = entry.descriptor.contentPlaneCapacity(slice.plane());
+        if (slice.offset() > capacity - slice.length()) {
+            throw new IllegalArgumentException("Content slice exceeds its resource plane");
+        }
+        return entry;
+    }
+
+    private ResourceEntry requireOpenResource(SemanticResourceId id) {
+        ResourceEntry entry = requireRetainedResource(id);
+        if (entry.sourceClosed) throw new IllegalStateException("Resource is closed: " + id.value());
+        return entry;
+    }
+
+    private ResourceEntry requireRetainedResource(SemanticResourceId id) {
+        ResourceEntry entry = resources.get(Objects.requireNonNull(id, "id"));
+        if (entry == null) throw new IllegalStateException("Resource is not registered: " + id.value());
+        return entry;
+    }
+
+    private void releaseResource(SemanticResourceId id) {
+        ResourceEntry removed = resources.remove(id);
+        if (removed == null) throw new IllegalStateException("Resource is not retained: " + id.value());
+        byteStore.releaseResource(id);
+    }
+
+    private static void validateTextureRegion(SemanticResourceDescriptor.Texture texture,
+            SemanticTextureRegion region) {
+        if (region.mipLevel() >= texture.mipLevels() || region.layer() >= texture.layers()
+                || region.x() > texture.mipWidth(region.mipLevel()) - region.width()
+                || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
+            throw new IllegalArgumentException("Texture region exceeds its subresource");
+        }
+    }
+
+    private static final class ResourceEntry {
+        private final SemanticResourceDescriptor descriptor;
+        private long contentVersion;
+        private int dependentViews;
+        private boolean sourceClosed;
+
+        private ResourceEntry(SemanticResourceDescriptor descriptor) {
+            this.descriptor = descriptor;
+        }
+    }
+
+    public record State(int resources, long ownedBytes, int maximumResources, long maximumOwnedBytes,
+            long changedPromotions, long unchangedPromotions, long sourceBytesCopied,
+            long internalTransferBytes, long externalMutations) {
+        public State {
+            if (resources < 0 || ownedBytes < 0L || resources > maximumResources
+                    || ownedBytes > maximumOwnedBytes || changedPromotions < 0L || unchangedPromotions < 0L
+                    || sourceBytesCopied < 0L || internalTransferBytes < 0L || externalMutations < 0L) {
+                throw new IllegalArgumentException("Invalid semantic asset state");
+            }
+        }
+
+        public boolean bounded() {
+            return resources <= maximumResources && ownedBytes <= maximumOwnedBytes;
+        }
+    }
+}

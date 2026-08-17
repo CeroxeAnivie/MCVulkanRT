@@ -122,6 +122,54 @@ tasks.register('mixinTargetBytecodeSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.capture.MixinTargetBytecodeSelfTest'
 }
 
+tasks.register('semanticAssetOwnershipSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies exact content equality, bounded ownership promotion, and borrowed-byte lifetime.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticAssetOwnershipSelfTest'
+}
+
+tasks.register('semanticCommandStreamSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies synchronous complete draw state without command history or per-draw packets.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticCommandStreamSelfTest'
+}
+
+tasks.register('semanticReplayOracleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies synchronous semantic replay, resource versions, draw scopes, and bounded fingerprints.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticReplayOracleSelfTest'
+}
+
+tasks.register('identityResourceTableSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies logical transient-buffer normalization and bounded submission-lifetime identity.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.IdentityResourceTableSelfTest'
+}
+
+tasks.register('minecraftSemanticMappingsSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies each Minecraft GPU descriptor maps exactly to platform-neutral render semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.MinecraftSemanticMappingsSelfTest'
+}
+
+tasks.register('pipelineExecutableCatalogSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies executable shader lookup, ambiguity rejection, and GL-cache invalidation semantics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.PipelineExecutableCatalogSelfTest'
+}
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Mechanically verifies physical-command coverage and rejects copy/deferred capture mechanisms.'
@@ -159,7 +207,23 @@ tasks.register('verifyBorrowedCaptureSources') {
             }
         }
 
-        def mainSources = fileTree('src/main/java').matching { include '**/*.java' }.files.collect {
+        def deviceMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.java')
+                .getText('UTF-8')
+        if (deviceMixin.count('method = "compilePipeline"') != 1
+                || deviceMixin.count('method = "compileShader"') != 1
+                || deviceMixin.count('method = "clearPipelineCache"') != 1) {
+            throw new GradleException('Pipeline executable capture target mismatch')
+        }
+
+        def captureSourceFiles = []
+        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/capture').matching {
+            include '**/*.java'
+        }.files)
+        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/mixin').matching {
+            include '**/*.java'
+        }.files)
+        captureSourceFiles.add(file('src/main/java/top/ceroxe/mcvulkanrt/MCVulkanRTClient.java'))
+        def captureSources = captureSourceFiles.collect {
             it.getText('UTF-8')
         }.join('\n')
         def forbidden = [
@@ -174,7 +238,7 @@ tasks.register('verifyBorrowedCaptureSources') {
                 'new Thread('
         ]
         forbidden.each { token ->
-            if (mainSources.contains(token)) {
+            if (captureSources.contains(token)) {
                 throw new GradleException("Borrowed capture source contains forbidden mechanism: ${token}")
             }
         }
@@ -185,6 +249,64 @@ tasks.register('verifyBorrowedCaptureSources') {
             throw new GradleException("Mixin sources must not occupy a Minecraft target package: ${targetPackageMixins}")
         }
         logger.lifecycle("BORROWED_CAPTURE_SOURCES_VERIFIED physicalTargets=${requiredTargets.size()} forbiddenHits=0")
+    }
+}
+
+tasks.register('verifySemanticFoundationSources') {
+    group = 'verification'
+    description = 'Rejects source coupling, deferred work, unbounded command history, and misplaced ownership copies.'
+    inputs.files(fileTree('src/main/java/top/ceroxe/mcvulkanrt/semantic'))
+    doLast {
+        def semanticFiles = fileTree('src/main/java/top/ceroxe/mcvulkanrt/semantic').matching {
+            include '**/*.java'
+        }.files
+        if (semanticFiles.size() < 12) {
+            throw new GradleException("Semantic foundation is incomplete: files=${semanticFiles.size()}")
+        }
+        def sourceByFile = semanticFiles.collectEntries { source ->
+            [(source): source.getText('UTF-8')]
+        }
+        def allSources = sourceByFile.values().join('\n')
+        def forbiddenNamespaces = [
+                'com.mojang',
+                'net.minecraft',
+                'top.ceroxe.rt',
+                'RTRendererAPI'
+        ]
+        forbiddenNamespaces.each { token ->
+            if (allSources.contains(token)) {
+                throw new GradleException("Platform-independent semantic source references ${token}")
+            }
+        }
+        def forbiddenMechanisms = [
+                'CompletableFuture',
+                'ExecutorService',
+                'BlockingQueue',
+                'ConcurrentLinkedQueue',
+                'new Thread(',
+                'ByteBuffer.allocate(',
+                'ByteBuffer.allocateDirect(',
+                'Arrays.copyOf('
+        ]
+        forbiddenMechanisms.each { token ->
+            if (allSources.contains(token)) {
+                throw new GradleException("Semantic source contains forbidden deferred/copy mechanism: ${token}")
+            }
+        }
+        def forbiddenArchitecture = ~/(?i)\b(g1|g2|g3|lease|generation|journal|snapshot|authority|actor)\b/
+        if (forbiddenArchitecture.matcher(allSources).find()) {
+            throw new GradleException('Semantic source contains a forbidden legacy or phase-specific contract')
+        }
+        def approvedCopyOwners = [
+                'PagedByteStore.java',
+                'CurrentDrawBindings.java'
+        ] as Set
+        sourceByFile.each { source, text ->
+            if (text.contains('System.arraycopy') && !approvedCopyOwners.contains(source.name)) {
+                throw new GradleException("Ownership copy appears outside an approved boundary: ${source}")
+            }
+        }
+        logger.lifecycle("SEMANTIC_FOUNDATION_SOURCES_VERIFIED files=${semanticFiles.size()} deferred=0 history=0 apiCoupling=0")
     }
 }
 
@@ -211,7 +333,7 @@ tasks.register('verifyRendererApiVersion') {
 
 tasks.register('verifyCaptureCandidate') {
     group = 'verification'
-    description = 'Checks that the remapped candidate contains only the new submission-capture integration contract.'
+    description = 'Checks that the remapped candidate contains the submission relay and platform-neutral semantics.'
     dependsOn tasks.named('remapJar')
     doLast {
         def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
@@ -223,6 +345,14 @@ tasks.register('verifyCaptureCandidate') {
                     'mcvulkanrt.buffers.mixins.json',
                     'top/ceroxe/mcvulkanrt/capture/BorrowedCaptureRuntime.class',
                     'top/ceroxe/mcvulkanrt/capture/BorrowedSubmissionObserver.class',
+                    'top/ceroxe/mcvulkanrt/semantic/OwnedSemanticAssets.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SynchronousSemanticStream.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticCommandSink.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticCommandFanout.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticReplayOracle.class',
+                    'top/ceroxe/mcvulkanrt/bridge/IdentityResourceTable.class',
+                    'top/ceroxe/mcvulkanrt/bridge/MinecraftSemanticMappings.class',
+                    'top/ceroxe/mcvulkanrt/bridge/SemanticSubmissionAdapter.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlRenderPassMixin.class',
@@ -276,6 +406,20 @@ tasks.register('captureAuditCheck') {
     dependsOn tasks.named('verifyCaptureCandidate')
 }
 
+tasks.register('semanticFoundationCheck') {
+    group = 'verification'
+    description = 'Runs all platform-independent semantic ownership and synchronous-stream gates.'
+    dependsOn tasks.named('semanticAssetOwnershipSelfTest')
+    dependsOn tasks.named('semanticCommandStreamSelfTest')
+    dependsOn tasks.named('semanticReplayOracleSelfTest')
+    dependsOn tasks.named('identityResourceTableSelfTest')
+    dependsOn tasks.named('minecraftSemanticMappingsSelfTest')
+    dependsOn tasks.named('pipelineExecutableCatalogSelfTest')
+    dependsOn tasks.named('verifySemanticFoundationSources')
+    dependsOn tasks.named('verifyCaptureCandidate')
+}
+
 tasks.named('check') {
     dependsOn tasks.named('captureAuditCheck')
+    dependsOn tasks.named('semanticFoundationCheck')
 }
