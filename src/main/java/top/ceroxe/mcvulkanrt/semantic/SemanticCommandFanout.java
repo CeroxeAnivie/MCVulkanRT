@@ -147,6 +147,13 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
     }
 
     @Override
+    public void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
+            int colorAttachmentIndex, RenderTargetWriteOrigin origin, long contentVersion) {
+        first.renderTargetWritten(textureView, aspect, colorAttachmentIndex, origin, contentVersion);
+        second.renderTargetWritten(textureView, aspect, colorAttachmentIndex, origin, contentVersion);
+    }
+
+    @Override
     public void pipelineBound(PipelineState pipeline) {
         first.pipelineBound(pipeline);
         second.pipelineBound(pipeline);

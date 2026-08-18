@@ -33,19 +33,22 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
         colorTargets.forEach(target -> Objects.requireNonNull(target, "colorTarget"));
     }
 
-    public record ShaderProgram(String vertexModule, String fragmentModule, Optional<String> vertexSource,
-            Optional<String> fragmentSource, Map<String, String> values, Set<String> flags,
-            List<BindGroup> bindGroups) {
+    public record ShaderProgram(String vertexModule, String fragmentModule, String vertexEntryPoint,
+            String fragmentEntryPoint, Optional<String> vertexSource, Optional<String> fragmentSource,
+            Map<String, String> values, Set<String> flags, List<BindGroup> bindGroups) {
         public ShaderProgram {
             Objects.requireNonNull(vertexModule, "vertexModule");
             Objects.requireNonNull(fragmentModule, "fragmentModule");
+            Objects.requireNonNull(vertexEntryPoint, "vertexEntryPoint");
+            Objects.requireNonNull(fragmentEntryPoint, "fragmentEntryPoint");
             vertexSource = Objects.requireNonNull(vertexSource, "vertexSource");
             fragmentSource = Objects.requireNonNull(fragmentSource, "fragmentSource");
             values = Map.copyOf(Objects.requireNonNull(values, "values"));
             flags = Set.copyOf(Objects.requireNonNull(flags, "flags"));
             bindGroups = List.copyOf(Objects.requireNonNull(bindGroups, "bindGroups"));
-            if (vertexModule.isBlank() || fragmentModule.isBlank()) {
-                throw new IllegalArgumentException("Shader modules must be named");
+            if (vertexModule.isBlank() || fragmentModule.isBlank()
+                    || vertexEntryPoint.isBlank() || fragmentEntryPoint.isBlank()) {
+                throw new IllegalArgumentException("Shader modules and entry points must be named");
             }
             for (Map.Entry<String, String> entry : values.entrySet()) {
                 if (entry.getKey().isBlank()) throw new IllegalArgumentException("Shader define name is blank");
@@ -59,9 +62,34 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
             bindGroups.forEach(group -> Objects.requireNonNull(group, "bindGroup"));
         }
 
+        /** Compatibility constructor for GLSL's required standard entry point. */
+        public ShaderProgram(String vertexModule, String fragmentModule, Optional<String> vertexSource,
+                Optional<String> fragmentSource, Map<String, String> values, Set<String> flags,
+                List<BindGroup> bindGroups) {
+            this(vertexModule, fragmentModule, "main", "main", vertexSource, fragmentSource, values, flags,
+                    bindGroups);
+        }
+
         /** A physical draw is valid only when both executable stages were captured. */
         public boolean executable() {
-            return vertexSource.isPresent() && fragmentSource.isPresent();
+            return vertexSource.filter(source -> !source.isBlank()).isPresent()
+                    && fragmentSource.filter(source -> !source.isBlank()).isPresent();
+        }
+
+        /**
+         * This semantic carrier preserves the exact source, defines, entry
+         * points, vertex layout, and resource names but deliberately does not
+         * reinterpret them as a material. A generic backend must reflect this
+         * retained input before execution; missing source is an integrity
+         * failure, never permission to guess locations or layouts.
+         */
+        public ReflectionStatus reflectionStatus() {
+            return executable() ? ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE : ReflectionStatus.UNAVAILABLE;
+        }
+
+        public enum ReflectionStatus {
+            DEFERRED_FROM_RETAINED_SOURCE,
+            UNAVAILABLE
         }
     }
 

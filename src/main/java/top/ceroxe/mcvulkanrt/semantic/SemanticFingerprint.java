@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.util.Arrays;
 import java.util.Map;
 
 /**
@@ -94,6 +95,8 @@ final class SemanticFingerprint {
         PipelineState.ShaderProgram shader = pipeline.shaders();
         result = addText(result, shader.vertexModule());
         result = addText(result, shader.fragmentModule());
+        result = addText(result, shader.vertexEntryPoint());
+        result = addText(result, shader.fragmentEntryPoint());
         result = addOptionalText(result, shader.vertexSource());
         result = addOptionalText(result, shader.fragmentSource());
         result = addStringMap(result, shader.values());
@@ -171,9 +174,14 @@ final class SemanticFingerprint {
 
     private static long addStringMap(long current, Map<String, String> values) {
         long result = add(current, values.size());
-        for (Map.Entry<String, String> entry : values.entrySet()) {
-            long pair = addText(SEED, entry.getKey());
-            pair = addText(pair, entry.getValue());
+        // Map.copyOf deliberately does not promise iteration order. Sorting
+        // the keys makes the diagnostic digest stable across JVM processes and
+        // keeps equivalent shader define sets replay-equivalent.
+        String[] keys = values.keySet().toArray(String[]::new);
+        Arrays.sort(keys);
+        for (String key : keys) {
+            long pair = addText(SEED, key);
+            pair = addText(pair, values.get(key));
             result ^= pair + 0x9E3779B97F4A7C15L;
         }
         return result;
@@ -181,7 +189,9 @@ final class SemanticFingerprint {
 
     private static long addStringSet(long current, java.util.Set<String> values) {
         long result = add(current, values.size());
-        for (String value : values) result ^= addText(SEED, value) + 0xBF58476D1CE4E5B9L;
+        String[] sorted = values.toArray(String[]::new);
+        Arrays.sort(sorted);
+        for (String value : sorted) result ^= addText(SEED, value) + 0xBF58476D1CE4E5B9L;
         return result;
     }
 
@@ -206,6 +216,7 @@ final class SemanticFingerprint {
         long result = addResource(current, region.texture());
         result = add(result, region.mipLevel());
         result = add(result, region.layer());
+        result = add(result, region.layerCount());
         result = add(result, region.x());
         result = add(result, region.y());
         result = add(result, region.width());
@@ -227,7 +238,7 @@ final class SemanticFingerprint {
         for (RenderPassState.ColorAttachment attachment : pass.colorAttachments()) {
             result = addBoolean(result, attachment.textureView().isPresent());
             if (attachment.textureView().isPresent()) result = addResource(result, attachment.textureView().get());
-            result = addBoolean(result, attachment.clear());
+            result = addOptionalAttachmentLifecycle(result, attachment.lifecycle());
             result = addFloat(result, attachment.red());
             result = addFloat(result, attachment.green());
             result = addFloat(result, attachment.blue());
@@ -237,14 +248,36 @@ final class SemanticFingerprint {
         if (pass.depthAttachment().isPresent()) {
             RenderPassState.DepthAttachment depth = pass.depthAttachment().get();
             result = addResource(result, depth.textureView());
-            result = addBoolean(result, depth.clear());
+            result = addAttachmentLifecycle(result, depth.lifecycle());
             result = addDouble(result, depth.depth());
         }
         RenderPassState.RenderArea area = pass.area();
         result = add(result, area.x());
         result = add(result, area.y());
         result = add(result, area.width());
-        return add(result, area.height());
+        result = add(result, area.height());
+        RenderPassState.Viewport viewport = pass.viewport();
+        result = add(result, viewport.x());
+        result = add(result, viewport.y());
+        result = add(result, viewport.width());
+        result = add(result, viewport.height());
+        result = addDouble(result, viewport.minDepth());
+        return addDouble(result, viewport.maxDepth());
+    }
+
+    private static long addOptionalAttachmentLifecycle(long current,
+            java.util.Optional<RenderPassState.AttachmentLifecycle> value) {
+        return value.isPresent() ? addAttachmentLifecycle(add(current, 1L), value.get()) : add(current, 0L);
+    }
+
+    private static long addAttachmentLifecycle(long current, RenderPassState.AttachmentLifecycle lifecycle) {
+        long result = addObject(current, lifecycle.loadOperation());
+        result = addObject(result, lifecycle.storeOperation());
+        result = addBoolean(result, lifecycle.resolveTextureView().isPresent());
+        if (lifecycle.resolveTextureView().isPresent()) {
+            result = addResource(result, lifecycle.resolveTextureView().get());
+        }
+        return add(result, lifecycle.sampleCount());
     }
 
     static long addDrawState(long current, SemanticDrawState state) {

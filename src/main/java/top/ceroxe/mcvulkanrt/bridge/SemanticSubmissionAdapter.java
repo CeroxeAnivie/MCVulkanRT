@@ -298,10 +298,10 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     public void clearColorAndDepth(GpuTexture colorTexture, Vector4fc color, GpuTexture depthTexture,
             double depth, boolean regional, int x, int y, int width, int height) {
         SemanticTextureRegion colorRegion = regional
-                ? MinecraftSemanticMappings.textureRegion(colorTexture, 0, 0, x, y, width, height, resources)
+                ? MinecraftSemanticMappings.textureMipLayers(colorTexture, 0, x, y, width, height, resources)
                 : MinecraftSemanticMappings.fullTexture(colorTexture, resources);
         SemanticTextureRegion depthRegion = regional
-                ? MinecraftSemanticMappings.textureRegion(depthTexture, 0, 0, x, y, width, height, resources)
+                ? MinecraftSemanticMappings.textureMipLayers(depthTexture, 0, x, y, width, height, resources)
                 : MinecraftSemanticMappings.fullTexture(depthTexture, resources);
         stream.clearColorAndDepth(colorRegion, color.x(), color.y(), color.z(), color.w(), depthRegion, depth,
                 regional, x, y, width, height);
@@ -585,14 +585,17 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         SemanticLedger.State commands = ledger.state();
         OwnedSemanticAssets.State ownership = assets.state();
         SemanticReplayOracle.State replay = oracle.state();
-        LOGGER.info("semantic stream: submissions={}, directDraws={}, indirectPackets={}, indirectDraws={}, bindings={}, resourcesLive={}, resourcesRegistered={}, resourcesClosed={}, pipelines={}, borrowedWrites={}, borrowedBytes={}, promotedWrites={}, promotedChanges={}, promotedUnchanged={}, sourceBytesCopied={}, ownedBytes={}, history=0, deferred=0, transientLive={}, preparedPipelines={}, replayCommands={}, replayFingerprint={}, replayResources={}, replayDynamicPending={}",
+        LOGGER.info("semantic stream: submissions={}, directDraws={}, indirectPackets={}, indirectDraws={}, bindings={}, renderTargetWrites={}, resourcesLive={}, resourcesRegistered={}, resourcesClosed={}, pipelines={}, borrowedWrites={}, borrowedBytes={}, promotedWrites={}, promotedChanges={}, promotedUnchanged={}, sourceBytesCopied={}, ownedBytes={}, history=0, deferred=0, transientLive={}, preparedPipelines={}, replayCommands={}, replayFingerprint={}, replayResources={}, replayDynamicPending={}",
                 commands.submissions(), commands.directDraws(), commands.indirectPackets(), commands.indirectDraws(),
-                commands.bindingCommands(), resources.size(), commands.resourcesRegistered(), commands.resourcesClosed(),
+                commands.bindingCommands(), commands.renderTargetWrites(), resources.size(),
+                commands.resourcesRegistered(), commands.resourcesClosed(),
                 pipelines.size(), commands.borrowedWrites(),
                 commands.borrowedBytes(), commands.promotedWrites(), ownership.changedPromotions(),
                 ownership.unchangedPromotions(), ownership.sourceBytesCopied(), ownership.ownedBytes(),
                 resources.transientCount(), executables.preparedPipelineCount(), replay.lastSubmissionCommandCount(),
                 replay.lastSubmissionFingerprint(), replay.retainedResources(), replay.dynamicUniformPending());
+        LOGGER.info("semantic owned pages: fullKnown={}, partialKnown={}", ownership.fullKnownPages(),
+                ownership.partialKnownPages());
     }
 
     private static SemanticDrawState.IndexEncoding indexEncoding(IndexType type) {

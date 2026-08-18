@@ -14,9 +14,13 @@ public final class SemanticAssetOwnershipSelfTest {
 
     public static void main(String[] args) {
         verifyContentEqualityControlsPromotion();
+        verifyWholePageKnowledgeStaysBitmapFreeUntilPartialStateIsRequired();
         verifyTextureRegionPromotion();
         verifyOwnedCopiesAndInvalidation();
         verifyTextureViewRetainsClosedTextureStorage();
+        verifyRenderTargetInvalidationIsConfinedToAttachedMip();
+        verifyLayeredRegionInvalidationAndSingleLayerPromotionGate();
+        verifyRepeatedRenderTargetWritesPreserveUnrelatedOwnedContent();
         verifyHardCapacityLimits();
         verifyBorrowLifetimeEnforcement();
         verifyStoreCannotRetainBorrowedBuffersOrWorkQueues();
@@ -95,6 +99,54 @@ public final class SemanticAssetOwnershipSelfTest {
         require(state.changedPromotions() == 2L && state.unchangedPromotions() == 1L
                         && state.sourceBytesCopied() == changed.length * 2L && state.bounded(),
                 "promotion accounting is inconsistent");
+    }
+
+    private static void verifyWholePageKnowledgeStaysBitmapFreeUntilPartialStateIsRequired() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(1, 4096L, 256);
+        SemanticResourceId buffer = new SemanticResourceId(3L);
+        assets.register(buffer, new SemanticResourceDescriptor.Buffer(0L, 256L));
+        SemanticContentSlice wholePage = new SemanticContentSlice(buffer, 0, 0L, 256L);
+        byte[] bytes = new byte[256];
+        Arrays.fill(bytes, (byte)0x5A);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(bytes))) {
+            assets.promote(wholePage, borrowed);
+        }
+        OwnedSemanticAssets.State complete = assets.state();
+        require(complete.fullKnownPages() == 1 && complete.partialKnownPages() == 0,
+                "a complete owned page allocated byte-granular validity state");
+
+        assets.markExternallyModified(new SemanticContentSlice(buffer, 0, 37L, 1L));
+        OwnedSemanticAssets.State partial = assets.state();
+        require(partial.fullKnownPages() == 0 && partial.partialKnownPages() == 1,
+                "a partial invalidation did not retain exact byte-range knowledge");
+        assets.read(new SemanticContentSlice(buffer, 0, 0L, 37L), ByteBuffer.allocate(37));
+        expectFailure(() -> assets.read(new SemanticContentSlice(buffer, 0, 37L, 1L), ByteBuffer.allocate(1)),
+                "partially invalidated byte was still readable");
+
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(bytes))) {
+            assets.promote(wholePage, borrowed);
+        }
+        OwnedSemanticAssets.State restored = assets.state();
+        require(restored.fullKnownPages() == 1 && restored.partialKnownPages() == 0,
+                "a complete rewrite did not compact known-byte state back to whole-page form");
+
+        SemanticResourceId fragmentedBuffer = new SemanticResourceId(4L);
+        assets.close(buffer);
+        assets.register(fragmentedBuffer, new SemanticResourceDescriptor.Buffer(0L, 256L));
+        for (int index = 0; index < 65; ++index) {
+            byte value = (byte)(index + 1);
+            SemanticContentSlice byteSlice = new SemanticContentSlice(fragmentedBuffer, 0, index * 2L, 1L);
+            try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(new byte[] {value}))) {
+                assets.promote(byteSlice, borrowed);
+            }
+            ByteBuffer readback = ByteBuffer.allocate(1);
+            assets.read(byteSlice, readback);
+            require(readback.array()[0] == value, "fragmented known byte changed during range promotion");
+        }
+        require(assets.state().partialKnownPages() == 1,
+                "fragmented ownership did not retain partial-page knowledge");
+        expectFailure(() -> assets.read(new SemanticContentSlice(fragmentedBuffer, 0, 0L, 2L),
+                ByteBuffer.allocate(2)), "fragmented partial knowledge treated an unknown byte as readable");
     }
 
     private static void verifyOwnedCopiesAndInvalidation() {
@@ -181,6 +233,132 @@ public final class SemanticAssetOwnershipSelfTest {
         assets.close(view);
         require(assets.state().resources() == 0 && assets.state().ownedBytes() == 0L,
                 "closing the last view did not release retained texture storage");
+    }
+
+    private static void verifyRepeatedRenderTargetWritesPreserveUnrelatedOwnedContent() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(4, 4096L, 256);
+        SemanticResourceDescriptor.Texture descriptor = new SemanticResourceDescriptor.Texture(0L,
+                SemanticFormat.RGBA8_UNORM, 4, 4, 1, 1, false);
+        SemanticResourceId renderedTexture = new SemanticResourceId(40L);
+        SemanticResourceId renderedView = new SemanticResourceId(41L);
+        SemanticResourceId retainedTexture = new SemanticResourceId(42L);
+        SemanticResourceId retainedView = new SemanticResourceId(43L);
+        assets.register(renderedTexture, descriptor);
+        assets.register(renderedView, new SemanticResourceDescriptor.TextureView(renderedTexture, 0, 1));
+        assets.register(retainedTexture, descriptor);
+        assets.register(retainedView, new SemanticResourceDescriptor.TextureView(retainedTexture, 0, 1));
+
+        SemanticContentSlice renderedBytes = new SemanticContentSlice(renderedTexture, 0, 0L, 4L);
+        SemanticContentSlice retainedBytes = new SemanticContentSlice(retainedTexture, 0, 0L, 4L);
+        try (BorrowedByteWindow bytes = BorrowedByteWindow.open(ByteBuffer.wrap(new byte[] {1, 2, 3, 4}))) {
+            assets.promote(renderedBytes, bytes);
+        }
+        try (BorrowedByteWindow bytes = BorrowedByteWindow.open(ByteBuffer.wrap(new byte[] {5, 6, 7, 8}))) {
+            assets.promote(retainedBytes, bytes);
+        }
+
+        for (long expectedVersion = 2L; expectedVersion <= 1025L; ++expectedVersion) {
+            require(assets.markTextureViewExternallyModified(renderedView) == expectedVersion,
+                    "render-target write did not advance exactly one texture version");
+        }
+        expectFailure(() -> assets.read(renderedBytes, ByteBuffer.allocate(4)),
+                "render-target writes retained stale CPU-owned color data");
+        ByteBuffer retainedReadback = ByteBuffer.allocate(4);
+        assets.read(retainedBytes, retainedReadback);
+        require(Arrays.equals(new byte[] {5, 6, 7, 8}, retainedReadback.array()),
+                "render-target invalidation crossed into an unrelated texture");
+
+        assets.close(renderedView);
+        assets.close(renderedTexture);
+        assets.close(retainedView);
+        assets.close(retainedTexture);
+        require(assets.state().resources() == 0 && assets.state().ownedBytes() == 0L,
+                "repeated render-target invalidation retained closed texture pages");
+    }
+
+    private static void verifyRenderTargetInvalidationIsConfinedToAttachedMip() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(2, 32 * 1024L, 256);
+        SemanticResourceId textureId = new SemanticResourceId(44L);
+        SemanticResourceId attachmentView = new SemanticResourceId(45L);
+        SemanticResourceDescriptor.Texture texture = new SemanticResourceDescriptor.Texture(0L,
+                SemanticFormat.RGBA8_UNORM, 8, 8, 2, 3, false);
+        assets.register(textureId, texture);
+        assets.register(attachmentView, new SemanticResourceDescriptor.TextureView(textureId, 1, 2));
+
+        SemanticContentSlice attachedLayerZero = texturePlane(textureId, texture, 1, 0);
+        SemanticContentSlice attachedLayerOne = texturePlane(textureId, texture, 1, 1);
+        SemanticContentSlice retainedBaseMip = texturePlane(textureId, texture, 0, 0);
+        SemanticContentSlice retainedHigherMip = texturePlane(textureId, texture, 2, 1);
+        promoteExact(assets, attachedLayerZero, (byte)1);
+        promoteExact(assets, attachedLayerOne, (byte)2);
+        promoteExact(assets, retainedBaseMip, (byte)3);
+        promoteExact(assets, retainedHigherMip, (byte)4);
+
+        assets.markTextureViewExternallyModified(attachmentView);
+        expectFailure(() -> assets.read(attachedLayerZero,
+                ByteBuffer.allocate(Math.toIntExact(attachedLayerZero.length()))),
+                "render-target write retained stale base-mip layer zero data");
+        expectFailure(() -> assets.read(attachedLayerOne,
+                ByteBuffer.allocate(Math.toIntExact(attachedLayerOne.length()))),
+                "render-target write retained stale base-mip layer one data");
+        assertReadable(assets, retainedBaseMip, (byte)3,
+                "render-target write invalidated an unrelated lower mip");
+        assertReadable(assets, retainedHigherMip, (byte)4,
+                "render-target write invalidated an unrelated higher mip");
+    }
+
+    private static void verifyLayeredRegionInvalidationAndSingleLayerPromotionGate() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(1, 32 * 1024L, 256);
+        SemanticResourceId textureId = new SemanticResourceId(46L);
+        SemanticResourceDescriptor.Texture texture = new SemanticResourceDescriptor.Texture(0L,
+                SemanticFormat.RGBA8_UNORM, 4, 4, 3, 1, false);
+        assets.register(textureId, texture);
+        SemanticContentSlice retainedLayer = texturePlane(textureId, texture, 0, 0);
+        SemanticContentSlice changedLayerOne = texturePlane(textureId, texture, 0, 1);
+        SemanticContentSlice changedLayerTwo = texturePlane(textureId, texture, 0, 2);
+        promoteExact(assets, retainedLayer, (byte)1);
+        promoteExact(assets, changedLayerOne, (byte)2);
+        promoteExact(assets, changedLayerTwo, (byte)3);
+
+        SemanticTextureRegion layeredClear = new SemanticTextureRegion(textureId, 0, 1, 2, 0, 0, 4, 4);
+        assets.markExternallyModified(layeredClear);
+        assertReadable(assets, retainedLayer, (byte)1,
+                "layered clear invalidated a layer outside its subresource range");
+        expectFailure(() -> assets.read(changedLayerOne,
+                ByteBuffer.allocate(Math.toIntExact(changedLayerOne.length()))),
+                "layered clear retained stale first-layer bytes");
+        expectFailure(() -> assets.read(changedLayerTwo,
+                ByteBuffer.allocate(Math.toIntExact(changedLayerTwo.length()))),
+                "layered clear retained stale second-layer bytes");
+
+        byte[] pixels = new byte[4 * 4 * 4];
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(pixels))) {
+            expectFailure(() -> assets.promoteTexture(layeredClear, borrowed),
+                    "one source image was accepted as a multi-layer promotion");
+        }
+    }
+
+    private static SemanticContentSlice texturePlane(SemanticResourceId textureId,
+            SemanticResourceDescriptor.Texture texture, int mipLevel, int layer) {
+        int plane = texture.plane(mipLevel, layer);
+        return new SemanticContentSlice(textureId, plane, 0L, texture.contentPlaneCapacity(plane));
+    }
+
+    private static void promoteExact(OwnedSemanticAssets assets, SemanticContentSlice slice, byte value) {
+        byte[] bytes = new byte[Math.toIntExact(slice.length())];
+        Arrays.fill(bytes, value);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(bytes))) {
+            require(assets.promote(slice, borrowed).changed(), "texture plane promotion was not recorded");
+        }
+    }
+
+    private static void assertReadable(OwnedSemanticAssets assets, SemanticContentSlice slice, byte value,
+            String message) {
+        ByteBuffer readback = ByteBuffer.allocate(Math.toIntExact(slice.length()));
+        assets.read(slice, readback);
+        for (byte actual : readback.array()) {
+            require(actual == value, message);
+        }
     }
 
     private static void verifyBorrowLifetimeEnforcement() {

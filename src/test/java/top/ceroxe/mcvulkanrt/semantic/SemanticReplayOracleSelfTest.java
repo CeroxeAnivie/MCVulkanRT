@@ -25,6 +25,9 @@ public final class SemanticReplayOracleSelfTest {
         verifyBorrowedBytesAffectFullObservationDigest();
         verifyPromotedBytesAffectFullObservationDigest();
         verifyStaleIndexBindingRemainsLegalForNonIndexedDraw();
+        verifyAttachmentWritesAdvanceVersionsAndRetainViewedStorage();
+        verifyResolveWritesAndAttachmentAspects();
+        verifyResolveAttachmentLifetime();
         verifySourceCloseClearsReplayResources();
         verifyOracleRetainsNoHistoryOrBorrowedBuffers();
         System.out.println("SEMANTIC_REPLAY_ORACLE_OK");
@@ -146,6 +149,124 @@ public final class SemanticReplayOracleSelfTest {
         fixture.stream.submit(1L);
         require(fixture.oracle.state().submissions() == 1L,
                 "non-indexed draw with a residual index binding was rejected");
+    }
+
+    private static void verifyAttachmentWritesAdvanceVersionsAndRetainViewedStorage() {
+        Fixture fixture = new Fixture(false);
+        RenderPassState clearPass = new RenderPassState("clear", List.of(
+                new RenderPassState.ColorAttachment(Optional.of(fixture.view), true,
+                        0.25f, 0.5f, 0.75f, 1.0f)), Optional.empty(),
+                new RenderPassState.RenderArea(0, 0, 16, 16));
+        fixture.stream.beginRenderPass(clearPass);
+        require(fixture.assets.contentVersion(fixture.texture) == 1L,
+                "pass clear did not advance the color attachment version");
+        fixture.bindCommon(false);
+        fixture.stream.draw(0, 0, 3, 1, 0, false, null);
+        require(fixture.assets.contentVersion(fixture.texture) == 2L,
+                "physical draw did not advance the color attachment version");
+        fixture.stream.endRenderPass();
+        fixture.stream.present(fixture.view, 16, 16);
+        fixture.stream.submit(1L);
+
+        Fixture retainedView = new Fixture(false);
+        retainedView.stream.closeResource(retainedView.texture);
+        retainedView.stream.beginRenderPass(retainedView.pass);
+        retainedView.bindCommon(false);
+        retainedView.stream.draw(0, 0, 3, 1, 0, false, null);
+        retainedView.stream.endRenderPass();
+        retainedView.stream.present(retainedView.view, 16, 16);
+        retainedView.stream.submit(1L);
+        require(retainedView.oracle.state().submissions() == 1L,
+                "render-target write through a live view lost retained texture storage");
+    }
+
+    private static void verifyResolveWritesAndAttachmentAspects() {
+        Fixture fixture = new Fixture(false);
+        SemanticResourceId colorResolveTexture = new SemanticResourceId(8L);
+        SemanticResourceId colorResolveView = new SemanticResourceId(9L);
+        SemanticResourceId depthTexture = new SemanticResourceId(10L);
+        SemanticResourceId depthView = new SemanticResourceId(11L);
+        SemanticResourceId depthResolveTexture = new SemanticResourceId(12L);
+        SemanticResourceId depthResolveView = new SemanticResourceId(13L);
+        fixture.stream.registerResource(colorResolveTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
+        fixture.stream.registerResource(colorResolveView,
+                new SemanticResourceDescriptor.TextureView(colorResolveTexture, 0, 1));
+        fixture.stream.registerResource(depthTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+        fixture.stream.registerResource(depthView, new SemanticResourceDescriptor.TextureView(depthTexture, 0, 1));
+        fixture.stream.registerResource(depthResolveTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+        fixture.stream.registerResource(depthResolveView,
+                new SemanticResourceDescriptor.TextureView(depthResolveTexture, 0, 1));
+
+        RenderPassState.AttachmentLifecycle colorLifecycle = new RenderPassState.AttachmentLifecycle(
+                RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.DISCARD,
+                Optional.of(colorResolveView), 4);
+        RenderPassState.AttachmentLifecycle depthLifecycle = new RenderPassState.AttachmentLifecycle(
+                RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.DISCARD,
+                Optional.of(depthResolveView), 4);
+        RenderPassState resolvePass = new RenderPassState("resolve", List.of(
+                new RenderPassState.ColorAttachment(Optional.of(fixture.view), Optional.of(colorLifecycle),
+                        0.0f, 0.0f, 0.0f, 0.0f)), Optional.of(
+                new RenderPassState.DepthAttachment(depthView, depthLifecycle, 0.0)),
+                new RenderPassState.RenderArea(0, 0, 16, 16));
+        fixture.stream.beginRenderPass(resolvePass);
+        fixture.stream.endRenderPass();
+        require(fixture.assets.contentVersion(fixture.texture) == 1L
+                        && fixture.assets.contentVersion(depthTexture) == 1L,
+                "discarded source attachments did not advance their invalidation versions");
+        require(fixture.assets.contentVersion(colorResolveTexture) == 1L
+                        && fixture.assets.contentVersion(depthResolveTexture) == 1L,
+                "pass resolve did not advance both resolve-target versions");
+        fixture.stream.present(colorResolveView, 16, 16);
+        fixture.stream.submit(1L);
+        require(fixture.oracle.state().submissions() == 1L,
+                "resolve-target writes diverged from replay command boundaries");
+
+        Fixture wrongColor = new Fixture(false);
+        SemanticResourceId wrongDepthTexture = new SemanticResourceId(10L);
+        SemanticResourceId wrongDepthView = new SemanticResourceId(11L);
+        wrongColor.stream.registerResource(wrongDepthTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+        wrongColor.stream.registerResource(wrongDepthView,
+                new SemanticResourceDescriptor.TextureView(wrongDepthTexture, 0, 1));
+        RenderPassState invalidColorPass = new RenderPassState("invalid-color", List.of(
+                new RenderPassState.ColorAttachment(Optional.of(wrongDepthView), false,
+                        0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
+                new RenderPassState.RenderArea(0, 0, 16, 16));
+        expectFailure(() -> wrongColor.stream.beginRenderPass(invalidColorPass),
+                "depth texture was accepted as a color attachment");
+
+        Fixture wrongDepth = new Fixture(false);
+        RenderPassState invalidDepthPass = new RenderPassState("invalid-depth", List.of(), Optional.of(
+                new RenderPassState.DepthAttachment(wrongDepth.view, false, 0.0)),
+                new RenderPassState.RenderArea(0, 0, 16, 16));
+        expectFailure(() -> wrongDepth.stream.beginRenderPass(invalidDepthPass),
+                "color texture was accepted as a depth attachment");
+    }
+
+    private static void verifyResolveAttachmentLifetime() {
+        Fixture fixture = new Fixture(false);
+        SemanticResourceId resolveTexture = new SemanticResourceId(8L);
+        SemanticResourceId resolveView = new SemanticResourceId(9L);
+        fixture.stream.registerResource(resolveTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
+        fixture.stream.registerResource(resolveView,
+                new SemanticResourceDescriptor.TextureView(resolveTexture, 0, 1));
+        RenderPassState.AttachmentLifecycle lifecycle = new RenderPassState.AttachmentLifecycle(
+                RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.STORE,
+                Optional.of(resolveView), 4);
+        RenderPassState pass = new RenderPassState("resolve-lifetime", List.of(
+                new RenderPassState.ColorAttachment(Optional.of(fixture.view), Optional.of(lifecycle),
+                        0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
+                new RenderPassState.RenderArea(0, 0, 16, 16));
+        fixture.stream.beginRenderPass(pass);
+        // A rejected command cannot be followed by a submit on the same
+        // stream; the isolated fixture makes that invalid continuation
+        // impossible while still proving the active resolve dependency gate.
+        expectFailure(() -> fixture.stream.closeResource(resolveView),
+                "active color resolve view was closed before the pass ended");
     }
 
     private static void verifySourceCloseClearsReplayResources() {

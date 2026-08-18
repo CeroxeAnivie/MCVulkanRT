@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Synchronous reducer for resource, transfer, pass, binding, draw, and submit commands.
@@ -10,8 +11,14 @@ public final class SynchronousSemanticStream {
     private final OwnedSemanticAssets assets;
     private final SemanticCommandSink sink;
     private final CurrentDrawBindings bindings;
+    private final OwnedSemanticAssets.RenderTargetWrite[] activeColorWrites =
+            new OwnedSemanticAssets.RenderTargetWrite[8];
+    private final OwnedSemanticAssets.RenderTargetWrite[] activeColorResolveWrites =
+            new OwnedSemanticAssets.RenderTargetWrite[8];
     private Thread owner;
     private RenderPassState activePass;
+    private OwnedSemanticAssets.RenderTargetWrite activeDepthWrite;
+    private OwnedSemanticAssets.RenderTargetWrite activeDepthResolveWrite;
     private long currentCommandCount;
     private long totalCommandCount;
     private long submissionCount;
@@ -58,7 +65,7 @@ public final class SynchronousSemanticStream {
     public long borrowTexture(SemanticTextureRegion destination, BorrowedByteWindow source) {
         enterCommand();
         Objects.requireNonNull(source, "source");
-        SemanticResourceDescriptor.Texture texture = requireTextureRegion(destination, null);
+        SemanticResourceDescriptor.Texture texture = requireSingleLayerTextureRegion(destination, null);
         long requiredBytes = Math.multiplyExact(Math.multiplyExact((long)destination.width(), destination.height()),
                 texture.format().byteSize());
         if (source.length() != requiredBytes) {
@@ -131,7 +138,7 @@ public final class SynchronousSemanticStream {
             int sourceWidth, int sourceHeight, SemanticTextureRegion destination) {
         enterCommand();
         requireBufferSlice(source);
-        SemanticResourceDescriptor.Texture texture = requireTextureRegion(destination, null);
+        SemanticResourceDescriptor.Texture texture = requireSingleLayerTextureRegion(destination, null);
         if (sourceX < 0 || sourceY < 0 || sourceWidth <= 0 || sourceHeight <= 0
                 || sourceX > sourceWidth - destination.width()
                 || sourceY > sourceHeight - destination.height()) {
@@ -148,7 +155,7 @@ public final class SynchronousSemanticStream {
 
     public void copyTextureToBuffer(SemanticTextureRegion source, SemanticBufferSlice destination) {
         enterCommand();
-        SemanticResourceDescriptor.Texture texture = requireTextureRegion(source, null);
+        SemanticResourceDescriptor.Texture texture = requireSingleLayerTextureRegion(source, null);
         requireBufferSlice(destination);
         long requiredBytes = Math.multiplyExact(Math.multiplyExact((long)source.width(), source.height()),
                 texture.format().byteSize());
@@ -163,8 +170,8 @@ public final class SynchronousSemanticStream {
 
     public void copyTexture(SemanticTextureRegion source, SemanticTextureRegion destination) {
         enterCommand();
-        requireTextureRegion(source, null);
-        requireTextureRegion(destination, null);
+        requireSingleLayerTextureRegion(source, null);
+        requireSingleLayerTextureRegion(destination, null);
         if (source.width() != destination.width() || source.height() != destination.height()) {
             throw new IllegalArgumentException("Texture copy extents differ");
         }
@@ -202,8 +209,10 @@ public final class SynchronousSemanticStream {
         enterCommand();
         if (activePass != null) throw new IllegalStateException("A render pass is already active");
         validateAttachments(Objects.requireNonNull(pass, "pass"));
+        prepareActiveRenderTargets(pass);
         activePass = pass;
         sink.renderPassStarted(pass);
+        recordPassClearWrites(pass);
     }
 
     public void bindPipeline(PipelineState value) {
@@ -299,14 +308,18 @@ public final class SynchronousSemanticStream {
         enterPassCommand();
         if (indexed != (indexEncoding != null)) throw new IllegalArgumentException("Invalid draw index mode");
         bindings.validateForDraw(firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
+        PipelineState pipeline = bindings.pipelineUnchecked();
+        boolean completed = false;
         bindings.openCallback();
         try {
             sink.draw(bindings, baseVertex, firstElement, elementCount, instanceCount, firstInstance, indexed,
                     indexEncoding);
+            completed = true;
         } finally {
             bindings.closeCallback();
             bindings.clearDynamicUniforms();
         }
+        if (completed && elementCount > 0) recordDrawWrites(pipeline);
     }
 
     public void indirectDraw(SemanticResourceId commandBuffer, long offset, int drawCount, boolean indexed,
@@ -317,13 +330,17 @@ public final class SynchronousSemanticStream {
             throw new IllegalArgumentException("Invalid indirect draw description");
         }
         bindings.validateForDraw(0, drawCount, 1, 0, indexed, indexEncoding);
+        PipelineState pipeline = bindings.pipelineUnchecked();
+        boolean completed = false;
         bindings.openCallback();
         try {
             sink.indirectDraw(bindings, commandBuffer, offset, drawCount, indexed, indexEncoding);
+            completed = true;
         } finally {
             bindings.closeCallback();
             bindings.clearDynamicUniforms();
         }
+        if (completed && drawCount > 0) recordDrawWrites(pipeline);
     }
 
     public void endRenderPass() {
@@ -331,9 +348,20 @@ public final class SynchronousSemanticStream {
         if (bindings.hasDynamicUniforms()) {
             throw new IllegalStateException("A dynamic uniform was not consumed by a physical draw");
         }
-        sink.renderPassEnded();
-        activePass = null;
-        bindings.clear();
+        try {
+            recordResolveWrites();
+            recordDiscardWrites();
+            sink.renderPassEnded();
+        } finally {
+            activePass = null;
+            activeDepthWrite = null;
+            activeDepthResolveWrite = null;
+            for (int index = 0; index < activeColorWrites.length; ++index) {
+                activeColorWrites[index] = null;
+                activeColorResolveWrites[index] = null;
+            }
+            bindings.clear();
+        }
     }
 
     public void present(SemanticResourceId textureView, int width, int height) {
@@ -444,11 +472,152 @@ public final class SynchronousSemanticStream {
 
     private void validateAttachments(RenderPassState pass) {
         for (RenderPassState.ColorAttachment attachment : pass.colorAttachments()) {
-            attachment.textureView().ifPresent(view ->
-                    requireResourceClass(view, SemanticResourceDescriptor.ResourceClass.TEXTURE_VIEW));
+            attachment.textureView().ifPresent(view -> {
+                requireColorAttachmentView(view);
+                attachment.lifecycle().orElseThrow().resolveTextureView().ifPresent(resolve ->
+                        requireColorAttachmentView(resolve));
+            });
         }
-        pass.depthAttachment().ifPresent(attachment ->
-                requireResourceClass(attachment.textureView(), SemanticResourceDescriptor.ResourceClass.TEXTURE_VIEW));
+        pass.depthAttachment().ifPresent(attachment -> {
+            requireDepthAttachmentView(attachment.textureView());
+            attachment.lifecycle().resolveTextureView().ifPresent(resolve ->
+                    requireDepthAttachmentView(resolve));
+        });
+    }
+
+    private void recordPassClearWrites(RenderPassState pass) {
+        for (int index = 0; index < pass.colorAttachments().size(); ++index) {
+            RenderPassState.ColorAttachment attachment = pass.colorAttachments().get(index);
+            if (attachment.clear()) {
+                recordRenderTargetWrite(requireActiveColorWrite(index), attachment.textureView().orElseThrow(),
+                        SemanticCommandSink.RenderTargetAspect.COLOR, index,
+                        SemanticCommandSink.RenderTargetWriteOrigin.PASS_CLEAR);
+            }
+        }
+        pass.depthAttachment().ifPresent(attachment -> {
+            if (attachment.clear()) {
+                recordRenderTargetWrite(requireActiveDepthWrite(), attachment.textureView(),
+                        SemanticCommandSink.RenderTargetAspect.DEPTH, -1,
+                        SemanticCommandSink.RenderTargetWriteOrigin.PASS_CLEAR);
+            }
+        });
+    }
+
+    private void recordDrawWrites(PipelineState pipeline) {
+        int targetCount = Math.min(activePass.colorAttachments().size(), pipeline.colorTargets().size());
+        for (int index = 0; index < targetCount; ++index) {
+            RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(index);
+            PipelineState.ColorTarget target = pipeline.colorTargets().get(index);
+            if (attachment.textureView().isPresent() && target.format().isPresent() && target.writeMask() != 0) {
+                recordRenderTargetWrite(requireActiveColorWrite(index), attachment.textureView().get(),
+                        SemanticCommandSink.RenderTargetAspect.COLOR, index,
+                        SemanticCommandSink.RenderTargetWriteOrigin.DRAW);
+            }
+        }
+        if (pipeline.depthState().map(PipelineState.DepthState::writeEnabled).orElse(false)
+                && activePass.depthAttachment().isPresent()) {
+            recordRenderTargetWrite(requireActiveDepthWrite(), activePass.depthAttachment().get().textureView(),
+                    SemanticCommandSink.RenderTargetAspect.DEPTH, -1,
+                    SemanticCommandSink.RenderTargetWriteOrigin.DRAW);
+        }
+    }
+
+    private void prepareActiveRenderTargets(RenderPassState pass) {
+        activeDepthWrite = null;
+        activeDepthResolveWrite = null;
+        for (int index = 0; index < activeColorWrites.length; ++index) {
+            activeColorWrites[index] = null;
+            activeColorResolveWrites[index] = null;
+        }
+        for (int index = 0; index < pass.colorAttachments().size(); ++index) {
+            RenderPassState.ColorAttachment attachment = pass.colorAttachments().get(index);
+            if (attachment.textureView().isPresent()) {
+                activeColorWrites[index] = assets.resolveRenderTargetWrite(attachment.textureView().get());
+                Optional<SemanticResourceId> resolve = attachment.lifecycle().orElseThrow().resolveTextureView();
+                if (resolve.isPresent()) {
+                    activeColorResolveWrites[index] = assets.resolveRenderTargetWrite(resolve.get());
+                }
+            }
+        }
+        pass.depthAttachment().ifPresent(attachment -> {
+            activeDepthWrite = assets.resolveRenderTargetWrite(attachment.textureView());
+            attachment.lifecycle().resolveTextureView().ifPresent(resolve ->
+                    activeDepthResolveWrite = assets.resolveRenderTargetWrite(resolve));
+        });
+    }
+
+    private void recordResolveWrites() {
+        for (int index = 0; index < activePass.colorAttachments().size(); ++index) {
+            RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(index);
+            Optional<SemanticResourceId> resolve = attachment.lifecycle().orElseThrow().resolveTextureView();
+            if (resolve.isPresent()) {
+                recordRenderTargetWrite(requireActiveColorResolveWrite(index), resolve.get(),
+                        SemanticCommandSink.RenderTargetAspect.COLOR, index,
+                        SemanticCommandSink.RenderTargetWriteOrigin.RESOLVE);
+            }
+        }
+        activePass.depthAttachment().ifPresent(attachment ->
+                attachment.lifecycle().resolveTextureView().ifPresent(resolve ->
+                        recordRenderTargetWrite(requireActiveDepthResolveWrite(), resolve,
+                                SemanticCommandSink.RenderTargetAspect.DEPTH, -1,
+                        SemanticCommandSink.RenderTargetWriteOrigin.RESOLVE)));
+    }
+
+    private void recordDiscardWrites() {
+        for (int index = 0; index < activePass.colorAttachments().size(); ++index) {
+            RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(index);
+            if (attachment.textureView().isPresent()
+                    && attachment.lifecycle().orElseThrow().storeOperation()
+                            == RenderPassState.StoreOperation.DISCARD) {
+                recordRenderTargetWrite(requireActiveColorWrite(index), attachment.textureView().get(),
+                        SemanticCommandSink.RenderTargetAspect.COLOR, index,
+                        SemanticCommandSink.RenderTargetWriteOrigin.DISCARD);
+            }
+        }
+        activePass.depthAttachment().ifPresent(attachment -> {
+            if (attachment.lifecycle().storeOperation() == RenderPassState.StoreOperation.DISCARD) {
+                recordRenderTargetWrite(requireActiveDepthWrite(), attachment.textureView(),
+                        SemanticCommandSink.RenderTargetAspect.DEPTH, -1,
+                        SemanticCommandSink.RenderTargetWriteOrigin.DISCARD);
+            }
+        });
+    }
+
+    private OwnedSemanticAssets.RenderTargetWrite requireActiveColorWrite(int index) {
+        OwnedSemanticAssets.RenderTargetWrite target = activeColorWrites[index];
+        if (target == null) throw new IllegalStateException("Color attachment has no active render-target token");
+        return target;
+    }
+
+    private OwnedSemanticAssets.RenderTargetWrite requireActiveDepthWrite() {
+        if (activeDepthWrite == null) throw new IllegalStateException("Depth attachment has no active render-target token");
+        return activeDepthWrite;
+    }
+
+    private OwnedSemanticAssets.RenderTargetWrite requireActiveColorResolveWrite(int index) {
+        OwnedSemanticAssets.RenderTargetWrite target = activeColorResolveWrites[index];
+        if (target == null) throw new IllegalStateException("Color attachment has no active resolve-target token");
+        return target;
+    }
+
+    private OwnedSemanticAssets.RenderTargetWrite requireActiveDepthResolveWrite() {
+        if (activeDepthResolveWrite == null) {
+            throw new IllegalStateException("Depth attachment has no active resolve-target token");
+        }
+        return activeDepthResolveWrite;
+    }
+
+    private void recordRenderTargetWrite(OwnedSemanticAssets.RenderTargetWrite target,
+            SemanticResourceId textureView, SemanticCommandSink.RenderTargetAspect aspect,
+            int colorAttachmentIndex, SemanticCommandSink.RenderTargetWriteOrigin origin) {
+        // The write notification is a first-class semantic command, so it
+        // must remain in the submission count consumed by the replay oracle.
+        // All private callers have already validated the active pass and use
+        // a pass-local target token; repeating that validation per physical
+        // draw would add work without adding an invariant.
+        enterCommand();
+        long version = assets.markRenderTargetWritten(target);
+        sink.renderTargetWritten(textureView, aspect, colorAttachmentIndex, origin, version);
     }
 
     private void requireBufferSlice(SemanticBufferSlice slice) {
@@ -488,13 +657,23 @@ public final class SynchronousSemanticStream {
         Objects.requireNonNull(region, "region");
         SemanticResourceDescriptor descriptor = assets.descriptor(region.texture());
         if (!(descriptor instanceof SemanticResourceDescriptor.Texture texture)
-                || region.mipLevel() >= texture.mipLevels() || region.layer() >= texture.layers()
+                || region.mipLevel() >= texture.mipLevels()
+                || region.layer() > texture.layers() - region.layerCount()
                 || region.x() > texture.mipWidth(region.mipLevel()) - region.width()
                 || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
             throw new IllegalArgumentException("Texture region does not fit its resource");
         }
         if (requiredAspect != null && texture.format().aspect() != requiredAspect) {
             throw new IllegalArgumentException("Texture aspect mismatch");
+        }
+        return texture;
+    }
+
+    private SemanticResourceDescriptor.Texture requireSingleLayerTextureRegion(SemanticTextureRegion region,
+            SemanticFormat.Aspect requiredAspect) {
+        SemanticResourceDescriptor.Texture texture = requireTextureRegion(region, requiredAspect);
+        if (region.layerCount() != 1) {
+            throw new IllegalArgumentException("Texture byte transfer requires exactly one layer");
         }
         return texture;
     }
@@ -506,15 +685,44 @@ public final class SynchronousSemanticStream {
         }
     }
 
+    private void requireColorAttachmentView(SemanticResourceId view) {
+        requireAttachmentViewAspect(view, false);
+    }
+
+    private void requireDepthAttachmentView(SemanticResourceId view) {
+        requireAttachmentViewAspect(view, true);
+    }
+
+    private void requireAttachmentViewAspect(SemanticResourceId view, boolean depth) {
+        SemanticFormat.Aspect aspect = assets.textureDescriptorForView(view).format().aspect();
+        boolean valid = depth
+                ? aspect == SemanticFormat.Aspect.DEPTH || aspect == SemanticFormat.Aspect.DEPTH_STENCIL
+                : aspect == SemanticFormat.Aspect.COLOR;
+        if (!valid) {
+            throw new IllegalArgumentException(depth
+                    ? "Depth attachment requires a depth texture view"
+                    : "Color attachment requires a color texture view");
+        }
+    }
+
     private void ensureResourceNotBound(SemanticResourceId id) {
         if (activePass != null) {
             for (RenderPassState.ColorAttachment attachment : activePass.colorAttachments()) {
                 if (attachment.textureView().filter(id::equals).isPresent()) {
                     throw new IllegalStateException("Cannot close an active color attachment");
                 }
+                if (attachment.lifecycle().flatMap(RenderPassState.AttachmentLifecycle::resolveTextureView)
+                        .filter(id::equals).isPresent()) {
+                    throw new IllegalStateException("Cannot close an active color resolve attachment");
+                }
             }
             if (activePass.depthAttachment().filter(attachment -> attachment.textureView().equals(id)).isPresent()) {
                 throw new IllegalStateException("Cannot close an active depth attachment");
+            }
+            if (activePass.depthAttachment()
+                    .flatMap(attachment -> attachment.lifecycle().resolveTextureView())
+                    .filter(id::equals).isPresent()) {
+                throw new IllegalStateException("Cannot close an active depth resolve attachment");
             }
         }
         if (bindings.references(id)) throw new IllegalStateException("Cannot close a bound resource");
