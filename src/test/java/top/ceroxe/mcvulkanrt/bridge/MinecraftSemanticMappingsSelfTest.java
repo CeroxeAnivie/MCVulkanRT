@@ -45,6 +45,7 @@ public final class MinecraftSemanticMappingsSelfTest {
         verifyEveryFormatRetainsItsExactName();
         verifyTextureAndSamplerDescriptors();
         verifyRenderPassAttachmentAndAreaSemantics();
+        verifyAttachmentlessPassPreservesZeroViewport();
         verifyPipelineFixedFunctionAndLayoutSemantics();
         verifyEveryDepthAndBlendVariant();
         System.out.println("MINECRAFT_SEMANTIC_MAPPINGS_OK");
@@ -79,6 +80,17 @@ public final class MinecraftSemanticMappingsSelfTest {
                         && sampler.magFilter() == SemanticResourceDescriptor.FilterMode.LINEAR
                         && sampler.maxAnisotropy() == 8 && sampler.maxLod().equals(OptionalDouble.of(4.5)),
                 "sampler descriptor lost a source field");
+
+        FakeTexture cube = new FakeTexture(usage, GpuFormat.RGBA8_UNORM, 32, 32, 6, 1);
+        IdentityResourceTable resources = new IdentityResourceTable(1);
+        SemanticResourceId cubeId = resources.add(cube);
+        SemanticTextureRegion fullCubeMip = MinecraftSemanticMappings.fullTexture(cube, resources);
+        require(fullCubeMip.equals(new SemanticTextureRegion(cubeId, 0, 0, 6, 0, 0, 32, 32)),
+                "whole-texture clear lost cubemap layers");
+        SemanticTextureRegion partialCubeMip = MinecraftSemanticMappings.textureMipLayers(
+                cube, 0, 3, 5, 11, 13, resources);
+        require(partialCubeMip.equals(new SemanticTextureRegion(cubeId, 0, 0, 6, 3, 5, 11, 13)),
+                "regional clear lost cubemap layers");
     }
 
     private static void verifyRenderPassAttachmentAndAreaSemantics() {
@@ -108,13 +120,24 @@ public final class MinecraftSemanticMappingsSelfTest {
                         && color.red() == 0.1f && color.green() == 0.2f && color.blue() == 0.3f
                         && color.alpha() == 0.4f,
                 "color attachment semantics changed");
+        RenderPassState.AttachmentLifecycle colorLifecycle = color.lifecycle().orElseThrow();
+        require(colorLifecycle.loadOperation() == RenderPassState.LoadOperation.CLEAR
+                        && colorLifecycle.storeOperation() == RenderPassState.StoreOperation.STORE
+                        && colorLifecycle.resolveTextureView().isEmpty() && colorLifecycle.sampleCount() == 1,
+                "color attachment lifecycle changed");
         require(mapped.colorAttachments().get(1).equals(RenderPassState.ColorAttachment.unused()),
                 "unused color attachment changed");
         RenderPassState.DepthAttachment depth = mapped.depthAttachment().orElseThrow();
         require(depth.textureView().equals(depthViewId) && depth.clear() && depth.depth() == 0.75,
                 "depth attachment semantics changed");
+        require(depth.lifecycle().loadOperation() == RenderPassState.LoadOperation.CLEAR
+                        && depth.lifecycle().storeOperation() == RenderPassState.StoreOperation.STORE
+                        && depth.lifecycle().resolveTextureView().isEmpty() && depth.lifecycle().sampleCount() == 1,
+                "depth attachment lifecycle changed");
         require(mapped.area().equals(new RenderPassState.RenderArea(3, 5, 29, 17)),
                 "render area semantics changed");
+        require(mapped.viewport().equals(new RenderPassState.Viewport(0, 0, 64, 32, 0.0, 1.0)),
+                "attachment-derived viewport semantics changed");
         SemanticTextureRegion full = MinecraftSemanticMappings.fullTexture(colorTexture, resources);
         require(full.equals(new SemanticTextureRegion(colorId, 0, 0, 0, 0, 64, 32)),
                 "full texture mapping changed");
@@ -155,11 +178,16 @@ public final class MinecraftSemanticMappingsSelfTest {
                 "pipeline raster semantics changed");
         require(mapped.shaders().vertexModule().equals(source.getVertexShader().toString())
                         && mapped.shaders().fragmentModule().equals(source.getFragmentShader().toString())
+                        && mapped.shaders().vertexEntryPoint().equals("main")
+                        && mapped.shaders().fragmentEntryPoint().equals("main")
                         && mapped.shaders().vertexSource().equals(Optional.of("vertex executable"))
                         && mapped.shaders().fragmentSource().equals(Optional.of("fragment executable"))
                         && mapped.shaders().values().equals(source.getShaderDefines().values())
                         && mapped.shaders().flags().equals(source.getShaderDefines().flags()),
                 "pipeline shader identity or defines changed");
+        require(mapped.shaders().reflectionStatus()
+                        == PipelineState.ShaderProgram.ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE,
+                "retained shader interface was not explicitly marked for generic reflection");
         require(mapped.vertexBindings().size() == 1 && mapped.vertexBindings().getFirst().slot() == 2,
                 "vertex binding slot changed");
         var mappedLayout = mapped.vertexBindings().getFirst().layout();
@@ -185,6 +213,15 @@ public final class MinecraftSemanticMappingsSelfTest {
         require(depth.comparison() == PipelineState.CompareOperation.GREATER_OR_EQUAL && depth.writeEnabled()
                         && depth.biasScale() == 1.5f && depth.biasConstant() == -2.0f,
                 "depth semantics changed");
+    }
+
+    private static void verifyAttachmentlessPassPreservesZeroViewport() {
+        RenderPassDescriptor descriptor = RenderPassDescriptor.create(() -> "attachmentless")
+                .withRenderArea(new RenderPass.RenderArea(0, 0, 1, 1));
+        RenderPassState mapped = MinecraftSemanticMappings.renderPass(descriptor, new IdentityResourceTable(1));
+        require(mapped.colorAttachments().isEmpty() && mapped.depthAttachment().isEmpty()
+                        && mapped.viewport().equals(new RenderPassState.Viewport(0, 0, 0, 0, 0.0, 1.0)),
+                "attachmentless pass did not preserve the source zero viewport");
     }
 
     private static void verifyEveryDepthAndBlendVariant() {

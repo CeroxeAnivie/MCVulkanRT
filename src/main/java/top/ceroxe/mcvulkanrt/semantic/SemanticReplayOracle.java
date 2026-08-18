@@ -42,6 +42,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private static final long TIMESTAMP = 30L;
     private static final long FENCE = 31L;
     private static final long SOURCE_CLOSE = 32L;
+    private static final long RENDER_TARGET_WRITE = 33L;
 
     private final SemanticReplayResources resources;
     private final SemanticReplayBindingState bindings;
@@ -58,6 +59,8 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private long lastSubmissionFingerprint;
     private long lastSubmissionCommandCount;
     private boolean traceAwaitingSeal;
+    private boolean clearWriteWindow;
+    private boolean drawWriteWindow;
     private int currentPresentationCount;
     private int pendingPresentationCount;
     private long currentPresentedResource = -1L;
@@ -296,12 +299,43 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         if (activePass != null) throw new IllegalStateException("Replay render pass is already active");
         Objects.requireNonNull(pass, "pass");
         for (RenderPassState.ColorAttachment attachment : pass.colorAttachments()) {
-            if (attachment.textureView().isPresent()) resources.requireTextureView(attachment.textureView().get());
+            if (attachment.textureView().isPresent()) {
+                resources.requireTextureViewAspect(attachment.textureView().get(), false);
+                attachment.lifecycle().orElseThrow().resolveTextureView().ifPresent(resolve ->
+                        resources.requireTextureViewAspect(resolve, false));
+            }
         }
-        pass.depthAttachment().ifPresent(value -> resources.requireTextureView(value.textureView()));
+        pass.depthAttachment().ifPresent(value -> {
+            resources.requireTextureViewAspect(value.textureView(), true);
+            value.lifecycle().resolveTextureView().ifPresent(resolve ->
+                    resources.requireTextureViewAspect(resolve, true));
+        });
         activePass = pass;
         bindings.clear();
+        clearWriteWindow = true;
+        drawWriteWindow = false;
         currentFingerprint = SemanticFingerprint.addPass(currentFingerprint, pass);
+    }
+
+    @Override
+    public void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
+            int colorAttachmentIndex, RenderTargetWriteOrigin origin, long contentVersion) {
+        command(RENDER_TARGET_WRITE);
+        requirePass();
+        Objects.requireNonNull(textureView, "textureView");
+        Objects.requireNonNull(aspect, "aspect");
+        Objects.requireNonNull(origin, "origin");
+        if (contentVersion <= 0L) throw new IllegalStateException("Render-target version is invalid");
+        switch (aspect) {
+            case COLOR -> validateColorTargetWrite(textureView, colorAttachmentIndex, origin);
+            case DEPTH -> validateDepthTargetWrite(textureView, colorAttachmentIndex, origin);
+        }
+        resources.observeRenderTargetWrite(textureView, contentVersion);
+        long result = SemanticFingerprint.addResource(currentFingerprint, textureView);
+        result = SemanticFingerprint.addObject(result, aspect);
+        result = SemanticFingerprint.add(result, colorAttachmentIndex);
+        result = SemanticFingerprint.addObject(result, origin);
+        currentFingerprint = SemanticFingerprint.add(result, contentVersion);
     }
 
     @Override
@@ -431,6 +465,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         if (!bindings.matches(state)) throw new IllegalStateException("Replay draw state diverged from binding events");
         bindings.clearDynamicUniforms();
         dynamicUniformPending = false;
+        drawWriteWindow = elementCount > 0;
     }
 
     @Override
@@ -451,6 +486,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         if (!bindings.matches(state)) throw new IllegalStateException("Replay indirect state diverged from binding events");
         bindings.clearDynamicUniforms();
         dynamicUniformPending = false;
+        drawWriteWindow = drawCount > 0;
     }
 
     @Override
@@ -462,6 +498,8 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         }
         activePass = null;
         bindings.clear();
+        clearWriteWindow = false;
+        drawWriteWindow = false;
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, PASS_END);
     }
 
@@ -608,8 +646,73 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         }
     }
 
+    private void validateColorTargetWrite(SemanticResourceId textureView, int colorAttachmentIndex,
+            RenderTargetWriteOrigin origin) {
+        if (colorAttachmentIndex < 0 || colorAttachmentIndex >= activePass.colorAttachments().size()) {
+            throw new IllegalStateException("Render-target color attachment index is invalid");
+        }
+        RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(colorAttachmentIndex);
+        if (origin == RenderTargetWriteOrigin.PASS_CLEAR) {
+            if (!attachment.textureView().filter(textureView::equals).isPresent()) {
+                throw new IllegalStateException("Render-target clear does not match the active color attachment");
+            }
+            if (!clearWriteWindow || !attachment.clear()) {
+                throw new IllegalStateException("Render-target clear is not enabled for the active color attachment");
+            }
+        } else if (origin == RenderTargetWriteOrigin.RESOLVE) {
+            if (!attachment.lifecycle().orElseThrow().resolveTextureView().filter(textureView::equals).isPresent()) {
+                throw new IllegalStateException("Render-target resolve does not match the active color attachment");
+            }
+        } else if (origin == RenderTargetWriteOrigin.DISCARD) {
+            if (!attachment.textureView().filter(textureView::equals).isPresent()
+                    || attachment.lifecycle().orElseThrow().storeOperation() != RenderPassState.StoreOperation.DISCARD) {
+                throw new IllegalStateException("Render-target discard does not match the active color attachment");
+            }
+        } else {
+            if (!attachment.textureView().filter(textureView::equals).isPresent()) {
+                throw new IllegalStateException("Render-target draw does not match the active color attachment");
+            }
+            if (!drawWriteWindow) {
+                throw new IllegalStateException("Render-target color write is not preceded by a physical draw");
+            }
+        }
+    }
+
+    private void validateDepthTargetWrite(SemanticResourceId textureView, int colorAttachmentIndex,
+            RenderTargetWriteOrigin origin) {
+        if (colorAttachmentIndex != -1) throw new IllegalStateException("Depth write has a color attachment index");
+        RenderPassState.DepthAttachment attachment = activePass.depthAttachment()
+                .orElseThrow(() -> new IllegalStateException("Render-target depth write has no active attachment"));
+        if (origin == RenderTargetWriteOrigin.PASS_CLEAR) {
+            if (!attachment.textureView().equals(textureView)) {
+                throw new IllegalStateException("Render-target clear does not match the active depth attachment");
+            }
+            if (!clearWriteWindow || !attachment.clear()) {
+                throw new IllegalStateException("Render-target clear is not enabled for the active depth attachment");
+            }
+        } else if (origin == RenderTargetWriteOrigin.RESOLVE) {
+            if (!attachment.lifecycle().resolveTextureView().filter(textureView::equals).isPresent()) {
+                throw new IllegalStateException("Render-target resolve does not match the active depth attachment");
+            }
+        } else if (origin == RenderTargetWriteOrigin.DISCARD) {
+            if (!attachment.textureView().equals(textureView)
+                    || attachment.lifecycle().storeOperation() != RenderPassState.StoreOperation.DISCARD) {
+                throw new IllegalStateException("Render-target discard does not match the active depth attachment");
+            }
+        } else {
+            if (!attachment.textureView().equals(textureView)) {
+                throw new IllegalStateException("Render-target draw does not match the active depth attachment");
+            }
+            if (!drawWriteWindow) {
+                throw new IllegalStateException("Render-target depth write is not preceded by a physical draw");
+            }
+        }
+    }
+
     private void command(long tag) {
         requireSourceOpen();
+        if (tag != PASS_BEGIN && tag != RENDER_TARGET_WRITE) clearWriteWindow = false;
+        if (tag != DRAW && tag != INDIRECT && tag != RENDER_TARGET_WRITE) drawWriteWindow = false;
         if (traceWriter != null && traceAwaitingSeal) {
             rejectTrace("A new semantic command arrived before the previous submission was sealed");
         }
@@ -633,9 +736,18 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
                 if (attachment.textureView().filter(id::equals).isPresent()) {
                     throw new IllegalStateException("Replay cannot close an active color attachment");
                 }
+                if (attachment.lifecycle().flatMap(RenderPassState.AttachmentLifecycle::resolveTextureView)
+                        .filter(id::equals).isPresent()) {
+                    throw new IllegalStateException("Replay cannot close an active color resolve attachment");
+                }
             }
             if (activePass.depthAttachment().filter(value -> value.textureView().equals(id)).isPresent()) {
                 throw new IllegalStateException("Replay cannot close an active depth attachment");
+            }
+            if (activePass.depthAttachment()
+                    .flatMap(value -> value.lifecycle().resolveTextureView())
+                    .filter(id::equals).isPresent()) {
+                throw new IllegalStateException("Replay cannot close an active depth resolve attachment");
             }
         }
         if (bindings.references(id)) throw new IllegalStateException("Replay cannot close a bound resource");

@@ -170,6 +170,11 @@ final class CurrentDrawBindings implements SemanticDrawState {
         return readable;
     }
 
+    PipelineState pipelineUnchecked() {
+        if (pipeline == null) throw new IllegalStateException("No pipeline is bound");
+        return pipeline;
+    }
+
     boolean hasDynamicUniforms() {
         for (int index = 0; index < uniformCount; ++index) {
             if (uniformDynamic[index]) return true;

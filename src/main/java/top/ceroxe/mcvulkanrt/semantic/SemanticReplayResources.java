@@ -66,11 +66,29 @@ final class SemanticReplayResources {
         Objects.requireNonNull(region, "region");
         Entry entry = requireOpen(region.texture());
         if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture texture)
-                || region.mipLevel() >= texture.mipLevels() || region.layer() >= texture.layers()
+                || region.mipLevel() >= texture.mipLevels()
+                || region.layer() > texture.layers() - region.layerCount()
                 || region.x() > texture.mipWidth(region.mipLevel()) - region.width()
                 || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
             throw new IllegalStateException("Semantic texture region is invalid");
         }
+        return texture;
+    }
+
+    SemanticResourceDescriptor.Texture requireTextureViewAspect(SemanticResourceId id, boolean depth) {
+        Entry viewEntry = requireOpen(id);
+        if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
+            throw new IllegalStateException("Expected a texture view");
+        }
+        Entry textureEntry = requireRetained(view.texture());
+        if (!(textureEntry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalStateException("Texture view dependency is not a texture");
+        }
+        SemanticFormat.Aspect aspect = texture.format().aspect();
+        boolean valid = depth
+                ? aspect == SemanticFormat.Aspect.DEPTH || aspect == SemanticFormat.Aspect.DEPTH_STENCIL
+                : aspect == SemanticFormat.Aspect.COLOR;
+        if (!valid) throw new IllegalStateException("Texture-view attachment aspect is invalid");
         return texture;
     }
 
@@ -89,6 +107,7 @@ final class SemanticReplayResources {
 
     void observePromotion(SemanticTextureRegion region, ContentPromotion promotion) {
         SemanticResourceDescriptor.Texture texture = requireTextureRegion(region);
+        requireSingleLayerTransfer(region);
         if (region.x() > texture.mipWidth(region.mipLevel()) - region.width()
                 || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
             throw new IllegalStateException("Texture promotion region is invalid");
@@ -109,6 +128,7 @@ final class SemanticReplayResources {
 
     void observeBorrow(SemanticTextureRegion region, BorrowedByteWindow source, long version) {
         SemanticResourceDescriptor.Texture texture = requireTextureRegion(region);
+        requireSingleLayerTransfer(region);
         long bytes = Math.multiplyExact(Math.multiplyExact((long)region.width(), region.height()),
                 texture.format().byteSize());
         if (source.length() != bytes) throw new IllegalStateException("Borrowed texture length changed");
@@ -117,6 +137,7 @@ final class SemanticReplayResources {
 
     void requireTextureContentLength(SemanticTextureRegion region, long length) {
         SemanticResourceDescriptor.Texture texture = requireTextureRegion(region);
+        requireSingleLayerTransfer(region);
         long expected = Math.multiplyExact(Math.multiplyExact((long)region.width(), region.height()),
                 texture.format().byteSize());
         if (expected != length) throw new IllegalStateException("Promoted texture length changed");
@@ -145,6 +166,18 @@ final class SemanticReplayResources {
         validateNextVersion(id, version);
     }
 
+    void observeRenderTargetWrite(SemanticResourceId textureView, long version) {
+        Entry viewEntry = requireOpen(textureView);
+        if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
+            throw new IllegalStateException("Render-target write does not reference a texture view");
+        }
+        Entry textureEntry = requireRetained(view.texture());
+        if (!(textureEntry.descriptor instanceof SemanticResourceDescriptor.Texture)) {
+            throw new IllegalStateException("Texture view dependency is not a texture");
+        }
+        validateNextVersion(textureEntry, version);
+    }
+
     void observeTextureMutation(SemanticTextureRegion region, long version) {
         requireTextureRegion(region);
         validateNextVersion(region.texture(), version);
@@ -154,6 +187,7 @@ final class SemanticReplayResources {
             int sourceHeight, SemanticTextureRegion destination, long version) {
         requireBufferSlice(source);
         SemanticResourceDescriptor.Texture texture = requireTextureRegion(destination);
+        requireSingleLayerTransfer(destination);
         if (sourceX < 0 || sourceY < 0 || sourceWidth <= 0 || sourceHeight <= 0
                 || sourceX > sourceWidth - destination.width()
                 || sourceY > sourceHeight - destination.height()) {
@@ -167,6 +201,7 @@ final class SemanticReplayResources {
 
     void observeTextureToBuffer(SemanticTextureRegion source, SemanticBufferSlice destination, long version) {
         SemanticResourceDescriptor.Texture texture = requireTextureRegion(source);
+        requireSingleLayerTransfer(source);
         requireBufferSlice(destination);
         long bytes = Math.multiplyExact(Math.multiplyExact((long)source.width(), source.height()),
                 texture.format().byteSize());
@@ -177,6 +212,8 @@ final class SemanticReplayResources {
     void observeTextureCopy(SemanticTextureRegion source, SemanticTextureRegion destination, long version) {
         requireTextureRegion(source);
         requireTextureRegion(destination);
+        requireSingleLayerTransfer(source);
+        requireSingleLayerTransfer(destination);
         if (source.width() != destination.width() || source.height() != destination.height()) {
             throw new IllegalStateException("Texture copy extent changed");
         }
@@ -211,6 +248,12 @@ final class SemanticReplayResources {
         requireBufferRange(slice.buffer(), slice.offset(), slice.length());
     }
 
+    private static void requireSingleLayerTransfer(SemanticTextureRegion region) {
+        if (region.layerCount() != 1) {
+            throw new IllegalStateException("Texture byte transfer requires exactly one layer");
+        }
+    }
+
     private void validatePromotion(SemanticResourceId id, ContentPromotion promotion, boolean changed) {
         Objects.requireNonNull(promotion, "promotion");
         Entry entry = requireOpen(id);
@@ -220,7 +263,10 @@ final class SemanticReplayResources {
     }
 
     private void validateNextVersion(SemanticResourceId id, long version) {
-        Entry entry = requireOpen(id);
+        validateNextVersion(requireOpen(id), version);
+    }
+
+    private static void validateNextVersion(Entry entry, long version) {
         long expected = Math.incrementExact(entry.contentVersion);
         if (version != expected) throw new IllegalStateException("Content version did not advance exactly once");
         entry.contentVersion = version;

@@ -13,6 +13,7 @@ public final class SemanticLedger implements SemanticCommandSink {
     private long promotedWrites;
     private long copiedCommands;
     private long passCommands;
+    private long renderTargetWrites;
     private long bindingCommands;
     private long directDraws;
     private long indirectPackets;
@@ -88,6 +89,12 @@ public final class SemanticLedger implements SemanticCommandSink {
     @Override
     public void renderPassEnded() {
         ++passCommands;
+    }
+
+    @Override
+    public void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
+            int colorAttachmentIndex, RenderTargetWriteOrigin origin, long contentVersion) {
+        ++renderTargetWrites;
     }
 
     @Override
@@ -170,7 +177,8 @@ public final class SemanticLedger implements SemanticCommandSink {
 
     public State state() {
         return new State(resourcesRegistered, resourcesClosed, borrowedWrites, borrowedBytes, promotedWrites,
-                copiedCommands, passCommands, bindingCommands, directDraws, indirectPackets, indirectDraws,
+                copiedCommands, passCommands, renderTargetWrites, bindingCommands, directDraws, indirectPackets,
+                indirectDraws,
                 presents, submissions, timestampWrites, fenceWaits);
     }
 
@@ -181,12 +189,13 @@ public final class SemanticLedger implements SemanticCommandSink {
 
     public record State(long resourcesRegistered, long resourcesClosed, long borrowedWrites,
             long borrowedBytes, long promotedWrites, long copiedCommands, long passCommands,
-            long bindingCommands, long directDraws, long indirectPackets, long indirectDraws,
+            long renderTargetWrites, long bindingCommands, long directDraws, long indirectPackets, long indirectDraws,
             long presents, long submissions, long timestampWrites, long fenceWaits) {
         public State {
             if (resourcesRegistered < 0L || resourcesClosed < 0L || resourcesClosed > resourcesRegistered
                     || borrowedWrites < 0L || borrowedBytes < 0L || promotedWrites < 0L || copiedCommands < 0L
-                    || passCommands < 0L || bindingCommands < 0L || directDraws < 0L || indirectPackets < 0L
+                    || passCommands < 0L || renderTargetWrites < 0L || bindingCommands < 0L
+                    || directDraws < 0L || indirectPackets < 0L
                     || indirectDraws < indirectPackets || presents < 0L || submissions < 0L
                     || timestampWrites < 0L || fenceWaits < 0L) {
                 throw new IllegalArgumentException("Invalid semantic ledger accounting");

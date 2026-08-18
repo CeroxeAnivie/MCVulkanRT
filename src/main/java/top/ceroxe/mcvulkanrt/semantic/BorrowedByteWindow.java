@@ -42,7 +42,8 @@ public final class BorrowedByteWindow implements AutoCloseable {
         return true;
     }
 
-    void copyTo(int sourceOffset, byte[] target, int targetOffset, int length) {
+    /** Copies bytes while the borrowing callback is still active. */
+    public void copyTo(int sourceOffset, byte[] target, int targetOffset, int length) {
         ByteBuffer data = checkedRange(sourceOffset, target, targetOffset, length);
         data.get(data.position() + sourceOffset, target, targetOffset, length);
     }

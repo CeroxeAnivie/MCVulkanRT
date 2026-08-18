@@ -60,7 +60,8 @@ final class MinecraftSemanticMappings {
             Optional<Vector4fc> clear = attachment.clearValue();
             Vector4fc value = clear.orElse(null);
             colors.add(new RenderPassState.ColorAttachment(Optional.of(resources.require(attachment.textureView())),
-                    clear.isPresent(), value == null ? 0.0f : value.x(), value == null ? 0.0f : value.y(),
+                    Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(clear.isPresent())),
+                    value == null ? 0.0f : value.x(), value == null ? 0.0f : value.y(),
                     value == null ? 0.0f : value.z(), value == null ? 0.0f : value.w()));
         }
 
@@ -69,14 +70,22 @@ final class MinecraftSemanticMappings {
         if (depthAttachment != null) {
             OptionalDouble clear = depthAttachment.clearValue();
             depth = Optional.of(new RenderPassState.DepthAttachment(resources.require(depthAttachment.textureView()),
-                    clear.isPresent(), clear.orElse(0.0)));
+                    RenderPassState.AttachmentLifecycle.singleSampledStored(clear.isPresent()), clear.orElse(0.0)));
         }
         RenderPass.RenderArea area = descriptor.renderArea;
         if (area == null) throw new IllegalStateException("Render pass is missing its resolved render area");
         String label = descriptor.label().get();
         if (label == null) throw new IllegalStateException("Render-pass label supplier returned null");
+        GpuTextureView viewportSource = null;
+        for (RenderPassDescriptor.Attachment<Optional<Vector4fc>> attachment : descriptor.colorAttachments()) {
+            if (attachment != null) viewportSource = attachment.textureView();
+        }
+        if (viewportSource == null && depthAttachment != null) viewportSource = depthAttachment.textureView();
         return new RenderPassState(label, colors, depth,
-                new RenderPassState.RenderArea(area.x(), area.y(), area.width(), area.height()));
+                new RenderPassState.RenderArea(area.x(), area.y(), area.width(), area.height()),
+                viewportSource == null ? new RenderPassState.Viewport(0, 0, 0, 0, 0.0, 1.0)
+                        : new RenderPassState.Viewport(0, 0, viewportSource.getWidth(0),
+                                viewportSource.getHeight(0), 0.0, 1.0));
     }
 
     static PipelineState pipeline(RenderPipeline source, Optional<String> vertexSource,
@@ -101,7 +110,7 @@ final class MinecraftSemanticMappings {
 
         var defines = source.getShaderDefines();
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                source.getVertexShader().toString(), source.getFragmentShader().toString(),
+                source.getVertexShader().toString(), source.getFragmentShader().toString(), "main", "main",
                 vertexSource, fragmentSource, defines.values(), defines.flags(),
                 bindGroups(source.getBindGroupLayouts()));
         return new PipelineState(source.getLocation().toString(), shaders, vertexBindings,
@@ -113,7 +122,18 @@ final class MinecraftSemanticMappings {
     }
 
     static SemanticTextureRegion fullTexture(GpuTexture texture, IdentityResourceTable resources) {
-        return textureRegion(texture, 0, 0, 0, 0, texture.getWidth(0), texture.getHeight(0), resources);
+        return textureMipLayers(texture, 0, 0, 0, texture.getWidth(0), texture.getHeight(0), resources);
+    }
+
+    /**
+     * OpenGL whole-texture clear commands attach mip zero as a layered image.
+     * Preserve every affected layer rather than silently modeling a cubemap
+     * clear as a write to its first face only.
+     */
+    static SemanticTextureRegion textureMipLayers(GpuTexture texture, int mipLevel, int x, int y,
+            int width, int height, IdentityResourceTable resources) {
+        return new SemanticTextureRegion(resources.require(texture), mipLevel, 0, texture.getDepthOrLayers(),
+                x, y, width, height);
     }
 
     static SemanticTextureRegion textureRegion(GpuTexture texture, int mipLevel, int layer, int x, int y,

@@ -1,0 +1,46 @@
+# G2 Validation Evidence
+
+This record covers the frozen G2 capture and semantic-reduction contract. It does not
+claim that the G3 renderer/API projection is complete.
+
+## Performance A/B
+
+- Resolution: `2560x1440`.
+- Metric: PresentMon presented-frame median, measured in normal smoke mode.
+- Baseline median: `202.15 FPS`.
+- Capture run A median: `174.31 FPS`; degradation: `13.77%`.
+- Capture run B median: `169.43 FPS`; degradation: `16.19%`.
+- Acceptance limit: presented median degradation `<=20%`.
+- FullObservation runs are excluded from this performance comparison because JFR,
+  semantic tracing, and per-state verification intentionally add measurement overhead.
+
+## Capture and Semantic Invariants
+
+The two accepted normal runs reported the following hard invariants:
+
+- `captureRejected=0`
+- `captureCopied=0`
+- `captureCow=0`
+- `captureDeferred=0`
+- `captureBackground=0`
+- `semanticHistory=0`
+- `semanticDeferred=0`
+- `semanticTransientLive=0`
+- replay fingerprint was non-zero and dynamic replay work was not pending
+
+## FullObservation Correctness Run
+
+After the smoke scheduler fix that separates the startup deadline from the post-world
+observation deadline, the FullObservation run completed with:
+
+- `CAPTURE_SMOKE=PASS`
+- `worldObservationCompleted=True`
+- `captureStateChecks=1127710`
+- semantic trace: `314` submissions, `3007667` commands, `314` presentations,
+  non-zero fingerprint, verifier exit `0`
+- terminal capture: `256` submissions, `330230` draws, `0` rejected/copied/COW/
+  deferred/background operations
+- semantic stream: `256` submissions, `619458` render-target writes,
+  `history=0`, `deferred=0`, `transientLive=0`, replay dynamic pending `false`
+
+The FullObservation FPS values are intentionally not used as an A/B performance result.

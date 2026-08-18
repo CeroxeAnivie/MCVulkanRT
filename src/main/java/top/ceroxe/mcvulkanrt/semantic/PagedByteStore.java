@@ -4,9 +4,10 @@ import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Iterator;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Sparse, bounded current-content storage shared by all semantic resources. */
 final class PagedByteStore {
@@ -14,6 +15,13 @@ final class PagedByteStore {
     private final int pageSize;
     private final byte[] transferScratch;
     private final Map<ContentKey, PagedContent> contentByPlane = new HashMap<>();
+    /*
+     * Render-target writes carry a new semantic version on every draw. Keeping a
+     * resource-local index prevents one such write from scanning every texture
+     * and buffer currently owned by the generic asset store just to discover
+     * that the target was already invalidated by an earlier draw in the pass.
+     */
+    private final Map<SemanticResourceId, Set<ContentKey>> contentKeysByResource = new HashMap<>();
     private long ownedBytes;
 
     PagedByteStore(long maximumOwnedBytes, int pageSize) {
@@ -32,7 +40,7 @@ final class PagedByteStore {
         PagedContent content = contentByPlane.get(key);
         long additional = requiredPageCharge(content, capacity, destination.offset(), destination.length());
         reserve(additional);
-        content = contentByPlane.computeIfAbsent(key, ignored -> new PagedContent());
+        content = requireContent(key);
         ensurePages(content, capacity, destination.offset(), destination.length());
         // Read each borrowed range once. The scratch page lets us compare the
         // previous owned bytes and publish changed bytes without the old
@@ -46,6 +54,9 @@ final class PagedByteStore {
 
     WriteResult promoteTexture(SemanticResourceDescriptor.Texture texture, SemanticTextureRegion destination,
             BorrowedByteWindow source) {
+        if (destination.layerCount() != 1) {
+            throw new IllegalArgumentException("Texture promotion requires exactly one destination layer");
+        }
         int texelBytes = texture.format().byteSize();
         int rowBytes = Math.multiplyExact(destination.width(), texelBytes);
         int sourceLength = Math.multiplyExact(rowBytes, destination.height());
@@ -62,7 +73,7 @@ final class PagedByteStore {
         long additional = requiredTexturePageCharge(content, capacity, firstRowOffset, rowStride,
                 rowBytes, destination.height());
         reserve(additional);
-        content = contentByPlane.computeIfAbsent(key, ignored -> new PagedContent());
+        content = requireContent(key);
         boolean changed = false;
         for (int row = 0; row < destination.height(); ++row) {
             long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
@@ -86,7 +97,7 @@ final class PagedByteStore {
         long additional = requiredPageCharge(destinationContent, destinationCapacity,
                 destination.offset(), destination.length());
         reserve(additional);
-        destinationContent = contentByPlane.computeIfAbsent(destinationKey, ignored -> new PagedContent());
+        destinationContent = requireContent(destinationKey);
         ensurePages(destinationContent, destinationCapacity, destination.offset(), destination.length());
         PagedContent sourceContent = contentByPlane.get(new ContentKey(source.resource(), source.plane()));
         boolean samePlane = source.resource().equals(destination.resource()) && source.plane() == destination.plane();
@@ -116,8 +127,54 @@ final class PagedByteStore {
         }
     }
 
+    boolean hasKnown(SemanticContentSlice source) {
+        if (source.length() == 0L) return true;
+        ContentKey key = new ContentKey(source.resource(), source.plane());
+        PagedContent content = contentByPlane.get(key);
+        if (content == null) return false;
+        long absoluteOffset = source.offset();
+        long remaining = source.length();
+        while (remaining > 0L) {
+            OwnedPage page = content.pages.get(absoluteOffset / pageSize);
+            if (page == null) return false;
+            int pageOffset = (int)(absoluteOffset % pageSize);
+            int chunk = (int)Math.min(remaining, page.data.length - pageOffset);
+            if (!page.hasKnownRange(pageOffset, chunk)) return false;
+            absoluteOffset += chunk;
+            remaining -= chunk;
+        }
+        return true;
+    }
+
     void invalidate(SemanticContentSlice slice) {
         invalidateRange(new ContentKey(slice.resource(), slice.plane()), slice.offset(), slice.length());
+    }
+
+    /**
+     * Creates stable lookup keys for one framebuffer-addressable texture mip.
+     * The keys are created once when the view is first used as an attachment,
+     * then reused for every physical draw in that pass. This avoids allocating
+     * transient region/key objects on the hot draw path without weakening the
+     * byte-exact invalidation rule.
+     */
+    ContentKey[] textureMipKeys(SemanticResourceId texture, SemanticResourceDescriptor.Texture descriptor,
+            int mipLevel) {
+        if (mipLevel < 0 || mipLevel >= descriptor.mipLevels()) {
+            throw new IllegalArgumentException("Texture mip level is out of range");
+        }
+        ContentKey[] keys = new ContentKey[descriptor.layers()];
+        for (int layer = 0; layer < keys.length; ++layer) {
+            keys[layer] = new ContentKey(texture, descriptor.plane(mipLevel, layer));
+        }
+        return keys;
+    }
+
+    /** Invalidates cached content for a pre-resolved framebuffer attachment. */
+    void invalidate(ContentKey[] keys) {
+        Objects.requireNonNull(keys, "keys");
+        for (ContentKey key : keys) {
+            invalidateRange(Objects.requireNonNull(key, "contentKey"), 0L, Long.MAX_VALUE);
+        }
     }
 
     void invalidateTexture(SemanticResourceDescriptor.Texture texture, SemanticTextureRegion region) {
@@ -126,10 +183,12 @@ final class PagedByteStore {
         int rowStride = Math.multiplyExact(texture.mipWidth(region.mipLevel()), texelBytes);
         long firstRowOffset = Math.multiplyExact((long)region.y(), rowStride)
                 + Math.multiplyExact((long)region.x(), texelBytes);
-        ContentKey key = new ContentKey(region.texture(), texture.plane(region.mipLevel(), region.layer()));
-        for (int row = 0; row < region.height(); ++row) {
-            long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
-            invalidateRange(key, rowOffset, rowBytes);
+        for (int layer = region.layer(); layer < region.layer() + region.layerCount(); ++layer) {
+            ContentKey key = new ContentKey(region.texture(), texture.plane(region.mipLevel(), layer));
+            for (int row = 0; row < region.height(); ++row) {
+                long rowOffset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
+                invalidateRange(key, rowOffset, rowBytes);
+            }
         }
     }
 
@@ -138,17 +197,28 @@ final class PagedByteStore {
     }
 
     void releaseResource(SemanticResourceId resource) {
-        Iterator<Map.Entry<ContentKey, PagedContent>> iterator = contentByPlane.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<ContentKey, PagedContent> entry = iterator.next();
-            if (!entry.getKey().resource.equals(resource)) continue;
-            release(entry.getValue());
-            iterator.remove();
+        Set<ContentKey> keys = contentKeysByResource.remove(resource);
+        if (keys == null) return;
+        for (ContentKey key : keys) {
+            PagedContent content = contentByPlane.remove(key);
+            if (content != null) release(content);
         }
     }
 
     long ownedBytes() {
         return ownedBytes;
+    }
+
+    KnownPageState knownPageState() {
+        int fullPages = 0;
+        int partialPages = 0;
+        for (PagedContent content : contentByPlane.values()) {
+            for (OwnedPage page : content.pages.values()) {
+                if (page.fullyKnown) ++fullPages;
+                else if (page.hasPartialKnown()) ++partialPages;
+            }
+        }
+        return new KnownPageState(fullPages, partialPages);
     }
 
     private long requiredPageCharge(PagedContent content, long capacity, long offset, long length) {
@@ -214,11 +284,11 @@ final class PagedByteStore {
             int pageOffset = (int)(absoluteOffset % pageSize);
             int chunk = Math.min(length - copied, page.data.length - pageOffset);
             source.copyTo(sourceOffset + copied, transferScratch, 0, chunk);
-            boolean known = page.known.nextClearBit(pageOffset) >= pageOffset + chunk;
+            boolean known = page.hasKnownRange(pageOffset, chunk);
             if (!known || !bytesEqual(page.data, pageOffset, transferScratch, 0, chunk)) {
                 changed = true;
                 System.arraycopy(transferScratch, 0, page.data, pageOffset, chunk);
-                page.known.set(pageOffset, pageOffset + chunk);
+                page.markKnown(pageOffset, chunk);
             }
             absoluteOffset += chunk;
             copied += chunk;
@@ -242,7 +312,7 @@ final class PagedByteStore {
             if (page == null) throw new IllegalStateException("Source content has an unknown page");
             int pageOffset = (int)(absoluteOffset % pageSize);
             int chunk = (int)Math.min(remaining, page.data.length - pageOffset);
-            if (page.known.nextClearBit(pageOffset) < pageOffset + chunk) {
+            if (!page.hasKnownRange(pageOffset, chunk)) {
                 throw new IllegalStateException("Source content has unknown bytes");
             }
             absoluteOffset += chunk;
@@ -266,7 +336,7 @@ final class PagedByteStore {
             int destinationInPage = (int)(destinationOffset % pageSize);
             int chunk = (int)Math.min(remaining,
                     Math.min(sourcePage.data.length - sourceInPage, destinationPage.data.length - destinationInPage));
-            if (destinationPage.known.nextClearBit(destinationInPage) < destinationInPage + chunk) return false;
+            if (!destinationPage.hasKnownRange(destinationInPage, chunk)) return false;
             for (int i = 0; i < chunk; ++i) {
                 if (sourcePage.data[sourceInPage + i] != destinationPage.data[destinationInPage + i]) return false;
             }
@@ -309,7 +379,7 @@ final class PagedByteStore {
             int pageOffset = (int)(offset % pageSize);
             int chunk = Math.min(length - copied, page.data.length - pageOffset);
             System.arraycopy(transferScratch, copied, page.data, pageOffset, chunk);
-            page.known.set(pageOffset, pageOffset + chunk);
+            page.markKnown(pageOffset, chunk);
             offset += chunk;
             copied += chunk;
         }
@@ -318,6 +388,16 @@ final class PagedByteStore {
     private void invalidateRange(ContentKey key, long offset, long length) {
         PagedContent content = contentByPlane.get(key);
         if (content == null || length == 0L) return;
+        if (offset == 0L && length == Long.MAX_VALUE) {
+            contentByPlane.remove(key);
+            Set<ContentKey> keys = contentKeysByResource.get(key.resource());
+            if (keys != null) {
+                keys.remove(key);
+                if (keys.isEmpty()) contentKeysByResource.remove(key.resource());
+            }
+            release(content);
+            return;
+        }
         long absoluteOffset = offset;
         long remaining = length;
         while (remaining > 0L) {
@@ -327,8 +407,7 @@ final class PagedByteStore {
             int pageCapacity = page != null ? page.data.length : pageSize;
             int chunk = (int)Math.min(remaining, pageCapacity - pageOffset);
             if (page != null) {
-                page.known.clear(pageOffset, pageOffset + chunk);
-                if (page.known.isEmpty()) {
+                if (!page.clearKnown(pageOffset, chunk)) {
                     content.pages.remove(pageIndex);
                     ownedBytes = Math.subtractExact(ownedBytes, page.charge);
                 }
@@ -336,7 +415,24 @@ final class PagedByteStore {
             absoluteOffset += chunk;
             remaining -= chunk;
         }
-        if (content.pages.isEmpty()) contentByPlane.remove(key);
+        if (content.pages.isEmpty()) removeContent(key);
+    }
+
+    private PagedContent requireContent(ContentKey key) {
+        PagedContent existing = contentByPlane.get(key);
+        if (existing != null) return existing;
+        PagedContent created = new PagedContent();
+        contentByPlane.put(key, created);
+        contentKeysByResource.computeIfAbsent(key.resource(), ignored -> new HashSet<>()).add(key);
+        return created;
+    }
+
+    private void removeContent(ContentKey key) {
+        contentByPlane.remove(key);
+        Set<ContentKey> keys = contentKeysByResource.get(key.resource());
+        if (keys == null) return;
+        keys.remove(key);
+        if (keys.isEmpty()) contentKeysByResource.remove(key.resource());
     }
 
     private void release(PagedContent content) {
@@ -349,7 +445,13 @@ final class PagedByteStore {
         private static final WriteResult UNCHANGED = new WriteResult(false, 0L, 0L);
     }
 
-    private record ContentKey(SemanticResourceId resource, int plane) {
+    record KnownPageState(int fullPages, int partialPages) {
+        KnownPageState {
+            if (fullPages < 0 || partialPages < 0) throw new IllegalArgumentException("Negative known-page count");
+        }
+    }
+
+    record ContentKey(SemanticResourceId resource, int plane) {
     }
 
     private static final class PagedContent {
@@ -357,14 +459,180 @@ final class PagedByteStore {
     }
 
     private static final class OwnedPage {
+        private static final int MAXIMUM_COMPACT_RANGES = 64;
+
         private final byte[] data;
-        private final BitSet known;
         private final long charge;
+        /*
+         * Terrain uploads normally cover whole pages.  Eagerly constructing a
+         * bit per byte for those pages used an additional 12.5% heap and was
+         * the largest remaining capture allocation in JFR.  A full-page flag
+         * represents the common case exactly.  Partial updates are also
+         * commonly a handful of contiguous upload spans, so they stay as
+         * merged ranges until their shape is genuinely too fragmented for that
+         * form.  The bitmap remains the exact fallback for the pathological
+         * case; no byte is treated as known without source evidence.
+         */
+        private boolean fullyKnown;
+        private int[] compactRanges;
+        private int compactRangeCount;
+        private BitSet sparseKnown;
 
         private OwnedPage(int bytes) {
             this.data = new byte[bytes];
-            this.known = new BitSet(bytes);
             this.charge = charge(bytes);
+        }
+
+        private boolean hasKnownRange(int offset, int length) {
+            if (fullyKnown) return true;
+            int end = offset + length;
+            if (sparseKnown != null) return sparseKnown.nextClearBit(offset) >= end;
+            for (int index = 0; index < compactRangeCount; ++index) {
+                int start = compactRanges[index * 2];
+                if (offset < start) return false;
+                if (end <= compactRanges[index * 2 + 1]) return true;
+            }
+            return false;
+        }
+
+        private void markKnown(int offset, int length) {
+            if (fullyKnown) return;
+            int end = offset + length;
+            if (offset == 0 && end == data.length) {
+                fullyKnown = true;
+                compactRanges = null;
+                compactRangeCount = 0;
+                sparseKnown = null;
+                return;
+            }
+            if (sparseKnown != null) {
+                sparseKnown.set(offset, end);
+                if (sparseKnown.nextClearBit(0) >= data.length) setFullyKnown();
+                return;
+            }
+            addCompactRange(offset, end);
+            if (compactRangeCount == 1 && compactRanges[0] == 0 && compactRanges[1] == data.length) {
+                setFullyKnown();
+            } else if (compactRangeCount > MAXIMUM_COMPACT_RANGES) {
+                promoteCompactRangesToBitmap();
+            }
+        }
+
+        /** Returns whether the page still has any known bytes after the clear. */
+        private boolean clearKnown(int offset, int length) {
+            int end = offset + length;
+            if (offset == 0 && end == data.length) {
+                fullyKnown = false;
+                compactRanges = null;
+                compactRangeCount = 0;
+                sparseKnown = null;
+                return false;
+            }
+            if (fullyKnown) {
+                fullyKnown = false;
+                compactRanges = new int[] {0, data.length};
+                compactRangeCount = 1;
+            }
+            if (sparseKnown != null) {
+                sparseKnown.clear(offset, end);
+                return !sparseKnown.isEmpty();
+            }
+            return clearCompactRange(offset, end);
+        }
+
+        private boolean hasPartialKnown() {
+            return compactRangeCount > 0 || sparseKnown != null && !sparseKnown.isEmpty();
+        }
+
+        private void setFullyKnown() {
+            fullyKnown = true;
+            compactRanges = null;
+            compactRangeCount = 0;
+            sparseKnown = null;
+        }
+
+        private void addCompactRange(int start, int end) {
+            int first = 0;
+            while (first < compactRangeCount && compactRanges[first * 2 + 1] < start) ++first;
+            int last = first;
+            while (last < compactRangeCount && compactRanges[last * 2] <= end) {
+                start = Math.min(start, compactRanges[last * 2]);
+                end = Math.max(end, compactRanges[last * 2 + 1]);
+                ++last;
+            }
+            ensureCompactRangeCapacity(compactRangeCount - (last - first) + 1);
+            int trailingValues = (compactRangeCount - last) * 2;
+            if (trailingValues > 0) {
+                System.arraycopy(compactRanges, last * 2, compactRanges, (first + 1) * 2, trailingValues);
+            }
+            compactRanges[first * 2] = start;
+            compactRanges[first * 2 + 1] = end;
+            compactRangeCount = compactRangeCount - (last - first) + 1;
+        }
+
+        private boolean clearCompactRange(int start, int end) {
+            for (int index = 0; index < compactRangeCount; ) {
+                int rangeStart = compactRanges[index * 2];
+                int rangeEnd = compactRanges[index * 2 + 1];
+                if (end <= rangeStart) break;
+                if (start >= rangeEnd) {
+                    ++index;
+                    continue;
+                }
+                if (start <= rangeStart && end >= rangeEnd) {
+                    int trailingValues = (compactRangeCount - index - 1) * 2;
+                    if (trailingValues > 0) {
+                        System.arraycopy(compactRanges, (index + 1) * 2, compactRanges, index * 2, trailingValues);
+                    }
+                    --compactRangeCount;
+                    continue;
+                }
+                if (start <= rangeStart) {
+                    compactRanges[index * 2] = end;
+                    return true;
+                }
+                if (end >= rangeEnd) {
+                    compactRanges[index * 2 + 1] = start;
+                    ++index;
+                    continue;
+                }
+                ensureCompactRangeCapacity(compactRangeCount + 1);
+                int trailingValues = (compactRangeCount - index - 1) * 2;
+                if (trailingValues > 0) {
+                    System.arraycopy(compactRanges, (index + 1) * 2, compactRanges, (index + 2) * 2, trailingValues);
+                }
+                compactRanges[index * 2 + 1] = start;
+                compactRanges[(index + 1) * 2] = end;
+                compactRanges[(index + 1) * 2 + 1] = rangeEnd;
+                ++compactRangeCount;
+                return true;
+            }
+            return compactRangeCount > 0;
+        }
+
+        private void ensureCompactRangeCapacity(int requiredRanges) {
+            int requiredValues = Math.multiplyExact(requiredRanges, 2);
+            if (compactRanges != null && compactRanges.length >= requiredValues) return;
+            int current = compactRanges == null ? 0 : compactRanges.length;
+            int capacity = Math.max(4, current);
+            while (capacity < requiredValues) capacity = Math.multiplyExact(capacity, 2);
+            int[] replacement = new int[capacity];
+            if (compactRanges != null) System.arraycopy(compactRanges, 0, replacement, 0, compactRangeCount * 2);
+            compactRanges = replacement;
+        }
+
+        private void promoteCompactRangesToBitmap() {
+            BitSet bitmap = new BitSet();
+            for (int index = 0; index < compactRangeCount; ++index) {
+                bitmap.set(compactRanges[index * 2], compactRanges[index * 2 + 1]);
+            }
+            compactRanges = null;
+            compactRangeCount = 0;
+            sparseKnown = bitmap;
+            if (sparseKnown.nextClearBit(0) >= data.length) {
+                fullyKnown = true;
+                sparseKnown = null;
+            }
         }
 
         private static long charge(int bytes) {

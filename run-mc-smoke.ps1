@@ -2,6 +2,8 @@
 param(
     [ValidateRange(20, 120)]
     [int]$TimeoutSeconds = 40,
+    [ValidateRange(12, 90)]
+    [int]$WorldObservationSeconds = 24,
     [ValidateRange(320, 7680)]
     [int]$Width = 2560,
     [ValidateRange(240, 4320)]
@@ -197,7 +199,42 @@ function Get-FpsSummary([string]$Java, [string]$Recording) {
     }
 }
 
-function Get-PresentedFpsSummary([string]$CsvPath) {
+function Get-LatestPresentedTimestamp([string]$CsvPath) {
+    if (-not (Test-Path -LiteralPath $CsvPath -PathType Leaf)) { return $null }
+    # PresentMon owns this file until its session is terminated. A lock is a
+    # transient sampling condition, not a valid zero-length world interval;
+    # the caller retries on the next render-loop probe.
+    try {
+        $rows = @(Import-Csv -LiteralPath $CsvPath | Where-Object {
+            $interval = 0.0
+            [double]::TryParse([string]$_.'msBetweenDisplayChange',
+                [Globalization.NumberStyles]::Float,
+                [Globalization.CultureInfo]::InvariantCulture,
+                [ref]$interval) -and $interval -gt 0.0
+        })
+    } catch {
+        return $null
+    }
+    if ($rows.Count -eq 0) { return $null }
+    $timeProperty = @('CPUStartTime', 'TimeInSeconds') | Where-Object {
+        $rows[0].PSObject.Properties.Name -contains $_
+    } | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($timeProperty)) { return $null }
+    $timestamps = @($rows | ForEach-Object {
+        $time = 0.0
+        if ([double]::TryParse([string]$_.$timeProperty,
+                [Globalization.NumberStyles]::Float,
+                [Globalization.CultureInfo]::InvariantCulture,
+                [ref]$time)) { $time }
+    })
+    if ($timestamps.Count -eq 0) { return $null }
+    return [double](($timestamps | Measure-Object -Maximum).Maximum)
+}
+
+function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$EndTime) {
+    if ([double]::IsNaN($StartTime) -or [double]::IsNaN($EndTime) -or $EndTime -lt $StartTime) {
+        return $null
+    }
     if (-not (Test-Path -LiteralPath $CsvPath -PathType Leaf)) { return $null }
     $rows = @(Import-Csv -LiteralPath $CsvPath | Where-Object {
         $interval = 0.0
@@ -222,16 +259,26 @@ function Get-PresentedFpsSummary([string]$CsvPath) {
             [ref]$time)
     })
     if ($timestampedRows.Count -eq 0) { return $null }
-    $latestTime = @($timestampedRows | ForEach-Object { [double]$_.$timeProperty } |
-        Measure-Object -Maximum).Maximum
-    $steadyRows = @($timestampedRows | Where-Object { [double]$_.$timeProperty -ge ($latestTime - 10.0) })
-    if ($steadyRows.Count -lt 30) { $steadyRows = $rows }
-    $fpsSamples = @($steadyRows | ForEach-Object {
+    # The world window is recorded while the process remains alive. It is
+    # therefore the only defensible presentation interval: loader frames and
+    # shutdown compositor records are both outside it, while every in-world
+    # display change (including a genuine stall) stays in the evidence.
+    $worldRows = @($timestampedRows | Where-Object {
+        $time = 0.0
+        [double]::TryParse([string]$_.$timeProperty,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$time) -and $time -ge $StartTime -and $time -le $EndTime
+    })
+    if ($worldRows.Count -lt 30) { return $null }
+    $fpsSamples = @($worldRows | ForEach-Object {
         1000.0 / [double]$_.'msBetweenDisplayChange'
     } | Sort-Object)
     if ($fpsSamples.Count -eq 0) { return $null }
     return [pscustomobject]@{
         Samples = $fpsSamples.Count
+        StartTime = [Math]::Round($StartTime, 3)
+        EndTime = [Math]::Round($EndTime, 3)
         Minimum = [Math]::Round($fpsSamples[0], 2)
         Median = [Math]::Round($fpsSamples[[Math]::Floor(($fpsSamples.Count - 1) * 0.5)], 2)
         P95 = [Math]::Round($fpsSamples[[Math]::Ceiling(($fpsSamples.Count - 1) * 0.95)], 2)
@@ -318,6 +365,9 @@ function Expand-Arguments([object[]]$Items, [hashtable]$Variables, [hashtable]$F
 }
 
 if ($Width -ne 2560 -or $Height -ne 1440) { Fail 'Capture smoke resolution is fixed at 2560x1440.' }
+if ($TimeoutSeconds -lt $WorldObservationSeconds + 12) {
+    Fail 'TimeoutSeconds must leave at least 12 seconds for startup beyond WorldObservationSeconds.'
+}
 if ($Baseline -and -not $PerformanceOnly) { Fail '-Baseline is valid only with -PerformanceOnly.' }
 $repositoryRoot = $PSScriptRoot
 $gameUserDirectory = -join ([char[]](0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
@@ -421,10 +471,10 @@ for ($index = 0; $index -lt $jvm.Count; $index++) {
     [void]$normalizedJvm.Add($jvm[$index])
 }
 $command = [Collections.Generic.List[string]]::new()
-# JVM startup and world admission consume part of the harness timeout. Keep a
-# fixed margin so the in-game readiness gate can request an orderly shutdown
-# before the outer harness ever considers closing the window.
-$shutdownAfterSeconds = [Math]::Max(12, [Math]::Min(24, $TimeoutSeconds - 12))
+# TimeoutSeconds remains an outer failure guard.  Performance evidence is
+# instead time-boxed only after the log proves that the managed player joined
+# the world, so baseline and capture cannot be compared over unequal world
+# intervals just because one takes longer to start.
 [void]$command.Add($java)
 foreach ($argument in @(
     '-Xms1G', '-Xmx5G', '-Dfile.encoding=UTF-8', '-XX:NativeMemoryTracking=summary',
@@ -451,7 +501,7 @@ Write-Output "autoRotate=$AutoRotate"
 Write-Output "frameObservation=$FrameObservation"
 Write-Output "lowObservation=$LowObservation"
 Write-Output "fullObservation=$FullObservation"
-Write-Output "smokeShutdownAfterSeconds=$shutdownAfterSeconds"
+Write-Output "worldObservationSeconds=$WorldObservationSeconds"
 Write-Output "world=$worldDirectory"
 Write-Output "captureReport=$reportPath"
 Write-Output "jfr=$jfrPath"
@@ -485,6 +535,11 @@ $autoRotationForegroundDenied = 0
 $autoRotationLastTarget = 0L
 $autoRotationLastForeground = 0L
 $autoRotationReady = $false
+$worldEnteredAt = $null
+$worldObservationDeadline = $null
+$worldObservationCompleted = $false
+$worldPresentationStart = [double]::NaN
+$worldPresentationEnd = [double]::NaN
 $nextAutoRotationProbe = Get-Date
 try {
     if ($Baseline) {
@@ -515,32 +570,71 @@ try {
         -RedirectStandardOutput $presentStdout -RedirectStandardError $presentStderr -PassThru -WindowStyle Hidden
     $null = $presentProcess.Handle
     $startedAt = Get-Date
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    $nmtDeadline = $startedAt.AddSeconds([Math]::Max(7, $shutdownAfterSeconds - 5))
-    while ((Get-Date) -lt $deadline -and -not $process.HasExited) {
-        if (-not $nmtCaptured -and ((Get-Date) -ge $nmtDeadline)) {
+    # TimeoutSeconds is the startup guard. Once the client has joined the
+    # managed world, the evidence window owns its own deadline; otherwise a
+    # slow class/resource bootstrap can consume the outer timeout and make a
+    # complete world observation impossible even though the client is healthy.
+    $startupDeadline = $startedAt.AddSeconds($TimeoutSeconds)
+    $nmtDeadline = $null
+    while (-not $process.HasExited) {
+        $now = Get-Date
+        if ($null -eq $worldObservationDeadline -and $now -ge $startupDeadline) {
+            break
+        }
+        if ($null -ne $worldObservationDeadline -and $now -ge $worldObservationDeadline) {
+            $worldObservationCompleted = $true
+            break
+        }
+        if (-not $nmtCaptured -and $null -ne $nmtDeadline -and ((Get-Date) -ge $nmtDeadline)) {
             $jcmd = Join-Path (Split-Path $java -Parent) 'jcmd.exe'
             $nmtCaptured = Capture-NativeMemory $jcmd $process.Id $nmtPath
         }
-        if ($AutoRotate -and -not $autoRotationReady -and (Get-Date) -ge $nextAutoRotationProbe) {
+        if (($null -eq $worldEnteredAt -or ($AutoRotate -and -not $autoRotationReady)) -and
+                (Get-Date) -ge $nextAutoRotationProbe) {
             $nextAutoRotationProbe = (Get-Date).AddMilliseconds(250)
             $liveLogPath = Join-Path $versionDirectory 'logs\latest.log'
-            $joinedWorld = (Test-Path -LiteralPath $liveLogPath -PathType Leaf) -and
-                ((Get-Content -LiteralPath $liveLogPath -Raw -Encoding UTF8) -match 'CodexCapture joined the game')
+            # Minecraft replaces latest.log during startup. Treat an unreadable
+            # replacement as "not joined yet" and retry; accepting stale prior
+            # run output would make the presentation interval indefensible.
+            $joinedWorld = $false
+            try {
+                $logInfo = Get-Item -LiteralPath $liveLogPath -ErrorAction Stop
+                if ($logInfo.LastWriteTime -ge $startedAt) {
+                    $joinedWorld = (Get-Content -LiteralPath $liveLogPath -Raw -Encoding UTF8 -ErrorAction Stop) `
+                        -match 'CodexCapture joined the game'
+                }
+            } catch {
+                $joinedWorld = $false
+            }
             if ($joinedWorld) {
-                $process.Refresh()
-                $autoRotationFocusAttempts++
-                $focus = [MCVulkanRTSmokeInput]::FocusProcessWindow([uint32]$process.Id, $process.MainWindowHandle)
-                $autoRotationLastTarget = $focus.Target.ToInt64()
-                $autoRotationLastForeground = $focus.ForegroundAfter.ToInt64()
-                if ($focus.InputQueuesAttached) { $autoRotationQueueAttachments++ }
-                if (-not $focus.CandidateMatched) { $autoRotationWindowMisses++ }
-                if ($focus.Activated) {
-                    $autoRotationReady = $true
-                } elseif ($focus.CandidateMatched) {
-                    $autoRotationForegroundDenied++
+                if ($null -eq $worldEnteredAt) {
+                    $worldEnteredAt = Get-Date
+                    $worldObservationDeadline = $worldEnteredAt.AddSeconds($WorldObservationSeconds)
+                    # NMT must describe the world workload, not startup class
+                    # loading.  Leave a final five-second margin before the
+                    # controlled shutdown so the capture can finish cleanly.
+                    $nmtDelaySeconds = [Math]::Max(5, [Math]::Min(12, $WorldObservationSeconds - 5))
+                    $nmtDeadline = $worldEnteredAt.AddSeconds($nmtDelaySeconds)
+                }
+                if ($AutoRotate) {
+                    $process.Refresh()
+                    $autoRotationFocusAttempts++
+                    $focus = [MCVulkanRTSmokeInput]::FocusProcessWindow([uint32]$process.Id, $process.MainWindowHandle)
+                    $autoRotationLastTarget = $focus.Target.ToInt64()
+                    $autoRotationLastForeground = $focus.ForegroundAfter.ToInt64()
+                    if ($focus.InputQueuesAttached) { $autoRotationQueueAttachments++ }
+                    if (-not $focus.CandidateMatched) { $autoRotationWindowMisses++ }
+                    if ($focus.Activated) {
+                        $autoRotationReady = $true
+                    } elseif ($focus.CandidateMatched) {
+                        $autoRotationForegroundDenied++
+                    }
                 }
             }
+        }
+        if ($null -ne $worldObservationDeadline -and (Get-Date) -ge $worldObservationDeadline) {
+            $worldObservationCompleted = $true
+            break
         }
         if ($autoRotationReady) {
             [MCVulkanRTSmokeInput]::mouse_event(0x0001, 1, 0, 0, [UIntPtr]::Zero)
@@ -558,6 +652,14 @@ try {
             $presentProcess.WaitForExit()
             $presentationStoppedBeforeShutdown = $true
         }
+        if ($null -ne $worldEnteredAt) {
+            # PresentMon's TimeInSeconds begins with the recording started at
+            # $startedAt. Using the confirmed world-entry wall time avoids
+            # concurrently reading its exclusive CSV handle.
+            $worldPresentationStart = [Math]::Max(0.0, ($worldEnteredAt - $startedAt).TotalSeconds)
+        }
+        $observedPresentationEnd = Get-LatestPresentedTimestamp $presentCsv
+        if ($null -ne $observedPresentationEnd) { $worldPresentationEnd = $observedPresentationEnd }
         $process.Refresh()
         $closeRequested = $process.CloseMainWindow()
         if ($closeRequested) {
@@ -635,7 +737,7 @@ $missing = @($required | Where-Object { $log -notmatch [regex]::Escape($_) -and 
 $capturePattern = 'terminal capture: submissions=(\d+), passes=(\d+), draws=(\d+), direct=(\d+), multi=(\d+), indirect=(\d+), resourceCreates=(\d+), resourceWrites=(\d+), binds=(\d+), presents=(\d+), borrowedBytes=(\d+), rejected=(\d+), copied=(\d+), cow=(\d+), deferred=(\d+), background=(\d+)'
 $captureMatches = @([regex]::Matches($log + "`n" + $launcher, $capturePattern))
 $capture = if ($captureMatches.Count -gt 0) { $captureMatches[-1] } else { $null }
-$semanticPattern = 'semantic stream: submissions=(\d+), directDraws=(\d+), indirectPackets=(\d+), indirectDraws=(\d+), bindings=(\d+), resourcesLive=(\d+), resourcesRegistered=(\d+), resourcesClosed=(\d+), pipelines=(\d+), borrowedWrites=(\d+), borrowedBytes=(\d+), promotedWrites=(\d+), promotedChanges=(\d+), promotedUnchanged=(\d+), sourceBytesCopied=(\d+), ownedBytes=(\d+), history=(\d+), deferred=(\d+), transientLive=(\d+), preparedPipelines=(\d+), replayCommands=(\d+), replayFingerprint=(-?\d+), replayResources=(\d+), replayDynamicPending=(true|false)'
+$semanticPattern = 'semantic stream: submissions=(\d+), directDraws=(\d+), indirectPackets=(\d+), indirectDraws=(\d+), bindings=(\d+), renderTargetWrites=(\d+), resourcesLive=(\d+), resourcesRegistered=(\d+), resourcesClosed=(\d+), pipelines=(\d+), borrowedWrites=(\d+), borrowedBytes=(\d+), promotedWrites=(\d+), promotedChanges=(\d+), promotedUnchanged=(\d+), sourceBytesCopied=(\d+), ownedBytes=(\d+), history=(\d+), deferred=(\d+), transientLive=(\d+), preparedPipelines=(\d+), replayCommands=(\d+), replayFingerprint=(-?\d+), replayResources=(\d+), replayDynamicPending=(true|false)'
 $semanticMatches = @([regex]::Matches($log + "`n" + $launcher, $semanticPattern))
 $semantic = if ($semanticMatches.Count -gt 0) { $semanticMatches[-1] } else { $null }
 $stateCheckMatches = @([regex]::Matches($log + "`n" + $launcher, 'stateChecks=(\d+)'))
@@ -646,10 +748,10 @@ $reportValid = $false
 $replayEvidenceValid = $true
 if ($FullObservation) {
     $replayEvidenceValid = $null -ne $semantic -and
-        [long]$semantic.Groups[21].Value -gt 0 -and
-        [long]$semantic.Groups[22].Value -ne 0 -and
-        [long]$semantic.Groups[23].Value -gt 0 -and
-        $semantic.Groups[24].Value -eq 'false'
+        [long]$semantic.Groups[22].Value -gt 0 -and
+        [long]$semantic.Groups[23].Value -ne 0 -and
+        [long]$semantic.Groups[24].Value -gt 0 -and
+        $semantic.Groups[25].Value -eq 'false'
 }
 if ($Baseline) {
     $reportValid = -not $reportPresent -and $log -notmatch 'terminal submission relay active from first mixin hit'
@@ -671,20 +773,21 @@ if ($Baseline) {
         [long]$semantic.Groups[5].Value -gt 0 -and
         [long]$semantic.Groups[6].Value -gt 0 -and
         [long]$semantic.Groups[7].Value -gt 0 -and
-        [long]$semantic.Groups[8].Value -ge 0 -and
-        ([long]$semantic.Groups[7].Value - [long]$semantic.Groups[8].Value) -eq [long]$semantic.Groups[6].Value -and
-        [long]$semantic.Groups[9].Value -gt 0 -and
+        [long]$semantic.Groups[8].Value -gt 0 -and
+        [long]$semantic.Groups[9].Value -ge 0 -and
+        ([long]$semantic.Groups[8].Value - [long]$semantic.Groups[9].Value) -eq [long]$semantic.Groups[7].Value -and
         [long]$semantic.Groups[10].Value -gt 0 -and
         [long]$semantic.Groups[11].Value -gt 0 -and
         [long]$semantic.Groups[12].Value -gt 0 -and
         [long]$semantic.Groups[13].Value -gt 0 -and
-        [long]$semantic.Groups[14].Value -ge 0 -and
-        [long]$semantic.Groups[15].Value -gt 0 -and
+        [long]$semantic.Groups[14].Value -gt 0 -and
+        [long]$semantic.Groups[15].Value -ge 0 -and
         [long]$semantic.Groups[16].Value -gt 0 -and
-        [long]$semantic.Groups[17].Value -eq 0 -and
+        [long]$semantic.Groups[17].Value -gt 0 -and
         [long]$semantic.Groups[18].Value -eq 0 -and
         [long]$semantic.Groups[19].Value -eq 0 -and
-        [long]$semantic.Groups[20].Value -gt 0 -and $replayEvidenceValid)
+        [long]$semantic.Groups[20].Value -eq 0 -and
+        [long]$semantic.Groups[21].Value -gt 0 -and $replayEvidenceValid)
 }
 Write-Output "processExitCode=$processExitCode"
 Write-Output "reportPresent=$reportPresent"
@@ -694,6 +797,7 @@ Write-Output "nmtPresent=$nmtCaptured"
 Write-Output "terminatedByHarness=$terminatedByHarness"
 Write-Output "exitedBeforeDeadline=$exitedBeforeDeadline"
 Write-Output "presentationStoppedBeforeShutdown=$presentationStoppedBeforeShutdown"
+Write-Output "worldObservationCompleted=$worldObservationCompleted"
 Write-Output "autoRotationSteps=$autoRotationSteps"
 Write-Output "autoRotationFocusAttempts=$autoRotationFocusAttempts"
 Write-Output "autoRotationWindowMisses=$autoRotationWindowMisses"
@@ -730,9 +834,11 @@ if ($null -ne $fps) {
     Write-Output "clientFpsP95=$($fps.P95)"
     Write-Output "clientFpsMaximum=$($fps.Maximum)"
 }
-$presentedFps = Get-PresentedFpsSummary $presentCsv
+$presentedFps = Get-PresentedFpsSummary $presentCsv $worldPresentationStart $worldPresentationEnd
 if ($null -ne $presentedFps) {
     Write-Output "presentedFpsSamples=$($presentedFps.Samples)"
+    Write-Output "presentedFpsWindowStart=$($presentedFps.StartTime)"
+    Write-Output "presentedFpsWindowEnd=$($presentedFps.EndTime)"
     Write-Output "presentedFpsMinimum=$($presentedFps.Minimum)"
     Write-Output "presentedFpsMedian=$($presentedFps.Median)"
     Write-Output "presentedFpsP95=$($presentedFps.P95)"
@@ -763,33 +869,36 @@ if ($null -ne $semantic) {
     Write-Output "semanticIndirectPackets=$($semantic.Groups[3].Value)"
     Write-Output "semanticIndirectDraws=$($semantic.Groups[4].Value)"
     Write-Output "semanticBindings=$($semantic.Groups[5].Value)"
-    Write-Output "semanticResourcesLive=$($semantic.Groups[6].Value)"
-    Write-Output "semanticResourcesRegistered=$($semantic.Groups[7].Value)"
-    Write-Output "semanticResourcesClosed=$($semantic.Groups[8].Value)"
-    Write-Output "semanticPipelines=$($semantic.Groups[9].Value)"
-    Write-Output "semanticBorrowedWrites=$($semantic.Groups[10].Value)"
-    Write-Output "semanticBorrowedBytes=$($semantic.Groups[11].Value)"
-    Write-Output "semanticPromotedWrites=$($semantic.Groups[12].Value)"
-    Write-Output "semanticPromotedChanges=$($semantic.Groups[13].Value)"
-    Write-Output "semanticPromotedUnchanged=$($semantic.Groups[14].Value)"
-    Write-Output "semanticSourceBytesCopied=$($semantic.Groups[15].Value)"
-    Write-Output "semanticOwnedBytes=$($semantic.Groups[16].Value)"
-    Write-Output "semanticHistory=$($semantic.Groups[17].Value)"
-    Write-Output "semanticDeferred=$($semantic.Groups[18].Value)"
-    Write-Output "semanticTransientLive=$($semantic.Groups[19].Value)"
-    Write-Output "semanticPreparedPipelines=$($semantic.Groups[20].Value)"
-    Write-Output "semanticReplayCommands=$($semantic.Groups[21].Value)"
-    Write-Output "semanticReplayFingerprint=$($semantic.Groups[22].Value)"
-    Write-Output "semanticReplayResources=$($semantic.Groups[23].Value)"
-    Write-Output "semanticReplayDynamicPending=$($semantic.Groups[24].Value)"
+    Write-Output "semanticRenderTargetWrites=$($semantic.Groups[6].Value)"
+    Write-Output "semanticResourcesLive=$($semantic.Groups[7].Value)"
+    Write-Output "semanticResourcesRegistered=$($semantic.Groups[8].Value)"
+    Write-Output "semanticResourcesClosed=$($semantic.Groups[9].Value)"
+    Write-Output "semanticPipelines=$($semantic.Groups[10].Value)"
+    Write-Output "semanticBorrowedWrites=$($semantic.Groups[11].Value)"
+    Write-Output "semanticBorrowedBytes=$($semantic.Groups[12].Value)"
+    Write-Output "semanticPromotedWrites=$($semantic.Groups[13].Value)"
+    Write-Output "semanticPromotedChanges=$($semantic.Groups[14].Value)"
+    Write-Output "semanticPromotedUnchanged=$($semantic.Groups[15].Value)"
+    Write-Output "semanticSourceBytesCopied=$($semantic.Groups[16].Value)"
+    Write-Output "semanticOwnedBytes=$($semantic.Groups[17].Value)"
+    Write-Output "semanticHistory=$($semantic.Groups[18].Value)"
+    Write-Output "semanticDeferred=$($semantic.Groups[19].Value)"
+    Write-Output "semanticTransientLive=$($semantic.Groups[20].Value)"
+    Write-Output "semanticPreparedPipelines=$($semantic.Groups[21].Value)"
+    Write-Output "semanticReplayCommands=$($semantic.Groups[22].Value)"
+    Write-Output "semanticReplayFingerprint=$($semantic.Groups[23].Value)"
+    Write-Output "semanticReplayResources=$($semantic.Groups[24].Value)"
+    Write-Output "semanticReplayDynamicPending=$($semantic.Groups[25].Value)"
 }
 if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or -not $reportValid -or
+    -not $worldObservationCompleted -or
     ($AutoRotate -and $autoRotationSteps -lt 200) -or $presentExitCode -ne 0 -or
     (-not $exitedBeforeDeadline -and -not $presentationStoppedBeforeShutdown) -or
     $presentError -match 'ETW events were lost' -or
     ($FullObservation -and $stateChecks -le 0L) -or
     ($FullObservation -and (-not $tracePresent -or $tracePartialPresent -or $traceExitCode -ne 0)) -or
     -not (Test-Path -LiteralPath $jfrPath -PathType Leaf) -or -not $nmtCaptured -or $null -eq $fps -or
+    [double]::IsNaN($worldPresentationStart) -or [double]::IsNaN($worldPresentationEnd) -or
     $null -eq $presentedFps) {
     Write-Output 'CAPTURE_SMOKE=BLOCKED'
     exit 1

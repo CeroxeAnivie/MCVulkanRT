@@ -98,6 +98,15 @@ public interface SemanticCommandSink {
     default void renderPassStarted(RenderPassState pass) {
     }
 
+    /**
+     * Records the exact attachment view whose content was changed by a pass
+     * operation. The version belongs to the underlying texture storage; the
+     * view preserves the mip range selected by the source pass.
+     */
+    default void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
+            int colorAttachmentIndex, RenderTargetWriteOrigin origin, long contentVersion) {
+    }
+
     default void pipelineBound(PipelineState pipeline) {
     }
 
@@ -158,5 +167,17 @@ public interface SemanticCommandSink {
     }
 
     default void commandSourceClosed(boolean device) {
+    }
+
+    enum RenderTargetAspect {
+        COLOR,
+        DEPTH
+    }
+
+    enum RenderTargetWriteOrigin {
+        PASS_CLEAR,
+        DRAW,
+        RESOLVE,
+        DISCARD
     }
 }

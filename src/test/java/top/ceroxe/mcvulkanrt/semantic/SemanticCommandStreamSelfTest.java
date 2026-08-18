@@ -5,6 +5,8 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.Buffer;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -63,10 +65,15 @@ public final class SemanticCommandStreamSelfTest {
                 new RenderPassState.RenderArea(0, 0, 16, 16));
         VertexLayout layout = new VertexLayout(16, 0,
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
+        Map<String, String> orderedValues = new LinkedHashMap<>();
+        orderedValues.put("FOG", "1");
+        orderedValues.put("LIGHT", "2");
+        Set<String> orderedFlags = new LinkedHashSet<>();
+        orderedFlags.add("ALPHA_TEST");
+        orderedFlags.add("DEPTH_TEST");
         PipelineState pipeline = new PipelineState("opaque",
                 new PipelineState.ShaderProgram("vertex", "fragment", Optional.of("vertex source"),
-                        Optional.of("fragment source"), Map.of("FOG", "1"),
-                        Set.of("ALPHA_TEST"), List.of()),
+                        Optional.of("fragment source"), orderedValues, orderedFlags, List.of()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
@@ -102,7 +109,7 @@ public final class SemanticCommandStreamSelfTest {
 
         PipelineState equivalent = new PipelineState("opaque", new PipelineState.ShaderProgram(
                 "vertex", "fragment", Optional.of("vertex source"), Optional.of("fragment source"),
-                Map.of("FOG", "1"), Set.of("ALPHA_TEST"), List.of()),
+                Map.of("FOG", "1", "LIGHT", "2"), Set.of("ALPHA_TEST", "DEPTH_TEST"), List.of()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
@@ -114,11 +121,30 @@ public final class SemanticCommandStreamSelfTest {
         require(catalog.state().equivalentHits() == 2L && catalog.state().pipelines() == 1,
                 "pipeline catalog did not apply bounded content interning");
 
+        Map<String, String> reversedValues = new LinkedHashMap<>();
+        reversedValues.put("LIGHT", "2");
+        reversedValues.put("FOG", "1");
+        Set<String> reversedFlags = new LinkedHashSet<>();
+        reversedFlags.add("DEPTH_TEST");
+        reversedFlags.add("ALPHA_TEST");
+        PipelineState reorderedEquivalent = new PipelineState("opaque",
+                new PipelineState.ShaderProgram("vertex", "fragment", Optional.of("vertex source"),
+                        Optional.of("fragment source"), reversedValues, reversedFlags, List.of()),
+                List.of(new PipelineState.VertexBinding(0, layout)),
+                PipelineState.PrimitiveTopology.TRIANGLES,
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
+                List.of(new PipelineState.ColorTarget(Optional.of(SemanticFormat.RGBA8_UNORM), 0xF,
+                        Optional.empty())), Optional.of(new PipelineState.DepthState(
+                                PipelineState.CompareOperation.GREATER_OR_EQUAL, true, 0.0f, 0.0f)));
+        require(SemanticFingerprint.addPipeline(SemanticFingerprint.begin(), pipeline)
+                        == SemanticFingerprint.addPipeline(SemanticFingerprint.begin(), reorderedEquivalent),
+                "equivalent shader definitions produced an order-dependent fingerprint");
+
         require(sink.draws == 2 && sink.firstDrawState == sink.secondDrawState,
                 "draw path allocated or replaced its reusable state view");
         require(sink.completeStateChecks == 2, "draw callback did not expose complete binding state");
-        require(sink.clearCommands == 3 && sink.transferCommands == 3,
-                "clear or resource-copy command was not forwarded exactly");
+        require(sink.clearCommands == 3 && sink.transferCommands == 3 && sink.renderTargetWrites == 2,
+                "clear, resource-copy, or render-target write command was not forwarded exactly");
         expectFailure(() -> sink.firstDrawState.pipeline(), "draw state remained readable after callback return");
         SynchronousSemanticStream.State state = stream.state();
         require(!state.renderPassActive() && state.currentCommandCount() == 0L && state.submissions() == 1L
@@ -167,6 +193,13 @@ public final class SemanticCommandStreamSelfTest {
         private int completeStateChecks;
         private int clearCommands;
         private int transferCommands;
+        private int renderTargetWrites;
+
+        @Override
+        public void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
+                int colorAttachmentIndex, RenderTargetWriteOrigin origin, long contentVersion) {
+            ++renderTargetWrites;
+        }
 
         @Override
         public void colorCleared(SemanticTextureRegion region, float red, float green, float blue, float alpha,

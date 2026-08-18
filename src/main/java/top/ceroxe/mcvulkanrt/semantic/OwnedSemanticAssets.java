@@ -87,6 +87,7 @@ public final class OwnedSemanticAssets {
             throw new IllegalArgumentException("Texture promotion destination is not a texture");
         }
         validateTextureRegion(texture, destination);
+        requireSingleLayerTransfer(destination);
         return recordPromotion(entry, byteStore.promoteTexture(texture, destination, source));
     }
 
@@ -106,6 +107,26 @@ public final class OwnedSemanticAssets {
     }
 
     public void read(SemanticContentSlice source, ByteBuffer destination) {
+        requireStorage(source);
+        byteStore.read(source, destination);
+    }
+
+    /**
+     * Returns whether every byte in the requested range is owned and current.
+     *
+     * <p>A resource descriptor alone never proves that its bytes are available.  The
+     * projection boundary uses this predicate before constructing an API upload or binding;
+     * an unknown range must remain unknown instead of being materialized as zeroes.</p>
+     */
+    public boolean hasKnownContent(SemanticContentSlice source) {
+        requireStorage(source);
+        return byteStore.hasKnown(source);
+    }
+
+    /**
+     * Fails closed unless the complete requested range is owned, then reads it exactly once.
+     */
+    public void readKnown(SemanticContentSlice source, ByteBuffer destination) {
         requireStorage(source);
         byteStore.read(source, destination);
     }
@@ -136,6 +157,71 @@ public final class OwnedSemanticAssets {
         return recordExternalMutation(entry);
     }
 
+    /**
+     * Invalidates the image actually attached by an OpenGL framebuffer view.
+     *
+     * <p>{@code glNamedFramebufferTexture} selects the view's base mip level;
+     * it does not write every mip exposed by that view. It can address every
+     * layer of that selected image, so all layers of the base mip become
+     * unknown while every other mip remains valid. The source texture handle
+     * may already be closed while an existing view still legally owns and
+     * addresses that storage.</p>
+     */
+    public long markTextureViewExternallyModified(SemanticResourceId textureView) {
+        return markRenderTargetWritten(resolveRenderTargetWrite(textureView));
+    }
+
+    /**
+     * Resolves an attachment view once for reuse while its render pass is active.
+     * The token holds no original Minecraft object and no borrowed data; it only
+     * caches the owned texture entry and exact base-mip planes selected by the
+     * already registered generic view descriptor.
+     */
+    public RenderTargetWrite resolveRenderTargetWrite(SemanticResourceId textureView) {
+        ResourceEntry viewEntry = requireOpenResource(textureView);
+        if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
+            throw new IllegalArgumentException("Render-target write does not reference a texture view");
+        }
+        ResourceEntry textureEntry = requireRetainedResource(view.texture());
+        if (!(textureEntry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalStateException("Texture view dependency is not a texture");
+        }
+        if (viewEntry.renderTargetWrite == null) {
+            viewEntry.renderTargetWrite = new RenderTargetWrite(this, textureEntry,
+                    byteStore.textureMipKeys(view.texture(), texture, view.baseMipLevel()));
+        }
+        return viewEntry.renderTargetWrite;
+    }
+
+    /**
+     * Returns the retained texture descriptor addressed by an open view.
+     * A source texture may be closed while the view still owns its storage,
+     * so attachment validation must not use the public source-handle lookup.
+     */
+    public SemanticResourceDescriptor.Texture textureDescriptorForView(SemanticResourceId textureView) {
+        ResourceEntry viewEntry = requireOpenResource(textureView);
+        if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
+            throw new IllegalArgumentException("Attachment does not reference a texture view");
+        }
+        ResourceEntry textureEntry = requireRetainedResource(view.texture());
+        if (!(textureEntry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalStateException("Texture view dependency is not a texture");
+        }
+        return texture;
+    }
+
+    /**
+     * Advances exactly one texture content version for a physical write and
+     * invalidates only the cached pages of the attached mip. Callers may reuse
+     * a token only while the originating view remains bound by an active pass.
+     */
+    public long markRenderTargetWritten(RenderTargetWrite target) {
+        Objects.requireNonNull(target, "target");
+        if (target.owner != this) throw new IllegalArgumentException("Render-target token belongs to another asset store");
+        byteStore.invalidate(target.keys);
+        return recordExternalMutation(target.textureEntry);
+    }
+
     public void close(SemanticResourceId id) {
         Objects.requireNonNull(id, "id");
         ResourceEntry entry = requireOpenResource(id);
@@ -156,9 +242,10 @@ public final class OwnedSemanticAssets {
     }
 
     public State state() {
+        PagedByteStore.KnownPageState knownPages = byteStore.knownPageState();
         return new State(resources.size(), byteStore.ownedBytes(), maximumResources, maximumOwnedBytes,
                 changedPromotions, unchangedPromotions, sourceBytesCopied, internalTransferBytes,
-                externalMutations);
+                externalMutations, knownPages.fullPages(), knownPages.partialPages());
     }
 
     private ContentPromotion recordPromotion(ResourceEntry entry, PagedByteStore.WriteResult result) {
@@ -212,10 +299,16 @@ public final class OwnedSemanticAssets {
 
     private static void validateTextureRegion(SemanticResourceDescriptor.Texture texture,
             SemanticTextureRegion region) {
-        if (region.mipLevel() >= texture.mipLevels() || region.layer() >= texture.layers()
+        if (region.mipLevel() >= texture.mipLevels() || region.layer() > texture.layers() - region.layerCount()
                 || region.x() > texture.mipWidth(region.mipLevel()) - region.width()
                 || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
             throw new IllegalArgumentException("Texture region exceeds its subresource");
+        }
+    }
+
+    private static void requireSingleLayerTransfer(SemanticTextureRegion region) {
+        if (region.layerCount() != 1) {
+            throw new IllegalArgumentException("Texture byte promotion requires exactly one layer");
         }
     }
 
@@ -224,19 +317,35 @@ public final class OwnedSemanticAssets {
         private long contentVersion;
         private int dependentViews;
         private boolean sourceClosed;
+        private RenderTargetWrite renderTargetWrite;
 
         private ResourceEntry(SemanticResourceDescriptor descriptor) {
             this.descriptor = descriptor;
         }
     }
 
+    /** Opaque, owned attachment lookup token used only during an active semantic pass. */
+    public static final class RenderTargetWrite {
+        private final OwnedSemanticAssets owner;
+        private final ResourceEntry textureEntry;
+        private final PagedByteStore.ContentKey[] keys;
+
+        private RenderTargetWrite(OwnedSemanticAssets owner, ResourceEntry textureEntry,
+                PagedByteStore.ContentKey[] keys) {
+            this.owner = owner;
+            this.textureEntry = textureEntry;
+            this.keys = keys;
+        }
+    }
+
     public record State(int resources, long ownedBytes, int maximumResources, long maximumOwnedBytes,
             long changedPromotions, long unchangedPromotions, long sourceBytesCopied,
-            long internalTransferBytes, long externalMutations) {
+            long internalTransferBytes, long externalMutations, int fullKnownPages, int partialKnownPages) {
         public State {
             if (resources < 0 || ownedBytes < 0L || resources > maximumResources
                     || ownedBytes > maximumOwnedBytes || changedPromotions < 0L || unchangedPromotions < 0L
-                    || sourceBytesCopied < 0L || internalTransferBytes < 0L || externalMutations < 0L) {
+                    || sourceBytesCopied < 0L || internalTransferBytes < 0L || externalMutations < 0L
+                    || fullKnownPages < 0 || partialKnownPages < 0) {
                 throw new IllegalArgumentException("Invalid semantic asset state");
             }
         }
