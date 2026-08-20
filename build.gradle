@@ -16,6 +16,8 @@ loom {
 }
 
 def rendererApiCoordinate = "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+def rendererCoreCoordinate = "top.ceroxe.rt:renderer-core:${project.rt_renderer_version}"
+def rendererNvidiaCoordinate = "top.ceroxe.rt:renderer-nvidia:${project.rt_renderer_version}"
 def rendererApiAudit = configurations.create('rendererApiAudit') {
     canBeConsumed = false
     canBeResolved = true
@@ -45,6 +47,21 @@ dependencies {
     // its exact version remains mechanically verified, but do not put it on
     // the client runtime until the separate renderer integration exists.
     compileOnly rendererApiCoordinate
+    testCompileOnly rendererApiCoordinate
+    testRuntimeOnly rendererApiCoordinate
+    // The hardware integration gate deliberately opens the same Vulkan provider that production
+    // G3 uses. Keep those native artifacts test-scoped: the remapped mod continues to embed its
+    // separately declared runtime trio below, while JavaExec tests can compile the explicit
+    // Shaderc fixture and discover the real provider through ServiceLoader.
+    testImplementation rendererCoreCoordinate
+    testRuntimeOnly rendererNvidiaCoordinate
+    // RendererAPI's public artifact deliberately carries the Vulkan/NVIDIA runtime as published
+    // runtime dependencies.  The remapped mod must embed the exact trio so a standalone Fabric
+    // launch has the SPI provider and native backend; compileOnly alone would leave runtime
+    // bootstrap permanently dormant outside Gradle's test classpath.
+    include rendererApiCoordinate
+    include rendererCoreCoordinate
+    include rendererNvidiaCoordinate
     add('rendererApiAudit', rendererApiCoordinate)
 }
 
@@ -178,6 +195,102 @@ tasks.register('pipelineExecutableCatalogSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.PipelineExecutableCatalogSelfTest'
 }
 
+tasks.register('rendererApiProjectionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies fail-closed RendererAPI 3.1.7 capability, format, and SPIR-V cache contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiProjectionSelfTest'
+}
+
+tasks.register('rendererApiRtAssemblySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies explicit RT shader-pack reflection and fail-closed frame assembly.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRtAssemblySelfTest'
+}
+
+tasks.register('rendererApiRtShaderPackLoaderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded explicit RT shader-pack loading and path/reflection rejection.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRtShaderPackLoaderSelfTest'
+}
+
+tasks.register('rendererApiProviderRegistrySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies deterministic host provider registration and replacement rejection.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRuntimeProviderRegistrySelfTest'
+}
+
+tasks.register('rendererApiBuiltinProviderSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the bundled captured-buffer RT provider and precompiled modules.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiBuiltinRuntimeProviderSelfTest'
+}
+
+tasks.register('rendererApiG2ToG3SelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Simulates the owned G2 asset to ordered G3 RT command lifecycle with explicit fence evidence.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiG2ToG3SelfTest'
+}
+
+tasks.register('rendererApiG2ToG3HardwareIntegration', JavaExec) {
+    group = 'verification'
+    description = 'Runs G2-owned upload through the real Vulkan RT, composition, and managed-window presenter lifecycle.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiG2ToG3HardwareIntegration'
+}
+
+tasks.register('rendererApiRtCapturedResolversSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies explicit transform decoding and bounded provider resolver state.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRtCapturedResolversSelfTest'
+}
+
+tasks.register('rendererApiRtGeometryMetadataSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the exact captured geometry metadata ABI used by RT hit shaders.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRtGeometryMetadataSelfTest'
+}
+
+tasks.register('rendererApiRtGeometryBindingSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Observes final RT geometry descriptor arrays and adversarial rejection boundaries.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiRtGeometryBindingSelfTest'
+}
+
+tasks.register('rendererApiReverseFrameEvidenceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Observes final composition and presentation evidence from outside the assembly path.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiReverseFrameEvidenceSelfTest'
+}
+
+tasks.register('rendererApiOpenGlFrameConsumerSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies value-based external-memory handle negotiation without a native GL context.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiOpenGlFrameConsumerSelfTest'
+}
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Mechanically verifies physical-command coverage and rejects copy/deferred capture mechanisms.'
@@ -213,6 +326,13 @@ tasks.register('verifyBorrowedCaptureSources') {
             if (actual != expected) {
                 throw new GradleException("Physical capture target mismatch: token=${token}, expected=${expected}, actual=${actual}")
             }
+        }
+        def terminalCaptureForward = 'BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);'
+        def terminalRtForward = 'RendererApiRuntime.current().terminalCommandsSubmitted();'
+        def captureIndex = encoderMixin.indexOf(terminalCaptureForward)
+        def rtIndex = encoderMixin.indexOf(terminalRtForward)
+        if (captureIndex < 0 || rtIndex < 0 || captureIndex >= rtIndex) {
+            throw new GradleException('RT processing must run after capture publication at GlCommandEncoder.submit return')
         }
 
         def deviceMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.java')
@@ -385,8 +505,7 @@ tasks.register('verifyCaptureCandidate') {
             }
             def forbiddenPrefixes = [
                     'top/ceroxe/mcvulkanrt/integration/',
-                    'META-INF/jars/renderer-core-',
-                    'META-INF/jars/renderer-nvidia-'
+                    'META-INF/jars/legacy-renderer-'
             ]
             def forbidden = archive.entries().find { entry ->
                 forbiddenPrefixes.any { prefix -> entry.name.startsWith(prefix) }
@@ -399,6 +518,12 @@ tasks.register('verifyCaptureCandidate') {
             }
             if (targetPackageMixin != null) {
                 throw new GradleException("Capture candidate places a mixin in a Minecraft target package: ${targetPackageMixin.name}")
+            }
+            ['renderer-api', 'renderer-core', 'renderer-nvidia'].each { module ->
+                def nested = "META-INF/jars/${module}-${project.rt_renderer_version}.jar"
+                if (archive.getEntry(nested) == null) {
+                    throw new GradleException("Capture candidate is missing nested RendererAPI runtime ${nested}")
+                }
             }
         } finally {
             archive.close()
@@ -431,7 +556,25 @@ tasks.register('semanticFoundationCheck') {
     dependsOn tasks.named('verifyCaptureCandidate')
 }
 
+tasks.register('rendererApiFoundationCheck') {
+    group = 'verification'
+    description = 'Verifies the published RendererAPI projection boundary before runtime integration.'
+    dependsOn tasks.named('rendererApiProjectionSelfTest')
+    dependsOn tasks.named('verifyRendererApiVersion')
+}
+
 tasks.named('check') {
     dependsOn tasks.named('captureAuditCheck')
     dependsOn tasks.named('semanticFoundationCheck')
+    dependsOn tasks.named('rendererApiFoundationCheck')
+    dependsOn tasks.named('rendererApiRtAssemblySelfTest')
+    dependsOn tasks.named('rendererApiRtShaderPackLoaderSelfTest')
+    dependsOn tasks.named('rendererApiProviderRegistrySelfTest')
+    dependsOn tasks.named('rendererApiBuiltinProviderSelfTest')
+    dependsOn tasks.named('rendererApiG2ToG3SelfTest')
+    dependsOn tasks.named('rendererApiRtCapturedResolversSelfTest')
+    dependsOn tasks.named('rendererApiRtGeometryMetadataSelfTest')
+    dependsOn tasks.named('rendererApiRtGeometryBindingSelfTest')
+    dependsOn tasks.named('rendererApiReverseFrameEvidenceSelfTest')
+    dependsOn tasks.named('rendererApiOpenGlFrameConsumerSelfTest')
 }

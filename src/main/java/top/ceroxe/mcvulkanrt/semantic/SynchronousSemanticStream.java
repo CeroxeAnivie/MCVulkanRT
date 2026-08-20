@@ -9,7 +9,7 @@ import java.util.Optional;
  */
 public final class SynchronousSemanticStream {
     private final OwnedSemanticAssets assets;
-    private final SemanticCommandSink sink;
+    private SemanticCommandSink sink;
     private final CurrentDrawBindings bindings;
     private final OwnedSemanticAssets.RenderTargetWrite[] activeColorWrites =
             new OwnedSemanticAssets.RenderTargetWrite[8];
@@ -29,6 +29,18 @@ public final class SynchronousSemanticStream {
         this.assets = Objects.requireNonNull(assets, "assets");
         this.sink = Objects.requireNonNull(sink, "sink");
         this.bindings = new CurrentDrawBindings(stateCatalog, maximumNamedBindings);
+    }
+
+    /**
+     * Attaches one additional synchronous consumer before the first captured command.
+     * Renderer integration uses this single assignment so every consumer observes the same
+     * borrowed window; attaching after ownership is established is rejected rather than creating
+     * a split stream with different resource histories.
+     */
+    public void attachSink(SemanticCommandSink additional) {
+        Objects.requireNonNull(additional, "additional");
+        if (owner != null) throw new IllegalStateException("semantic stream already has an owner");
+        sink = new SemanticCommandFanout(sink, additional);
     }
 
     public void registerResource(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
@@ -79,6 +91,27 @@ public final class SynchronousSemanticStream {
     public ContentPromotion copy(SemanticContentSlice source, SemanticContentSlice destination) {
         enterCommand();
         ContentPromotion promotion = assets.copy(source, destination);
+        sink.resourceContentCopied(source, destination, promotion);
+        return promotion;
+    }
+
+    /**
+     * Completes one physical buffer-copy command when the source bytes are still
+     * borrowed from Minecraft's active mapping. The command remains one
+     * {@code RESOURCE_COPY} event for every sink; the bytes are promoted directly
+     * into the destination's bounded owned store instead of first creating a
+     * second source asset or a deferred copy task.
+     */
+    public ContentPromotion copyFromBorrowedSource(SemanticContentSlice source,
+            BorrowedByteWindow sourceBytes, SemanticContentSlice destination) {
+        enterCommand();
+        requireContentSlice(source);
+        requireContentSlice(destination);
+        Objects.requireNonNull(sourceBytes, "sourceBytes");
+        if (source.length() != destination.length() || source.length() != sourceBytes.length()) {
+            throw new IllegalArgumentException("Borrowed buffer copy ranges differ");
+        }
+        ContentPromotion promotion = assets.promote(destination, sourceBytes);
         sink.resourceContentCopied(source, destination, promotion);
         return promotion;
     }

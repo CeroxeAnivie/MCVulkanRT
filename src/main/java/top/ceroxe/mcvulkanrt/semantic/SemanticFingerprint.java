@@ -68,14 +68,21 @@ final class SemanticFingerprint {
             result = addObject(result, texture.format());
             result = add(result, texture.width());
             result = add(result, texture.height());
+            result = addObject(result, texture.dimension());
+            result = add(result, texture.depth());
             result = add(result, texture.layers());
             result = add(result, texture.mipLevels());
+            result = add(result, texture.sampleCount());
             return addBoolean(result, texture.cubeCompatible());
         }
         if (descriptor instanceof SemanticResourceDescriptor.TextureView view) {
             result = addResource(result, view.texture());
             result = add(result, view.baseMipLevel());
-            return add(result, view.mipLevels());
+            result = add(result, view.mipLevels());
+            result = add(result, view.baseArrayLayer());
+            result = add(result, view.arrayLayerCount());
+            result = addObject(result, view.dimension());
+            return addObject(result, view.aspect());
         }
         if (descriptor instanceof SemanticResourceDescriptor.Sampler sampler) {
             result = addObject(result, sampler.addressU());

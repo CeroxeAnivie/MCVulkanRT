@@ -29,6 +29,9 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureRegion;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
 
 /**
  * Structural oracle for the Minecraft-only edge of the semantic bridge.
@@ -68,7 +71,9 @@ public final class MinecraftSemanticMappingsSelfTest {
         require(texture.usageBits() == Integer.toUnsignedLong(usage)
                         && texture.format() == SemanticFormat.RGBA16_FLOAT
                         && texture.width() == 64 && texture.height() == 32
-                        && texture.layers() == 6 && texture.mipLevels() == 4 && texture.cubeCompatible(),
+                        && texture.layers() == 6 && texture.mipLevels() == 4 && texture.cubeCompatible()
+                        && texture.dimension() == SemanticTextureDimension.TEXTURE_2D
+                        && texture.depth() == 1 && texture.sampleCount() == 1,
                 "texture descriptor lost a source field");
 
         SemanticResourceDescriptor.Sampler sampler = MinecraftSemanticMappings.samplerDescriptor(
@@ -91,6 +96,12 @@ public final class MinecraftSemanticMappingsSelfTest {
                 cube, 0, 3, 5, 11, 13, resources);
         require(partialCubeMip.equals(new SemanticTextureRegion(cubeId, 0, 0, 6, 3, 5, 11, 13)),
                 "regional clear lost cubemap layers");
+        SemanticResourceDescriptor.TextureView cubeView = MinecraftSemanticMappings.textureViewDescriptor(
+                cube, 0, 1, cubeId);
+        require(cubeView.baseArrayLayer() == 0 && cubeView.arrayLayerCount() == 6
+                        && cubeView.dimension() == SemanticTextureViewDimension.CUBE
+                        && cubeView.aspect() == SemanticTextureAspect.COLOR && cubeView.executable(),
+                "texture view lost captured shape, aspect, or layer range");
     }
 
     private static void verifyRenderPassAttachmentAndAreaSemantics() {

@@ -17,6 +17,13 @@ public final class OwnedSemanticAssets {
     private final long maximumOwnedBytes;
     private final PagedByteStore byteStore;
     private final Map<SemanticResourceId, ResourceEntry> resources = new HashMap<>();
+    /**
+     * A capture hold is semantic ownership, not a source-resource lifetime.  Minecraft may close a
+     * backing buffer while the current world interval still references its already-promoted
+     * bytes.  Keeping that distinction here prevents the source close callback from destroying
+     * the only exact bytes before the provider has assembled the frame.
+     */
+    private final Map<SemanticResourceId, Integer> captureHolds = new HashMap<>();
     private long changedPromotions;
     private long unchangedPromotions;
     private long sourceBytesCopied;
@@ -50,10 +57,7 @@ public final class OwnedSemanticAssets {
         int updatedDependentViews = 0;
         if (descriptor instanceof SemanticResourceDescriptor.TextureView view) {
             texture = requireOpenResource(view.texture());
-            if (!(texture.descriptor instanceof SemanticResourceDescriptor.Texture textureDescriptor)
-                    || view.baseMipLevel() > textureDescriptor.mipLevels() - view.mipLevels()) {
-                throw new IllegalArgumentException("Texture view does not fit its texture");
-            }
+            validateTextureView(texture.descriptor, view);
             updatedDependentViews = Math.incrementExact(texture.dependentViews);
         }
         resources.put(id, new ResourceEntry(descriptor));
@@ -119,7 +123,7 @@ public final class OwnedSemanticAssets {
      * an unknown range must remain unknown instead of being materialized as zeroes.</p>
      */
     public boolean hasKnownContent(SemanticContentSlice source) {
-        requireStorage(source);
+        requireRetainedStorage(source);
         return byteStore.hasKnown(source);
     }
 
@@ -127,7 +131,7 @@ public final class OwnedSemanticAssets {
      * Fails closed unless the complete requested range is owned, then reads it exactly once.
      */
     public void readKnown(SemanticContentSlice source, ByteBuffer destination) {
-        requireStorage(source);
+        requireRetainedStorage(source);
         byteStore.read(source, destination);
     }
 
@@ -227,17 +231,38 @@ public final class OwnedSemanticAssets {
         ResourceEntry entry = requireOpenResource(id);
         entry.sourceClosed = true;
         if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
-            releaseResource(id);
-            ResourceEntry texture = requireRetainedResource(view.texture());
-            if (texture.dependentViews <= 0) {
-                throw new IllegalStateException("Texture-view dependency accounting underflow");
-            }
-            --texture.dependentViews;
-            if (texture.sourceClosed && texture.dependentViews == 0) releaseResource(view.texture());
+            releaseClosedViewIfUnheld(id, entry, view);
             return;
         }
-        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture) || entry.dependentViews == 0) {
-            releaseResource(id);
+        releaseClosedStorageIfUnheld(id, entry);
+    }
+
+    /**
+     * Retains one exact resource for the active captured world interval.  This is deliberately
+     * explicit and bounded by the resource table: it does not copy bytes or retain a Minecraft
+     * object, it only delays physical release of data already promoted into this store.
+     */
+    public void retainForCapture(SemanticResourceId id) {
+        Objects.requireNonNull(id, "id");
+        ResourceEntry entry = requireRetainedResource(id);
+        captureHolds.merge(id, 1, Math::addExact);
+        if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            requireRetainedResource(view.texture());
+            captureHolds.merge(view.texture(), 1, Math::addExact);
+        }
+    }
+
+    /** Releases one capture hold and performs any source close that was waiting behind it. */
+    public void releaseCapture(SemanticResourceId id) {
+        Objects.requireNonNull(id, "id");
+        releaseCaptureHold(id);
+        ResourceEntry entry = resources.get(id);
+        if (entry == null) return;
+        if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            releaseCaptureHold(view.texture());
+            releaseClosedViewIfUnheld(id, entry, view);
+        } else {
+            releaseClosedStorageIfUnheld(id, entry);
         }
     }
 
@@ -269,6 +294,20 @@ public final class OwnedSemanticAssets {
     private ResourceEntry requireStorage(SemanticContentSlice slice) {
         Objects.requireNonNull(slice, "slice");
         ResourceEntry entry = requireOpenResource(slice.resource());
+        return validateStorageSlice(slice, entry);
+    }
+
+    /** Read-only provider access may cross a source close only while the frame hold is present. */
+    private ResourceEntry requireRetainedStorage(SemanticContentSlice slice) {
+        Objects.requireNonNull(slice, "slice");
+        ResourceEntry entry = requireRetainedResource(slice.resource());
+        if (entry.sourceClosed && !captureHolds.containsKey(slice.resource())) {
+            throw new IllegalStateException("Resource is closed: " + slice.resource().value());
+        }
+        return validateStorageSlice(slice, entry);
+    }
+
+    private static ResourceEntry validateStorageSlice(SemanticContentSlice slice, ResourceEntry entry) {
         if (slice.plane() >= entry.descriptor.contentPlaneCount()) {
             throw new IllegalArgumentException("Content plane is out of range");
         }
@@ -295,6 +334,31 @@ public final class OwnedSemanticAssets {
         ResourceEntry removed = resources.remove(id);
         if (removed == null) throw new IllegalStateException("Resource is not retained: " + id.value());
         byteStore.releaseResource(id);
+        captureHolds.remove(id);
+    }
+
+    private void releaseClosedViewIfUnheld(SemanticResourceId id, ResourceEntry entry,
+            SemanticResourceDescriptor.TextureView view) {
+        if (!entry.sourceClosed || captureHolds.containsKey(id)) return;
+        releaseResource(id);
+        ResourceEntry texture = requireRetainedResource(view.texture());
+        if (texture.dependentViews <= 0) {
+            throw new IllegalStateException("Texture-view dependency accounting underflow");
+        }
+        --texture.dependentViews;
+        releaseClosedStorageIfUnheld(view.texture(), texture);
+    }
+
+    private void releaseClosedStorageIfUnheld(SemanticResourceId id, ResourceEntry entry) {
+        if (!entry.sourceClosed || entry.dependentViews != 0 || captureHolds.containsKey(id)) return;
+        releaseResource(id);
+    }
+
+    private void releaseCaptureHold(SemanticResourceId id) {
+        Integer count = captureHolds.get(id);
+        if (count == null) return;
+        if (count == 1) captureHolds.remove(id);
+        else captureHolds.put(id, count - 1);
     }
 
     private static void validateTextureRegion(SemanticResourceDescriptor.Texture texture,
@@ -304,6 +368,32 @@ public final class OwnedSemanticAssets {
                 || region.y() > texture.mipHeight(region.mipLevel()) - region.height()) {
             throw new IllegalArgumentException("Texture region exceeds its subresource");
         }
+    }
+
+    private static void validateTextureView(SemanticResourceDescriptor descriptor,
+            SemanticResourceDescriptor.TextureView view) {
+        if (!(descriptor instanceof SemanticResourceDescriptor.Texture texture)
+                || view.baseMipLevel() > texture.mipLevels() - view.mipLevels()) {
+            throw new IllegalArgumentException("Texture view does not fit its texture");
+        }
+        if (!view.executable()) return;
+        if (view.baseArrayLayer() > texture.layers() - view.arrayLayerCount()) {
+            throw new IllegalArgumentException("Texture view layer range does not fit its texture");
+        }
+        if (!viewAspectFits(texture.format().aspect(), view.aspect())) {
+            throw new IllegalArgumentException("Texture view aspect does not fit its texture format");
+        }
+    }
+
+    private static boolean viewAspectFits(SemanticFormat.Aspect formatAspect, SemanticTextureAspect viewAspect) {
+        return switch (formatAspect) {
+            case COLOR -> viewAspect == SemanticTextureAspect.COLOR;
+            case DEPTH -> viewAspect == SemanticTextureAspect.DEPTH;
+            case STENCIL -> viewAspect == SemanticTextureAspect.STENCIL;
+            case DEPTH_STENCIL -> viewAspect == SemanticTextureAspect.DEPTH
+                    || viewAspect == SemanticTextureAspect.STENCIL
+                    || viewAspect == SemanticTextureAspect.DEPTH_STENCIL;
+        };
     }
 
     private static void requireSingleLayerTransfer(SemanticTextureRegion region) {

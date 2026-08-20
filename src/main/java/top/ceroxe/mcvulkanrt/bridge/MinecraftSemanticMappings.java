@@ -26,7 +26,10 @@ import top.ceroxe.mcvulkanrt.semantic.RenderPassState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureRegion;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
 
 /** Structural Mojang-to-generic conversions. No conversion depends on a Minecraft content category. */
@@ -37,7 +40,8 @@ final class MinecraftSemanticMappings {
     static SemanticResourceDescriptor.Texture textureDescriptor(int usage, GpuFormat format, int width,
             int height, int layers, int mipLevels) {
         return new SemanticResourceDescriptor.Texture(Integer.toUnsignedLong(usage), format(format), width, height,
-                layers, mipLevels, (usage & GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0);
+                layers, mipLevels, (usage & GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
     }
 
     static SemanticResourceDescriptor.Sampler samplerDescriptor(AddressMode addressModeU, AddressMode addressModeV,
@@ -48,6 +52,23 @@ final class MinecraftSemanticMappings {
                 SemanticResourceDescriptor.FilterMode.valueOf(minFilter.name()),
                 SemanticResourceDescriptor.FilterMode.valueOf(magFilter.name()),
                 maxAnisotropy, maxLod);
+    }
+
+    static SemanticResourceDescriptor.TextureView textureViewDescriptor(GpuTexture texture, int baseMipLevel,
+            int mipLevels, SemanticResourceId textureId) {
+        int layers = texture.getDepthOrLayers();
+        SemanticTextureViewDimension dimension;
+        if ((texture.usage() & GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0) {
+            if (layers < 6 || layers % 6 != 0) {
+                throw new IllegalStateException("Cube-compatible texture has a non-cube layer count");
+            }
+            dimension = layers == 6 ? SemanticTextureViewDimension.CUBE : SemanticTextureViewDimension.CUBE_ARRAY;
+        } else {
+            dimension = layers == 1 ? SemanticTextureViewDimension.TEXTURE_2D
+                    : SemanticTextureViewDimension.TEXTURE_2D_ARRAY;
+        }
+        return new SemanticResourceDescriptor.TextureView(textureId, baseMipLevel, mipLevels, 0, layers, dimension,
+                SemanticTextureAspect.fromFormatAspect(format(texture.getFormat()).aspect()));
     }
 
     static RenderPassState renderPass(RenderPassDescriptor descriptor, IdentityResourceTable resources) {
