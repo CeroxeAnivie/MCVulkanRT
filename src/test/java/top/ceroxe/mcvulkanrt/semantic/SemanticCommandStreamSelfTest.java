@@ -19,9 +19,39 @@ public final class SemanticCommandStreamSelfTest {
 
     public static void main(String[] args) {
         verifySynchronousCompleteDrawState();
+        verifyBorrowedBufferCopyPromotesDestinationWithoutExtraCommand();
         verifyCommandContractCannotDeferWork();
         verifyStreamOwnsNoHistoryOrBorrowedBuffers();
+        verifyFanoutSkipsClosedSecondSink();
         System.out.println("SEMANTIC_COMMAND_STREAM_OK");
+    }
+
+    private static void verifyBorrowedBufferCopyPromotesDestinationWithoutExtraCommand() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(4, 64 * 1024L, 256);
+        RecordingSink sink = new RecordingSink();
+        SynchronousSemanticStream stream = new SynchronousSemanticStream(assets,
+                new SemanticStateCatalog(2), sink, 4);
+        SemanticResourceId source = new SemanticResourceId(90L);
+        SemanticResourceId destination = new SemanticResourceId(91L);
+        stream.registerResource(source, new SemanticResourceDescriptor.Buffer(0L, 512L));
+        stream.registerResource(destination, new SemanticResourceDescriptor.Buffer(0L, 512L));
+
+        byte[] payload = new byte[300];
+        for (int index = 0; index < payload.length; ++index) payload[index] = (byte)(index * 13);
+        SemanticContentSlice sourceSlice = new SemanticContentSlice(source, 0, 100L, payload.length);
+        SemanticContentSlice destinationSlice = new SemanticContentSlice(destination, 0, 180L, payload.length);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(java.nio.ByteBuffer.wrap(payload))) {
+            stream.copyFromBorrowedSource(sourceSlice, borrowed, destinationSlice);
+        }
+
+        require(assets.hasKnownContent(destinationSlice),
+                "mapped source copy left the destination vertex range unknown");
+        java.nio.ByteBuffer readback = java.nio.ByteBuffer.allocate(payload.length);
+        assets.read(destinationSlice, readback);
+        require(java.util.Arrays.equals(payload, readback.array()),
+                "mapped source copy changed destination bytes");
+        require(sink.copiedCommands == 1,
+                "borrowed source copy emitted more than one semantic copy command");
     }
 
     private static void verifySynchronousCompleteDrawState() {
@@ -173,6 +203,20 @@ public final class SemanticCommandStreamSelfTest {
         }
     }
 
+    private static void verifyFanoutSkipsClosedSecondSink() {
+        RecordingSink first = new RecordingSink();
+        ClosableSink second = new ClosableSink();
+        SemanticCommandFanout fanout = new SemanticCommandFanout(first, second);
+        SemanticResourceId resource = new SemanticResourceId(700L);
+        fanout.resourceRegistered(resource, new SemanticResourceDescriptor.Buffer(0L, 16L));
+        require(first.resourceRegistrations == 1 && second.resourceRegistrations == 1,
+                "fanout did not forward the initial resource registration");
+        second.close();
+        fanout.resourceRegistered(new SemanticResourceId(701L), new SemanticResourceDescriptor.Buffer(0L, 16L));
+        require(first.resourceRegistrations == 2 && second.resourceRegistrations == 1,
+                "fanout kept forwarding into a closed second sink");
+    }
+
     private static void expectFailure(Runnable action, String message) {
         try {
             action.run();
@@ -186,7 +230,7 @@ public final class SemanticCommandStreamSelfTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    private static final class RecordingSink implements SemanticCommandSink {
+    private static class RecordingSink implements SemanticCommandSink {
         private SemanticDrawState firstDrawState;
         private SemanticDrawState secondDrawState;
         private int draws;
@@ -194,6 +238,19 @@ public final class SemanticCommandStreamSelfTest {
         private int clearCommands;
         private int transferCommands;
         private int renderTargetWrites;
+        private int copiedCommands;
+        int resourceRegistrations;
+
+        @Override
+        public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+            ++resourceRegistrations;
+        }
+
+        @Override
+        public void resourceContentCopied(SemanticContentSlice source, SemanticContentSlice destination,
+                ContentPromotion promotion) {
+            ++copiedCommands;
+        }
 
         @Override
         public void renderTargetWritten(SemanticResourceId textureView, RenderTargetAspect aspect,
@@ -250,6 +307,25 @@ public final class SemanticCommandStreamSelfTest {
                             && state.scissorWidth() == 13 && state.scissorHeight() == 14,
                     "draw state is incomplete");
             ++completeStateChecks;
+        }
+    }
+
+    private static final class ClosableSink extends RecordingSink implements SemanticCommandSinkLifecycle {
+        private boolean closed;
+
+        @Override
+        public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+            if (closed) throw new AssertionError("closed sink received a callback");
+            super.resourceRegistered(id, descriptor);
+        }
+
+        @Override
+        public boolean acceptsCommands() {
+            return !closed;
+        }
+
+        private void close() {
+            closed = true;
         }
     }
 }

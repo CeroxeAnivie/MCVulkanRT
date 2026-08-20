@@ -483,6 +483,10 @@ foreach ($argument in @(
 if (-not $Baseline) {
     # The terminal relay is active from its first mixin hit and deliberately has
     # no asynchronous audit consumer or in-mod smoke controller.
+    # A candidate smoke is a G3 takeover verification, not a dormant G1/G2 run.
+    # Keep this invariant in the launcher so every ordinary invocation exercises
+    # the same RT path without relying on transient caller environment flags.
+    [void]$command.Add('-Dmcvulkanrt.rt.enabled=true')
     if ($FullObservation) {
         [void]$command.Add('-Dmcvulkanrt.capture.verifyBindingState=true')
         [void]$command.Add("-Dmcvulkanrt.semantic.tracePath=$tracePath")

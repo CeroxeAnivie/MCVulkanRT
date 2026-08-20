@@ -103,6 +103,20 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         executables = new PipelineExecutableCatalog(maximumPipelines);
     }
 
+    /** Returns the sole persistent semantic asset store used by this capture stream. */
+    public OwnedSemanticAssets assets() {
+        return assets;
+    }
+
+    /**
+     * Attaches a renderer consumer before Minecraft submits its first physical command.
+     * The stream remains render-thread synchronous; no borrowed payload is retained by this
+     * method or by the fanout wrapper.
+     */
+    public void attachSink(SemanticCommandSink sink) {
+        stream.attachSink(Objects.requireNonNull(sink, "sink"));
+    }
+
     @Override
     public void bufferCreated(GpuBuffer buffer, int usage, long size, ByteBuffer initialData) {
         SemanticResourceId id = resources.addBuffer(buffer, size);
@@ -121,8 +135,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void textureViewCreated(GpuTextureView view, GpuTexture texture, int baseMipLevel, int mipLevels) {
         SemanticResourceId id = resources.add(view);
-        stream.registerResource(id, new SemanticResourceDescriptor.TextureView(
-                resources.require(texture), baseMipLevel, mipLevels));
+        stream.registerResource(id, MinecraftSemanticMappings.textureViewDescriptor(texture, baseMipLevel, mipLevels,
+                resources.require(texture)));
     }
 
     @Override
@@ -321,6 +335,24 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     public void bufferCopied(GpuBufferSlice source, ByteBuffer sourceMappedMemory, GpuBufferSlice destination) {
         SemanticContentSlice sourceSlice = contentSlice(source, source.length());
         SemanticContentSlice destinationSlice = contentSlice(destination, source.length());
+        // A persistent GL mapping is the authoritative source for a copy that
+        // has not otherwise entered the semantic store. Consume it inline in
+        // G2; never retain the mapped view and never invent destination bytes.
+        // If the source is already known, reuse the owned copy path so an
+        // unchanged staging upload does not scan or allocate again.
+        if (assets.hasKnownContent(sourceSlice)) {
+            stream.copy(sourceSlice, destinationSlice);
+            return;
+        }
+        ByteBuffer mappedSource = mappedSourceRange(source, sourceMappedMemory);
+        if (mappedSource != null) {
+            try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(mappedSource)) {
+                stream.copyFromBorrowedSource(sourceSlice, borrowed, destinationSlice);
+            }
+            return;
+        }
+        // No authoritative source bytes are available. Preserve fail-closed
+        // behavior so the destination cannot be mistaken for valid geometry.
         stream.copyWithoutOwnership(sourceSlice, destinationSlice);
     }
 
@@ -501,6 +533,19 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
 
     private SemanticContentSlice contentSlice(GpuBufferSlice source, long length) {
         return new SemanticContentSlice(resources.require(source.buffer()), 0, bufferOffset(source, 0L, length), length);
+    }
+
+    private static ByteBuffer mappedSourceRange(GpuBufferSlice source, ByteBuffer mappedMemory) {
+        if (mappedMemory == null || source.offset() > Integer.MAX_VALUE || source.length() > Integer.MAX_VALUE) {
+            return null;
+        }
+        long end = Math.addExact(source.offset(), source.length());
+        if (end > mappedMemory.capacity()) return null;
+        ByteBuffer whole = mappedMemory.duplicate();
+        whole.clear();
+        whole.position((int)source.offset());
+        whole.limit((int)end);
+        return whole.slice();
     }
 
     private long bufferOffset(GpuBufferSlice slice, long relativeOffset, long length) {

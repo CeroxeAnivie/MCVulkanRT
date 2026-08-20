@@ -22,6 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.CaptureResourceKind;
+import top.ceroxe.mcvulkanrt.renderer.RendererApiRuntime;
 
 @Mixin(targets = "com.mojang.blaze3d.opengl.GlCommandEncoder", remap = false)
 public abstract class MCVulkanRTGlCommandEncoderMixin {
@@ -174,6 +175,10 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
     @Inject(method = "submit", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$submitted(CallbackInfo callback) {
         BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);
+        // The capture fan-out publishes the exact resource transaction above.  RT may only read
+        // it after this native terminal submit has closed; doing so at renderLevel return races
+        // every upload and permanently produces ACCEPTED instead of GPU_READY evidence.
+        RendererApiRuntime.current().terminalCommandsSubmitted();
     }
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)

@@ -32,7 +32,14 @@ public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewSta
         mcvulkanrt$closed = true;
         try {
             if (mcvulkanrt$writable) {
-                BorrowedCaptureRuntime.get().mappedBufferCommitted(slice(), data());
+                // A mapped buffer's position is ordinary Java cursor state, not a GPU dirty-range
+                // contract. Minecraft's std140 writers advance it while filling the UBO, whereas
+                // OpenGL exposes the complete mapped slice. Borrow the full mapped view so G2 owns
+                // the matrix at offset zero, every later record in a bulk mapping, and the padding
+                // bytes that shaders are still allowed to address.
+                ByteBuffer committed = data().duplicate();
+                committed.clear();
+                BorrowedCaptureRuntime.get().mappedBufferCommitted(slice(), committed);
             }
         } finally {
             originalClose.run();

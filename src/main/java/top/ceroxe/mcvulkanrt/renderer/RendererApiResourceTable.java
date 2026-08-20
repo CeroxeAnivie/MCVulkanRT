@@ -1,0 +1,354 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
+import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension;
+import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
+import top.ceroxe.rt.renderer.api.BufferResource;
+import top.ceroxe.rt.renderer.api.BufferUsage;
+import top.ceroxe.rt.renderer.api.RenderResource;
+import top.ceroxe.rt.renderer.api.RenderResourceId;
+import top.ceroxe.rt.renderer.api.ResourceGenerationKey;
+import top.ceroxe.rt.renderer.api.ResourceVersion;
+import top.ceroxe.rt.renderer.api.SamplerState;
+import top.ceroxe.rt.renderer.api.TextureAspect;
+import top.ceroxe.rt.renderer.api.TextureDimension;
+import top.ceroxe.rt.renderer.api.TextureFormat;
+import top.ceroxe.rt.renderer.api.TextureResource;
+import top.ceroxe.rt.renderer.api.TextureSubresourceRange;
+import top.ceroxe.rt.renderer.api.TextureUsage;
+import top.ceroxe.rt.renderer.api.TextureView;
+import top.ceroxe.rt.renderer.api.TextureViewDimension;
+
+/**
+ * Stable identity/version projection for the public RendererAPI resource model.
+ *
+ * <p>The table is deliberately independent of draw calls. A semantic resource receives one API
+ * identity and one immutable API storage generation. Content mutations deliberately do not create
+     * new {@link ResourceVersion} values; 3.1.4 tracks those through command submission evidence.
+ * Views and samplers are reconstructed from descriptors, never from wrapper identity.</p>
+ */
+public final class RendererApiResourceTable {
+    private final int maximumResources;
+    private final Map<SemanticResourceId, Entry> entries = new HashMap<>();
+    private final Map<SemanticResourceId, RenderResource> changed = new HashMap<>();
+
+    public RendererApiResourceTable(int maximumResources) {
+        if (maximumResources <= 0) throw new IllegalArgumentException("maximumResources must be positive");
+        this.maximumResources = maximumResources;
+    }
+
+    public void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(descriptor, "descriptor");
+        if (entries.containsKey(id)) throw new IllegalStateException("Renderer resource already registered: " + id);
+        if (entries.size() >= maximumResources) throw new IllegalStateException("Renderer resource capacity exceeded");
+        if (descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            Entry texture = entries.get(view.texture());
+            if (texture == null || texture.sourceClosed) {
+                throw new IllegalStateException("Texture view registered before its texture: " + id);
+            }
+            if (!view.executable()) {
+                throw new IllegalStateException("Texture view registration lacks captured shape, aspect, or range: " + id);
+            }
+            texture.dependentViews = Math.incrementExact(texture.dependentViews);
+        }
+        entries.put(id, new Entry(descriptor, ResourceVersion.initial().value()));
+        if (descriptor instanceof SemanticResourceDescriptor.Buffer || descriptor instanceof SemanticResourceDescriptor.Texture) {
+            changed.put(id, resource(id));
+        }
+    }
+
+    /** Observes source content without manufacturing a new API storage generation. */
+    public void observeContentVersion(SemanticResourceId id, long version) {
+        if (version < 0L) throw new IllegalArgumentException("content version must be non-negative");
+        Entry entry = require(id);
+        if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            observeContentVersion(view.texture(), version);
+            return;
+        }
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Buffer
+                || entry.descriptor instanceof SemanticResourceDescriptor.Texture)) {
+            throw new IllegalArgumentException("Only storage resources have content versions: " + id);
+        }
+        if (version < entry.contentVersion) throw new IllegalStateException("Content version regressed: " + id);
+        entry.contentVersion = version;
+    }
+
+    public RenderResource resource(SemanticResourceId id) {
+        Entry entry = require(id);
+        if (entry.descriptor instanceof SemanticResourceDescriptor.Buffer
+                || entry.descriptor instanceof SemanticResourceDescriptor.Texture) {
+            return resource(id, entry);
+        }
+        throw new IllegalArgumentException("Resource has no direct API resource: " + id);
+    }
+
+    public BufferResource buffer(SemanticResourceId id) {
+        RenderResource resource = resource(id);
+        if (!(resource instanceof BufferResource buffer)) throw new IllegalArgumentException("Not a buffer: " + id);
+        return buffer;
+    }
+
+    public TextureResource texture(SemanticResourceId id) {
+        RenderResource resource = resource(id);
+        if (!(resource instanceof TextureResource texture)) throw new IllegalArgumentException("Not a texture: " + id);
+        return texture;
+    }
+
+    public TextureView textureView(SemanticResourceId id) {
+        Entry entry = require(id);
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
+            throw new IllegalArgumentException("Not a texture view: " + id);
+        }
+        SemanticResourceDescriptor.Texture texture = textureDescriptor(view.texture());
+        TextureResource apiTexture = texture(view.texture());
+        if (!view.executable()) {
+            throw new IllegalStateException("Texture view is missing captured shape, aspect, or layer range: " + id);
+        }
+        TextureAspect aspect = viewAspect(view.aspect(), id);
+        TextureSubresourceRange range = new TextureSubresourceRange(aspect, view.baseMipLevel(), view.mipLevels(),
+                view.baseArrayLayer(), view.arrayLayerCount());
+        TextureViewDimension dimension = viewDimension(view.dimension(), id);
+        return new TextureView(apiTexture, dimension, range);
+    }
+
+    public SamplerState sampler(SemanticResourceId id) {
+        Entry entry = require(id);
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Sampler sampler)) {
+            throw new IllegalArgumentException("Not a sampler: " + id);
+        }
+        SamplerState.Filter min = sampler.minFilter() == SemanticResourceDescriptor.FilterMode.LINEAR
+                ? SamplerState.Filter.LINEAR : SamplerState.Filter.NEAREST;
+        SamplerState.Filter mag = sampler.magFilter() == SemanticResourceDescriptor.FilterMode.LINEAR
+                ? SamplerState.Filter.LINEAR : SamplerState.Filter.NEAREST;
+        SamplerState.AddressMode u = sampler.addressU() == SemanticResourceDescriptor.AddressMode.REPEAT
+                ? SamplerState.AddressMode.REPEAT : SamplerState.AddressMode.CLAMP_TO_EDGE;
+        SamplerState.AddressMode v = sampler.addressV() == SemanticResourceDescriptor.AddressMode.REPEAT
+                ? SamplerState.AddressMode.REPEAT : SamplerState.AddressMode.CLAMP_TO_EDGE;
+        SamplerState.Builder builder = SamplerState.builder().addressModes(u, v, SamplerState.AddressMode.CLAMP_TO_EDGE)
+                .minFilter(min).magFilter(mag).maximumAnisotropy(sampler.maxAnisotropy());
+        sampler.maxLod().ifPresent(value -> builder.lodClamp(0.0f, (float)value));
+        return builder.build();
+    }
+
+    public Map<SemanticResourceId, RenderResource> drainChangedResources() {
+        Map<SemanticResourceId, RenderResource> result = Map.copyOf(changed);
+        changed.clear();
+        return result;
+    }
+
+    public Map<SemanticResourceId, RenderResource> changedResources() {
+        return Map.copyOf(changed);
+    }
+
+    public void acknowledgeChangedResources() {
+        changed.clear();
+    }
+
+    public long version(SemanticResourceId id) {
+        return require(id).version;
+    }
+
+    /**
+     * Returns the last captured content version without manufacturing a storage generation.
+     * A negative value means that no byte version has been observed yet; RT geometry admission
+     * must reject that state instead of building an AS from an unknown buffer.
+     */
+    public long contentVersion(SemanticResourceId id) {
+        return require(id).contentVersion;
+    }
+
+    /** Returns the exact storage generation used by a command. */
+    public ResourceGenerationKey generation(SemanticResourceId id) {
+        return ResourceGenerationKey.of(resource(id));
+    }
+
+    public SemanticResourceDescriptor descriptor(SemanticResourceId id) {
+        return require(id).descriptor;
+    }
+
+    /**
+     * Closes one logical resource after its GPU use is known to be idle. The returned generation
+     * is present only when a storage resource became physically removable; views never own an API
+     * generation and can therefore return the parent generation when they release its last hold.
+     */
+    public Optional<ResourceGenerationKey> close(SemanticResourceId id) {
+        Objects.requireNonNull(id, "id");
+        Entry entry = entries.get(id);
+        if (entry == null) {
+            throw new IllegalStateException("Renderer resource is not registered: " + id);
+        }
+        if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+            entries.remove(id);
+            changed.remove(id);
+            Entry parent = entries.get(view.texture());
+            if (parent == null || parent.dependentViews <= 0) {
+                throw new IllegalStateException("Texture-view dependency accounting underflow: " + id);
+            }
+            --parent.dependentViews;
+            if (parent.sourceClosed && parent.dependentViews == 0) {
+                ResourceGenerationKey generation = ResourceGenerationKey.of(resource(view.texture(), parent));
+                entries.remove(view.texture());
+                changed.remove(view.texture());
+                return Optional.of(generation);
+            }
+            return Optional.empty();
+        }
+        // Synchronization/query/sampler descriptors are captured for semantic completeness but
+        // have no RendererAPI storage generation. Remove their bounded identity without trying
+        // to manufacture a buffer or texture retirement.
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Buffer
+                || entry.descriptor instanceof SemanticResourceDescriptor.Texture)) {
+            entries.remove(id);
+            changed.remove(id);
+            return Optional.empty();
+        }
+        entry.sourceClosed = true;
+        changed.remove(id);
+        if (entry.dependentViews != 0) return Optional.empty();
+        ResourceGenerationKey generation = ResourceGenerationKey.of(resource(id, entry));
+        entries.remove(id);
+        return Optional.of(generation);
+    }
+
+    public int size() {
+        return entries.size();
+    }
+
+    private RenderResource resource(SemanticResourceId id, Entry entry) {
+        SemanticResourceDescriptor descriptor = entry.descriptor;
+        ResourceVersion version = new ResourceVersion(entry.version);
+        if (descriptor instanceof SemanticResourceDescriptor.Buffer buffer) {
+            return new BufferResource(new RenderResourceId(id.value()), version, buffer.byteSize(), bufferUsage(buffer.usageBits()));
+        }
+        SemanticResourceDescriptor.Texture texture = (SemanticResourceDescriptor.Texture)descriptor;
+        TextureFormat format = RendererApiFormatMap.requireExactTextureFormat(texture.format());
+        TextureDimension dimension = switch (texture.dimension()) {
+            case TEXTURE_1D -> TextureDimension.TEXTURE_1D;
+            case TEXTURE_2D -> TextureDimension.TEXTURE_2D;
+            case TEXTURE_3D -> TextureDimension.TEXTURE_3D;
+        };
+        Set<TextureUsage> usage = textureUsage(texture.usageBits(), texture.format().aspect());
+        return new TextureResource(new RenderResourceId(id.value()), version, dimension, texture.width(), texture.height(),
+                texture.depth(), texture.mipLevels(), texture.layers(), texture.sampleCount(), format, usage);
+    }
+
+    private SemanticResourceDescriptor.Texture textureDescriptor(SemanticResourceId id) {
+        Entry entry = require(id);
+        if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalArgumentException("Texture view references a non-texture: " + id);
+        }
+        return texture;
+    }
+
+    private Entry require(SemanticResourceId id) {
+        Entry entry = entries.get(Objects.requireNonNull(id, "id"));
+        if (entry == null) throw new IllegalStateException("Renderer resource is not registered: " + id);
+        return entry;
+    }
+
+    private static Set<BufferUsage> bufferUsage(long bits) {
+        EnumSet<BufferUsage> usage = EnumSet.noneOf(BufferUsage.class);
+        // OpenGL permits storage updates and copies independently of the usage hint supplied at
+        // object creation.  The captured stream therefore cannot treat the hint as an exhaustive
+        // capability declaration: a later glBufferSubData/glCopyBufferSubData callback is still
+        // authoritative.  Advertise both transfer directions on every captured buffer so the
+        // generic command validator can represent the observed terminal transaction without
+        // inventing a second resource or dropping the write.
+        usage.add(BufferUsage.COPY_DESTINATION);
+        usage.add(BufferUsage.COPY_SOURCE);
+        if ((bits & 8L) != 0L) usage.add(BufferUsage.COPY_DESTINATION);
+        if ((bits & 16L) != 0L) usage.add(BufferUsage.COPY_SOURCE);
+        boolean vertex = (bits & 32L) != 0L;
+        boolean index = (bits & 64L) != 0L;
+        if (vertex) {
+            usage.add(BufferUsage.VERTEX);
+            // The closest-hit ABI reads the exact captured position slice through a storage
+            // descriptor. This is an additional access role on the same backing allocation; it
+            // does not create a second buffer or copy any captured bytes.
+            usage.add(BufferUsage.STORAGE_READ);
+        }
+        if (index) {
+            usage.add(BufferUsage.INDEX);
+            usage.add(BufferUsage.STORAGE_READ);
+        }
+        // The captured object was already created for vertex/index consumption.  Publishing
+        // the additional generic AS-input role once at descriptor creation costs no per-frame
+        // work and is required before a later BLAS build may legally reference the same bytes.
+        if (vertex || index) usage.add(BufferUsage.ACCELERATION_STRUCTURE_BUILD_INPUT);
+        if ((bits & 128L) != 0L || (bits & 256L) != 0L) {
+            usage.add(BufferUsage.UNIFORM);
+            // The explicit RT ABI reads captured UBO and texel-buffer bytes
+            // through read-only storage descriptors. This is another legal
+            // access role for the same immutable API allocation, not a copy or
+            // a reinterpretation of its contents.
+            usage.add(BufferUsage.STORAGE_READ);
+        }
+        if ((bits & 512L) != 0L) usage.add(BufferUsage.INDIRECT);
+        return Set.copyOf(usage);
+    }
+
+    private static Set<TextureUsage> textureUsage(long bits, SemanticFormat.Aspect aspect) {
+        EnumSet<TextureUsage> usage = EnumSet.noneOf(TextureUsage.class);
+        // As with buffers, OpenGL texture storage can be uploaded or copied after creation even
+        // when the original usage hint omitted a transfer bit.  Keeping both transfer roles in
+        // the platform-neutral resource projection is the only lossless representation of that
+        // command stream; it changes no texel, sampler, attachment, or shader state.
+        usage.add(TextureUsage.COPY_DESTINATION);
+        usage.add(TextureUsage.COPY_SOURCE);
+        if ((bits & 1L) != 0L) usage.add(TextureUsage.COPY_DESTINATION);
+        if ((bits & 2L) != 0L) usage.add(TextureUsage.COPY_SOURCE);
+        if ((bits & 4L) != 0L) usage.add(TextureUsage.SAMPLED);
+        if ((bits & 8L) != 0L) usage.add(aspect == SemanticFormat.Aspect.COLOR
+                ? TextureUsage.COLOR_ATTACHMENT : TextureUsage.DEPTH_STENCIL_ATTACHMENT);
+        return Set.copyOf(usage);
+    }
+
+    private static TextureAspect viewAspect(SemanticTextureAspect aspect, SemanticResourceId id) {
+        return switch (aspect) {
+            case COLOR -> TextureAspect.COLOR;
+            case DEPTH -> TextureAspect.DEPTH;
+            case STENCIL -> TextureAspect.STENCIL;
+            case DEPTH_STENCIL, UNSPECIFIED -> throw new IllegalStateException(
+                    "RendererAPI requires one explicit texture-view aspect: " + id);
+        };
+    }
+
+    private static TextureViewDimension viewDimension(SemanticTextureViewDimension dimension, SemanticResourceId id) {
+        return switch (dimension) {
+            case TEXTURE_1D -> TextureViewDimension.TEXTURE_1D;
+            case TEXTURE_1D_ARRAY -> TextureViewDimension.TEXTURE_1D_ARRAY;
+            case TEXTURE_2D -> TextureViewDimension.TEXTURE_2D;
+            case TEXTURE_2D_ARRAY -> TextureViewDimension.TEXTURE_2D_ARRAY;
+            case TEXTURE_2D_MULTISAMPLED -> TextureViewDimension.TEXTURE_2D_MULTISAMPLED;
+            case TEXTURE_2D_MULTISAMPLED_ARRAY -> TextureViewDimension.TEXTURE_2D_MULTISAMPLED_ARRAY;
+            case TEXTURE_3D -> TextureViewDimension.TEXTURE_3D;
+            case CUBE -> TextureViewDimension.CUBE;
+            case CUBE_ARRAY -> TextureViewDimension.CUBE_ARRAY;
+            case UNSPECIFIED -> throw new IllegalStateException(
+                    "Texture view dimension was not captured: " + id);
+        };
+    }
+
+    private static final class Entry {
+        private final SemanticResourceDescriptor descriptor;
+        private final long version;
+        private int dependentViews;
+        private boolean sourceClosed;
+        private long contentVersion = -1L;
+
+        private Entry(SemanticResourceDescriptor descriptor, long version) {
+            this.descriptor = descriptor;
+            this.version = version;
+        }
+    }
+}

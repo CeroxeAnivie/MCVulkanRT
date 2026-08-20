@@ -17,6 +17,9 @@
     "MCVulkanRTShaderCompilationKeyAccessor",
     "MCVulkanRTGlTextureMixin",
     "MCVulkanRTGlTextureViewMixin",
+    "MCVulkanRTRenderLevelMixin",
+    "MCVulkanRTGpuSurfaceMixin",
+    "MCVulkanRTHudMixin",
     "MCVulkanRTTextureBindingMixin"
   ],
   "injectors": {

@@ -25,6 +25,7 @@ public final class MixinTargetBytecodeSelfTest {
         verified += verifyRenderPass();
         verified += verifyTransientMemory();
         verified += verifyMappedView();
+        verified += verifyRenderLevelBoundary();
         System.out.println("MIXIN_TARGET_BYTECODE_OK methods=" + verified);
     }
 
@@ -138,6 +139,18 @@ public final class MixinTargetBytecodeSelfTest {
         requireMethods(shape, new String[][]{{"close", "()V"}});
         requireInvocation(shape, "close", "()V", "java/lang/Runnable.run()V");
         return 1;
+    }
+
+    private static int verifyRenderLevelBoundary() throws IOException {
+        ClassShape shape = read("net/minecraft/client/renderer/GameRenderer");
+        String renderLevelDescriptor = "(Lnet/minecraft/client/DeltaTracker;)V";
+        requireMethods(shape, new String[][]{{"renderLevel", renderLevelDescriptor},
+                {"gameRenderState", "()Lnet/minecraft/client/renderer/state/GameRenderState;"},
+                {"mainCamera", "()Lnet/minecraft/client/Camera;"},
+                {"mainRenderTarget", "()Lcom/mojang/blaze3d/pipeline/RenderTarget;"}});
+        requireInvocation(shape, "renderLevel", renderLevelDescriptor,
+                "net/minecraft/client/renderer/LevelRenderer.render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V");
+        return 4;
     }
 
     private static ClassShape read(String internalName) throws IOException {
