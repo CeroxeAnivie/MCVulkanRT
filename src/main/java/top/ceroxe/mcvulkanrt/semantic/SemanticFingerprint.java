@@ -119,6 +119,26 @@ final class SemanticFingerprint {
                 result = addOptionalFormat(result, uniform.texelFormat());
             }
         }
+        result = addBoolean(result, shader.interfaceContract().isPresent());
+        if (shader.interfaceContract().isPresent()) {
+            PipelineState.ShaderInterface contract = shader.interfaceContract().orElseThrow();
+            result = addStageVariables(result, contract.vertexInputs());
+            result = addStageVariables(result, contract.vertexOutputs());
+            result = addStageVariables(result, contract.fragmentInputs());
+            result = addStageVariables(result, contract.fragmentOutputs());
+            result = add(result, contract.bindings().size());
+            for (PipelineState.InterfaceBinding binding : contract.bindings()) {
+                result = addText(result, binding.name());
+                result = add(result, binding.set());
+                result = add(result, binding.binding());
+                result = addObject(result, binding.kind());
+                result = add(result, binding.arrayElements());
+                result = addBoolean(result, binding.dynamic());
+                result = addStringSet(result, binding.stages());
+                result = addOptionalFormat(result, binding.texelFormat());
+            }
+            result = add(result, contract.pushConstantBytes());
+        }
         result = addObject(result, pipeline.topology());
         result = add(result, pipeline.vertexBindings().size());
         for (PipelineState.VertexBinding binding : pipeline.vertexBindings()) {
@@ -140,6 +160,18 @@ final class SemanticFingerprint {
             result = addBoolean(result, depth.writeEnabled());
             result = addFloat(result, depth.biasScale());
             result = addFloat(result, depth.biasConstant());
+        }
+        return result;
+    }
+
+    private static long addStageVariables(long current, java.util.List<PipelineState.StageVariable> variables) {
+        long result = add(current, variables.size());
+        for (PipelineState.StageVariable variable : variables) {
+            result = addText(result, variable.name());
+            result = add(result, variable.location());
+            result = addObject(result, variable.format());
+            result = add(result, variable.arrayElements());
+            result = addObject(result, variable.interpolation());
         }
         return result;
     }

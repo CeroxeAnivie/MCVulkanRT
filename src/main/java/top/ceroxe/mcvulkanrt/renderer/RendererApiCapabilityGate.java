@@ -48,9 +48,9 @@ public final class RendererApiCapabilityGate {
     );
 
     /**
-     * Features needed by the synchronous resource projection path.  An RT provider may consume
-     * the captured draw facts directly and therefore must not be forced to advertise a graphics
-     * command mirror merely to publish buffers, textures, views, and transfer evidence.
+     * Features needed by the synchronous resource publication path.  A provider consumes the
+     * sealed semantic package and therefore must not be forced to advertise a graphics command
+     * mirror merely to publish buffers, textures, views, and transfer evidence.
      */
     private static final List<RenderingSemanticCapabilities.Feature> REQUIRED_RESOURCE_FEATURES = List.of(
             RenderingSemanticCapabilities.Feature.VERSIONED_BUFFERS,

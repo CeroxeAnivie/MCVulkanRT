@@ -51,11 +51,11 @@ final class PipelineExecutableCatalog {
         shaderSources.put(key, new String(source.toCharArray()));
     }
 
-    void pipelineExecutablePrepared(RenderPipeline pipeline) {
+    void pipelineExecutablePrepared(RenderPipeline pipeline, int programId) {
         PipelineKey key = PipelineKey.of(pipeline);
         String vertex = requireShader(key.vertex());
         String fragment = requireShader(key.fragment());
-        recordPipeline(pipeline, new PipelineExecutable(vertex, fragment));
+        recordPipeline(pipeline, new PipelineExecutable(vertex, fragment, programId));
     }
 
     void recordPipeline(RenderPipeline pipeline, PipelineExecutable executable) {

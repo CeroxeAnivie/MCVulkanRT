@@ -2,7 +2,9 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.List;
 import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.mcvulkanrt.bridge.SemanticSubmissionAdapter;
 import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
 import top.ceroxe.rt.renderer.api.DenoisingOptions;
@@ -56,7 +58,7 @@ public final class RendererApiSession implements AutoCloseable {
     public static RendererApiSession openResourceOnly(RendererPreset preset, OwnedSemanticAssets assets,
             int maximumResources) {
         Objects.requireNonNull(preset, "preset");
-        // G3 submits the captured generic command lane directly. Optional vendor feature lanes
+        // The renderer path submits the captured generic command lane directly. Optional vendor feature lanes
         // (denoising, reconstruction, frame generation and low latency) have no corresponding
         // retained-frame submission in this path; enabling them would make their completion
         // ledger observe a generic command sequence that was never committed to that lane.
@@ -121,20 +123,6 @@ public final class RendererApiSession implements AutoCloseable {
         return projector;
     }
 
-    /**
-     * Installs the generic projector into a capture stream before its first command. The
-     * projector receives the exact same synchronous callbacks as the semantic oracle, including
-     * resource registration and borrowed content windows.
-     */
-    public void attachCapture(SemanticSubmissionAdapter capture) {
-        if (closed) throw new IllegalStateException("RendererAPI session is closed");
-        Objects.requireNonNull(capture, "capture");
-        if (capture.assets() != projector.assets()) {
-            throw new IllegalArgumentException("capture and renderer session do not share semantic ownership");
-        }
-        capture.attachSink(projector);
-    }
-
     public RendererDiagnostics diagnostics() {
         if (closed) throw new IllegalStateException("RendererAPI session is closed");
         return renderer.diagnostics();
@@ -160,6 +148,32 @@ public final class RendererApiSession implements AutoCloseable {
         Objects.requireNonNull(submission, "submission");
         RendererApiCapabilityGate.requireRayTracingExecution(renderer.renderingSemanticCapabilities());
         return submissionClock.submitCommands(renderer, submission.commands());
+    }
+
+    /**
+     * Takes the projector's already sealed backend batch at the backend boundary.  The execution
+     * worker receives only the immutable boundary value and never reaches into projector state.
+     */
+    RendererApiExecutionBatch pendingExecutionBatch(SemanticFramePackage frame) {
+        Objects.requireNonNull(frame, "frame");
+        projector.project(frame);
+        return projector.pendingCommandBatch();
+    }
+
+    /** Submits an owned generic projection batch on the serialized execution lane. */
+    CommandExecutionEvidence submitProjectedCommands(RendererApiExecutionBatch batch) {
+        if (closed) throw new IllegalStateException("RendererAPI session is closed");
+        Objects.requireNonNull(batch, "batch");
+        return submissionClock.submitCommands(renderer,
+                new top.ceroxe.rt.renderer.api.RenderCommandTransaction(batch.submitIndex(), batch.commands()));
+    }
+
+    /** Submits one projected resource command so dependency failures cannot poison a whole aggregate. */
+    CommandExecutionEvidence submitProjectedCommand(top.ceroxe.rt.renderer.api.RenderCommand command) {
+        if (closed) throw new IllegalStateException("RendererAPI session is closed");
+        Objects.requireNonNull(command, "command");
+        return submissionClock.submitCommands(renderer,
+                new top.ceroxe.rt.renderer.api.RenderCommandTransaction(0L, List.of(command)));
     }
 
     /** Submits provider-owned RT output/resources before their first command use. */

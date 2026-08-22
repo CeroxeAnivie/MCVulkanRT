@@ -19,6 +19,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticBufferSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticCommandSink;
 import top.ceroxe.mcvulkanrt.semantic.SemanticCommandSinkLifecycle;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
@@ -49,7 +50,6 @@ import top.ceroxe.rt.renderer.api.IndexFormat;
 import top.ceroxe.rt.renderer.api.LoadOp;
 import top.ceroxe.rt.renderer.api.RenderAttachment;
 import top.ceroxe.rt.renderer.api.RenderCommand;
-import top.ceroxe.rt.renderer.api.RenderCommandTransaction;
 import top.ceroxe.rt.renderer.api.RenderPassDescriptor;
 import top.ceroxe.rt.renderer.api.RenderResource;
 import top.ceroxe.rt.renderer.api.RenderResourceTransaction;
@@ -84,6 +84,8 @@ import top.ceroxe.rt.renderer.api.ClearDepthStencilCommand;
  * render-thread confined and retains only the current submission plus bounded resource metadata.</p>
  */
 public final class RendererCommandProjector implements SemanticCommandSink, SemanticCommandSinkLifecycle, AutoCloseable {
+    /** One world window may contain many native submits; retain only their bounded immutable API batches. */
+    private static final int MAXIMUM_PENDING_BATCHES = 512;
     private final Renderer renderer;
     private final OwnedSemanticAssets assets;
     private final RendererApiResourceTable resources;
@@ -94,8 +96,17 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
     private final List<RenderCommand> commands = new ArrayList<>();
     private final Map<BindingKey, List<BindingSet.Value>> bindings = new HashMap<>();
     private final Set<SemanticResourceId> retireAfterSubmission = new HashSet<>();
+    private final List<RendererApiExecutionBatch> pendingCommandBatches = new ArrayList<>();
     private final Map<Long, Set<SemanticResourceId>> pendingRetirements = new HashMap<>();
+    /**
+     * ResourceData defensively copies its input immediately.  Reusing this staging buffer therefore
+     * cannot expose mutable bytes to the API, while it removes one allocation and one byte-at-a-time
+     * traversal from every captured upload.
+     */
+    private ByteBuffer uploadScratch;
     private long lastSubmittedSequence = -1L;
+    /** Sequence of the sealed package whose events have already been projected. */
+    private long projectedFrameSequence = -1L;
     private final Map<Integer, SemanticBufferBinding> vertexBindings = new HashMap<>();
     private boolean indexBound;
     private boolean indexUnbound;
@@ -153,10 +164,88 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
         return assets;
     }
 
+    /**
+     * Projects one sealed semantic package at the backend boundary.
+     *
+     * <p>The projector is intentionally not a live capture sink.  This method is idempotent for
+     * one package sequence because the asynchronous execution worker may retry the same package
+     * while a resource or trace fence is pending.</p>
+     */
+    public synchronized void project(SemanticFramePackage frame) {
+        guard();
+        Objects.requireNonNull(frame, "frame");
+        if (projectedFrameSequence == frame.sequence()) return;
+        if (!pendingCommandBatches.isEmpty() || !commands.isEmpty()) {
+            throw new IllegalStateException("previous sealed semantic package has not reached a submit boundary");
+        }
+        frame.replayTo(this);
+        projectedFrameSequence = frame.sequence();
+    }
+
     /** Exposes the stable API resource projection to the render-thread RT assembler. */
     public RendererApiResourceTable resources() {
         guard();
         return resources;
+    }
+
+    /**
+     * Returns one immutable aggregate for the current world window. Keeping aggregation here is
+     * essential: a single-slot latest batch loses resources created by earlier native submits and
+     * makes the first RT frame wait forever for residency that was never published.
+     */
+    public synchronized RendererApiExecutionBatch pendingCommandBatch() {
+        guard();
+        if (pendingCommandBatches.isEmpty()) return null;
+        ArrayList<RenderCommand> aggregateCommands = new ArrayList<>();
+        HashSet<SemanticResourceId> aggregateRetirements = new HashSet<>();
+        HashMap<SemanticResourceId, RenderResource> aggregateChanged = new HashMap<>();
+        long submitIndex = -1L;
+        for (RendererApiExecutionBatch batch : pendingCommandBatches) {
+            submitIndex = Math.max(submitIndex, batch.submitIndex());
+            aggregateCommands.addAll(batch.commands());
+            aggregateRetirements.addAll(batch.retireAfterSubmission());
+            aggregateChanged.putAll(batch.changedResources());
+        }
+        ArrayList<BufferResource> buffers = new ArrayList<>();
+        ArrayList<TextureResource> textures = new ArrayList<>();
+        for (RenderResource resource : aggregateChanged.values()) {
+            if (resource instanceof BufferResource buffer) buffers.add(buffer);
+            else if (resource instanceof TextureResource texture) textures.add(texture);
+        }
+        return new RendererApiExecutionBatch(submitIndex, aggregateCommands, aggregateRetirements,
+                aggregateChanged, new RenderResourceTransaction(0L, buffers, textures, List.of()));
+    }
+
+    /**
+     * Completes the asynchronous generic command lane after the renderer accepted its transaction.
+     * The worker may call this method; all mutable state is confined to this synchronized method
+     * and the resource table itself.
+     */
+    public synchronized void acknowledgeCommandBatch(RendererApiExecutionBatch batch, long sequence) {
+        guard();
+        Objects.requireNonNull(batch, "batch");
+        if (sequence < 0L) throw new IllegalArgumentException("command sequence must not be negative");
+        RendererApiExecutionBatch current = pendingCommandBatch();
+        if (current != batch && !Objects.equals(current, batch)) return;
+        pendingCommandBatches.clear();
+        resources.acknowledgeChangedResources(batch.changedResources());
+        lastSubmittedSequence = sequence;
+        for (SemanticResourceId id : batch.retireAfterSubmission()) queueRetirement(sequence, id);
+    }
+
+    /** Worker-only acknowledgement for a resource publication that precedes its command batch. */
+    synchronized void acknowledgeChangedResources(Map<SemanticResourceId, RenderResource> batch) {
+        resources.acknowledgeChangedResources(batch);
+    }
+
+    /** Clears an aggregate that contained only resource publication metadata and no API command. */
+    synchronized void acknowledgeResourceBatch(RendererApiExecutionBatch batch) {
+        guard();
+        Objects.requireNonNull(batch, "batch");
+        RendererApiExecutionBatch current = pendingCommandBatch();
+        if (current != batch && !Objects.equals(current, batch)) return;
+        pendingCommandBatches.clear();
+        resources.acknowledgeChangedResources(batch.changedResources());
     }
 
     @Override
@@ -479,6 +568,13 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
             return;
         }
         try {
+            if (pendingCommandBatches.size() >= MAXIMUM_PENDING_BATCHES) {
+                reject(RtProjectionLedger.Rejection.COMMAND_EXECUTION_UNCONFIRMED,
+                        new IllegalStateException("projected command window exceeded bounded batch capacity: "
+                                + MAXIMUM_PENDING_BATCHES));
+                clearSubmissionState();
+                return;
+            }
             Map<SemanticResourceId, RenderResource> changed = resources.changedResources();
             List<BufferResource> buffers = new ArrayList<>();
             List<TextureResource> textures = new ArrayList<>();
@@ -486,29 +582,10 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
                 if (resource instanceof BufferResource buffer) buffers.add(buffer);
                 if (resource instanceof TextureResource texture) textures.add(texture);
             }
-            if (!buffers.isEmpty() || !textures.isEmpty()) {
-                var evidence = submissionClock.submitResources(renderer,
-                        new RenderResourceTransaction(0L, buffers, textures, List.of()));
-                if (evidence.outcome() != top.ceroxe.rt.renderer.api.ResourceTransactionEvidence.Outcome.ACCEPTED) {
-                    reject(RtProjectionLedger.Rejection.RESOURCE_NOT_RESIDENT,
-                            new IllegalStateException(evidence.detail()));
-                    clearSubmissionState();
-                    return;
-                }
-                resources.acknowledgeChangedResources();
-            }
-            if (!commands.isEmpty()) {
-                CommandExecutionEvidence evidence = submissionClock.submitCommands(renderer,
-                        new RenderCommandTransaction(submitIndex, commands));
-                if (!evidence.outcome().accepted()) {
-                    reject(RtProjectionLedger.Rejection.COMMAND_EXECUTION_UNCONFIRMED,
-                            new IllegalStateException(evidence.detail()));
-                    clearSubmissionState();
-                    return;
-                }
-                long acceptedSequence = evidence.transactionSequence();
-                for (SemanticResourceId id : retireAfterSubmission) queueRetirement(acceptedSequence, id);
-                lastSubmittedSequence = acceptedSequence;
+            if (!commands.isEmpty() || !changed.isEmpty()) {
+                pendingCommandBatches.add(new RendererApiExecutionBatch(submitIndex, commands,
+                        retireAfterSubmission, changed,
+                        new RenderResourceTransaction(0L, buffers, textures, List.of())));
             }
         } catch (RuntimeException failure) {
             reject(RtProjectionLedger.Rejection.COMMAND_EXECUTION_UNCONFIRMED, failure);
@@ -686,6 +763,10 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
     public void close() {
         if (closed) return;
         closed = true;
+        synchronized (this) {
+            pendingCommandBatches.clear();
+            projectedFrameSequence = -1L;
+        }
         renderer.close();
     }
 
@@ -694,7 +775,7 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
             if (source.length() > Integer.MAX_VALUE) throw new IllegalStateException("buffer upload exceeds API byte-buffer limit");
             BufferResource buffer = resources.buffer(slice.resource());
             commands.add(new WriteBufferCommand(new ResourceSlice.BufferSlice(buffer,
-                    new ByteRange(slice.offset(), slice.length())), new ResourceData(copy(source))));
+                    new ByteRange(slice.offset(), slice.length())), resourceData(source)));
             ledger.accepted();
         } catch (RuntimeException failure) {
             reject(RtProjectionLedger.Rejection.OWNED_CONTENT_UNAVAILABLE, failure);
@@ -719,7 +800,7 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
             commands.add(new WriteTextureCommand(new ResourceSlice.TextureSlice(texture, range),
                     new TextureOrigin(region.x(), region.y(), region.layer()),
                     new TextureExtent(region.width(), region.height(), region.layerCount()),
-                    new TextureDataLayout(0L, rowBytes, region.height()), new ResourceData(copy(source))));
+                     new TextureDataLayout(0L, rowBytes, region.height()), resourceData(source)));
             ledger.accepted();
         } catch (RuntimeException failure) {
             reject(RtProjectionLedger.Rejection.OWNED_CONTENT_UNAVAILABLE, failure);
@@ -872,10 +953,27 @@ public final class RendererCommandProjector implements SemanticCommandSink, Sema
         pendingRetirements.computeIfAbsent(submission, ignored -> new HashSet<>()).add(id);
     }
 
-    private static ByteBuffer copy(BorrowedByteWindow source) {
-        ByteBuffer bytes = ByteBuffer.allocateDirect(source.length()).order(ByteOrder.nativeOrder());
-        for (int index = 0; index < source.length(); ++index) bytes.put(source.get(index));
-        return bytes.flip();
+    private ResourceData resourceData(BorrowedByteWindow source) {
+        int length = source.length();
+        ByteBuffer scratch = uploadScratch;
+        if (scratch == null || scratch.capacity() < length) {
+            int capacity = scratch == null ? 256 : scratch.capacity();
+            while (capacity < length) {
+                int next = capacity << 1;
+                if (next <= capacity) {
+                    capacity = length;
+                    break;
+                }
+                capacity = next;
+            }
+            uploadScratch = scratch = ByteBuffer.allocateDirect(capacity).order(ByteOrder.nativeOrder());
+        }
+        scratch.clear();
+        source.copyTo(scratch);
+        scratch.flip();
+        // ResourceData takes its required defensive copy before this method returns.  The scratch
+        // buffer is consequently safe to reuse for the next command in this render-thread batch.
+        return new ResourceData(scratch);
     }
 
     private void requireOutsidePass() {

@@ -17,11 +17,12 @@ public abstract class MCVulkanRTHudMixin {
     private void mcvulkanrt$appendRtStatus(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker,
             CallbackInfo callbackInfo) {
         RendererApiRuntime.PresentedFrameStats stats = RendererApiRuntime.current().presentedFrameStats();
-        String fps = stats.hasPresentedFrame() && Double.isFinite(stats.presentedFps())
+        boolean visible = stats.visible();
+        String fps = visible && Double.isFinite(stats.presentedFps())
                 ? String.format(java.util.Locale.ROOT, "%.1f", stats.presentedFps()) : "--";
-        String state = stats.hasPresentedFrame() ? "RT TAKEOVER ACTIVE"
+        String state = visible ? "RT TAKEOVER ACTIVE"
                 : stats.runtimeActive() ? "RT READY" : "RT OFF";
         graphics.text(Minecraft.getInstance().font, state + " | Presented FPS: " + fps,
-                4, 4, stats.hasPresentedFrame() ? 0xff55ff55 : 0xffffcc55, false);
+                4, 4, visible ? 0xff55ff55 : 0xffffcc55, false);
     }
 }

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.BindingKey;
 import top.ceroxe.rt.renderer.api.BindingLayout;
 import top.ceroxe.rt.renderer.api.BindingLayoutEntry;
@@ -27,7 +28,7 @@ public final class RendererApiRtBindingAssembler {
     }
 
     public static Map<BindingKey, List<BindingSet.Value>> fromDraw(
-            RtCaptureCoordinator.CapturedDraw draw,
+            SemanticWorldFrame.Draw draw,
             RendererApiRtShaderProvider.ResolvedPipeline pipeline,
             RendererApiResourceTable resources) {
         Objects.requireNonNull(draw, "draw");
@@ -35,7 +36,7 @@ public final class RendererApiRtBindingAssembler {
         Objects.requireNonNull(resources, "resources");
         BindingLayout layout = pipeline.layout();
         HashMap<BindingKey, List<BindingSet.Value>> result = new HashMap<>();
-        for (RtCaptureCoordinator.UniformBinding uniform : draw.uniforms()) {
+        for (SemanticWorldFrame.UniformBinding uniform : draw.uniforms()) {
             BindingKey key = pipeline.bufferBindings().get(uniform.name());
             // A shader pack's reflected map is its explicit consumption set.  The built-in
             // generic geometry pack intentionally consumes no raster uniform bytes; retaining
@@ -44,6 +45,10 @@ public final class RendererApiRtBindingAssembler {
             // and therefore still receive strict type/range validation below.
             if (key == null) continue;
             BindingLayoutEntry declaration = layout.require(key);
+            if (declaration.arrayCount() > 1 && uniform.arrayElement() < 0) {
+                throw new IllegalArgumentException("captured uniform has no explicit descriptor-array element: "
+                        + uniform.name());
+            }
             if ((!pipeline.perDrawBindings().contains(key) && declaration.arrayCount() != 1)
                     || (declaration.type() != BindingType.UNIFORM_BUFFER
                     && declaration.type() != BindingType.READ_ONLY_STORAGE_BUFFER
@@ -55,7 +60,7 @@ public final class RendererApiRtBindingAssembler {
             buffer.requireContained(range);
             put(result, key, new BindingSet.BufferValue(buffer, range, declaration.type()));
         }
-        for (RtCaptureCoordinator.TextureBinding texture : draw.textures()) {
+        for (SemanticWorldFrame.TextureBinding texture : draw.textures()) {
             RendererApiRtShaderProvider.ResolvedPipeline.TextureBinding mapping =
                     pipeline.textureBindings().get(texture.name());
             // See the uniform rule above: absence from the reflected RT consumption set means
@@ -63,6 +68,10 @@ public final class RendererApiRtBindingAssembler {
             // from G2; it is simply not fabricated into an RT descriptor.
             if (mapping == null) continue;
             BindingLayoutEntry declaration = layout.require(mapping.texture());
+            if (declaration.arrayCount() > 1 && texture.arrayElement() < 0) {
+                throw new IllegalArgumentException("captured texture has no explicit descriptor-array element: "
+                        + texture.name());
+            }
             if (!pipeline.perDrawBindings().contains(mapping.texture()) && declaration.arrayCount() != 1) {
                 throw new IllegalArgumentException("captured texture targets an undeclared RT descriptor array: "
                         + texture.name());
@@ -120,7 +129,7 @@ public final class RendererApiRtBindingAssembler {
      * host object identity, draw ordering, or a Minecraft content category.</p>
      */
     public static Map<BindingKey, List<BindingSet.Value>> assembleFrame(
-            List<RtCaptureCoordinator.CapturedDraw> draws,
+            List<SemanticWorldFrame.Draw> draws,
             List<RendererApiRtFrameAssembler.DrawInput> drawInputs,
             List<RendererApiRtShaderProvider.ResolvedPipeline> pipelines,
             Map<BindingKey, ? extends List<? extends BindingSet.Value>> fixed,
@@ -134,7 +143,7 @@ public final class RendererApiRtBindingAssembler {
      * second, potentially different resource range or content version.
      */
     public static Map<BindingKey, List<BindingSet.Value>> assembleFrame(
-            List<RtCaptureCoordinator.CapturedDraw> draws,
+            List<SemanticWorldFrame.Draw> draws,
             List<RendererApiRtFrameAssembler.DrawInput> drawInputs,
             List<RendererApiRtShaderProvider.ResolvedPipeline> pipelines,
             List<RayTracingGeometryMapper.MappedGeometry> geometries,
@@ -187,6 +196,31 @@ public final class RendererApiRtBindingAssembler {
         }
 
         HashMap<BindingKey, List<BindingSet.Value>> result = copyFixed(layout, output, tlas, geometryKeys, fixed);
+        // A captured frame whose RT ABI has no per-draw descriptors is structurally static.  Do
+        // not walk every draw and allocate one temporary map per draw merely to rediscover that
+        // the provider-owned fixed set is unchanged.  The reflected layout and fixed values are
+        // still validated in full, so this is a proof-preserving fast path, not a missing-binding
+        // fallback.
+        boolean frameIndependent = indexedBindings.isEmpty();
+        for (RendererApiRtShaderProvider.ResolvedPipeline pipeline : pipelines) {
+            if (!pipeline.bufferBindings().isEmpty() || !pipeline.textureBindings().isEmpty()
+                    || !pipeline.perDrawBindings().isEmpty()) {
+                frameIndependent = false;
+                break;
+            }
+        }
+        if (frameIndependent) {
+            for (BindingLayoutEntry declaration : layout.entries()) {
+                BindingKey key = declaration.key();
+                if (key.equals(output) || key.equals(tlas)) continue;
+                List<BindingSet.Value> values = result.get(key);
+                if (values == null || values.size() != declaration.arrayCount()) {
+                    throw new IllegalArgumentException("RT fixed binding is incomplete: " + key);
+                }
+            }
+            return Map.copyOf(result);
+        }
+
         HashMap<BindingKey, Map<Integer, BindingSet.Value>> indexed = new HashMap<>();
         for (int index = 0; index < draws.size(); ++index) {
             Map<BindingKey, List<BindingSet.Value>> draw = fromDraw(draws.get(index), pipelines.get(index), resources);
@@ -206,14 +240,15 @@ public final class RendererApiRtBindingAssembler {
                     throw new IllegalArgumentException("captured draw binding type differs from RT ABI: " + key);
                 }
                 if (indexedBindings.contains(key)) {
-                    if (customIndex < 0 || customIndex >= declaration.arrayCount()) {
+                    int arrayIndex = explicitArrayElement(draws.get(index), pipelines.get(index), key);
+                    if (arrayIndex < 0 || arrayIndex >= declaration.arrayCount()) {
                         throw new IllegalArgumentException("RT customIndex exceeds declared descriptor array: " + key);
                     }
                     Map<Integer, BindingSet.Value> slots = indexed.computeIfAbsent(key, ignored -> new HashMap<>());
-                    BindingSet.Value previous = slots.putIfAbsent(customIndex, value);
+                    BindingSet.Value previous = slots.putIfAbsent(arrayIndex, value);
                     if (previous != null && !previous.equals(value)) {
-                        throw new IllegalArgumentException("two draws require different descriptor values at one RT customIndex: "
-                                + key + "[" + customIndex + "]");
+                        throw new IllegalArgumentException("two draws require different descriptor values at one explicit array element: "
+                                + key + "[" + arrayIndex + "]");
                     }
                     continue;
                 }
@@ -292,6 +327,19 @@ public final class RendererApiRtBindingAssembler {
             result.put(key, List.copyOf(copied));
         }
         return result;
+    }
+
+    private static int explicitArrayElement(SemanticWorldFrame.Draw draw,
+            RendererApiRtShaderProvider.ResolvedPipeline pipeline, BindingKey key) {
+        for (SemanticWorldFrame.UniformBinding value : draw.uniforms()) {
+            if (key.equals(pipeline.bufferBindings().get(value.name()))) return value.arrayElement();
+        }
+        for (SemanticWorldFrame.TextureBinding value : draw.textures()) {
+            RendererApiRtShaderProvider.ResolvedPipeline.TextureBinding mapping =
+                    pipeline.textureBindings().get(value.name());
+            if (mapping != null && key.equals(mapping.texture())) return value.arrayElement();
+        }
+        return -1;
     }
 
     private static void addGeometryBinding(HashMap<BindingKey, List<BindingSet.Value>> result,

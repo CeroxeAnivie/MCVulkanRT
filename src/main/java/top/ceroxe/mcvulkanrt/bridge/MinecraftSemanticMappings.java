@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.Objects;
 import org.joml.Vector4fc;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.RenderPassState;
@@ -133,13 +134,25 @@ final class MinecraftSemanticMappings {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
                 source.getVertexShader().toString(), source.getFragmentShader().toString(), "main", "main",
                 vertexSource, fragmentSource, defines.values(), defines.flags(),
-                bindGroups(source.getBindGroupLayouts()));
+                bindGroups(source.getBindGroupLayouts()), Optional.empty());
         return new PipelineState(source.getLocation().toString(), shaders, vertexBindings,
                 PipelineState.PrimitiveTopology.valueOf(source.getPrimitiveTopology().name()),
                 new PipelineState.RasterState(
                         PipelineState.PolygonMode.valueOf(source.getPolygonMode().name()), source.isCull()),
                 colorTargets, Optional.ofNullable(source.getDepthStencilState()).map(
                         MinecraftSemanticMappings::depthState));
+    }
+
+    static PipelineState withShaderInterface(PipelineState source, PipelineState.ShaderInterface shaderInterface) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(shaderInterface, "shaderInterface");
+        PipelineState.ShaderProgram shaders = source.shaders();
+        PipelineState.ShaderProgram enriched = new PipelineState.ShaderProgram(
+                shaders.vertexModule(), shaders.fragmentModule(), shaders.vertexEntryPoint(),
+                shaders.fragmentEntryPoint(), shaders.vertexSource(), shaders.fragmentSource(),
+                shaders.values(), shaders.flags(), shaders.bindGroups(), Optional.of(shaderInterface));
+        return new PipelineState(source.label(), enriched, source.vertexBindings(), source.topology(),
+                source.raster(), source.colorTargets(), source.depthState());
     }
 
     static SemanticTextureRegion fullTexture(GpuTexture texture, IdentityResourceTable resources) {
@@ -159,7 +172,7 @@ final class MinecraftSemanticMappings {
 
     static SemanticTextureRegion textureRegion(GpuTexture texture, int mipLevel, int layer, int x, int y,
             int width, int height, IdentityResourceTable resources) {
-        return new SemanticTextureRegion(resources.require(texture), mipLevel, layer, x, y, width, height);
+        return new SemanticTextureRegion(resources.require(texture), mipLevel, layer, 1, x, y, width, height);
     }
 
     static SemanticFormat format(GpuFormat source) {

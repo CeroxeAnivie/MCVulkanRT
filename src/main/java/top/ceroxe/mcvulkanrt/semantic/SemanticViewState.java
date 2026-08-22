@@ -1,16 +1,12 @@
-package top.ceroxe.mcvulkanrt.renderer;
+package top.ceroxe.mcvulkanrt.semantic;
 
 import java.util.Objects;
 
-/**
- * Immutable camera facts captured at the same render-thread boundary as the world draw stream.
- * The matrices are copied once from Minecraft's current camera; no later query can observe a
- * different tick, interpolation value, or fluid medium.
- */
-public record CapturedViewState(double x, double y, double z, float xRotation, float yRotation,
+/** Immutable camera and projection facts captured with one semantic frame. */
+public record SemanticViewState(double x, double y, double z, float xRotation, float yRotation,
         float fieldOfView, float depthFar, String medium, boolean detached,
         float[] viewRotation, float[] viewRotationProjection) {
-    public CapturedViewState {
+    public SemanticViewState {
         requireFinite(x, "x");
         requireFinite(y, "y");
         requireFinite(z, "z");
@@ -27,17 +23,8 @@ public record CapturedViewState(double x, double y, double z, float xRotation, f
         viewRotationProjection = copyMatrix(viewRotationProjection, "viewRotationProjection");
     }
 
-    /** Returns a defensive copy because a frame may outlive the Minecraft render callback. */
-    @Override
-    public float[] viewRotation() {
-        return viewRotation.clone();
-    }
-
-    /** Returns a defensive copy because a frame may outlive the Minecraft render callback. */
-    @Override
-    public float[] viewRotationProjection() {
-        return viewRotationProjection.clone();
-    }
+    @Override public float[] viewRotation() { return viewRotation.clone(); }
+    @Override public float[] viewRotationProjection() { return viewRotationProjection.clone(); }
 
     public void copyViewRotationTo(float[] destination) {
         copyTo(viewRotation, destination, "viewRotation destination");

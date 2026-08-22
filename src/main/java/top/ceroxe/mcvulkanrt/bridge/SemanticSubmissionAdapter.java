@@ -17,18 +17,21 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.Set;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.BorrowedRenderPassView;
 import top.ceroxe.mcvulkanrt.capture.BorrowedSubmissionObserver;
 import top.ceroxe.mcvulkanrt.capture.BorrowedTextureBindingView;
@@ -65,6 +68,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     private static final long DEFAULT_MAXIMUM_TRACE_BYTES = 64L << 20;
     private static final boolean VERIFY_FULL_DRAW_STATE =
             Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
+    private static final boolean HIGH_OBSERVATION =
+            Boolean.getBoolean("mcvulkanrt.semantic.audit");
 
     private final IdentityResourceTable resources;
     private final OwnedSemanticAssets assets;
@@ -75,6 +80,22 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     private final int maximumPipelines;
     private final Map<RenderPipeline, PipelineState> pipelines = new IdentityHashMap<>();
     private final PipelineExecutableCatalog executables;
+    private final Set<SemanticResourceId> observedUniformBuffers = new HashSet<>();
+    private final Set<SemanticResourceId> uniformOwnershipChecked = new HashSet<>();
+    private final Set<SemanticResourceId> mappedBufferOwnershipChecked = new HashSet<>();
+    private final Set<SemanticResourceId> observedBufferRegistrations = new HashSet<>();
+    private final Set<SemanticResourceId> observedBufferBindings = new HashSet<>();
+    private final Map<SemanticResourceId, Long> bufferWriteObservations = new java.util.HashMap<>();
+    private final Set<SemanticResourceId> observedTextureBindings = new HashSet<>();
+    private final Map<SemanticResourceId, Long> textureWriteObservations = new java.util.HashMap<>();
+    private long uniformBindingObservations;
+    private long physicalRenderPasses;
+    private long physicalDirectDraws;
+    private long physicalMultiDraws;
+    private long physicalIndirectDraws;
+    private long physicalPresents;
+    private long physicalSubmits;
+    private long physicalFenceWaits;
 
     public SemanticSubmissionAdapter() {
         int maximumResources = positiveIntegerProperty(
@@ -121,6 +142,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     public void bufferCreated(GpuBuffer buffer, int usage, long size, ByteBuffer initialData) {
         SemanticResourceId id = resources.addBuffer(buffer, size);
         stream.registerResource(id, new SemanticResourceDescriptor.Buffer(Integer.toUnsignedLong(usage), size));
+        observeBufferRegistration(id, size, usage, "buffer", false,
+                initialData == null ? 0 : initialData.remaining());
         if (initialData != null) observeBufferBytes(buffer, 0L, initialData);
     }
 
@@ -130,13 +153,22 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         SemanticResourceId id = resources.add(texture);
         stream.registerResource(id, MinecraftSemanticMappings.textureDescriptor(
                 usage, format, width, height, depthOrLayers, mipLevels));
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 texture registered resource={} usage={} format={} width={} height={} depthOrLayers={} mips={}",
+                    id.value(), Integer.toUnsignedLong(usage), format, width, height, depthOrLayers, mipLevels);
+        }
     }
 
     @Override
     public void textureViewCreated(GpuTextureView view, GpuTexture texture, int baseMipLevel, int mipLevels) {
         SemanticResourceId id = resources.add(view);
+        SemanticResourceId textureId = resources.require(texture);
         stream.registerResource(id, MinecraftSemanticMappings.textureViewDescriptor(texture, baseMipLevel, mipLevels,
-                resources.require(texture)));
+                textureId));
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 texture view registered resource={} texture={} baseMip={} mips={}",
+                    id.value(), textureId.value(), baseMipLevel, mipLevels);
+        }
     }
 
     @Override
@@ -159,6 +191,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         SemanticResourceId id = resources.addTransientBuffer(buffer, slice.offset(), slice.length());
         stream.registerResource(id, new SemanticResourceDescriptor.Buffer(
                 Integer.toUnsignedLong(buffer.usage()), slice.length()));
+        observeLargeBufferRegistration(id, slice.length(), buffer.usage(), "transient-slice", cpuMapped);
         stream.observeTransientSlice(id, 0L, slice.length(), cpuMapped);
     }
 
@@ -167,6 +200,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         SemanticResourceId id = resources.addTransientBacking(buffer, size);
         stream.registerResource(id, new SemanticResourceDescriptor.Buffer(
                 Integer.toUnsignedLong(usage), size));
+        observeLargeBufferRegistration(id, size, usage, "transient-backing", false);
     }
 
     @Override
@@ -179,6 +213,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
                 if (relativeOffset > destination.length() - length) {
                     throw new IllegalStateException("Transient upload exceeds its aggregate destination");
                 }
+                logBufferWrite(destination.buffer(), "transient-upload",
+                        bufferOffset(destination, relativeOffset, length), length);
                 observeBufferBytes(destination.buffer(), bufferOffset(destination, relativeOffset, length), source);
                 relativeOffset = roundUp(Math.addExact(relativeOffset, length), alignment);
             }
@@ -189,6 +225,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
             if (sources.get(i).remaining() > target.length()) {
                 throw new IllegalStateException("Transient upload exceeds its destination slice");
             }
+            logBufferWrite(target.buffer(), "transient-upload", target.offset(), sources.get(i).remaining());
             observeBufferBytes(target.buffer(), bufferOffset(target, 0L, sources.get(i).remaining()),
                     sources.get(i));
         }
@@ -201,6 +238,9 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         }
         SemanticResourceId id = resources.require(resource);
         stream.closeResource(id);
+        if (HIGH_OBSERVATION) {
+            logPhysical("resource-close", "resource=" + id.value() + " kind=" + kind, 0L, true);
+        }
         // Remove the identity only after the semantic close has succeeded. If
         // the stream rejects a close while a resource is still referenced, a
         // later real close callback can still reconcile both ownership tables.
@@ -212,11 +252,17 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         if (data.remaining() > slice.length()) {
             throw new IllegalStateException("Mapped commit exceeds its buffer slice");
         }
+        promoteWholeMappedBufferOnce(slice.buffer());
+        logBufferWrite(slice.buffer(), "mapped", slice.offset(), data.remaining());
         observeBufferBytes(slice.buffer(), bufferOffset(slice, 0L, data.remaining()), data);
     }
 
     @Override
     public void renderPassCreated(RenderPassDescriptor descriptor, BorrowedRenderPassView pass) {
+        long observation = HIGH_OBSERVATION ? ++physicalRenderPasses : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("render-pass-begin", "pass=" + descriptor, observation, false);
+        }
         stream.beginRenderPass(MinecraftSemanticMappings.renderPass(descriptor, resources));
         // GlRenderPass inherits the encoder's default scissor during
         // construction. No enable/disable callback is emitted when that
@@ -228,6 +274,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void renderPassEnded() {
         stream.endRenderPass();
+        if (HIGH_OBSERVATION) logPhysical("render-pass-end", "", physicalRenderPasses, true);
     }
 
     @Override
@@ -236,8 +283,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     }
 
     @Override
-    public void pipelineExecutablePrepared(RenderPipeline pipeline) {
-        executables.pipelineExecutablePrepared(pipeline);
+    public void pipelineExecutablePrepared(RenderPipeline pipeline, int programId) {
+        executables.pipelineExecutablePrepared(pipeline, programId);
         pipelines.remove(pipeline);
     }
 
@@ -266,12 +313,19 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
             stream.unbindTexture(name);
             return;
         }
-        stream.bindTexture(name, resources.require(textureView), resources.require(sampler));
+        SemanticResourceId view = resources.require(textureView);
+        SemanticResourceId samplerId = resources.require(sampler);
+        if (HIGH_OBSERVATION && observedTextureBindings.add(view)) {
+            LOGGER.info("G2 texture bound view={} sampler={} name={}", view.value(), samplerId.value(), name);
+        }
+        stream.bindTexture(name, view, samplerId);
     }
 
     @Override
     public void uniformBufferBound(BorrowedRenderPassView pass, String name, GpuBuffer value) {
-        stream.bindUniform(name, resources.require(value), 0L, resources.bufferSize(value));
+        SemanticResourceId resource = ensureUniformBufferOwned(name, value, 0L, value.size());
+        long length = resources.bufferSize(value);
+        stream.bindUniform(name, resource, 0L, length);
     }
 
     @Override
@@ -284,6 +338,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         if (value == null) {
             stream.unbindVertexBuffer(slot);
         } else {
+            observeBufferBinding("vertex", value.buffer(), bufferOffset(value, 0L, value.length()), value.length());
             stream.bindVertexBuffer(slot, resources.require(value.buffer()), bufferOffset(value, 0L, value.length()),
                     value.length());
         }
@@ -293,7 +348,10 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     public void indexBufferBound(BorrowedRenderPassView pass, GpuBuffer value, IndexType indexType) {
         SemanticDrawState.IndexEncoding encoding = indexEncoding(indexType);
         if (value == null) stream.unbindIndexBuffer(encoding);
-        else stream.bindIndexBuffer(resources.require(value), encoding);
+        else {
+            observeBufferBinding("index", value, 0L, value.size());
+            stream.bindIndexBuffer(resources.require(value), encoding);
+        }
     }
 
     @Override
@@ -305,6 +363,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void clearColor(GpuTexture texture, Vector4fc color) {
         SemanticTextureRegion region = MinecraftSemanticMappings.fullTexture(texture, resources);
+        observeTextureWrite(region.texture(), "clear-color", region);
         stream.clearColor(region, color.x(), color.y(), color.z(), color.w());
     }
 
@@ -317,17 +376,22 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         SemanticTextureRegion depthRegion = regional
                 ? MinecraftSemanticMappings.textureMipLayers(depthTexture, 0, x, y, width, height, resources)
                 : MinecraftSemanticMappings.fullTexture(depthTexture, resources);
+        observeTextureWrite(colorRegion.texture(), "clear-color-depth-color", colorRegion);
+        observeTextureWrite(depthRegion.texture(), "clear-color-depth-depth", depthRegion);
         stream.clearColorAndDepth(colorRegion, color.x(), color.y(), color.z(), color.w(), depthRegion, depth,
                 regional, x, y, width, height);
     }
 
     @Override
     public void clearDepth(GpuTexture texture, double depth) {
-        stream.clearDepth(MinecraftSemanticMappings.fullTexture(texture, resources), depth);
+        SemanticTextureRegion region = MinecraftSemanticMappings.fullTexture(texture, resources);
+        observeTextureWrite(region.texture(), "clear-depth", region);
+        stream.clearDepth(region, depth);
     }
 
     @Override
     public void bufferWritten(GpuBufferSlice destination, ByteBuffer source) {
+        logBufferWrite(destination.buffer(), "write", destination.offset(), source.remaining());
         observeBufferBytes(destination.buffer(), bufferOffset(destination, 0L, source.remaining()), source);
     }
 
@@ -359,8 +423,21 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void textureWritten(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer,
             int destinationX, int destinationY, int width, int height) {
+        textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height, "write");
+    }
+
+    @Override
+    public void textureWrittenFromNativeImage(GpuTexture destination, ByteBuffer source, int mipLevel,
+            int depthOrLayer, int destinationX, int destinationY, int width, int height) {
+        textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height,
+                "native-image");
+    }
+
+    private void textureWritten(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer,
+            int destinationX, int destinationY, int width, int height, String sourceKind) {
         SemanticTextureRegion region = MinecraftSemanticMappings.textureRegion(destination, mipLevel, depthOrLayer,
                 destinationX, destinationY, width, height, resources);
+        observeTextureWrite(region.texture(), sourceKind, region);
         observeTextureBytes(destination, region, source);
     }
 
@@ -370,6 +447,7 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
             int copyHeight, int mipLevel, int arrayLayer) {
         SemanticTextureRegion destinationRegion = MinecraftSemanticMappings.textureRegion(destination, mipLevel,
                 arrayLayer, destinationX, destinationY, copyWidth, copyHeight, resources);
+        observeTextureWrite(destinationRegion.texture(), "buffer-copy", destinationRegion);
         stream.copyBufferToTexture(bufferSlice(source), sourceX, sourceY, sourceWidth, sourceHeight,
                 destinationRegion);
     }
@@ -405,6 +483,12 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void directDraw(BorrowedRenderPassView pass, int baseVertex, int firstIndex, int count,
             IndexType indexType, int instanceCount, int firstInstance) {
+        long observation = HIGH_OBSERVATION ? ++physicalDirectDraws : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("direct-draw", "baseVertex=" + baseVertex + " firstIndex=" + firstIndex
+                    + " count=" + count + " instances=" + instanceCount + " indexed=" + (indexType != null),
+                    observation, false);
+        }
         verifyDrawState(pass);
         boolean indexed = indexType != null;
         stream.draw(indexed ? baseVertex : 0, indexed ? firstIndex : baseVertex, count, instanceCount,
@@ -414,6 +498,12 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void multiDraw(BorrowedRenderPassView pass, IndexType indexType, PointerBuffer firstIndexOffsets,
             IntBuffer counts, IntBuffer vertexOffsets, int drawCount) {
+        long observation = HIGH_OBSERVATION ? ++physicalMultiDraws : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("multi-draw", "drawCount=" + drawCount + " indexed=" + (indexType != null)
+                    + " offsetPosition=" + firstIndexOffsets.position() + " countPosition=" + counts.position()
+                    + " vertexPosition=" + vertexOffsets.position(), observation, false);
+        }
         verifyDrawState(pass);
         int countPosition = counts.position();
         int vertexPosition = vertexOffsets.position();
@@ -440,16 +530,28 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     @Override
     public void indirectDraw(BorrowedRenderPassView pass, IndexType indexType, GpuBuffer commands, long offset,
             int drawCount) {
+        SemanticResourceId commandResource = resources.require(commands);
+        long observation = HIGH_OBSERVATION ? ++physicalIndirectDraws : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("indirect-draw", "resource=" + commandResource.value() + " offset=" + offset
+                    + " drawCount=" + drawCount + " indexed=" + (indexType != null), observation, false);
+        }
         verifyDrawState(pass);
         long commandBytes = Math.multiplyExact((long)drawCount, indexType != null ? 20L : 16L);
-        stream.indirectDraw(resources.require(commands), resources.bufferOffset(commands, offset, commandBytes),
+        stream.indirectDraw(commandResource, resources.bufferOffset(commands, offset, commandBytes),
                 drawCount, indexType != null,
                 indexType == null ? null : indexEncoding(indexType));
     }
 
     @Override
     public void presented(GpuTextureView textureView, int swapchainWidth, int swapchainHeight) {
-        stream.present(resources.require(textureView), swapchainWidth, swapchainHeight);
+        SemanticResourceId view = resources.require(textureView);
+        long observation = HIGH_OBSERVATION ? ++physicalPresents : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("present", "view=" + view.value() + " width=" + swapchainWidth + " height=" + swapchainHeight,
+                    observation, true);
+        }
+        stream.present(view, swapchainWidth, swapchainHeight);
     }
 
     @Override
@@ -465,11 +567,18 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
 
     @Override
     public void fenceAwaited(long submitIndex, long timeoutNanos, boolean completed) {
+        long observation = HIGH_OBSERVATION ? ++physicalFenceWaits : 0L;
+        if (HIGH_OBSERVATION) {
+            logPhysical("fence-await", "submit=" + submitIndex + " timeoutNanos=" + timeoutNanos
+                    + " completed=" + completed, observation, true);
+        }
         stream.awaitFence(submitIndex, timeoutNanos, completed);
     }
 
     @Override
     public void submitted(long submitIndex) {
+        long observation = HIGH_OBSERVATION ? ++physicalSubmits : 0L;
+        if (HIGH_OBSERVATION) logPhysical("submit", "submit=" + submitIndex, observation, true);
         stream.submit(submitIndex);
         while (resources.hasTransientBuffers()) {
             stream.releaseResourceAfterSubmission(resources.removeLastTransientBuffer());
@@ -492,8 +601,81 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     }
 
     private void bindUniform(String name, GpuBufferSlice value) {
-        stream.bindUniform(name, resources.require(value.buffer()), bufferOffset(value, 0L, value.length()),
-                value.length());
+        SemanticResourceId resource = ensureUniformBufferOwned(name, value.buffer(), value.offset(), value.length());
+        stream.bindUniform(name, resource, bufferOffset(value, 0L, value.length()), value.length());
+    }
+
+    /**
+     * DynamicUniformStorage binds slices of a persistent ring buffer.  The semantic package,
+     * however, must prove the complete buffer range because a later frame can legally address
+     * any record in that ring.  Promote that range exactly once from Minecraft's existing mapping;
+     * subsequent mapped-slice commits update only the changed pages.
+     */
+    private SemanticResourceId ensureUniformBufferOwned(String name, GpuBuffer buffer,
+            long boundOffset, long boundLength) {
+        SemanticResourceId resource = resources.require(buffer);
+        long bufferLength = resources.bufferSize(buffer);
+        if (!uniformOwnershipChecked.add(resource)) return resource;
+        SemanticContentSlice fullRange = new SemanticContentSlice(resource, 0, 0L, bufferLength);
+        boolean ownedBefore = assets.hasKnownContent(fullRange);
+        ByteBuffer mapped = BorrowedCaptureRuntime.borrowedMappedMemory(buffer);
+        String promotion = "not-needed";
+        if (!ownedBefore && mapped != null && bufferLength <= Integer.MAX_VALUE
+                && bufferLength <= mapped.capacity()) {
+            ByteBuffer whole = mapped.duplicate();
+            whole.clear();
+            whole.limit((int)bufferLength);
+            try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(whole)) {
+                var result = stream.promote(fullRange, borrowed);
+                promotion = result.changed() ? "changed" : "unchanged";
+            }
+        } else if (!ownedBefore) {
+            promotion = mapped == null ? "no-mapping" : "mapping-does-not-cover-full-range";
+        }
+        if (HIGH_OBSERVATION) {
+            boolean firstForResource = observedUniformBuffers.add(resource);
+            long observation = ++uniformBindingObservations;
+            if (firstForResource || (observation & 0x3ffL) == 0L) {
+                boolean ownedAfter = assets.hasKnownContent(fullRange);
+                LOGGER.info("G2 uniform binding resource={} name={} offset={} length={} bufferSize={} "
+                                + "mapped={} mappedCapacity={} mappedCoversBuffer={} ownedBefore={} observation={}",
+                        resource.value(), name, boundOffset, boundLength, bufferLength, mapped != null,
+                        mapped == null ? -1 : mapped.capacity(),
+                        mapped != null && bufferLength <= mapped.capacity(), ownedBefore, observation);
+                LOGGER.info("G2 uniform ownership resource={} bufferLength={} promotion={} ownedAfter={} "
+                                + "sourceMapping={} observation={}",
+                        resource.value(), bufferLength, promotion, ownedAfter, mapped != null, observation);
+            }
+        }
+        return resource;
+    }
+
+    /** Promotes a persistent mapping at its first write, independent of later binding order. */
+    private void promoteWholeMappedBufferOnce(GpuBuffer buffer) {
+        SemanticResourceId resource = resources.require(buffer);
+        if (!mappedBufferOwnershipChecked.add(resource)) return;
+        long bufferLength = resources.bufferSize(buffer);
+        SemanticContentSlice fullRange = new SemanticContentSlice(resource, 0, 0L, bufferLength);
+        if (assets.hasKnownContent(fullRange)) return;
+        ByteBuffer mapped = BorrowedCaptureRuntime.borrowedMappedMemory(buffer);
+        String promotion = "no-mapping";
+        if (mapped != null && bufferLength <= Integer.MAX_VALUE && bufferLength <= mapped.capacity()) {
+            ByteBuffer whole = mapped.duplicate();
+            whole.clear();
+            whole.limit((int)bufferLength);
+            try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(whole)) {
+                var result = stream.promote(fullRange, borrowed);
+                promotion = result.changed() ? "changed" : "unchanged";
+            }
+        } else if (mapped != null) {
+            promotion = "mapping-does-not-cover-full-range";
+        }
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 mapped ownership resource={} bufferLength={} mapped={} mappedCapacity={} "
+                            + "promotion={} ownedAfter={}",
+                    resource.value(), bufferLength, mapped != null, mapped == null ? -1 : mapped.capacity(),
+                    promotion, assets.hasKnownContent(fullRange));
+        }
     }
 
     private void observeBufferBytes(GpuBuffer buffer, long offset, ByteBuffer source) {
@@ -509,12 +691,71 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         }
     }
 
+    private void logBufferWrite(GpuBuffer buffer, String source, long offset, long length) {
+        if (!HIGH_OBSERVATION) return;
+        SemanticResourceId resource = resources.require(buffer);
+        if (!observedBufferRegistrations.contains(resource)) return;
+        long observation = bufferWriteObservations.merge(resource, 1L, Long::sum);
+        // The first write identifies the source path. Large writes and sparse samples retain
+        // coverage without logging every small terrain upload on the render thread.
+        if (observation != 1L && length < 1L * 1024L * 1024L && (observation & 0x3ffL) != 0L) return;
+        LOGGER.info("G2 buffer write resource={} source={} offset={} length={} bufferSize={} mapped={} observation={}",
+                resource.value(), source, offset, length, resources.bufferSize(buffer),
+                BorrowedCaptureRuntime.borrowedMappedMemory(buffer) != null, observation);
+    }
+
+    private void observeLargeBufferRegistration(SemanticResourceId resource, long size, int usage,
+            String source, boolean mapped) {
+        observeBufferRegistration(resource, size, usage, source, mapped, 0L);
+    }
+
+    private void observeBufferRegistration(SemanticResourceId resource, long size, int usage,
+            String source, boolean mapped, long initialBytes) {
+        if (!HIGH_OBSERVATION || !observedBufferRegistrations.add(resource)) return;
+        LOGGER.info("G2 buffer registered resource={} size={} usage={} source={} mapped={} initialBytes={}",
+                resource.value(), size, Integer.toUnsignedLong(usage), source, mapped, initialBytes);
+    }
+
+    private void observeBufferBinding(String kind, GpuBuffer buffer, long offset, long length) {
+        if (!HIGH_OBSERVATION) return;
+        SemanticResourceId resource = resources.require(buffer);
+        if (!observedBufferBindings.add(resource)) return;
+        LOGGER.info("G2 buffer bound resource={} kind={} offset={} length={} bufferSize={} transient={} mapped={}",
+                resource.value(), kind, offset, length, resources.bufferSize(buffer), resources.isTransientBuffer(buffer),
+                BorrowedCaptureRuntime.borrowedMappedMemory(buffer) != null);
+    }
+
+    private void observeTextureWrite(SemanticResourceId resource, String source, SemanticTextureRegion region) {
+        if (!HIGH_OBSERVATION) return;
+        long observation = textureWriteObservations.merge(resource, 1L, Long::sum);
+        if (observation != 1L && (observation & 0x3ffL) != 0L) return;
+        LOGGER.info("G2 texture write resource={} source={} mip={} layer={} layers={} x={} y={} width={} height={} observation={}",
+                resource.value(), source, region.mipLevel(), region.layer(), region.layerCount(),
+                region.x(), region.y(), region.width(), region.height(), observation);
+    }
+
     private void observeTextureBytes(GpuTexture texture, SemanticTextureRegion destination, ByteBuffer source) {
         long requiredBytes = Math.multiplyExact(Math.multiplyExact((long)destination.width(), destination.height()),
                 MinecraftSemanticMappings.format(texture.getFormat()).byteSize());
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 texture bytes source resource={} mip={} layer={} width={} height={} bytes={} sourceRemaining={}",
+                    destination.texture().value(), destination.mipLevel(), destination.layer(), destination.width(),
+                    destination.height(), requiredBytes, source.remaining());
+        }
         try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(prefix(source, requiredBytes))) {
             stream.promoteTexture(destination, borrowed);
         }
+    }
+
+    /**
+     * Physical-entry observation is deliberately sampled and string construction is guarded by
+     * the high-observation flag. Terminal lifecycle events are always retained in audit mode;
+     * high-frequency draw entries retain the first four and power-of-two samples only.
+     */
+    private void logPhysical(String kind, String detail, long observation, boolean terminal) {
+        if (!HIGH_OBSERVATION) return;
+        if (!terminal && observation > 4L && (observation & (observation - 1L)) != 0L) return;
+        LOGGER.info("G2 physical kind={} observation={} {}", kind, observation, detail);
     }
 
     private static ByteBuffer prefix(ByteBuffer source, long requiredBytes) {
@@ -567,6 +808,11 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         }
         PipelineState mapped = MinecraftSemanticMappings.pipeline(source,
                 Optional.of(executable.vertexSource()), Optional.of(executable.fragmentSource()));
+        Optional<PipelineState.ShaderInterface> shaderInterface = ShaderInterfaceCapture.capture(
+                executable.programId(), executable.vertexSource(), executable.fragmentSource(), mapped);
+        if (shaderInterface.isPresent()) {
+            mapped = MinecraftSemanticMappings.withShaderInterface(mapped, shaderInterface.orElseThrow());
+        }
         pipelines.put(source, mapped);
         return mapped;
     }

@@ -15,9 +15,4 @@ public record SemanticTextureRegion(SemanticResourceId texture, int mipLevel, in
         Math.addExact(y, height);
     }
 
-    /** Compatibility constructor for transfers that address exactly one layer. */
-    public SemanticTextureRegion(SemanticResourceId texture, int mipLevel, int layer,
-            int x, int y, int width, int height) {
-        this(texture, mipLevel, layer, 1, x, y, width, height);
-    }
 }

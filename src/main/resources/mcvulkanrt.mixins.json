@@ -5,6 +5,7 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "MCVulkanRTGlBufferDirectMixin",
+    "MCVulkanRTCommandEncoderMixin",
     "MCVulkanRTGlCommandEncoderMixin",
     "MCVulkanRTGlDeviceMixin",
     "MCVulkanRTGlFallbackTransientMemoryMixin",

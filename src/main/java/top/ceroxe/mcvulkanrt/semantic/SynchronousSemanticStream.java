@@ -507,15 +507,53 @@ public final class SynchronousSemanticStream {
         for (RenderPassState.ColorAttachment attachment : pass.colorAttachments()) {
             attachment.textureView().ifPresent(view -> {
                 requireColorAttachmentView(view);
-                attachment.lifecycle().orElseThrow().resolveTextureView().ifPresent(resolve ->
-                        requireColorAttachmentView(resolve));
+                RenderPassState.AttachmentLifecycle lifecycle = attachment.lifecycle().orElseThrow();
+                lifecycle.resolveTextureView().ifPresent(resolve -> requireColorAttachmentView(resolve));
+                validateAttachmentLifecycle(view, lifecycle);
             });
         }
         pass.depthAttachment().ifPresent(attachment -> {
             requireDepthAttachmentView(attachment.textureView());
-            attachment.lifecycle().resolveTextureView().ifPresent(resolve ->
-                    requireDepthAttachmentView(resolve));
+            attachment.lifecycle().resolveTextureView().ifPresent(resolve -> requireDepthAttachmentView(resolve));
+            validateAttachmentLifecycle(attachment.textureView(), attachment.lifecycle());
         });
+    }
+
+    /**
+     * Resolve metadata is executable only when it agrees with the actual texture/view facts.
+     * Keeping this check at the semantic stream boundary prevents a backend from guessing sample
+     * counts or silently resolving mismatched subresources.
+     */
+    private void validateAttachmentLifecycle(SemanticResourceId sourceViewId,
+            RenderPassState.AttachmentLifecycle lifecycle) {
+        SemanticResourceDescriptor.TextureView sourceView = textureView(sourceViewId);
+        SemanticResourceDescriptor.Texture source = assets.textureDescriptorForView(sourceViewId);
+        if (source.sampleCount() != lifecycle.sampleCount()) {
+            throw new IllegalArgumentException("Attachment sample count does not match texture descriptor");
+        }
+        lifecycle.resolveTextureView().ifPresent(resolveId -> {
+            SemanticResourceDescriptor.TextureView resolveView = textureView(resolveId);
+            SemanticResourceDescriptor.Texture resolve = assets.textureDescriptorForView(resolveId);
+            if (source.sampleCount() <= 1 || resolve.sampleCount() != 1
+                    || sourceView.dimension() != resolveView.dimension()
+                    || sourceView.aspect() != resolveView.aspect()
+                    || sourceView.baseMipLevel() != resolveView.baseMipLevel()
+                    || sourceView.mipLevels() != 1 || resolveView.mipLevels() != 1
+                    || sourceView.baseArrayLayer() != resolveView.baseArrayLayer()
+                    || sourceView.arrayLayerCount() != resolveView.arrayLayerCount()
+                    || source.mipWidth(sourceView.baseMipLevel()) != resolve.mipWidth(resolveView.baseMipLevel())
+                    || source.mipHeight(sourceView.baseMipLevel()) != resolve.mipHeight(resolveView.baseMipLevel())) {
+                throw new IllegalArgumentException("Resolve attachment does not match source subresource facts");
+            }
+        });
+    }
+
+    private SemanticResourceDescriptor.TextureView textureView(SemanticResourceId id) {
+        SemanticResourceDescriptor descriptor = assets.descriptor(id);
+        if (!(descriptor instanceof SemanticResourceDescriptor.TextureView view) || !view.executable()) {
+            throw new IllegalArgumentException("Attachment view facts are incomplete: " + id);
+        }
+        return view;
     }
 
     private void recordPassClearWrites(RenderPassState pass) {
@@ -538,10 +576,22 @@ public final class SynchronousSemanticStream {
 
     private void recordDrawWrites(PipelineState pipeline) {
         int targetCount = Math.min(activePass.colorAttachments().size(), pipeline.colorTargets().size());
+        // Minecraft's sprite-atlas blit pipelines intentionally omit an explicit color-target
+        // declaration and rely on the active framebuffer's default color attachment.  Treating
+        // that omission as "writes nothing" loses the atlas state before the next frame's LOAD.
+        // The linked shader interface is the backend-neutral proof that a fragment output exists;
+        // it keeps depth-only pipelines (which have no fragment output) from being promoted.
+        boolean implicitFragmentColorWrite = pipeline.colorTargets().stream()
+                .noneMatch(target -> target.format().isPresent())
+                && pipeline.shaders().interfaceContract()
+                        .map(interfaceContract -> !interfaceContract.fragmentOutputs().isEmpty())
+                        .orElse(false);
         for (int index = 0; index < targetCount; ++index) {
             RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(index);
             PipelineState.ColorTarget target = pipeline.colorTargets().get(index);
-            if (attachment.textureView().isPresent() && target.format().isPresent() && target.writeMask() != 0) {
+            if (attachment.textureView().isPresent()
+                    && ((target.format().isPresent() && target.writeMask() != 0)
+                            || implicitFragmentColorWrite)) {
                 recordRenderTargetWrite(requireActiveColorWrite(index), attachment.textureView().get(),
                         SemanticCommandSink.RenderTargetAspect.COLOR, index,
                         SemanticCommandSink.RenderTargetWriteOrigin.DRAW);

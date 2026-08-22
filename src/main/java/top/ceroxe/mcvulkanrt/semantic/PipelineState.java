@@ -35,7 +35,8 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
 
     public record ShaderProgram(String vertexModule, String fragmentModule, String vertexEntryPoint,
             String fragmentEntryPoint, Optional<String> vertexSource, Optional<String> fragmentSource,
-            Map<String, String> values, Set<String> flags, List<BindGroup> bindGroups) {
+            Map<String, String> values, Set<String> flags, List<BindGroup> bindGroups,
+            Optional<ShaderInterface> interfaceContract) {
         public ShaderProgram {
             Objects.requireNonNull(vertexModule, "vertexModule");
             Objects.requireNonNull(fragmentModule, "fragmentModule");
@@ -46,6 +47,7 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
             values = Map.copyOf(Objects.requireNonNull(values, "values"));
             flags = Set.copyOf(Objects.requireNonNull(flags, "flags"));
             bindGroups = List.copyOf(Objects.requireNonNull(bindGroups, "bindGroups"));
+            interfaceContract = Objects.requireNonNull(interfaceContract, "interfaceContract");
             if (vertexModule.isBlank() || fragmentModule.isBlank()
                     || vertexEntryPoint.isBlank() || fragmentEntryPoint.isBlank()) {
                 throw new IllegalArgumentException("Shader modules and entry points must be named");
@@ -62,14 +64,6 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
             bindGroups.forEach(group -> Objects.requireNonNull(group, "bindGroup"));
         }
 
-        /** Compatibility constructor for GLSL's required standard entry point. */
-        public ShaderProgram(String vertexModule, String fragmentModule, Optional<String> vertexSource,
-                Optional<String> fragmentSource, Map<String, String> values, Set<String> flags,
-                List<BindGroup> bindGroups) {
-            this(vertexModule, fragmentModule, "main", "main", vertexSource, fragmentSource, values, flags,
-                    bindGroups);
-        }
-
         /** A physical draw is valid only when both executable stages were captured. */
         public boolean executable() {
             return vertexSource.filter(source -> !source.isBlank()).isPresent()
@@ -84,13 +78,77 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
          * failure, never permission to guess locations or layouts.
          */
         public ReflectionStatus reflectionStatus() {
-            return executable() ? ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE : ReflectionStatus.UNAVAILABLE;
+            return executable() && interfaceContract.isPresent() ? ReflectionStatus.COMPLETE
+                    : executable() ? ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE : ReflectionStatus.UNAVAILABLE;
+        }
+
+        public Optional<ShaderInterface> interfaceContract() {
+            return interfaceContract;
         }
 
         public enum ReflectionStatus {
+            COMPLETE,
             DEFERRED_FROM_RETAINED_SOURCE,
             UNAVAILABLE
         }
+    }
+
+    /** Complete backend-neutral shader ABI captured from the executable stages. */
+    public record ShaderInterface(List<StageVariable> vertexInputs, List<StageVariable> vertexOutputs,
+            List<StageVariable> fragmentInputs, List<StageVariable> fragmentOutputs,
+            List<InterfaceBinding> bindings, int pushConstantBytes) {
+        public ShaderInterface {
+            vertexInputs = List.copyOf(Objects.requireNonNull(vertexInputs, "vertexInputs"));
+            vertexOutputs = List.copyOf(Objects.requireNonNull(vertexOutputs, "vertexOutputs"));
+            fragmentInputs = List.copyOf(Objects.requireNonNull(fragmentInputs, "fragmentInputs"));
+            fragmentOutputs = List.copyOf(Objects.requireNonNull(fragmentOutputs, "fragmentOutputs"));
+            bindings = List.copyOf(Objects.requireNonNull(bindings, "bindings"));
+            if (pushConstantBytes < 0) throw new IllegalArgumentException("push constant size is negative");
+            vertexInputs.forEach(Objects::requireNonNull);
+            vertexOutputs.forEach(Objects::requireNonNull);
+            fragmentInputs.forEach(Objects::requireNonNull);
+            fragmentOutputs.forEach(Objects::requireNonNull);
+            bindings.forEach(Objects::requireNonNull);
+        }
+    }
+
+    /** One reflected stage variable, including array cardinality and interpolation semantics. */
+    public record StageVariable(String name, int location, SemanticFormat format, int arrayElements,
+            Interpolation interpolation) {
+        public StageVariable {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(format, "format");
+            Objects.requireNonNull(interpolation, "interpolation");
+            // -1 records a name-linked varying whose source omitted an explicit location;
+            // preserving that fact is different from inventing a numeric location.
+            if (name.isBlank() || location < -1 || arrayElements <= 0) {
+                throw new IllegalArgumentException("invalid shader stage variable");
+            }
+        }
+    }
+
+    /** One reflected resource binding, independent of any backend binding-key implementation. */
+    public record InterfaceBinding(String name, int set, int binding, UniformKind kind, int arrayElements,
+            boolean dynamic, Set<String> stages, Optional<SemanticFormat> texelFormat) {
+        public InterfaceBinding {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(stages, "stages");
+            Objects.requireNonNull(texelFormat, "texelFormat");
+            stages = Set.copyOf(stages);
+            if (name.isBlank() || set < 0 || binding < 0 || arrayElements <= 0 || stages.isEmpty()
+                    || (kind == UniformKind.TEXEL_BUFFER) != texelFormat.isPresent()) {
+                throw new IllegalArgumentException("invalid shader interface binding");
+            }
+        }
+    }
+
+    public enum Interpolation {
+        SMOOTH,
+        FLAT,
+        NOPERSPECTIVE,
+        CENTROID,
+        SAMPLE
     }
 
     public record BindGroup(List<String> samplers, List<UniformBinding> uniforms) {
@@ -123,7 +181,8 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
 
     public enum UniformKind {
         UNIFORM_BUFFER,
-        TEXEL_BUFFER
+        TEXEL_BUFFER,
+        SAMPLER
     }
 
     public record VertexBinding(int slot, VertexLayout layout) {

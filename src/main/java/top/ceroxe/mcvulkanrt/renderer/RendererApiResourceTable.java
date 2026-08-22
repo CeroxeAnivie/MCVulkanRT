@@ -1,17 +1,20 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.List;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.BufferResource;
 import top.ceroxe.rt.renderer.api.BufferUsage;
 import top.ceroxe.rt.renderer.api.RenderResource;
@@ -46,7 +49,44 @@ public final class RendererApiResourceTable {
         this.maximumResources = maximumResources;
     }
 
-    public void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+    /**
+     * Builds the backend projection from one sealed semantic resource snapshot.  The semantic
+     * package owns identity, descriptor, and content-version facts; this method is the only place
+     * where a backend is allowed to choose its API representation and it does so in dependency
+     * order so a texture view can never be guessed before its parent storage exists.
+     */
+    public static RendererApiResourceTable fromSemanticSnapshots(
+            Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> snapshots, int maximumResources) {
+        Objects.requireNonNull(snapshots, "snapshots");
+        RendererApiResourceTable result = new RendererApiResourceTable(maximumResources);
+        List<SemanticWorldFrame.ResourceFact> values = List.copyOf(snapshots.values());
+        for (SemanticWorldFrame.ResourceFact snapshot : values) {
+            if (snapshot.descriptor() instanceof SemanticResourceDescriptor.Buffer
+                    || snapshot.descriptor() instanceof SemanticResourceDescriptor.Texture) {
+                result.register(snapshot.id(), snapshot.descriptor());
+            }
+        }
+        for (SemanticWorldFrame.ResourceFact snapshot : values) {
+            if (snapshot.descriptor() instanceof SemanticResourceDescriptor.TextureView) {
+                result.register(snapshot.id(), snapshot.descriptor());
+            }
+        }
+        for (SemanticWorldFrame.ResourceFact snapshot : values) {
+            if (!(snapshot.descriptor() instanceof SemanticResourceDescriptor.Buffer
+                    || snapshot.descriptor() instanceof SemanticResourceDescriptor.Texture
+                    || snapshot.descriptor() instanceof SemanticResourceDescriptor.TextureView)) {
+                result.register(snapshot.id(), snapshot.descriptor());
+            }
+        }
+        for (SemanticWorldFrame.ResourceFact snapshot : values) {
+            if (snapshot.contentVersion() >= 0L) {
+                result.observeContentVersion(snapshot.id(), snapshot.contentVersion());
+            }
+        }
+        return result;
+    }
+
+    public synchronized void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(descriptor, "descriptor");
         if (entries.containsKey(id)) throw new IllegalStateException("Renderer resource already registered: " + id);
@@ -68,7 +108,7 @@ public final class RendererApiResourceTable {
     }
 
     /** Observes source content without manufacturing a new API storage generation. */
-    public void observeContentVersion(SemanticResourceId id, long version) {
+    public synchronized void observeContentVersion(SemanticResourceId id, long version) {
         if (version < 0L) throw new IllegalArgumentException("content version must be non-negative");
         Entry entry = require(id);
         if (entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
@@ -83,7 +123,7 @@ public final class RendererApiResourceTable {
         entry.contentVersion = version;
     }
 
-    public RenderResource resource(SemanticResourceId id) {
+    public synchronized RenderResource resource(SemanticResourceId id) {
         Entry entry = require(id);
         if (entry.descriptor instanceof SemanticResourceDescriptor.Buffer
                 || entry.descriptor instanceof SemanticResourceDescriptor.Texture) {
@@ -92,23 +132,25 @@ public final class RendererApiResourceTable {
         throw new IllegalArgumentException("Resource has no direct API resource: " + id);
     }
 
-    public BufferResource buffer(SemanticResourceId id) {
+    public synchronized BufferResource buffer(SemanticResourceId id) {
         RenderResource resource = resource(id);
         if (!(resource instanceof BufferResource buffer)) throw new IllegalArgumentException("Not a buffer: " + id);
         return buffer;
     }
 
-    public TextureResource texture(SemanticResourceId id) {
+    public synchronized TextureResource texture(SemanticResourceId id) {
         RenderResource resource = resource(id);
         if (!(resource instanceof TextureResource texture)) throw new IllegalArgumentException("Not a texture: " + id);
         return texture;
     }
 
-    public TextureView textureView(SemanticResourceId id) {
+    public synchronized TextureView textureView(SemanticResourceId id) {
         Entry entry = require(id);
         if (!(entry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
             throw new IllegalArgumentException("Not a texture view: " + id);
         }
+        TextureView cached = entry.textureView;
+        if (cached != null) return cached;
         SemanticResourceDescriptor.Texture texture = textureDescriptor(view.texture());
         TextureResource apiTexture = texture(view.texture());
         if (!view.executable()) {
@@ -118,14 +160,18 @@ public final class RendererApiResourceTable {
         TextureSubresourceRange range = new TextureSubresourceRange(aspect, view.baseMipLevel(), view.mipLevels(),
                 view.baseArrayLayer(), view.arrayLayerCount());
         TextureViewDimension dimension = viewDimension(view.dimension(), id);
-        return new TextureView(apiTexture, dimension, range);
+        cached = new TextureView(apiTexture, dimension, range);
+        entry.textureView = cached;
+        return cached;
     }
 
-    public SamplerState sampler(SemanticResourceId id) {
+    public synchronized SamplerState sampler(SemanticResourceId id) {
         Entry entry = require(id);
         if (!(entry.descriptor instanceof SemanticResourceDescriptor.Sampler sampler)) {
             throw new IllegalArgumentException("Not a sampler: " + id);
         }
+        SamplerState cached = entry.sampler;
+        if (cached != null) return cached;
         SamplerState.Filter min = sampler.minFilter() == SemanticResourceDescriptor.FilterMode.LINEAR
                 ? SamplerState.Filter.LINEAR : SamplerState.Filter.NEAREST;
         SamplerState.Filter mag = sampler.magFilter() == SemanticResourceDescriptor.FilterMode.LINEAR
@@ -137,24 +183,38 @@ public final class RendererApiResourceTable {
         SamplerState.Builder builder = SamplerState.builder().addressModes(u, v, SamplerState.AddressMode.CLAMP_TO_EDGE)
                 .minFilter(min).magFilter(mag).maximumAnisotropy(sampler.maxAnisotropy());
         sampler.maxLod().ifPresent(value -> builder.lodClamp(0.0f, (float)value));
-        return builder.build();
+        cached = builder.build();
+        entry.sampler = cached;
+        return cached;
     }
 
-    public Map<SemanticResourceId, RenderResource> drainChangedResources() {
+    public synchronized Map<SemanticResourceId, RenderResource> drainChangedResources() {
         Map<SemanticResourceId, RenderResource> result = Map.copyOf(changed);
         changed.clear();
         return result;
     }
 
-    public Map<SemanticResourceId, RenderResource> changedResources() {
+    public synchronized Map<SemanticResourceId, RenderResource> changedResources() {
         return Map.copyOf(changed);
     }
 
-    public void acknowledgeChangedResources() {
+    public synchronized void acknowledgeChangedResources() {
         changed.clear();
     }
 
-    public long version(SemanticResourceId id) {
+    /**
+     * Acknowledges exactly the storage handles included in one submitted batch. A later frame may
+     * already have published a different batch; identity-based removal prevents that newer batch
+     * from being cleared when an older worker result arrives.
+     */
+    public synchronized void acknowledgeChangedResources(Map<SemanticResourceId, RenderResource> batch) {
+        Objects.requireNonNull(batch, "batch");
+        for (Map.Entry<SemanticResourceId, RenderResource> entry : batch.entrySet()) {
+            changed.remove(entry.getKey(), entry.getValue());
+        }
+    }
+
+    public synchronized long version(SemanticResourceId id) {
         return require(id).version;
     }
 
@@ -163,16 +223,16 @@ public final class RendererApiResourceTable {
      * A negative value means that no byte version has been observed yet; RT geometry admission
      * must reject that state instead of building an AS from an unknown buffer.
      */
-    public long contentVersion(SemanticResourceId id) {
+    public synchronized long contentVersion(SemanticResourceId id) {
         return require(id).contentVersion;
     }
 
     /** Returns the exact storage generation used by a command. */
-    public ResourceGenerationKey generation(SemanticResourceId id) {
+    public synchronized ResourceGenerationKey generation(SemanticResourceId id) {
         return ResourceGenerationKey.of(resource(id));
     }
 
-    public SemanticResourceDescriptor descriptor(SemanticResourceId id) {
+    public synchronized SemanticResourceDescriptor descriptor(SemanticResourceId id) {
         return require(id).descriptor;
     }
 
@@ -181,7 +241,7 @@ public final class RendererApiResourceTable {
      * is present only when a storage resource became physically removable; views never own an API
      * generation and can therefore return the parent generation when they release its last hold.
      */
-    public Optional<ResourceGenerationKey> close(SemanticResourceId id) {
+    public synchronized Optional<ResourceGenerationKey> close(SemanticResourceId id) {
         Objects.requireNonNull(id, "id");
         Entry entry = entries.get(id);
         if (entry == null) {
@@ -220,26 +280,89 @@ public final class RendererApiResourceTable {
         return Optional.of(generation);
     }
 
-    public int size() {
+    public synchronized int size() {
         return entries.size();
     }
 
+    /** Maximum logical resources accepted by this table. */
+    public int maximumResources() {
+        return maximumResources;
+    }
+
+    /**
+     * Creates an isolated worker table for one captured frame. API resource objects are immutable
+     * handles and are shared; descriptor/version metadata is copied, so the Render thread can
+     * continue mutating its live table without changing the frame being assembled by the worker.
+     */
+    public synchronized RendererApiResourceTable snapshotFor(Set<SemanticResourceId> requested) {
+        Objects.requireNonNull(requested, "requested");
+        HashSet<SemanticResourceId> selected = new HashSet<>();
+        for (SemanticResourceId id : requested) {
+            if (id == null) throw new NullPointerException("requested resource");
+            selected.add(id);
+            Entry entry = entries.get(id);
+            if (entry != null && entry.descriptor instanceof SemanticResourceDescriptor.TextureView view) {
+                selected.add(view.texture());
+            }
+        }
+        RendererApiResourceTable result = new RendererApiResourceTable(maximumResources);
+        for (SemanticResourceId id : selected) {
+            Entry entry = entries.get(id);
+            if (entry == null) throw new IllegalStateException("Renderer resource is not registered: " + id);
+            result.entries.put(id, entry.copy());
+        }
+        return result;
+    }
+
+    /** Copies all current resource metadata for providers with persistent non-Minecraft bindings. */
+    public synchronized RendererApiResourceTable snapshotAll() {
+        RendererApiResourceTable result = new RendererApiResourceTable(maximumResources);
+        for (Map.Entry<SemanticResourceId, Entry> entry : entries.entrySet()) {
+            result.entries.put(entry.getKey(), entry.getValue().copy());
+        }
+        return result;
+    }
+
+    /** Replaces a worker table with one isolated frame snapshot without changing its identity. */
+    synchronized void replaceWith(RendererApiResourceTable snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        if (snapshot.maximumResources != maximumResources) {
+            throw new IllegalArgumentException("resource table capacity changed across renderer frames");
+        }
+        synchronized (snapshot) {
+            entries.clear();
+            changed.clear();
+            for (Map.Entry<SemanticResourceId, Entry> entry : snapshot.entries.entrySet()) {
+                entries.put(entry.getKey(), entry.getValue().copy());
+            }
+        }
+    }
+
     private RenderResource resource(SemanticResourceId id, Entry entry) {
+        RenderResource cached = entry.resource;
+        if (cached != null) return cached;
         SemanticResourceDescriptor descriptor = entry.descriptor;
         ResourceVersion version = new ResourceVersion(entry.version);
+        RenderResource result;
         if (descriptor instanceof SemanticResourceDescriptor.Buffer buffer) {
-            return new BufferResource(new RenderResourceId(id.value()), version, buffer.byteSize(), bufferUsage(buffer.usageBits()));
+            result = new BufferResource(new RenderResourceId(id.value()), version, buffer.byteSize(),
+                    bufferUsage(buffer.usageBits()));
+        } else if (descriptor instanceof SemanticResourceDescriptor.Texture texture) {
+            TextureFormat format = RendererApiFormatMap.requireExactTextureFormat(texture.format());
+            TextureDimension dimension = switch (texture.dimension()) {
+                case TEXTURE_1D -> TextureDimension.TEXTURE_1D;
+                case TEXTURE_2D -> TextureDimension.TEXTURE_2D;
+                case TEXTURE_3D -> TextureDimension.TEXTURE_3D;
+            };
+            Set<TextureUsage> usage = textureUsage(texture.usageBits(), texture.format().aspect());
+            result = new TextureResource(new RenderResourceId(id.value()), version, dimension, texture.width(),
+                    texture.height(), texture.depth(), texture.mipLevels(), texture.layers(), texture.sampleCount(),
+                    format, usage);
+        } else {
+            throw new IllegalArgumentException("Resource has no direct API resource: " + id);
         }
-        SemanticResourceDescriptor.Texture texture = (SemanticResourceDescriptor.Texture)descriptor;
-        TextureFormat format = RendererApiFormatMap.requireExactTextureFormat(texture.format());
-        TextureDimension dimension = switch (texture.dimension()) {
-            case TEXTURE_1D -> TextureDimension.TEXTURE_1D;
-            case TEXTURE_2D -> TextureDimension.TEXTURE_2D;
-            case TEXTURE_3D -> TextureDimension.TEXTURE_3D;
-        };
-        Set<TextureUsage> usage = textureUsage(texture.usageBits(), texture.format().aspect());
-        return new TextureResource(new RenderResourceId(id.value()), version, dimension, texture.width(), texture.height(),
-                texture.depth(), texture.mipLevels(), texture.layers(), texture.sampleCount(), format, usage);
+        entry.resource = result;
+        return result;
     }
 
     private SemanticResourceDescriptor.Texture textureDescriptor(SemanticResourceId id) {
@@ -342,6 +465,9 @@ public final class RendererApiResourceTable {
     private static final class Entry {
         private final SemanticResourceDescriptor descriptor;
         private final long version;
+        private RenderResource resource;
+        private TextureView textureView;
+        private SamplerState sampler;
         private int dependentViews;
         private boolean sourceClosed;
         private long contentVersion = -1L;
@@ -349,6 +475,17 @@ public final class RendererApiResourceTable {
         private Entry(SemanticResourceDescriptor descriptor, long version) {
             this.descriptor = descriptor;
             this.version = version;
+        }
+
+        private Entry copy() {
+            Entry copy = new Entry(descriptor, version);
+            copy.resource = resource;
+            copy.textureView = textureView;
+            copy.sampler = sampler;
+            copy.dependentViews = dependentViews;
+            copy.sourceClosed = sourceClosed;
+            copy.contentVersion = contentVersion;
+            return copy;
         }
     }
 }

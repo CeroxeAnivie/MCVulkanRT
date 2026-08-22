@@ -41,6 +41,9 @@ public final class RendererApiRtGeometryArena {
         if (geometries.isEmpty() || geometries.size() != drawInputs.size()) {
             throw new IllegalArgumentException("geometry arena inputs are incomplete");
         }
+        if (previous != null && sameSignature(previous, geometries, drawInputs)) {
+            return previous.withoutCopies(previous.signature());
+        }
         Signature signature = Signature.of(geometries, drawInputs);
         if (previous != null && previous.signature().equals(signature)
                 && previous.vertexBuffer().byteSize() >= requiredVertexBytes(geometries)
@@ -88,6 +91,20 @@ public final class RendererApiRtGeometryArena {
             throw new IllegalArgumentException("geometry arena capacity is smaller than the captured frame");
         }
         return new Frame(signature, vertexBuffer, indexBuffer, List.copyOf(placements), List.copyOf(copies));
+    }
+
+    /** Compares the stable geometry facts without constructing a per-frame Signature object. */
+    private static boolean sameSignature(Frame previous,
+            List<RayTracingGeometryMapper.MappedGeometry> geometries,
+            List<RendererApiRtFrameAssembler.DrawInput> drawInputs) {
+        List<RayTracingGeometryMapper.GeometryKey> keys = previous.signature().geometries();
+        List<Integer> customIndices = previous.signature().customIndices();
+        if (keys.size() != geometries.size() || customIndices.size() != drawInputs.size()) return false;
+        for (int index = 0; index < geometries.size(); ++index) {
+            if (!keys.get(index).equals(geometries.get(index).key())
+                    || customIndices.get(index).intValue() != drawInputs.get(index).customIndex()) return false;
+        }
+        return true;
     }
 
     public static long requiredVertexBytes(List<RayTracingGeometryMapper.MappedGeometry> geometries) {

@@ -13,6 +13,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AccelerationStructureTriangleGeometry;
 import top.ceroxe.rt.renderer.api.BindingKey;
 import top.ceroxe.rt.renderer.api.BindingLayout;
@@ -119,10 +120,10 @@ public final class RendererApiRtGeometryBindingSelfTest {
                         new ResourceSlice.BufferSlice(vertexResource, new ByteRange(0L, 96L)), 24L));
     }
 
-    private static RtCaptureCoordinator.CapturedDraw draw(PipelineState pipeline, SemanticResourceId vertex,
+    private static SemanticWorldFrame.Draw draw(PipelineState pipeline, SemanticResourceId vertex,
             SemanticResourceId index) {
-        return new RtCaptureCoordinator.CapturedDraw(pipeline,
-                List.of(new RtCaptureCoordinator.BufferBinding(0, vertex, 0L, 96L)), index,
+        return new SemanticWorldFrame.Draw(pipeline,
+                List.of(new SemanticWorldFrame.BufferBinding(0, vertex, 0L, 96L)), index,
                 SemanticDrawState.IndexEncoding.UINT32, List.of(), List.of(), false,
                 0, 0, 0, 0, 0, 0, 3, 1, 0, true);
     }
@@ -171,8 +172,8 @@ public final class RendererApiRtGeometryBindingSelfTest {
 
     private static PipelineState capturedPipeline() {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                "captured-vertex", "captured-fragment", Optional.of("void main() {}"),
-                Optional.of("void main() {}"), Map.of(), Set.of(), List.of());
+                "captured-vertex", "captured-fragment", "main", "main", Optional.of("void main() {}"),
+                Optional.of("void main() {}"), Map.of(), Set.of(), List.of(), Optional.empty());
         return new PipelineState("captured", shaders,
                 List.of(new PipelineState.VertexBinding(0, new VertexLayout(12, 0,
                         List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT))))),

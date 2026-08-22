@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.SemanticSubmissionAdapter;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
 import top.ceroxe.rt.renderer.api.FrameCompositionEvidence;
 import top.ceroxe.rt.renderer.api.FramePresentationEvidence;
@@ -26,6 +27,8 @@ import top.ceroxe.rt.renderer.api.ResourceTransactionEvidence;
  */
 public final class RendererApiRuntime implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/RendererAPI");
+    /** Hard isolation switch while G2 is audited as a backend-neutral contract. */
+    private static final boolean G3_ISOLATED = true;
     private static final RendererApiRuntime DORMANT = new RendererApiRuntime();
     private static volatile RendererApiRuntime current = DORMANT;
 
@@ -34,21 +37,17 @@ public final class RendererApiRuntime implements AutoCloseable {
     private final RendererApiFrameConsumer consumer;
     private final SemanticSubmissionAdapter capture;
     private final RtCaptureCoordinator coordinator;
-    /** Final composition identity awaiting the host's real present callback. */
-    private FrameCompositionRequest pendingComposition;
-    private FrameCompositionEvidence pendingCompositionEvidence;
-    /**
-     * One provider-owned frame whose immutable G2 assets have been admitted but whose source
-     * generations have not reached GPU_READY.  This bounded slot is deliberately distinct from
-     * G1: it never retains a Minecraft array, buffer, slice, or OpenGL view.
-     */
+    /** Shared latest-only renderer execution path. */
+    private final RendererApiExecutionPath executionPath;
+    /** Retained only for compatibility with old diagnostic helpers; never used by terminal path. */
     private RendererApiFrameProvider.PreparedFrame deferredPrepared;
     private String lastDeferredReason;
     private long deferredReadinessChecks;
-    /** One accepted RT transaction awaiting its exact OUTPUT_PRODUCED evidence. */
     private PendingTrace pendingTrace;
-    /** One submitted composition awaiting its provider-owned frame slot to become GPU-complete. */
     private PendingComposition pendingConsumerComposition;
+    /** Final composition identity awaiting the host's real present callback. */
+    private FrameCompositionRequest pendingComposition;
+    private FrameCompositionEvidence pendingCompositionEvidence;
     /**
      * A world capture has ended, but the encoder that owns its resource writes has not reached its
      * native terminal submit yet.  This is a boolean boundary marker, never a retained capture
@@ -56,6 +55,9 @@ public final class RendererApiRuntime implements AutoCloseable {
      */
     private boolean awaitingTerminalSubmit;
     private String lastFailure;
+    /** Bounded failure telemetry: every rejection remains countable without synchronous log I/O per frame. */
+    private long failureCount;
+    private String lastFailureLogKey;
     private long presentedFrameCount;
     private long firstPresentedNanos = -1L;
     private long lastPresentedNanos = -1L;
@@ -72,13 +74,9 @@ public final class RendererApiRuntime implements AutoCloseable {
         consumer = null;
         capture = null;
         coordinator = null;
+        executionPath = null;
         pendingComposition = null;
         pendingCompositionEvidence = null;
-        deferredPrepared = null;
-        lastDeferredReason = null;
-        deferredReadinessChecks = 0L;
-        pendingTrace = null;
-        pendingConsumerComposition = null;
         awaitingTerminalSubmit = false;
         closed = true;
         presentedFrameCount = 0L;
@@ -95,6 +93,7 @@ public final class RendererApiRuntime implements AutoCloseable {
         this.consumer = Objects.requireNonNull(consumer, "consumer");
         this.capture = Objects.requireNonNull(capture, "capture");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
+        this.executionPath = new RendererApiExecutionPath(session, frames);
     }
 
     /** Starts the runtime only when explicitly requested. */
@@ -102,6 +101,10 @@ public final class RendererApiRuntime implements AutoCloseable {
             RtCaptureCoordinator coordinator) {
         Objects.requireNonNull(capture, "capture");
         Objects.requireNonNull(coordinator, "coordinator");
+        if (G3_ISOLATED) {
+            LOGGER.info("RendererAPI runtime isolated while G2 platform-neutral contract is under audit");
+            return DORMANT;
+        }
         if (!Boolean.getBoolean("mcvulkanrt.rt.enabled")) {
             LOGGER.info("RendererAPI runtime dormant; set mcvulkanrt.rt.enabled=true to request RT takeover");
             return DORMANT;
@@ -127,7 +130,6 @@ public final class RendererApiRuntime implements AutoCloseable {
             // here would execute the same raster work twice and reintroduce the old per-draw cost.
             opened = RendererApiSession.openResourceOnly(plan.preset(), capture.assets(), maximumResources);
             RendererApiCapabilityGate.requireRtTakeover(opened.renderer().renderingSemanticCapabilities());
-            opened.attachCapture(capture);
             coordinator.enable();
             RendererApiRuntime runtime = new RendererApiRuntime(opened, plan.frames(), plan.consumer(), capture,
                     coordinator);
@@ -151,6 +153,11 @@ public final class RendererApiRuntime implements AutoCloseable {
         return current;
     }
 
+    /** Returns whether the RT integration is intentionally unavailable in this build. */
+    public static boolean g3Isolated() {
+        return G3_ISOLATED;
+    }
+
     public boolean active() {
         return session != null && !closed;
     }
@@ -158,7 +165,8 @@ public final class RendererApiRuntime implements AutoCloseable {
     /** Opens the projector readiness window before vanilla begins the world interval. */
     public void worldFrameBegin() {
         if (!active()) return;
-        worldFrameRequiresRt = false;
+        worldFrameRequiresRt = takeoverLatched;
+        coordinator.setCaptureAdmissionAllowed(executionPath.canAcceptFrame());
         session.projector().beginFrame();
     }
 
@@ -188,23 +196,70 @@ public final class RendererApiRuntime implements AutoCloseable {
     public void terminalCommandsSubmitted() {
         if (!active() || !awaitingTerminalSubmit) return;
         awaitingTerminalSubmit = false;
-        if (deferredPrepared != null) {
-            resumeDeferredFrame(currentHostTarget());
+        tryAdmitCompleted(currentHostTarget());
+        enqueueCompletedWorldCapture();
+    }
+
+    /**
+     * Publishes a bounded owned work item. The terminal callback performs only validation,
+     * small metadata snapshots, and an atomic latest-frame exchange; BLAS/TLAS/API submission and
+     * composition are performed by the bounded renderer worker.
+     */
+    private void enqueueCompletedWorldCapture() {
+        SemanticFramePackage frame = coordinator.pollLatestSemanticFramePackage().orElse(null);
+        if (frame == null) return;
+        try {
+            // A projected resource batch is independent of RT frame completeness.  It must reach
+            // the serialized worker even when this world interval is rejected, otherwise one
+            // incomplete draw stream can strand ACCEPTED generations forever.
+            executionPath.offer(frame);
+        } catch (RuntimeException failure) {
+            frame.close();
+            fail("renderer frame admission failed: " + failure);
+        }
+    }
+
+    /** Imports only a GPU-complete result; the OpenGL consumer remains Render-thread confined. */
+    private void tryAdmitCompleted(RendererApiFrameConsumer.HostFrameTarget target) {
+        RendererApiExecutionWorker.Result result = executionPath.completed();
+        if (result == null) return;
+        if (result.state() == RendererApiExecutionWorker.State.WAITING_RESOURCE
+                || result.state() == RendererApiExecutionWorker.State.WAITING_TRACE
+                || result.state() == RendererApiExecutionWorker.State.WAITING_COMPOSITION) {
+            // Waiting is a durable phase boundary, not a rejection. Requeue exactly the same
+            // owned Work and let the next render-thread heartbeat advance one phase.
+            executionPath.resume(result);
             return;
         }
-        if (pendingTrace != null) {
-            resumeAcceptedTrace(currentHostTarget());
+        if (result.state() != RendererApiExecutionWorker.State.COMPLETED) {
+            executionPath.acknowledge(result);
+            fail(result.failure());
             return;
         }
-        if (pendingConsumerComposition != null) {
-            resumePendingComposition(currentHostTarget());
-            return;
+        if (target == null) return;
+        RendererApiExecutionWorker.Continuation continuation = result.continuation();
+        FrameCompositionRequest request = continuation.compositionRequest();
+        FrameCompositionEvidence composition = result.composition();
+        try {
+            FramePresentationEvidence accepted = RendererApiFrameConsumer.requireConsumerAccepted(
+                    consumer.consume(session::renderer, composition, target));
+            pendingComposition = request;
+            pendingCompositionEvidence = composition;
+            executionPath.acknowledge(result);
+            LOGGER.info("RendererAPI RT frame admitted to OpenGL consumer sequence={} consumer={}"
+                            + " workerThread={}", request.frameSequence(),
+                    accepted.consumerSequence().orElse(-1L), Thread.currentThread().getName());
+        } catch (RuntimeException failure) {
+            executionPath.acknowledge(result);
+            fail("RT consumer admission failed: " + failure);
         }
-        consumeCompletedWorldCapture(currentHostTarget());
     }
 
     /** Consumes exactly one completed world capture after its source transaction has closed. */
     private void consumeCompletedWorldCapture(RendererApiFrameConsumer.HostFrameTarget target) {
+        if (!Boolean.getBoolean("mcvulkanrt.allowLegacySynchronousRenderer")) {
+            throw new IllegalStateException("synchronous renderer execution path is disabled; use the bounded worker");
+        }
         if (target == null) {
             fail("Minecraft main render target has no OpenGL color view after terminal submit");
             return;
@@ -219,11 +274,11 @@ public final class RendererApiRuntime implements AutoCloseable {
             close();
             return;
         }
-        RtCaptureCoordinator.CapturedWorldFrame frame = coordinator.pollLatestWorldFrame().orElse(null);
+        SemanticFramePackage frame = coordinator.pollLatestSemanticFramePackage().orElse(null);
         if (frame == null) return;
         if (!frame.complete()) {
-            coordinator.releaseCapturedFrame(frame);
-            fail("capture rejected: " + frame.rejection());
+            frame.close();
+            fail("capture rejected: " + frame.world().rejection());
             return;
         }
         try {
@@ -232,8 +287,7 @@ public final class RendererApiRuntime implements AutoCloseable {
             // copies, and lifetime evidence; both must pass before a provider can trace.
             session.projector().projectionFrameSnapshot().requireComplete();
             frames.beforePrepare(session.renderer());
-            prepared = frames.prepare(frame,
-                    session.projector().resources(), capture.assets()).orElse(null);
+            prepared = frames.prepare(frame).orElse(null);
             if (prepared == null) {
                 String providerFailure = frames.lastFailure();
                 fail(providerFailure == null || providerFailure.isBlank()
@@ -305,7 +359,7 @@ public final class RendererApiRuntime implements AutoCloseable {
             // The capture layer owns promoted bytes only through provider preparation. Once the provider has
             // materialized its API transaction, source-close notifications may release those
             // bounded assets without invalidating an in-flight API generation.
-            coordinator.releaseCapturedFrame(frame);
+            frame.close();
         }
     }
 
@@ -313,7 +367,7 @@ public final class RendererApiRuntime implements AutoCloseable {
      * Rechecks exactly one previously prepared provider frame after a later terminal submission.
      * The generic command API only permits cross-transaction reads after GPU_READY; dropping the
      * frame at ACCEPTED would make that contract impossible to satisfy without fabricating
-     * readiness or re-reading expired G1 input.
+     * readiness or re-reading expired source input.
      */
     private void resumeDeferredFrame(RendererApiFrameConsumer.HostFrameTarget target) {
         RendererApiFrameProvider.PreparedFrame prepared = deferredPrepared;
@@ -515,6 +569,15 @@ public final class RendererApiRuntime implements AutoCloseable {
     public void hostFramePresented() {
         if (!active()) return;
         try {
+            // Worker completion is asynchronous and may occur after the terminal submit callback
+            // that launched it. Polling only at that callback strands a completed RT frame until
+            // the next world submit, which is especially visible during the first takeover frame.
+            // Host-present is the stable render-thread heartbeat, so advance the admission state
+            // here while retaining the all-or-nothing consumer and visible-evidence gates.
+            RendererApiFrameConsumer.HostFrameTarget target = currentHostTarget();
+            tryAdmitCompleted(target);
+            resumeAcceptedTrace(target);
+            resumePendingComposition(target);
             Optional<FramePresentationEvidence> visible = consumer.onHostPresented();
             if (visible.isEmpty()) return;
             FramePresentationEvidence evidence = RendererApiFrameConsumer.requireVisible(visible.orElseThrow());
@@ -536,8 +599,32 @@ public final class RendererApiRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Decides whether the current acquired host image must remain unpresented. Once takeover has
+     * become visible, a world interval without a complete RT composition is held rather than
+     * falling back to the vanilla world. The surface remains acquired; Minecraft can continue
+     * recording the next frame and a later complete RT copy may present it normally.
+     */
+    public boolean shouldBlockHostPresent() {
+        if (!active()) return false;
+        boolean block = takeoverLatched && worldFrameRequiresRt && pendingComposition == null;
+        if (block) {
+            suppressedVanillaPresents = Math.addExact(suppressedVanillaPresents, 1L);
+            if (suppressedVanillaPresents == 1L || (suppressedVanillaPresents & 255L) == 0L) {
+                LOGGER.warn("RendererAPI host present blocked: no complete RT world frame; holding last visible RT frame count={}",
+                        suppressedVanillaPresents);
+            }
+        }
+        return block;
+    }
+
     public String lastFailure() {
         return lastFailure;
+    }
+
+    /** Number of RT frame failures observed since runtime start. */
+    public synchronized long failureCount() {
+        return failureCount;
     }
 
     /**
@@ -550,15 +637,7 @@ public final class RendererApiRuntime implements AutoCloseable {
      * and GUI-only frames have no world-capture requirement and continue through vanilla.</p>
      */
     public boolean allowHostPresent() {
-        if (!active()) return true;
-        if (!takeoverLatched || !worldFrameRequiresRt) return true;
-        if (pendingComposition != null) return true;
-        suppressedVanillaPresents = Math.addExact(suppressedVanillaPresents, 1L);
-        if (suppressedVanillaPresents == 1L || (suppressedVanillaPresents & 255L) == 0L) {
-            LOGGER.warn("RendererAPI vanilla present suppressed after RT takeover; waiting for a complete RT world frame count={}",
-                    suppressedVanillaPresents);
-        }
-        return false;
+        return !shouldBlockHostPresent();
     }
 
     /** Package-visible pure rule used by the lifecycle self-test without a native window. */
@@ -569,7 +648,11 @@ public final class RendererApiRuntime implements AutoCloseable {
 
     /** Host-present telemetry only; this is never derived from logical Minecraft ticks. */
     public synchronized PresentedFrameStats presentedFrameStats() {
-        if (presentedFrameCount == 0L || firstPresentedNanos < 0L || lastPresentedNanos <= firstPresentedNanos) {
+        // Visibility is an evidence fact, not an FPS-sample fact.  The first host-present callback
+        // is already enough to prove that an RT image reached the real consumer and was visible;
+        // requiring a second timestamp made the HUD report "RT READY" during the entire first
+        // takeover frame.  Keep FPS unknown until two monotonic samples exist instead.
+        if (!takeoverLatched || presentedFrameCount == 0L || firstPresentedNanos < 0L) {
             return new PresentedFrameStats(active(), false, 0L, Double.NaN);
         }
         long elapsed = lastPresentedNanos - firstPresentedNanos;
@@ -586,6 +669,10 @@ public final class RendererApiRuntime implements AutoCloseable {
 
     public record PresentedFrameStats(boolean runtimeActive, boolean hasPresentedFrame,
             long presentedFrames, double presentedFps) {
+        /** True only after an exact RT frame has reached the host consumer and become visible. */
+        public boolean visible() {
+            return hasPresentedFrame;
+        }
     }
 
     private record PendingTrace(RendererApiFrameProvider.PreparedFrame prepared,
@@ -606,8 +693,27 @@ public final class RendererApiRuntime implements AutoCloseable {
     }
 
     private void fail(String reason) {
-        lastFailure = Objects.requireNonNull(reason, "reason");
-        LOGGER.warn("RendererAPI RT frame not presented: {}", reason);
+        String checked = Objects.requireNonNull(reason, "reason");
+        lastFailure = checked;
+        long count = Math.addExact(failureCount, 1L);
+        failureCount = count;
+
+        // A rejected frame is still a correctness event, but logging every dynamic draw detail on
+        // the Minecraft render thread turns a persistent unsupported primitive into a multi-second
+        // stall.  Keep the full reason in memory, retain an exact count, and emit only the first
+        // occurrence of a stable category plus every 256th repeat.  The bracketed draw payload is
+        // intentionally excluded from the category because it contains frame-varying offsets.
+        String category = failureCategory(checked);
+        boolean changed = !category.equals(lastFailureLogKey);
+        lastFailureLogKey = category;
+        if (changed || (count & 255L) == 0L) {
+            LOGGER.warn("RendererAPI RT frame not presented: failures={} reason={}", count, checked);
+        }
+    }
+
+    private static String failureCategory(String reason) {
+        int details = reason.indexOf(" [");
+        return details < 0 ? reason : reason.substring(0, details);
     }
 
     private static void requireCompositionMatch(FrameCompositionRequest request,
@@ -648,7 +754,7 @@ public final class RendererApiRuntime implements AutoCloseable {
                 .iterator();
         if (providers.hasNext()) return providers.next();
         // The mod packages a verified captured-buffer provider. Requiring a second JVM property
-        // to select it left an enabled G3 runtime permanently dormant when Fabric's nested-JAR
+        // to select it left an enabled renderer runtime permanently dormant when Fabric's nested-JAR
         // class path had no service entry. External providers still win through the explicit
         // registry, property, manifest, or ServiceLoader paths above.
         return new RendererApiBuiltinRuntimeProvider();
@@ -672,6 +778,7 @@ public final class RendererApiRuntime implements AutoCloseable {
         if (current == this) current = DORMANT;
         coordinator.disable();
         rejectDeferred("RendererAPI runtime closed before deferred frame became GPU-ready");
+        executionPath.close();
         pendingComposition = null;
         pendingCompositionEvidence = null;
         pendingTrace = null;

@@ -48,6 +48,23 @@ public final class BorrowedByteWindow implements AutoCloseable {
         data.get(data.position() + sourceOffset, target, targetOffset, length);
     }
 
+    /**
+     * Copies the complete borrowed window into a destination buffer in one bulk operation.
+     *
+     * <p>The old byte-at-a-time path revalidated the window for every byte and forced the
+     * projection layer to allocate a temporary heap/direct buffer for each upload.  This overload
+     * keeps the lifetime and thread checks at the boundary, then lets {@link ByteBuffer} perform
+     * the bulk copy.  The destination is advanced by exactly {@link #length()} bytes.</p>
+     */
+    public void copyTo(ByteBuffer target) {
+        Objects.requireNonNull(target, "target");
+        ByteBuffer data = checkedSource();
+        if (target.remaining() < data.remaining()) {
+            throw new IndexOutOfBoundsException("Destination buffer is smaller than the borrowed window");
+        }
+        target.put(data.duplicate());
+    }
+
     @Override
     public void close() {
         requireOwner();

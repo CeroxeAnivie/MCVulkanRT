@@ -20,7 +20,7 @@ final class RendererApiSubmissionClock {
     private long nextResourceRevision = 1L;
     private long nextCommandSequence = 1L;
 
-    ResourceTransactionEvidence submitResources(Renderer renderer, RenderResourceTransaction source) {
+    synchronized ResourceTransactionEvidence submitResources(Renderer renderer, RenderResourceTransaction source) {
         Objects.requireNonNull(renderer, "renderer");
         RenderResourceTransaction scheduled = scheduleResources(source);
         ResourceTransactionEvidence evidence = Objects.requireNonNull(renderer.submitResources(scheduled),
@@ -31,7 +31,7 @@ final class RendererApiSubmissionClock {
         return evidence;
     }
 
-    CommandExecutionEvidence submitCommands(Renderer renderer, RenderCommandTransaction source) {
+    synchronized CommandExecutionEvidence submitCommands(Renderer renderer, RenderCommandTransaction source) {
         Objects.requireNonNull(renderer, "renderer");
         RenderCommandTransaction scheduled = scheduleCommands(source);
         CommandExecutionEvidence evidence = Objects.requireNonNull(renderer.submitCommands(scheduled),
@@ -42,14 +42,14 @@ final class RendererApiSubmissionClock {
         return evidence;
     }
 
-    RenderResourceTransaction scheduleResources(RenderResourceTransaction source) {
+    synchronized RenderResourceTransaction scheduleResources(RenderResourceTransaction source) {
         Objects.requireNonNull(source, "source");
         long revision = takeResourceRevision();
         return new RenderResourceTransaction(revision, source.buffers(), source.textures(),
                 source.retiredGenerations());
     }
 
-    RenderCommandTransaction scheduleCommands(RenderCommandTransaction source) {
+    synchronized RenderCommandTransaction scheduleCommands(RenderCommandTransaction source) {
         Objects.requireNonNull(source, "source");
         return new RenderCommandTransaction(takeCommandSequence(), source.commands());
     }

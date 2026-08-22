@@ -150,7 +150,7 @@ public final class MinecraftSemanticMappingsSelfTest {
         require(mapped.viewport().equals(new RenderPassState.Viewport(0, 0, 64, 32, 0.0, 1.0)),
                 "attachment-derived viewport semantics changed");
         SemanticTextureRegion full = MinecraftSemanticMappings.fullTexture(colorTexture, resources);
-        require(full.equals(new SemanticTextureRegion(colorId, 0, 0, 0, 0, 64, 32)),
+        require(full.equals(new SemanticTextureRegion(colorId, 0, 0, 1, 0, 0, 64, 32)),
                 "full texture mapping changed");
     }
 

@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.BorrowedByteWindow;
@@ -17,6 +18,8 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.RenderingSemanticCapabilities;
 import top.ceroxe.rt.renderer.api.TextureFormat;
 import top.ceroxe.rt.renderer.api.AccelerationStructureInstance;
@@ -201,7 +204,7 @@ public final class RendererApiProjectionSelfTest {
     }
 
     private static void verifyTextureShapeAndViewProjection() {
-        RendererApiResourceTable table = new RendererApiResourceTable(4);
+        RendererApiResourceTable table = new RendererApiResourceTable(8);
         SemanticResourceId textureId = new SemanticResourceId(72L);
         SemanticResourceId viewId = new SemanticResourceId(73L);
         table.register(textureId, new SemanticResourceDescriptor.Texture(1L | 4L, SemanticFormat.RGBA8_UNORM,
@@ -209,13 +212,28 @@ public final class RendererApiProjectionSelfTest {
         table.register(viewId, new SemanticResourceDescriptor.TextureView(textureId, 0, 1, 0, 6,
                 SemanticTextureViewDimension.CUBE, SemanticTextureAspect.COLOR));
         var texture = table.texture(textureId);
+        require(texture == table.texture(textureId),
+                "repeated storage projection manufactured a new texture descriptor");
         require(texture.dimension() == top.ceroxe.rt.renderer.api.TextureDimension.TEXTURE_2D
                         && texture.depth() == 1 && texture.arrayLayerCount() == 6 && texture.sampleCount() == 1,
                 "texture storage shape was not projected exactly");
         var view = table.textureView(viewId);
+        require(view == table.textureView(viewId),
+                "repeated view projection manufactured a new descriptor");
+        require(view.texture() == texture,
+                "texture view did not retain the stable projected storage descriptor");
         require(view.dimension() == top.ceroxe.rt.renderer.api.TextureViewDimension.CUBE
                         && view.range().arrayLayerCount() == 6,
                 "texture view shape or layer range was not projected exactly");
+
+        SemanticResourceId samplerId = new SemanticResourceId(79L);
+        table.register(samplerId, new SemanticResourceDescriptor.Sampler(
+                SemanticResourceDescriptor.AddressMode.REPEAT,
+                SemanticResourceDescriptor.AddressMode.CLAMP_TO_EDGE,
+                SemanticResourceDescriptor.FilterMode.LINEAR,
+                SemanticResourceDescriptor.FilterMode.NEAREST, 8, OptionalDouble.empty()));
+        require(table.sampler(samplerId) == table.sampler(samplerId),
+                "repeated sampler projection manufactured a new descriptor");
 
         SemanticResourceId volumeId = new SemanticResourceId(74L);
         SemanticResourceId volumeViewId = new SemanticResourceId(75L);
@@ -242,8 +260,8 @@ public final class RendererApiProjectionSelfTest {
         require(first.equals(equivalent), "equivalent shader content received different cache keys");
         require(!first.equals(changed), "changed shader definition reused stale SPIR-V key");
         expectFailure(() -> SpirvProgramKey.from(new PipelineState("incomplete",
-                new PipelineState.ShaderProgram("vertex", "fragment", Optional.empty(),
-                        Optional.of("void main() {}"), Map.of(), Set.of(), List.of()),
+                new PipelineState.ShaderProgram("vertex", "fragment", "main", "main", Optional.empty(),
+                        Optional.of("void main() {}"), Map.of(), Set.of(), List.of(), Optional.empty()),
                 List.of(), PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true), List.of(), Optional.empty())),
                 "missing GLSL source was accepted for compilation");
@@ -275,8 +293,8 @@ public final class RendererApiProjectionSelfTest {
         table.register(vertex, new SemanticResourceDescriptor.Buffer(8L | 32L, 36L));
         table.observeContentVersion(vertex, 1L);
         PipelineState pipeline = new PipelineState("rt-geometry", new PipelineState.ShaderProgram(
-                "vertex", "fragment", Optional.of("void main() {}"), Optional.of("void main() {}"),
-                Map.of(), Set.of(), List.of()), List.of(new PipelineState.VertexBinding(0,
+                "vertex", "fragment", "main", "main", Optional.of("void main() {}"), Optional.of("void main() {}"),
+                Map.of(), Set.of(), List.of(), Optional.empty()), List.of(new PipelineState.VertexBinding(0,
                         new VertexLayout(12, 0, List.of(new VertexLayout.Attribute("Position", 0, 0,
                                 SemanticFormat.RGB32_FLOAT))))), PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false), List.of(), Optional.empty());
@@ -347,7 +365,7 @@ public final class RendererApiProjectionSelfTest {
         RtCaptureCoordinator coordinator = new RtCaptureCoordinator(2);
         SemanticResourceId vertex = new SemanticResourceId(501L);
         coordinator.resourceRegistered(vertex, new SemanticResourceDescriptor.Buffer(32L, 36L));
-        CapturedViewState view = new CapturedViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
+        SemanticViewState view = new SemanticViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
                 "AIR", false, identityMatrix(), identityMatrix());
         coordinator.beginWorldFrame(view);
         coordinator.resourceContentBorrowed(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(
@@ -357,7 +375,7 @@ public final class RendererApiProjectionSelfTest {
         coordinator.draw(draw, 0, 0, 3, 1, 0, false, null);
         coordinator.submitted(1L, 1L);
         coordinator.endWorldFrame(640, 480);
-        RtCaptureCoordinator.CapturedWorldFrame frame = coordinator.pollLatestWorldFrame().orElseThrow();
+        SemanticWorldFrame frame = coordinator.pollLatestWorldFrame().orElseThrow();
         require(frame.complete() && frame.draws().size() == 1 && frame.width() == 640,
                 "world capture did not publish one complete immutable draw snapshot");
         require(frame.view().x() == 1.0 && frame.view().depthFar() == 1024.0f,
@@ -365,7 +383,7 @@ public final class RendererApiProjectionSelfTest {
         coordinator.beginWorldFrame(view);
         coordinator.indirectDraw(draw, vertex, 0L, 1, false, null);
         coordinator.endWorldFrame(640, 480);
-        RtCaptureCoordinator.CapturedWorldFrame rejected = coordinator.pollLatestWorldFrame().orElseThrow();
+        SemanticWorldFrame rejected = coordinator.pollLatestWorldFrame().orElseThrow();
         require(!rejected.complete() && rejected.rejection().contains("indirect"),
                 "unsupported indirect draw was silently accepted");
         coordinator.close();
@@ -390,7 +408,7 @@ public final class RendererApiProjectionSelfTest {
         decoded.beginWorldFrame(view);
         decoded.indirectDraw(draw, commandBuffer, 0L, 1, false, null);
         decoded.endWorldFrame(640, 480);
-        RtCaptureCoordinator.CapturedWorldFrame decodedFrame = decoded.pollLatestWorldFrame().orElseThrow();
+        SemanticWorldFrame decodedFrame = decoded.pollLatestWorldFrame().orElseThrow();
         require(decodedFrame.complete() && decodedFrame.draws().size() == 1,
                 "owned indirect command was not decoded into an equivalent draw");
         decoded.close();
@@ -413,7 +431,7 @@ public final class RendererApiProjectionSelfTest {
         try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(bytes)) {
             assets.promote(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(vertex, 0, 0L, 36L), borrowed);
         }
-        CapturedViewState view = new CapturedViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f,
+        SemanticViewState view = new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f,
                 1024.0f, "AIR", false, identityMatrix(), identityMatrix());
         coordinator.beginWorldFrame(view);
         coordinator.resourceContentBorrowed(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(
@@ -426,7 +444,7 @@ public final class RendererApiProjectionSelfTest {
         assets.close(vertex);
         coordinator.resourceClosed(vertex);
         coordinator.endWorldFrame(64, 64);
-        RtCaptureCoordinator.CapturedWorldFrame frame = coordinator.pollLatestWorldFrame().orElseThrow();
+        SemanticWorldFrame frame = coordinator.pollLatestWorldFrame().orElseThrow();
         require(frame.complete() && frame.resources().containsKey(vertex),
                 "a source close discarded a resource still referenced by the captured draw");
         require(assets.hasKnownContent(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(
@@ -440,7 +458,7 @@ public final class RendererApiProjectionSelfTest {
     private static void verifyCapturedViewOwnership() {
         float[] view = identityMatrix();
         float[] viewProjection = identityMatrix();
-        CapturedViewState captured = new CapturedViewState(10.0, 20.0, 30.0, 1.0f, 2.0f, 70.0f,
+        SemanticViewState captured = new SemanticViewState(10.0, 20.0, 30.0, 1.0f, 2.0f, 70.0f,
                 2048.0f, "WATER", true, view, viewProjection);
         view[0] = 99.0f;
         viewProjection[15] = 99.0f;
@@ -450,14 +468,14 @@ public final class RendererApiProjectionSelfTest {
         returned[1] = 99.0f;
         require(captured.viewRotation()[1] == 0.0f,
                 "captured camera exposed mutable matrix storage");
-        expectFailure(() -> new CapturedViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1.0f,
+        expectFailure(() -> new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1.0f,
                 "AIR", false, new float[15], identityMatrix()),
                 "invalid camera matrix length was accepted");
 
         RtCaptureCoordinator missing = new RtCaptureCoordinator(1);
         missing.beginWorldFrame();
         missing.endWorldFrame(1, 1);
-        RtCaptureCoordinator.CapturedWorldFrame rejected = missing.pollLatestWorldFrame().orElseThrow();
+        SemanticWorldFrame rejected = missing.pollLatestWorldFrame().orElseThrow();
         require(!rejected.complete() && rejected.rejection().contains("camera"),
                 "camera-less capture was silently marked complete");
         missing.close();
@@ -557,11 +575,13 @@ public final class RendererApiProjectionSelfTest {
     private static PipelineState pipeline(Map<String, String> values, Set<String> flags, String vertexSource) {
         VertexLayout layout = new VertexLayout(16, 0, List.of(
                 new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
-        return new PipelineState("self-test", new PipelineState.ShaderProgram("vertex", "fragment",
+        return new PipelineState("self-test", new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
                 Optional.of(vertexSource), Optional.of("void main() { }"), values, flags,
-                List.of(new PipelineState.BindGroup(List.of("Sampler0"), List.of(
-                        new PipelineState.UniformBinding("ModelViewMat", PipelineState.UniformKind.UNIFORM_BUFFER,
-                                Optional.empty()))))),
+                List.of(new PipelineState.BindGroup(
+                        List.of("Sampler0"),
+                        List.of(new PipelineState.UniformBinding(
+                                "ModelViewMat", PipelineState.UniformKind.UNIFORM_BUFFER, Optional.empty())))),
+                Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true), List.of(), Optional.empty());
     }

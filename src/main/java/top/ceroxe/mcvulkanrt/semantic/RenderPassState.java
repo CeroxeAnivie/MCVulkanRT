@@ -17,17 +17,6 @@ public record RenderPassState(String label, List<ColorAttachment> colorAttachmen
         colorAttachments.forEach(attachment -> Objects.requireNonNull(attachment, "colorAttachment"));
     }
 
-    /**
-     * Compatibility constructor for callers that only know a render area. The
-     * Minecraft OpenGL path starts its viewport at the origin and uses the
-     * area extent only when no attachment-derived viewport was captured.
-     */
-    public RenderPassState(String label, List<ColorAttachment> colorAttachments,
-            Optional<DepthAttachment> depthAttachment, RenderArea area) {
-        this(label, colorAttachments, depthAttachment, area,
-                new Viewport(0, 0, area.width(), area.height(), 0.0, 1.0));
-    }
-
     public record ColorAttachment(Optional<SemanticResourceId> textureView,
             Optional<AttachmentLifecycle> lifecycle, float red, float green, float blue, float alpha) {
         public ColorAttachment {
@@ -40,14 +29,6 @@ public record RenderPassState(String label, List<ColorAttachment> colorAttachmen
             if (textureView.isPresent() != lifecycle.isPresent()) {
                 throw new IllegalArgumentException("Color attachment lifecycle does not match its view");
             }
-        }
-
-        /** Compatibility constructor for the previously implicit GL lifecycle. */
-        public ColorAttachment(Optional<SemanticResourceId> textureView, boolean clear, float red,
-                float green, float blue, float alpha) {
-            this(textureView, textureView.isPresent()
-                    ? Optional.of(AttachmentLifecycle.singleSampledStored(clear)) : Optional.empty(),
-                    red, green, blue, alpha);
         }
 
         public boolean clear() {
@@ -64,11 +45,6 @@ public record RenderPassState(String label, List<ColorAttachment> colorAttachmen
             Objects.requireNonNull(textureView, "textureView");
             Objects.requireNonNull(lifecycle, "lifecycle");
             if (!Double.isFinite(depth)) throw new IllegalArgumentException("Depth clear value must be finite");
-        }
-
-        /** Compatibility constructor for the previously implicit GL lifecycle. */
-        public DepthAttachment(SemanticResourceId textureView, boolean clear, double depth) {
-            this(textureView, AttachmentLifecycle.singleSampledStored(clear), depth);
         }
 
         public boolean clear() {

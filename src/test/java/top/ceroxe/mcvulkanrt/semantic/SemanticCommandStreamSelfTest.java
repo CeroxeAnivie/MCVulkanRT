@@ -68,18 +68,21 @@ public final class SemanticCommandStreamSelfTest {
         stream.registerResource(vertexBuffer, new SemanticResourceDescriptor.Buffer(0L, 4096L));
         stream.registerResource(uniformBuffer, new SemanticResourceDescriptor.Buffer(0L, 256L));
         stream.registerResource(texture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
-        stream.registerResource(textureView, new SemanticResourceDescriptor.TextureView(texture, 0, 1));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
+        stream.registerResource(textureView, new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         stream.registerResource(sampler, new SemanticResourceDescriptor.Sampler(
                 SemanticResourceDescriptor.AddressMode.REPEAT,
                 SemanticResourceDescriptor.AddressMode.CLAMP_TO_EDGE,
                 SemanticResourceDescriptor.FilterMode.LINEAR,
                 SemanticResourceDescriptor.FilterMode.NEAREST, 1, java.util.OptionalDouble.empty()));
         stream.registerResource(depthTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
 
-        SemanticTextureRegion colorRegion = new SemanticTextureRegion(texture, 0, 0, 0, 0, 16, 16);
-        SemanticTextureRegion depthRegion = new SemanticTextureRegion(depthTexture, 0, 0, 0, 0, 16, 16);
+        SemanticTextureRegion colorRegion = new SemanticTextureRegion(texture, 0, 0, 1, 0, 0, 16, 16);
+        SemanticTextureRegion depthRegion = new SemanticTextureRegion(depthTexture, 0, 0, 1, 0, 0, 16, 16);
         stream.clearColor(colorRegion, 0.1f, 0.2f, 0.3f, 1.0f);
         stream.clearDepth(depthRegion, 0.0);
         stream.clearColorAndDepth(colorRegion, 0.4f, 0.5f, 0.6f, 1.0f,
@@ -90,9 +93,11 @@ public final class SemanticCommandStreamSelfTest {
         stream.copyTexture(colorRegion, colorRegion);
 
         RenderPassState pass = new RenderPassState("world",
-                List.of(new RenderPassState.ColorAttachment(Optional.of(textureView), false,
+                List.of(new RenderPassState.ColorAttachment(Optional.of(textureView),
+                        Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(false)),
                         0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         VertexLayout layout = new VertexLayout(16, 0,
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
         Map<String, String> orderedValues = new LinkedHashMap<>();
@@ -102,8 +107,9 @@ public final class SemanticCommandStreamSelfTest {
         orderedFlags.add("ALPHA_TEST");
         orderedFlags.add("DEPTH_TEST");
         PipelineState pipeline = new PipelineState("opaque",
-                new PipelineState.ShaderProgram("vertex", "fragment", Optional.of("vertex source"),
-                        Optional.of("fragment source"), orderedValues, orderedFlags, List.of()),
+                new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
+                        Optional.of("vertex source"), Optional.of("fragment source"), orderedValues, orderedFlags,
+                        List.of(), Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
@@ -138,8 +144,8 @@ public final class SemanticCommandStreamSelfTest {
         stream.submit(1L);
 
         PipelineState equivalent = new PipelineState("opaque", new PipelineState.ShaderProgram(
-                "vertex", "fragment", Optional.of("vertex source"), Optional.of("fragment source"),
-                Map.of("FOG", "1", "LIGHT", "2"), Set.of("ALPHA_TEST", "DEPTH_TEST"), List.of()),
+                "vertex", "fragment", "main", "main", Optional.of("vertex source"), Optional.of("fragment source"),
+                Map.of("FOG", "1", "LIGHT", "2"), Set.of("ALPHA_TEST", "DEPTH_TEST"), List.of(), Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
@@ -158,8 +164,9 @@ public final class SemanticCommandStreamSelfTest {
         reversedFlags.add("DEPTH_TEST");
         reversedFlags.add("ALPHA_TEST");
         PipelineState reorderedEquivalent = new PipelineState("opaque",
-                new PipelineState.ShaderProgram("vertex", "fragment", Optional.of("vertex source"),
-                        Optional.of("fragment source"), reversedValues, reversedFlags, List.of()),
+                new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
+                        Optional.of("vertex source"), Optional.of("fragment source"), reversedValues, reversedFlags,
+                        List.of(), Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),

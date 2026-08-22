@@ -82,7 +82,7 @@ public interface BorrowedSubmissionObserver {
             String source) {
     }
 
-    default void pipelineExecutablePrepared(RenderPipeline pipeline) {
+    default void pipelineExecutablePrepared(RenderPipeline pipeline, int programId) {
     }
 
     default void pipelineCacheCleared() {
@@ -129,6 +129,16 @@ public interface BorrowedSubmissionObserver {
 
     default void textureWritten(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer,
             int destinationX, int destinationY, int width, int height) {
+    }
+
+    /**
+     * Same physical upload as {@link #textureWritten}, with the source origin
+     * retained for high-observation diagnosis. Implementations that do not need
+     * the distinction receive the ordinary callback exactly once.
+     */
+    default void textureWrittenFromNativeImage(GpuTexture destination, ByteBuffer source, int mipLevel,
+            int depthOrLayer, int destinationX, int destinationY, int width, int height) {
+        textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
     }
 
     default void bufferCopiedToTexture(GpuBufferSlice source, int sourceX, int sourceY, int sourceWidth,

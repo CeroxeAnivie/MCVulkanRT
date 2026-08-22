@@ -9,9 +9,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import top.ceroxe.mcvulkanrt.renderer.CapturedViewState;
 import top.ceroxe.mcvulkanrt.renderer.RtCaptureCoordinator;
 import top.ceroxe.mcvulkanrt.renderer.RendererApiRuntime;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
 
 /**
  * Delimits the exact vanilla world interval. The RT consumer can replace only this interval;
@@ -24,7 +24,7 @@ public abstract class MCVulkanRTRenderLevelMixin {
         RtCaptureCoordinator coordinator = RtCaptureCoordinator.get();
         if (coordinator.enabled()) {
             GameRenderer renderer = (GameRenderer)(Object)this;
-            CapturedViewState view = captureView(renderer);
+            SemanticViewState view = captureView(renderer);
             // GameRenderer.extract deliberately leaves the camera state uninitialized during
             // startup/menu frames.  Do not open a world capture interval for such a frame: an
             // empty interval is not a captured world and must not become a readiness rejection.
@@ -59,7 +59,7 @@ public abstract class MCVulkanRTRenderLevelMixin {
         }
     }
 
-    private static CapturedViewState captureView(GameRenderer renderer) {
+    private static SemanticViewState captureView(GameRenderer renderer) {
         Camera camera = renderer.mainCamera();
         CameraRenderState state = renderer.gameRenderState().levelRenderState.cameraRenderState;
         if (state == null || state.pos == null || state.projectionMatrix == null
@@ -74,7 +74,7 @@ public abstract class MCVulkanRTRenderLevelMixin {
         float[] viewProjectionValues = new float[16];
         view.get(viewValues);
         viewProjection.get(viewProjectionValues);
-        return new CapturedViewState(state.pos.x, state.pos.y, state.pos.z,
+        return new SemanticViewState(state.pos.x, state.pos.y, state.pos.z,
                 state.xRot, state.yRot, camera.getFov(), state.depthFar,
                 camera.getFluidInCamera().name(), camera.isDetached(), viewValues, viewProjectionValues);
     }

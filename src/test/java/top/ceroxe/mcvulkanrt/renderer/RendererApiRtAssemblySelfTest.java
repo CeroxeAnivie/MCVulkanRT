@@ -10,7 +10,10 @@ import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AffineTransform3x4;
 import top.ceroxe.rt.renderer.api.BindingKey;
 import top.ceroxe.rt.renderer.api.BindingSet;
@@ -60,15 +63,20 @@ public final class RendererApiRtAssemblySelfTest {
                 resources, pack,
                 (draw, shader, table, assets, index) -> Optional.empty(),
                 (context, table, assets) -> Optional.empty(), 8, 99L);
-        CapturedViewState view = new CapturedViewState(0, 0, 0, 0, 0, 70, 1024,
+        SemanticViewState view = new SemanticViewState(0, 0, 0, 0, 0, 70, 1024,
                 "AIR", false, identity(), identity());
-        RtCaptureCoordinator.CapturedWorldFrame empty = new RtCaptureCoordinator.CapturedWorldFrame(
+        SemanticWorldFrame empty = new SemanticWorldFrame(
                 1L, 1, 1, view, true, null, List.of(), Map.of(), 0L);
-        require(assembler.prepare(empty, resources,
-                        new top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets(8, 1024)).isEmpty(),
+        top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets emptyAssets =
+                new top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets(8, 1024);
+        SemanticFramePackage.Builder builder = new SemanticFramePackage.Builder();
+        builder.begin(empty.sequence());
+        SemanticFramePackage emptyPackage = builder.seal(empty, emptyAssets);
+        require(assembler.prepare(emptyPackage).isEmpty(),
                 "empty captured frame entered RT assembly");
         require(assembler.lastFailure() != null, "assembly rejection was not observable");
         assembler.close();
+        emptyPackage.close();
         verifyExplicitPerDrawBindings(captured);
         verifyOutputAndGeneratedResourceRetryContracts();
     }
@@ -156,8 +164,8 @@ public final class RendererApiRtAssemblySelfTest {
         SemanticResourceId second = new SemanticResourceId(102L);
         resources.register(first, new SemanticResourceDescriptor.Buffer(256L, 64L));
         resources.register(second, new SemanticResourceDescriptor.Buffer(256L, 64L));
-        RtCaptureCoordinator.CapturedDraw firstDraw = draw(captured, first);
-        RtCaptureCoordinator.CapturedDraw secondDraw = draw(captured, second);
+        SemanticWorldFrame.Draw firstDraw = draw(captured, first, 1);
+        SemanticWorldFrame.Draw secondDraw = draw(captured, second, 0);
         RendererApiRtFrameAssembler.DrawInput firstInput = input(1);
         RendererApiRtFrameAssembler.DrawInput secondInput = input(0);
         Map<BindingKey, List<BindingSet.Value>> bindings = RendererApiRtBindingAssembler.assembleFrame(
@@ -173,9 +181,10 @@ public final class RendererApiRtAssemblySelfTest {
                 Map.of("Transform", transform), Map.of()));
     }
 
-    private static RtCaptureCoordinator.CapturedDraw draw(PipelineState pipeline, SemanticResourceId transform) {
-        return new RtCaptureCoordinator.CapturedDraw(pipeline, List.of(), null, null,
-                List.of(new RtCaptureCoordinator.UniformBinding("Transform", transform, 0L, 64L)), List.of(),
+    private static SemanticWorldFrame.Draw draw(PipelineState pipeline, SemanticResourceId transform,
+            int arrayElement) {
+        return new SemanticWorldFrame.Draw(pipeline, List.of(), null, null,
+                List.of(new SemanticWorldFrame.UniformBinding("Transform", transform, 0L, 64L, false, arrayElement)), List.of(),
                 false, 0, 0, 0, 0, 0, 0, 3, 1, 0, false);
     }
 
@@ -188,8 +197,8 @@ public final class RendererApiRtAssemblySelfTest {
 
     private static PipelineState capturedPipeline() {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                "captured-vertex", "captured-fragment", Optional.of("void main() {}"),
-                Optional.of("void main() {}"), Map.of(), Set.of(), List.of());
+                "captured-vertex", "captured-fragment", "main", "main", Optional.of("void main() {}"),
+                Optional.of("void main() {}"), Map.of(), Set.of(), List.of(), Optional.empty());
         return new PipelineState("captured", shaders,
                 List.of(new PipelineState.VertexBinding(0, new VertexLayout(12, 0,
                         List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT))))),
