@@ -3,7 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Optional;
-import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
 import top.ceroxe.rt.renderer.api.FrameCompositionPlan;
 import top.ceroxe.rt.renderer.api.FrameCompositionRequest;
@@ -16,14 +16,13 @@ import top.ceroxe.rt.renderer.api.ResourceTransactionEvidence;
 /**
  * Provider-owned translation boundary for one complete captured world interval.
  *
- * <p>The host supplies only generic draw facts and the stable resource projection.  A provider
- * must return an exact RT command bundle plus a composition request; it may not manufacture a
- * fallback mesh, infer Minecraft content categories, or retain the captured frame after return.</p>
+ * <p>The host supplies one sealed {@link SemanticFramePackage}.  A provider must return an exact
+ * backend command bundle plus a composition request; it may not manufacture a fallback mesh,
+ * infer Minecraft content categories, or retain the captured package after return.</p>
  */
 @FunctionalInterface
 public interface RendererApiFrameProvider {
-    Optional<PreparedFrame> prepare(RtCaptureCoordinator.CapturedWorldFrame frame,
-            RendererApiResourceTable resources, OwnedSemanticAssets assets);
+    Optional<PreparedFrame> prepare(SemanticFramePackage frame);
 
     /** Bounded render-thread diagnostic for the most recent rejected preparation, if available. */
     default String lastFailure() {

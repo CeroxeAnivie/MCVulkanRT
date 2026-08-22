@@ -45,11 +45,13 @@ DEFAULT_HEIGHT = 1440
 WORLD_STARTUP_TIMEOUT_SECONDS = 90.0
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 DEFAULT_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
+DEFAULT_CANDIDATE_NAME = "MCVulkanRT-0.1.0.jar"
 
 TERMINAL_RELAY_MARKER = "terminal submission relay active from first mixin hit"
 TERMINAL_CAPTURE_MARKER = "terminal capture:"
 SEMANTIC_STREAM_MARKER = "semantic stream:"
 SEMANTIC_PAGES_MARKER = "semantic owned pages:"
+SEMANTIC_PACKAGE_MARKER = "G2 semantic package sealed"
 RUNTIME_ACTIVE_MARKER = "RendererAPI runtime active"
 RT_ACCEPTED_MARKER = "RendererAPI RT frame accepted"
 RT_VISIBLE_MARKER = "RendererAPI RT frame visible"
@@ -161,11 +163,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
     with metadata_path.open("r", encoding="utf-8") as handle:
         metadata = json.load(handle)
 
+    java = resolve_java(args.java)
+    assert_no_existing_minecraft_client(java, version_dir)
+    if args.build_and_deploy:
+        deploy_candidate_from_remap(Path(__file__).resolve().parents[1], version_dir, args.dry_run)
     candidate = inspect_candidate_jar(version_dir, args.candidate_jar, args.candidate_sha256)
     world = prepare_managed_world(version_dir, args.smoke_world_id, args.fresh_smoke_world,
                                   args.keep_smoke_world, args.dry_run)
-    java = resolve_java(args.java)
-    assert_no_existing_minecraft_client(java, version_dir)
     minecraft_root = version_dir.parent.parent
     natives_dir = Path(tempfile.gettempdir()) / "mcvulkanrt-smoke-natives" / version_dir.name
     prepare_native_dirs(natives_dir)
@@ -187,15 +191,26 @@ def main(arguments: Sequence[str] | None = None) -> int:
         expand_argument_list(metadata.get("arguments", {}).get("jvm", []), variables, features), java_major)
     game_args = force_opengl_backend(
         expand_argument_list(metadata.get("arguments", {}).get("game", []), variables, features))
+    # G2 is the semantic convergence gate, not the RT takeover gate. Keep the
+    # normal G2 performance run free of the expensive observers; the explicit
+    # high-observation mode enables them without enabling G3.
     runtime_requested = args.gate_stage == "g3"
-    semantic_verification = args.gate_stage in {"g2", "g3"}
+    semantic_verification = args.gate_stage == "g3" or (
+        args.gate_stage == "g2" and args.high_observation)
+    trace_path = None
+    if args.high_observation:
+        trace_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-semantic-{uuid.uuid4().hex}.trace"
     command = [
         str(java),
         "-Dfile.encoding=UTF-8",
         "-XX:NativeMemoryTracking=summary",
         "-Dmcvulkanrt.capture.verifyBindingState=" + str(semantic_verification).lower(),
+        "-Dmcvulkanrt.semantic.capture=true",
         *(["-Dmcvulkanrt.semantic.replay=true"] if semantic_verification else []),
         *(["-Dmcvulkanrt.rt.builtin=true", "-Dmcvulkanrt.rt.enabled=true"] if runtime_requested else []),
+        *( ["-Dmcvulkanrt.semantic.tracePath=" + str(trace_path),
+           "-Dmcvulkanrt.semantic.maximumTraceBytes=67108864"] if trace_path is not None else []),
+        *( ["-Dmcvulkanrt.semantic.audit=true"] if args.high_observation else []),
         f"-Xmx{args.max_heap}",
         "-XX:+UnlockExperimentalVMOptions",
         "-XX:-UseJVMCICompiler",
@@ -205,13 +220,17 @@ def main(arguments: Sequence[str] | None = None) -> int:
     ]
     if args.dry_run:
         print(f"gate={args.gate_stage}")
+        print(f"highObservation={args.high_observation}")
+        print(f"g3Enabled={runtime_requested}")
+        if trace_path is not None:
+            print(f"semanticTracePath={trace_path}")
         print(f"candidate={{path={candidate.path},sha256={candidate.sha256},version={candidate.version},rendererApi={candidate.renderer_api_version}}}")
         print(f"managedWorld={{id={world.identifier},path={world.directory},cleanup={str(world.cleanup).lower()}}}")
         print(" ".join(quote_for_display(part) for part in command))
         return 0
     try:
         with temporary_smoke_options(version_dir, args.smoke_max_fps, args.smoke_disable_vsync):
-            return launch_and_evaluate(command, java, version_dir, args, candidate, world)
+            return launch_and_evaluate(command, java, version_dir, args, candidate, world, trace_path)
     finally:
         if world.cleanup:
             remove_managed_world(world.directory)
@@ -224,8 +243,12 @@ def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
     parser.add_argument("--gate-stage", choices=GATES, default=DEFAULT_GATE_STAGE,
                         help="g1 relay, g2 generic semantic convergence, or g3 RT takeover.")
+    parser.add_argument("--high-observation", action="store_true",
+                        help="For G2/G3, enable binding verification, replay, and a bounded semantic trace.")
     parser.add_argument("--candidate-jar", type=Path,
                         help="Deployed MCVulkanRT JAR. Defaults to the sole mcvulkanrt JAR under mods.")
+    parser.add_argument("--build-and-deploy", action="store_true",
+                        help="Run verifyCaptureCandidate (including remapJar), atomically deploy the result, then smoke.")
     parser.add_argument("--candidate-sha256", default="", help="Optional expected SHA-256 for the candidate JAR.")
     parser.add_argument("--java", type=Path, help="Path to java.exe; defaults to JAVA_HOME or PATH.")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS,
@@ -264,6 +287,8 @@ def validate_arguments(args: argparse.Namespace) -> None:
         fail("--smoke-max-fps must be non-negative")
     if not math.isfinite(args.runtime_audit_interval) or args.runtime_audit_interval <= 0.0:
         fail("--runtime-audit-interval must be finite and positive")
+    if getattr(args, "high_observation", False) and args.gate_stage not in {"g2", "g3"}:
+        fail("--high-observation is valid only for G2 or G3")
 
 
 def inspect_candidate_jar(version_dir: Path, explicit: Path | None, expected_sha256: str) -> CandidateJar:
@@ -302,6 +327,62 @@ def inspect_candidate_jar(version_dir: Path, explicit: Path | None, expected_sha
     if not version or not renderer_api_version:
         fail("candidate build identity lacks version or rendererApiVersion")
     return CandidateJar(candidate, digest, version, renderer_api_version)
+
+
+def deploy_candidate_from_remap(project_root: Path, version_dir: Path, dry_run: bool) -> Path:
+    """Build the remapped candidate and atomically install it as the sole smoke mod.
+
+    Deployment is explicit because it overwrites the previously deployed candidate. The target
+    is resolved from the mod metadata and constrained to ``version_dir/mods`` before any write.
+    ``verifyCaptureCandidate`` is used instead of a bare copy so the same source/layout checks
+    that guard manual smoke runs also guard the one-command path.
+    """
+    project_root = project_root.expanduser().resolve()
+    version_dir = version_dir.expanduser().resolve()
+    gradle = project_root / "gradlew.bat"
+    if not gradle.is_file():
+        fail(f"Gradle wrapper is missing: {gradle}")
+    mods_dir = (version_dir / "mods").resolve()
+    if not mods_dir.is_dir():
+        fail(f"Minecraft mods directory is missing: {mods_dir}")
+    source = (project_root / "build" / "libs" / DEFAULT_CANDIDATE_NAME).resolve()
+    if dry_run:
+        print(f"build_and_deploy={{task=verifyCaptureCandidate,source={source},mods={mods_dir}}}")
+        return source
+    completed = subprocess.run([str(gradle), "verifyCaptureCandidate"], cwd=project_root, check=False)
+    if completed.returncode != 0:
+        fail(f"remapped candidate build failed with exit code {completed.returncode}")
+    if not source.is_file():
+        fail(f"remapped candidate was not produced: {source}")
+
+    deployed = find_mcvulkanrt_mods(mods_dir)
+    if len(deployed) > 1:
+        fail(f"cannot choose a deployment target; multiple mcvulkanrt JARs exist: {deployed}")
+    target = deployed[0] if deployed else (mods_dir / DEFAULT_CANDIDATE_NAME).resolve()
+    if target.parent != mods_dir:
+        fail(f"deployment target escapes mods directory: {target}")
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"smoke_candidate_deployed={{source={source},target={target},bytes={target.stat().st_size}}}")
+    return target
+
+
+def find_mcvulkanrt_mods(mods_dir: Path) -> list[Path]:
+    """Return only mod jars whose manifest declares the MCVulkanRT id."""
+    result: list[Path] = []
+    for jar in sorted(mods_dir.glob("*.jar")):
+        try:
+            with zipfile.ZipFile(jar) as archive:
+                metadata = json.loads(archive.read("fabric.mod.json").decode("utf-8"))
+            if metadata.get("id") == "mcvulkanrt":
+                result.append(jar.resolve())
+        except (KeyError, OSError, UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile):
+            continue
+    return result
 
 
 def parse_properties(raw: str) -> dict[str, str]:
@@ -546,7 +627,8 @@ def upsert_options(text: str, updates: dict[str, str]) -> str:
 
 
 def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: argparse.Namespace,
-                        candidate: CandidateJar, world: ManagedWorld) -> int:
+                        candidate: CandidateJar, world: ManagedWorld,
+                        trace_path: Path | None) -> int:
     log_path = game_dir / "logs" / "latest.log"
     log_offset = log_path.stat().st_size if log_path.is_file() else 0
     launched_at = time.time()
@@ -587,24 +669,32 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
         dump_jfr_recording(java, process.pid, recording_name, jfr_path)
         audit.capture_final_memory()
         memory_path = audit.write(args.memory_audit_output)
-        terminate_process(process)
+        shutdown_process(process)
         final_log = read_new_log(log_path, log_offset)
-        reason = smoke_reason(args.gate_stage, final_log, audit, jfr_path)
+        launcher_log = output_path.read_text(encoding="utf-8", errors="replace") \
+            if output_path.is_file() else ""
+        combined_log = final_log + "\n" + launcher_log
+        reason = smoke_reason(args.gate_stage, combined_log, audit, jfr_path,
+                              args.high_observation, trace_path, java, candidate)
         print(f"memory_audit_path={memory_path}")
         print(f"jfr_result={'ready' if jfr_path.is_file() and jfr_path.stat().st_size > 0 else 'missing'}")
+        if trace_path is not None:
+            print(f"semantic_trace_path={trace_path}")
         if reason:
-            return print_failure(args.gate_stage, reason, final_log, output_path, audit, jfr_path)
+            return print_failure(args.gate_stage, reason, combined_log, output_path, audit, jfr_path)
         print(f"smoke_harness_result=PASS gate={args.gate_stage}")
-        print_gate_evidence(args.gate_stage, final_log)
+        print_gate_evidence(args.gate_stage, combined_log)
         return 0
     finally:
         if process.poll() is None:
             dump_jfr_recording(java, process.pid, recording_name, jfr_path)
             audit.capture_final_memory()
-            terminate_process(process)
+            shutdown_process(process)
 
 
-def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path) -> str:
+def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,
+                 high_observation: bool = False, trace_path: Path | None = None,
+                 java: Path | None = None, candidate: CandidateJar | None = None) -> str:
     for marker in FATAL_LOG_MARKERS:
         if marker in log:
             return f"fatalLog:{marker}"
@@ -616,8 +706,13 @@ def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path) -> s
     reason = relay_reason(log)
     if reason or stage == "g1":
         return reason
-    reason = semantic_reason(log)
+    # G2 isolation emits one durable package-seal line per captured world.  G3
+    # consumes that same package directly, so its runtime gate has independent
+    # accepted/visible evidence instead of the isolation-only summary line.
+    reason = semantic_reason(log, require_package=(stage == "g2"))
     if reason or stage == "g2":
+        if not reason and high_observation:
+            return high_observation_reason(log, trace_path, java, candidate)
         return reason
     return takeover_reason(log)
 
@@ -641,7 +736,11 @@ def relay_reason(log: str) -> str:
     return ""
 
 
-def semantic_reason(log: str) -> str:
+def semantic_reason(log: str, require_package: bool = True) -> str:
+    if require_package:
+        package_reason = semantic_package_reason(log)
+        if package_reason:
+            return package_reason
     line = latest_log_line(log, SEMANTIC_STREAM_MARKER)
     if line is None:
         return "semanticStreamAggregateMissing"
@@ -660,6 +759,59 @@ def semantic_reason(log: str) -> str:
     pages = latest_log_line(log, SEMANTIC_PAGES_MARKER)
     if pages is None or numeric_fields(pages, ("fullKnown", "partialKnown")) is None:
         return "semanticOwnershipAggregateMissing"
+    return ""
+
+
+def semantic_package_reason(log: str) -> str:
+    """Require every sealed G2 package to prove completeness.
+
+    The aggregate semantic counters are health telemetry, not a commit proof.  A
+    failed package can still contribute draws/resources to those counters, so
+    accepting the aggregate alone would turn ``complete=false`` capture into a
+    false smoke PASS.  Evaluate every package line in the owned run and fail
+    closed on a malformed or rejected package.
+    """
+    lines = [line for line in log.splitlines() if SEMANTIC_PACKAGE_MARKER in line]
+    if not lines:
+        return "semanticPackageSealMissing"
+    for line in lines:
+        fields = numeric_fields(line, ("complete", "submissions", "rejections"))
+        if fields is None:
+            return "semanticPackageSealMalformed"
+        if fields["complete"] != 1:
+            return "semanticPackageIncomplete"
+        if fields["rejections"] != 0:
+            return f"semanticPackageRejected:rejections={fields['rejections']}"
+        if fields["submissions"] <= 0:
+            return "semanticPackageHasNoSubmit"
+    return ""
+
+
+def high_observation_reason(log: str, trace_path: Path | None,
+                            java: Path | None = None, candidate: CandidateJar | None = None) -> str:
+    terminal = latest_log_line(log, TERMINAL_CAPTURE_MARKER)
+    if terminal is None:
+        return "highObservationTerminalAggregateMissing"
+    checks = numeric_fields(terminal, ("stateChecks",))
+    if checks is None or checks["stateChecks"] <= 0:
+        return "highObservationBindingChecksMissing"
+    semantic = latest_log_line(log, SEMANTIC_STREAM_MARKER)
+    if semantic is None:
+        return "highObservationSemanticAggregateMissing"
+    replay = numeric_fields(semantic, ("replayCommands", "replayResources"))
+    if replay is None or replay["replayCommands"] <= 0:
+        return "highObservationReplayMissing"
+    if trace_path is None or not trace_path.is_file() or trace_path.stat().st_size <= 0:
+        return "highObservationTraceMissing"
+    if java is not None and candidate is not None:
+        verifier = subprocess.run(
+            [str(java), "-cp", str(candidate.path),
+             "top.ceroxe.mcvulkanrt.semantic.SemanticFrameTraceVerifier", str(trace_path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if verifier.returncode != 0 or "SEMANTIC_TRACE_OK" not in (verifier.stdout + verifier.stderr):
+            return "highObservationTraceInvalid"
     return ""
 
 
@@ -688,10 +840,11 @@ def latest_log_line(log: str, marker: str) -> str | None:
 def numeric_fields(line: str, names: tuple[str, ...]) -> dict[str, int] | None:
     values: dict[str, int] = {}
     for name in names:
-        match = re.search(rf"\b{re.escape(name)}=([0-9]+)\b", line)
+        match = re.search(rf"\b{re.escape(name)}=(true|false|[0-9]+)\b", line, re.IGNORECASE)
         if match is None:
             return None
-        values[name] = int(match.group(1))
+        token = match.group(1).lower()
+        values[name] = 1 if token == "true" else 0 if token == "false" else int(token)
     return values
 
 
@@ -812,15 +965,32 @@ def run_powershell_process_sample(pid: int) -> str:
     return completed.stdout.strip()
 
 
-def terminate_process(process: subprocess.Popen[str]) -> None:
+def shutdown_process(process: subprocess.Popen[str]) -> None:
+    """Close the owned GUI process so Minecraft can flush device-bound evidence.
+
+    ``Popen.terminate`` maps to TerminateProcess on Windows. That bypasses
+    GlDevice.close(), which is the semantic command-source boundary that seals
+    the trace footer. Request a normal window close first and retain the hard
+    termination path only as a bounded failure fallback.
+    """
     if process.poll() is not None:
         return
-    process.terminate()
+    if os.name == "nt":
+        command = ("$p=Get-Process -Id " + str(process.pid)
+                   + " -ErrorAction SilentlyContinue; "
+                   + "if($null -ne $p){$null=$p.CloseMainWindow()}" )
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        process.wait(timeout=8.0)
+        process.wait(timeout=15.0)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=8.0)
+        process.terminate()
+        try:
+            process.wait(timeout=8.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=8.0)
 
 
 def raw_command_output(completed: subprocess.CompletedProcess[str] | None) -> list[str]:

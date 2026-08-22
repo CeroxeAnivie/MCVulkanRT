@@ -5,6 +5,7 @@ import com.mojang.blaze3d.IndexType;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.GpuQueryPool;
 import com.mojang.blaze3d.systems.RenderPassDescriptor;
 import com.mojang.blaze3d.shaders.ShaderType;
@@ -43,6 +44,7 @@ public final class BorrowedCaptureRuntime {
     private long borrowedBytes;
     private long rejectedEvents;
     private long verifiedStateChecks;
+    private final ThreadLocal<NativeImageForward> nativeImageForward = new ThreadLocal<>();
 
     private BorrowedCaptureRuntime() {
     }
@@ -176,10 +178,10 @@ public final class BorrowedCaptureRuntime {
         observer.shaderExecutablePrepared(shader, type, defines, source);
     }
 
-    public void pipelineExecutablePrepared(RenderPipeline pipeline) {
+    public void pipelineExecutablePrepared(RenderPipeline pipeline, int programId) {
         enter(CaptureSurface.PIPELINE_EXECUTABLE_PREPARE);
-        require(pipeline != null, "invalid prepared pipeline executable");
-        observer.pipelineExecutablePrepared(pipeline);
+        require(pipeline != null && programId > 0, "invalid prepared pipeline executable");
+        observer.pipelineExecutablePrepared(pipeline, programId);
     }
 
     public void pipelineCacheCleared() {
@@ -310,17 +312,57 @@ public final class BorrowedCaptureRuntime {
 
     public void textureWritten(GpuTexture destination, ByteBuffer source, int mipLevel, int depthOrLayer,
             int destinationX, int destinationY, int width, int height) {
+        NativeImageForward forwarded = nativeImageForward.get();
+        if (forwarded != null) {
+            nativeImageForward.remove();
+            if (forwarded.matches(destination, mipLevel, depthOrLayer, destinationX, destinationY, width, height)) {
+                return;
+            }
+        }
         enter(CaptureSurface.TEXTURE_WRITE);
         require(destination != null && source != null && mipLevel >= 0 && depthOrLayer >= 0 && destinationX >= 0
                 && destinationY >= 0 && width > 0 && height > 0, "invalid texture write");
-        long requiredBytes = Math.multiplyExact(Math.multiplyExact((long)width, height),
-                destination.getFormat().blockSize());
+        long requiredBytes = textureWriteBytes(destination, width, height);
         require(source.remaining() >= requiredBytes, "texture source does not cover its destination region");
         // OpenGL consumes only the configured rectangle. Accounting an unused
         // suffix as captured input would make the capture ledger overstate the
         // actual submitted transaction and weaken the no-loss audit.
         borrowedBytes += requiredBytes;
         observer.textureWritten(destination, source, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
+    }
+
+    /**
+     * Captures the validated NativeImage entry before CommandEncoder forwards
+     * its pixels to the backend ByteBuffer method. The marker is installed only
+     * after the observer succeeds, so a failed capture cannot poison a later
+     * direct ByteBuffer upload.
+     */
+    public void nativeImageTextureWritten(GpuTexture destination, NativeImage source, int mipLevel,
+            int depthOrLayer, int destinationX, int destinationY) {
+        enter(CaptureSurface.TEXTURE_WRITE);
+        require(destination != null && source != null && mipLevel >= 0 && depthOrLayer >= 0
+                && destinationX >= 0 && destinationY >= 0, "invalid NativeImage texture write");
+        int width = source.getWidth();
+        int height = source.getHeight();
+        require(width > 0 && height > 0, "NativeImage texture write has no pixels");
+        long requiredBytes = textureWriteBytes(destination, width, height);
+        ByteBuffer pixels = source.getPixelBytes();
+        require(pixels != null && pixels.remaining() >= requiredBytes,
+                "NativeImage pixels do not cover the destination region");
+        borrowedBytes += requiredBytes;
+        observer.textureWrittenFromNativeImage(
+                destination, pixels, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
+        nativeImageForward.set(new NativeImageForward(
+                destination, mipLevel, depthOrLayer, destinationX, destinationY, width, height));
+    }
+
+    /** Clears a forwarding marker if the validated high-level method returned without entering GL. */
+    public void nativeImageTextureWriteFinished() {
+        nativeImageForward.remove();
+    }
+
+    private static long textureWriteBytes(GpuTexture destination, int width, int height) {
+        return Math.multiplyExact(Math.multiplyExact((long) width, height), destination.getFormat().blockSize());
     }
 
     public void bufferCopiedToTexture(GpuBufferSlice source, int sourceX, int sourceY, int sourceWidth,
@@ -521,6 +563,16 @@ public final class BorrowedCaptureRuntime {
     private void verify(boolean condition, String message) {
         require(condition, message);
         verifiedStateChecks++;
+    }
+
+    private record NativeImageForward(GpuTexture destination, int mipLevel, int depthOrLayer,
+            int destinationX, int destinationY, int width, int height) {
+        private boolean matches(GpuTexture actualDestination, int actualMipLevel, int actualDepthOrLayer,
+                int actualDestinationX, int actualDestinationY, int actualWidth, int actualHeight) {
+            return destination == actualDestination && mipLevel == actualMipLevel
+                    && depthOrLayer == actualDepthOrLayer && destinationX == actualDestinationX
+                    && destinationY == actualDestinationY && width == actualWidth && height == actualHeight;
+        }
     }
 
     private long totalSurfaceHits() {

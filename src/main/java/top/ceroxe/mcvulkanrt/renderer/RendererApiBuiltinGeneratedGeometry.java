@@ -2,13 +2,17 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.LongPredicate;
-import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import java.util.OptionalLong;
+import top.ceroxe.mcvulkanrt.semantic.SemanticAssetView;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.BufferResource;
 import top.ceroxe.rt.renderer.api.BufferUsage;
 import top.ceroxe.rt.renderer.api.ByteRange;
@@ -48,6 +52,12 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
     private final LongPredicate sequenceComplete;
     private final BufferResource[] vertexBuffers = new BufferResource[3];
     private final long[] lastSequences = {-1L, -1L, -1L};
+    @SuppressWarnings("unchecked")
+    private final Map<Integer, GeneratedEntry>[] acceptedEntries = (Map<Integer, GeneratedEntry>[]) new Map<?, ?>[3];
+    private final Map<Integer, GeneratedEntry> pendingEntries = new HashMap<>();
+    private ByteBuffer faceScratch;
+    private final ByteBuffer infoScratch = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+    private ByteBuffer vertexScratch;
     private int slot;
     private long sequence = -1L;
     private long nextVertexOffset;
@@ -55,10 +65,36 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
 
     RendererApiBuiltinGeneratedGeometry(LongPredicate sequenceComplete) {
         this.sequenceComplete = sequenceComplete;
+        for (int index = 0; index < acceptedEntries.length; ++index) acceptedEntries[index] = Map.of();
     }
 
     RendererApiBuiltinGeneratedGeometry() {
         this(ignored -> true);
+    }
+
+    @Override
+    public synchronized OptionalLong cacheSignature(SemanticWorldFrame.Draw draw,
+            RendererApiRtShaderProvider.ResolvedPipeline pipeline, RendererApiResourceTable resources) {
+        if (!draw.vertexBuffers().isEmpty()) return OptionalLong.empty();
+        String source = draw.pipeline().shaders().vertexSource().orElse("");
+        if (!source.contains("CloudFaces") || !source.contains("CloudInfo")
+                || !source.contains("gl_VertexID")) return OptionalLong.empty();
+        SemanticWorldFrame.UniformBinding faces = requireUniform(draw, "CloudFaces");
+        SemanticWorldFrame.UniformBinding info = requireUniform(draw, "CloudInfo");
+        if (!draw.indexed() || draw.elementCount() % 6 != 0 || draw.firstElement() != 0
+                || draw.baseVertex() != 0) return OptionalLong.empty();
+        long value = 0xcbf29ce484222325L;
+        value = mix(value, faces.resource().value());
+        value = mix(value, resources.contentVersion(faces.resource()));
+        value = mix(value, faces.offset());
+        value = mix(value, faces.length());
+        value = mix(value, info.resource().value());
+        value = mix(value, resources.contentVersion(info.resource()));
+        value = mix(value, info.offset());
+        value = mix(value, info.length());
+        value = mix(value, draw.indexBuffer() == null ? 0L : draw.indexBuffer().value());
+        value = mix(value, draw.elementCount());
+        return OptionalLong.of(value);
     }
 
     @Override
@@ -71,12 +107,13 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         slot = Math.toIntExact(sequence % vertexBuffers.length);
         nextVertexOffset = 0L;
         used = false;
+        pendingEntries.clear();
     }
 
     @Override
-    public synchronized Optional<RayTracingGeometryMapper.MappedGeometry> resolve(RtCaptureCoordinator.CapturedDraw draw,
+    public synchronized Optional<RayTracingGeometryMapper.MappedGeometry> resolve(SemanticWorldFrame.Draw draw,
             RendererApiRtShaderProvider.ResolvedPipeline pipeline, RendererApiResourceTable resources,
-            OwnedSemanticAssets assets, int drawIndex) {
+            SemanticAssetView assets, int drawIndex) {
         if (sequence < 0L) throw new IllegalStateException("shader-generated geometry has no active frame");
         if (!draw.vertexBuffers().isEmpty()) return Optional.empty();
         String source = draw.pipeline().shaders().vertexSource().orElse("");
@@ -84,8 +121,8 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
                 || !source.contains("gl_VertexID")) {
             return Optional.empty();
         }
-        RtCaptureCoordinator.UniformBinding faces = requireUniform(draw, "CloudFaces");
-        RtCaptureCoordinator.UniformBinding info = requireUniform(draw, "CloudInfo");
+        SemanticWorldFrame.UniformBinding faces = requireUniform(draw, "CloudFaces");
+        SemanticWorldFrame.UniformBinding info = requireUniform(draw, "CloudInfo");
         if (!draw.indexed() || draw.elementCount() % 6 != 0 || draw.firstElement() != 0
                 || draw.baseVertex() != 0) {
             throw new IllegalArgumentException("shader-generated quad stream is not exactly indexed from zero");
@@ -98,26 +135,6 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         if (faceBytes > faces.length() || info.length() < 44L) {
             throw new IllegalArgumentException("shader-generated geometry inputs are truncated");
         }
-        SemanticContentSlice faceSlice = new SemanticContentSlice(faces.resource(), 0, faces.offset(), faceBytes);
-        SemanticContentSlice infoSlice = new SemanticContentSlice(info.resource(), 0, info.offset(), 44L);
-        if (!assets.hasKnownContent(faceSlice) || !assets.hasKnownContent(infoSlice)) {
-            throw new IllegalArgumentException("shader-generated geometry bytes are not owned");
-        }
-        ByteBuffer faceData = ByteBuffer.allocate(Math.toIntExact(faceBytes)).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer infoData = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
-        assets.readKnown(faceSlice, faceData);
-        assets.readKnown(infoSlice, infoData);
-        faceData.flip();
-        infoData.flip();
-
-        float offsetX = infoData.getFloat(16);
-        float offsetY = infoData.getFloat(20);
-        float offsetZ = infoData.getFloat(24);
-        float sizeX = infoData.getFloat(32);
-        float sizeY = infoData.getFloat(36);
-        float sizeZ = infoData.getFloat(40);
-        requireFinite(offsetX, offsetY, offsetZ, sizeX, sizeY, sizeZ);
-
         int vertexCount = Math.multiplyExact(faceCount, VERTICES_PER_FACE);
         int activeBytes = Math.multiplyExact(vertexCount, POSITION_BYTES);
         BufferResource buffer = ensureVertexBuffer(slot);
@@ -133,7 +150,48 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         if (nextVertexOffset > buffer.byteSize()) {
             throw new IllegalArgumentException("shader-generated vertices exceed the bounded provider buffer");
         }
-        ByteBuffer vertices = ByteBuffer.allocate(activeBytes).order(ByteOrder.LITTLE_ENDIAN);
+        long facesVersion = resources.contentVersion(faces.resource());
+        long infoVersion = resources.contentVersion(info.resource());
+        long indexVersion = resources.contentVersion(draw.indexBuffer());
+        if (facesVersion < 0L || infoVersion < 0L || indexVersion < 0L) {
+            throw new IllegalArgumentException("shader-generated geometry has unknown source versions");
+        }
+        GeneratedSignature signature = new GeneratedSignature(drawIndex, faces.resource(), faces.offset(), faceBytes,
+                facesVersion, info.resource(), info.offset(), infoVersion, draw.indexBuffer(), indexVersion,
+                draw.firstElement(), draw.elementCount(), draw.indexEncoding(), vertexOffset, activeBytes,
+                pipeline.positionBinding());
+        GeneratedEntry cached = acceptedEntries[slot].get(drawIndex);
+        if (cached != null && cached.signature().equals(signature)) {
+            pendingEntries.put(drawIndex, cached);
+            return Optional.of(withUpdateEveryFrame(cached.geometry(), false));
+        }
+
+        SemanticContentSlice faceSlice = new SemanticContentSlice(faces.resource(), 0, faces.offset(), faceBytes);
+        SemanticContentSlice infoSlice = new SemanticContentSlice(info.resource(), 0, info.offset(), 44L);
+        ByteBuffer faceData = ensureScratch(faceScratch, Math.toIntExact(faceBytes));
+        faceScratch = faceData;
+        faceData.clear();
+        infoScratch.clear();
+        try {
+            assets.readKnown(faceSlice, faceData);
+            assets.readKnown(infoSlice, infoScratch);
+        } catch (IllegalStateException failure) {
+            throw new IllegalArgumentException("shader-generated geometry bytes are not owned", failure);
+        }
+        faceData.flip();
+        infoScratch.flip();
+
+        float offsetX = infoScratch.getFloat(16);
+        float offsetY = infoScratch.getFloat(20);
+        float offsetZ = infoScratch.getFloat(24);
+        float sizeX = infoScratch.getFloat(32);
+        float sizeY = infoScratch.getFloat(36);
+        float sizeZ = infoScratch.getFloat(40);
+        requireFinite(offsetX, offsetY, offsetZ, sizeX, sizeY, sizeZ);
+
+        ByteBuffer vertices = ensureScratch(vertexScratch, activeBytes);
+        vertexScratch = vertices;
+        vertices.clear().order(ByteOrder.LITTLE_ENDIAN);
         for (int face = 0; face < faceCount; ++face) {
             FaceRecord record = decodeFace(faceData);
             int cellX = record.cellX();
@@ -155,14 +213,17 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
             }
         }
         vertices.flip();
-        long contentVersion = fingerprint(resources.contentVersion(faces.resource()),
-                resources.contentVersion(info.resource()), draw.elementCount(), offsetX, offsetY, offsetZ);
+        long contentVersion = fingerprint(facesVersion, infoVersion, draw.elementCount(), offsetX, offsetY, offsetZ,
+                sizeX, sizeY, sizeZ);
         ByteRange activeRange = new ByteRange(vertexOffset, activeBytes);
         RayTracingGeometryMapper.GeneratedResource generated = new RayTracingGeometryMapper.GeneratedResource(
                 buffer, activeRange, new ResourceData(vertices), true);
-        return Optional.of(RayTracingGeometryMapper.mapGeneratedVertices(resources, draw,
+        RayTracingGeometryMapper.MappedGeometry mapped = RayTracingGeometryMapper.mapGeneratedVertices(resources, draw,
                 pipeline.positionBinding(), new SemanticResourceId(GENERATED_VERTEX_ID), contentVersion,
-                buffer, activeRange, POSITION_BYTES, vertexCount, generated));
+                buffer, activeRange, POSITION_BYTES, vertexCount, generated);
+        GeneratedEntry entry = new GeneratedEntry(signature, mapped);
+        pendingEntries.put(drawIndex, entry);
+        return Optional.of(mapped);
     }
 
     /** Decodes the exact three-byte record emitted by CloudRenderer.encodeFace. */
@@ -183,6 +244,7 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
     public synchronized void onFrameAccepted(long acceptedSequence) {
         requireActive(acceptedSequence);
         if (used) lastSequences[slot] = acceptedSequence;
+        acceptedEntries[slot] = Map.copyOf(pendingEntries);
         clearFrame();
     }
 
@@ -202,6 +264,7 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         sequence = -1L;
         nextVertexOffset = 0L;
         used = false;
+        pendingEntries.clear();
     }
 
     private BufferResource ensureVertexBuffer(int index) {
@@ -215,9 +278,9 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         return vertexBuffers[index];
     }
 
-    private static RtCaptureCoordinator.UniformBinding requireUniform(RtCaptureCoordinator.CapturedDraw draw,
+    private static SemanticWorldFrame.UniformBinding requireUniform(SemanticWorldFrame.Draw draw,
             String name) {
-        List<RtCaptureCoordinator.UniformBinding> matches = draw.uniforms().stream()
+        List<SemanticWorldFrame.UniformBinding> matches = draw.uniforms().stream()
                 .filter(binding -> binding.name().equals(name)).toList();
         if (matches.size() != 1) {
             throw new IllegalArgumentException("shader-generated geometry requires exactly one " + name + " binding");
@@ -237,9 +300,48 @@ final class RendererApiBuiltinGeneratedGeometry implements RendererApiRtFrameAss
         return value & Long.MAX_VALUE;
     }
 
+    private static ByteBuffer ensureScratch(ByteBuffer existing, int required) {
+        if (existing != null && existing.capacity() >= required) return existing;
+        int capacity = existing == null ? 256 : existing.capacity();
+        while (capacity < required) {
+            int next = capacity << 1;
+            if (next <= capacity) return ByteBuffer.allocate(required).order(ByteOrder.LITTLE_ENDIAN);
+            capacity = next;
+        }
+        return ByteBuffer.allocate(capacity).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    private static RayTracingGeometryMapper.MappedGeometry withUpdateEveryFrame(
+            RayTracingGeometryMapper.MappedGeometry geometry, boolean updateEveryFrame) {
+        RayTracingGeometryMapper.GeneratedResource source = geometry.generatedResources().getFirst();
+        if (source.updateEveryFrame() == updateEveryFrame) return geometry;
+        RayTracingGeometryMapper.GeneratedResource adjusted = new RayTracingGeometryMapper.GeneratedResource(
+                source.resource(), source.destination(), source.data(), updateEveryFrame);
+        return new RayTracingGeometryMapper.MappedGeometry(geometry.key(), geometry.geometry(),
+                geometry.shaderGeometry(), List.of(adjusted));
+    }
+
+    private record GeneratedSignature(int drawIndex, SemanticResourceId facesResource, long facesOffset,
+            long faceBytes, long facesVersion, SemanticResourceId infoResource, long infoOffset, long infoVersion,
+            SemanticResourceId indexResource, long indexVersion, int firstElement, int elementCount,
+            top.ceroxe.mcvulkanrt.semantic.SemanticDrawState.IndexEncoding indexEncoding, long vertexOffset,
+            int activeBytes, RayTracingGeometryMapper.PositionBinding position) {
+    }
+
+    private record GeneratedEntry(GeneratedSignature signature, RayTracingGeometryMapper.MappedGeometry geometry) {
+        private GeneratedEntry {
+            signature = java.util.Objects.requireNonNull(signature, "signature");
+            geometry = java.util.Objects.requireNonNull(geometry, "geometry");
+        }
+    }
+
     private static void requireFinite(float... values) {
         for (float value : values) {
             if (!Float.isFinite(value)) throw new IllegalArgumentException("shader-generated geometry contains non-finite input");
         }
+    }
+
+    private static long mix(long value, long component) {
+        return (value ^ component) * 0x100000001b3L;
     }
 }

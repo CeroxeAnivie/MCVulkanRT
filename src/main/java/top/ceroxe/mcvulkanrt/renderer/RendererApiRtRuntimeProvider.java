@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
-import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
 import top.ceroxe.rt.renderer.api.Renderer;
 import top.ceroxe.rt.renderer.api.RendererPreset;
@@ -95,7 +95,7 @@ public final class RendererApiRtRuntimeProvider implements RendererApiRuntimePro
     public RuntimePlan create() {
         return new RuntimePlan(preset,
                 new LazyFrameProvider(shaders, drawInputs, frameInputs, geometryResolver,
-                        maximumBlasEntries, tlasResourceId,
+                        maximumResources, maximumBlasEntries, tlasResourceId,
                         completionTracker),
                 consumer);
     }
@@ -109,6 +109,7 @@ public final class RendererApiRtRuntimeProvider implements RendererApiRuntimePro
         private final RendererApiRtFrameAssembler.DrawInputResolver drawInputs;
         private final RendererApiRtFrameAssembler.FrameInputResolver frameInputs;
         private final RendererApiRtFrameAssembler.GeometryResolver geometryResolver;
+        private final int maximumResources;
         private final int maximumBlasEntries;
         private final long tlasResourceId;
         private final RendererApiRtCompletionTracker completionTracker;
@@ -118,19 +119,22 @@ public final class RendererApiRtRuntimeProvider implements RendererApiRuntimePro
                 RendererApiRtFrameAssembler.DrawInputResolver drawInputs,
                 RendererApiRtFrameAssembler.FrameInputResolver frameInputs,
                 RendererApiRtFrameAssembler.GeometryResolver geometryResolver,
-                int maximumBlasEntries, long tlasResourceId, RendererApiRtCompletionTracker completionTracker) {
+                int maximumResources, int maximumBlasEntries, long tlasResourceId,
+                RendererApiRtCompletionTracker completionTracker) {
             this.shaders = shaders;
             this.drawInputs = drawInputs;
             this.frameInputs = frameInputs;
             this.geometryResolver = geometryResolver;
+            this.maximumResources = maximumResources;
             this.maximumBlasEntries = maximumBlasEntries;
             this.tlasResourceId = tlasResourceId;
             this.completionTracker = completionTracker;
         }
 
         @Override
-        public java.util.Optional<PreparedFrame> prepare(RtCaptureCoordinator.CapturedWorldFrame frame,
-                RendererApiResourceTable resources, OwnedSemanticAssets assets) {
+        public java.util.Optional<PreparedFrame> prepare(SemanticFramePackage packageFrame) {
+            RendererApiResourceTable resources = RendererApiResourceTable.fromSemanticSnapshots(
+                    packageFrame.world().resources(), this.maximumResources);
             RendererApiRtFrameAssembler assembler = current.get();
             if (assembler == null) {
                 RendererApiRtFrameAssembler created = new RendererApiRtFrameAssembler(resources, shaders,
@@ -142,7 +146,7 @@ public final class RendererApiRtRuntimeProvider implements RendererApiRuntimePro
                     assembler = created;
                 }
             }
-            return assembler.prepare(frame, resources, assets);
+            return assembler.prepare(packageFrame);
         }
 
         @Override

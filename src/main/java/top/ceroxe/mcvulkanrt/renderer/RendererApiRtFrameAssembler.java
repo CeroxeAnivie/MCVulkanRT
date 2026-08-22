@@ -7,8 +7,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
-import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import top.ceroxe.mcvulkanrt.semantic.SemanticAssetView;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
+import top.ceroxe.mcvulkanrt.semantic.PipelineState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AccelerationStructureInstance;
 import top.ceroxe.rt.renderer.api.AffineTransform3x4;
 import top.ceroxe.rt.renderer.api.BindingKey;
@@ -46,6 +51,19 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
     private final GeometryResolver geometryResolver;
     private final RtAccelerationStructurePlanner blas;
     private final RtTopLevelAccelerationStructurePlanner tlas;
+    /** Accepted scene projection. Geometry entries are invalidated by their exact input versions. */
+    private long cachedStructureSignature = -1L;
+    private List<RendererApiRtShaderProvider.ResolvedPipeline> cachedPipelines = List.of();
+    private List<PipelineState> cachedSourcePipelines = List.of();
+    private List<RayTracingGeometryMapper.MappedGeometry> cachedGeometries = List.of();
+    private List<top.ceroxe.rt.renderer.api.AccelerationStructureResource> cachedBlasResources = List.of();
+    private List<Long> cachedGeometrySignatures = List.of();
+    private List<RendererApiRtShaderProvider.ResolvedPipeline> stagingPipelines = List.of();
+    private List<PipelineState> stagingSourcePipelines = List.of();
+    private List<RayTracingGeometryMapper.MappedGeometry> stagingGeometries = List.of();
+    private List<top.ceroxe.rt.renderer.api.AccelerationStructureResource> stagingBlasResources = List.of();
+    private List<Long> stagingGeometrySignatures = List.of();
+    private long stagingStructureSignature = -1L;
     private String lastFailure;
     /** Sequence whose planner and frame-resolver reservations await API acceptance/rejection. */
     private long pendingSequence = -1L;
@@ -77,21 +95,19 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
     }
 
     @Override
-    public Optional<PreparedFrame> prepare(RtCaptureCoordinator.CapturedWorldFrame frame,
-            RendererApiResourceTable ignoredResources, OwnedSemanticAssets assets) {
+    public Optional<PreparedFrame> prepare(SemanticFramePackage packageFrame) {
         try {
-            return prepareInternal(frame, ignoredResources, assets);
+            return prepareInternal(packageFrame);
         } catch (RuntimeException failure) {
             return reject("frame preparation failed: " + failure.getMessage());
         }
     }
 
-    private Optional<PreparedFrame> prepareInternal(RtCaptureCoordinator.CapturedWorldFrame frame,
-            RendererApiResourceTable ignoredResources, OwnedSemanticAssets assets) {
+    private Optional<PreparedFrame> prepareInternal(SemanticFramePackage packageFrame) {
         guard();
-        Objects.requireNonNull(frame, "frame");
-        if (ignoredResources != resources) throw new IllegalArgumentException("assembler resource table changed");
-        Objects.requireNonNull(assets, "assets");
+        Objects.requireNonNull(packageFrame, "package frame");
+        SemanticWorldFrame frame = packageFrame.world();
+        SemanticAssetView assets = packageFrame.assets();
         if (pendingSequence >= 0L) return rejectWithoutRollback("previous prepared frame has no outcome");
         try {
             geometryResolver.beginFrame(frame.sequence());
@@ -101,6 +117,22 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         stagingSequence = frame.sequence();
         if (!frame.complete() || frame.draws().isEmpty()) return reject("capture is incomplete or has no draws");
 
+        boolean structureMatches = cachedStructureSignature == frame.structureSignature()
+                && cachedSourcePipelines.size() == frame.draws().size()
+                && cachedPipelines.size() == frame.draws().size()
+                && cachedGeometries.size() == frame.draws().size()
+                && cachedBlasResources.size() == frame.draws().size();
+        if (structureMatches) {
+            for (int index = 0; index < frame.draws().size(); ++index) {
+                // Identity is only a conservative cache admission check. A newly allocated but
+                // semantically equal pipeline is re-resolved; no object identity is used as a
+                // resource/material equivalence decision.
+                if (cachedSourcePipelines.get(index) != frame.draws().get(index).pipeline()) {
+                    structureMatches = false;
+                    break;
+                }
+            }
+        }
         ArrayList<AccelerationStructureInstance> instances = new ArrayList<>(frame.draws().size());
         ArrayList<RayTracingGeometryMapper.MappedGeometry> geometries = new ArrayList<>(frame.draws().size());
         ArrayList<RendererApiRtShaderProvider.ResolvedPipeline> resolvedPipelines =
@@ -109,12 +141,14 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         ArrayList<BuildBottomLevelAccelerationStructureCommand> builds = new ArrayList<>();
         ArrayList<top.ceroxe.rt.renderer.api.AccelerationStructureResource> retirements = new ArrayList<>();
         ArrayList<RayTracingGeometryMapper.GeneratedResource> generatedResources = new ArrayList<>();
+        ArrayList<Long> geometrySignatures = new ArrayList<>(frame.draws().size());
         top.ceroxe.rt.renderer.api.RayTracingPipelineState pipeline = null;
         top.ceroxe.rt.renderer.api.BindingLayout layout = null;
         RendererApiRtShaderProvider.ResolvedPipeline firstResolved = null;
         for (int index = 0; index < frame.draws().size(); ++index) {
-            RtCaptureCoordinator.CapturedDraw draw = frame.draws().get(index);
-            RendererApiRtShaderProvider.ResolvedPipeline resolved = shaders.resolve(draw.pipeline()).orElse(null);
+            SemanticWorldFrame.Draw draw = frame.draws().get(index);
+            RendererApiRtShaderProvider.ResolvedPipeline resolved = structureMatches
+                    ? cachedPipelines.get(index) : shaders.resolve(draw.pipeline()).orElse(null);
             if (resolved == null) return reject("no explicit RT shader-pack entry for draw " + index);
             if (resolved.geometryBinding().isEmpty()) {
                 return reject("draw " + index + " has no explicit RT geometry shader ABI");
@@ -129,20 +163,36 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
                     || !firstResolved.geometryBinding().equals(resolved.geometryBinding())) {
                 return reject("captured RT entries do not share one executable ABI");
             }
+            OptionalLong geometrySignature = geometryResolver.cacheSignature(draw, resolved, resources);
+            geometrySignatures.add(geometrySignature.isPresent() ? geometrySignature.getAsLong() : -1L);
+            boolean reuseGeometry = structureMatches && geometrySignature.isPresent()
+                    && cachedGeometrySignatures.size() == frame.draws().size()
+                    && cachedGeometrySignatures.get(index).longValue() == geometrySignature.getAsLong();
             RayTracingGeometryMapper.MappedGeometry geometry;
-            try {
-                geometry = geometryResolver.resolve(draw, resolved, resources, assets, index)
-                        .orElseGet(() -> RayTracingGeometryMapper.map(resources, draw, resolved.positionBinding()));
-            } catch (RuntimeException failure) {
-                return reject("draw " + index + " has no exact RT triangle geometry: "
-                        + describeGeometryFailure(draw, resources, failure));
+            if (reuseGeometry) {
+                geometry = cachedGeometries.get(index);
+            } else {
+                try {
+                    Optional<RayTracingGeometryMapper.MappedGeometry> resolvedGeometry =
+                            geometryResolver.resolve(draw, resolved, resources, assets, index);
+                    geometry = resolvedGeometry.isPresent() ? resolvedGeometry.orElseThrow()
+                            : RayTracingGeometryMapper.map(resources, draw, resolved.positionBinding(), assets);
+                } catch (RuntimeException failure) {
+                    return reject("draw " + index + " has no exact RT triangle geometry: "
+                            + describeGeometryFailure(draw, resources, failure));
+                }
+                generatedResources.addAll(geometry.generatedResources());
             }
-            generatedResources.addAll(geometry.generatedResources());
             RtAccelerationStructurePlanner.Plan geometryPlan;
-            try {
-                geometryPlan = blas.resolve(geometry);
-            } catch (RuntimeException failure) {
-                return reject("BLAS planning failed for draw " + index + ": " + failure.getMessage());
+            if (reuseGeometry) {
+                geometryPlan = new RtAccelerationStructurePlanner.Plan(cachedBlasResources.get(index),
+                        Optional.empty(), Optional.empty(), false);
+            } else {
+                try {
+                    geometryPlan = blas.resolve(geometry);
+                } catch (RuntimeException failure) {
+                    return reject("BLAS planning failed for draw " + index + ": " + failure.getMessage());
+                }
             }
             geometryPlan.build().ifPresent(builds::add);
             geometryPlan.predecessor().ifPresent(retirements::add);
@@ -169,6 +219,13 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
             }
         }
         FrameContext context = new FrameContext(frame, resolvedPipelines, resolvedDrawInputs, instances, geometries);
+        stagingPipelines = List.copyOf(resolvedPipelines);
+        stagingSourcePipelines = frame.draws().stream()
+                .map(SemanticWorldFrame.Draw::pipeline).toList();
+        stagingGeometries = List.copyOf(geometries);
+        stagingBlasResources = instances.stream().map(AccelerationStructureInstance::bottomLevel).toList();
+        stagingGeometrySignatures = List.copyOf(geometrySignatures);
+        stagingStructureSignature = frame.structureSignature();
         FrameInput input = frameInputs.resolve(context, resources, assets).orElse(null);
         if (input == null) return reject("frame has no explicit RT output or global bindings");
         stagingGeneratedResources = List.copyOf(generatedResources);
@@ -239,6 +296,12 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         blas.commit();
         tlas.commit();
         try {
+            cachedStructureSignature = stagingStructureSignature;
+            cachedPipelines = stagingPipelines;
+            cachedSourcePipelines = stagingSourcePipelines;
+            cachedGeometries = stagingGeometries;
+            cachedBlasResources = stagingBlasResources;
+            cachedGeometrySignatures = stagingGeometrySignatures;
             for (RayTracingGeometryMapper.GeneratedResource generated : stagingGeneratedResources) {
                 initializedGeneratedResources.add(generated.resource().id());
             }
@@ -247,6 +310,12 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         } finally {
             pendingSequence = -1L;
             stagingGeneratedResources = List.of();
+            stagingPipelines = List.of();
+            stagingSourcePipelines = List.of();
+            stagingGeometries = List.of();
+            stagingBlasResources = List.of();
+            stagingGeometrySignatures = List.of();
+            stagingStructureSignature = -1L;
         }
     }
 
@@ -265,6 +334,12 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
             blas.rollback();
             pendingSequence = -1L;
             stagingGeneratedResources = List.of();
+            stagingPipelines = List.of();
+            stagingSourcePipelines = List.of();
+            stagingGeometries = List.of();
+            stagingBlasResources = List.of();
+            stagingGeometrySignatures = List.of();
+            stagingStructureSignature = -1L;
         }
     }
 
@@ -311,7 +386,7 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
 
     /**
      * Keeps generated-resource admission distinct from its first successful content write.
-     * Package-visible for the G3 lifecycle test, which verifies this state transition from the
+     * Package-visible for the renderer lifecycle test, which verifies this state transition from the
      * renderer-facing outcome rather than from assembler implementation details.
      */
     static boolean requiresGeneratedWrite(boolean published, boolean initialized, boolean updateEveryFrame) {
@@ -329,9 +404,9 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
      * Keeps the first rejected draw auditable without retaining the frame or allocating a trace.
      * The API constructor intentionally uses one generic error for several invalid combinations;
      * these captured facts distinguish a missing index binding from a non-triangle range and from
-     * a resource projection that lost its usage/version.
+     * the sealed semantic package or its resource projection lost its usage/version.
      */
-    private static String describeGeometryFailure(RtCaptureCoordinator.CapturedDraw draw,
+    private static String describeGeometryFailure(SemanticWorldFrame.Draw draw,
             RendererApiResourceTable resources, RuntimeException failure) {
         StringBuilder detail = new StringBuilder(failure.getMessage() == null ? failure.getClass().getSimpleName()
                 : failure.getMessage());
@@ -357,14 +432,14 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         return detail.toString();
     }
 
-    private static String describeDrawInputFailure(RtCaptureCoordinator.CapturedDraw draw,
+    private static String describeDrawInputFailure(SemanticWorldFrame.Draw draw,
             RuntimeException failure) {
         StringBuilder detail = new StringBuilder(failure == null ? "resolver returned no mapping"
                 : failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
         detail.append(" [pipeline=").append(draw.pipeline().label()).append(", uniforms=");
         for (int index = 0; index < draw.uniforms().size(); ++index) {
             if (index != 0) detail.append(',');
-            RtCaptureCoordinator.UniformBinding uniform = draw.uniforms().get(index);
+            SemanticWorldFrame.UniformBinding uniform = draw.uniforms().get(index);
             detail.append(uniform.name()).append('@').append(uniform.offset())
                     .append('+').append(uniform.length());
         }
@@ -426,13 +501,19 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
 
     @FunctionalInterface
     public interface DrawInputResolver {
-        Optional<DrawInput> resolve(RtCaptureCoordinator.CapturedDraw draw,
+        Optional<DrawInput> resolve(SemanticWorldFrame.Draw draw,
                 RendererApiRtShaderProvider.ResolvedPipeline pipeline,
-                RendererApiResourceTable resources, OwnedSemanticAssets assets, int drawIndex);
+                RendererApiResourceTable resources, SemanticAssetView assets, int drawIndex);
     }
 
-    @FunctionalInterface
     public interface GeometryResolver {
+        /** Returns the exact source-version key for geometry, or empty when it is not cacheable. */
+        default OptionalLong cacheSignature(SemanticWorldFrame.Draw draw,
+                RendererApiRtShaderProvider.ResolvedPipeline pipeline,
+                RendererApiResourceTable resources) {
+            return OptionalLong.empty();
+        }
+
         default void beginFrame(long sequence) {
         }
 
@@ -442,19 +523,52 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
         default void onFrameRejected(long sequence) {
         }
 
-        Optional<RayTracingGeometryMapper.MappedGeometry> resolve(RtCaptureCoordinator.CapturedDraw draw,
+        Optional<RayTracingGeometryMapper.MappedGeometry> resolve(SemanticWorldFrame.Draw draw,
                 RendererApiRtShaderProvider.ResolvedPipeline pipeline,
-                RendererApiResourceTable resources, OwnedSemanticAssets assets, int drawIndex);
+                RendererApiResourceTable resources, SemanticAssetView assets, int drawIndex);
 
         static GeometryResolver none() {
-            return (draw, pipeline, resources, assets, drawIndex) -> Optional.empty();
+            return new GeometryResolver() {
+                @Override
+                public OptionalLong cacheSignature(SemanticWorldFrame.Draw draw,
+                        RendererApiRtShaderProvider.ResolvedPipeline pipeline,
+                        RendererApiResourceTable resources) {
+                    long value = 0xcbf29ce484222325L;
+                    for (SemanticWorldFrame.BufferBinding binding : draw.vertexBuffers()) {
+                        value = mix(value, binding.resource().value());
+                        value = mix(value, resources.contentVersion(binding.resource()));
+                        value = mix(value, binding.offset());
+                        value = mix(value, binding.length());
+                    }
+                    if (draw.indexBuffer() != null) {
+                        value = mix(value, draw.indexBuffer().value());
+                        value = mix(value, resources.contentVersion(draw.indexBuffer()));
+                        value = mix(value, draw.firstElement());
+                        value = mix(value, draw.elementCount());
+                    }
+                    return OptionalLong.of(mix(value, draw.indexed() ? 1L : 0L));
+                }
+
+                @Override
+                public Optional<RayTracingGeometryMapper.MappedGeometry> resolve(
+                        SemanticWorldFrame.Draw draw,
+                        RendererApiRtShaderProvider.ResolvedPipeline pipeline,
+                        RendererApiResourceTable resources, SemanticAssetView assets, int drawIndex) {
+                    return Optional.empty();
+                }
+            };
+        }
+
+        private static long mix(long value, long component) {
+            return (value ^ component) * 0x100000001b3L;
         }
     }
 
+
     @FunctionalInterface
     public interface FrameInputResolver {
-        Optional<FrameInput> resolve(FrameContext context, RendererApiResourceTable resources,
-                OwnedSemanticAssets assets);
+                Optional<FrameInput> resolve(FrameContext context, RendererApiResourceTable resources,
+                SemanticAssetView assets);
 
         /**
          * Synchronizes renderer-owned timeline facts before resolving the next captured frame.
@@ -481,7 +595,7 @@ public final class RendererApiRtFrameAssembler implements RendererApiFrameProvid
      * resolved mapping here prevents the first draw from accidentally defining another draw's
      * texture or uniform interpretation.
      */
-    public record FrameContext(RtCaptureCoordinator.CapturedWorldFrame frame,
+    public record FrameContext(SemanticWorldFrame frame,
             List<RendererApiRtShaderProvider.ResolvedPipeline> pipelines,
             List<DrawInput> drawInputs, List<AccelerationStructureInstance> instances,
             List<RayTracingGeometryMapper.MappedGeometry> geometries) {

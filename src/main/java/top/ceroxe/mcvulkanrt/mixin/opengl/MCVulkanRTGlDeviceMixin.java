@@ -44,7 +44,12 @@ public abstract class MCVulkanRTGlDeviceMixin {
     private void mcvulkanrt$pipelineExecutablePrepared(RenderPipeline pipeline, ShaderSource shaderSource,
             CallbackInfoReturnable<GlRenderPipeline> callback) {
         if (callback.getReturnValue().isValid()) {
-            BorrowedCaptureRuntime.get().pipelineExecutablePrepared(pipeline);
+            GlRenderPipeline compiled = callback.getReturnValue();
+            if (compiled.program() == null || compiled.program().getProgramId() <= 0) {
+                throw new IllegalStateException("valid GL pipeline did not expose a linked program id");
+            }
+            BorrowedCaptureRuntime.get().pipelineExecutablePrepared(pipeline,
+                    compiled.program().getProgramId());
         }
     }
 

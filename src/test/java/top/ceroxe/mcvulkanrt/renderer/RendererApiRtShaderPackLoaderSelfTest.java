@@ -88,8 +88,8 @@ public final class RendererApiRtShaderPackLoaderSelfTest {
 
     private static PipelineState capturedPipeline(String fragmentSource) {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                "captured-vertex", "captured-fragment", Optional.of("void main() {}"),
-                Optional.of(fragmentSource), Map.of(), Set.of(), List.of());
+                "captured-vertex", "captured-fragment", "main", "main", Optional.of("void main() {}"),
+                Optional.of(fragmentSource), Map.of(), Set.of(), List.of(), Optional.empty());
         return new PipelineState("captured", shaders,
                 List.of(new PipelineState.VertexBinding(0, new VertexLayout(12, 0,
                         List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT))))),

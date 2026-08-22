@@ -46,17 +46,6 @@ public sealed interface SemanticResourceDescriptor permits SemanticResourceDescr
     record Texture(long usageBits, SemanticFormat format, int width, int height, int layers, int mipLevels,
             boolean cubeCompatible, SemanticTextureDimension dimension, int depth, int sampleCount)
             implements SemanticResourceDescriptor {
-        /**
-         * Compatibility constructor for the original Minecraft-shaped descriptor.
-         * Minecraft's GpuTexture contract is a single-sampled two-dimensional image;
-         * the mapping layer uses the full constructor to make those facts explicit.
-         */
-        public Texture(long usageBits, SemanticFormat format, int width, int height, int layers, int mipLevels,
-                boolean cubeCompatible) {
-            this(usageBits, format, width, height, layers, mipLevels, cubeCompatible,
-                    SemanticTextureDimension.TEXTURE_2D, 1, 1);
-        }
-
         public Texture {
             Objects.requireNonNull(format, "format");
             Objects.requireNonNull(dimension, "dimension");
@@ -144,15 +133,6 @@ public sealed interface SemanticResourceDescriptor permits SemanticResourceDescr
     record TextureView(SemanticResourceId texture, int baseMipLevel, int mipLevels, int baseArrayLayer,
             int arrayLayerCount, SemanticTextureViewDimension dimension, SemanticTextureAspect aspect)
             implements SemanticResourceDescriptor {
-        /**
-         * Compatibility constructor for pre-shape semantic tests. Such a view
-         * is not executable by a backend because its source view facts were not captured.
-         */
-        public TextureView(SemanticResourceId texture, int baseMipLevel, int mipLevels) {
-            this(texture, baseMipLevel, mipLevels, 0, 0, SemanticTextureViewDimension.UNSPECIFIED,
-                    SemanticTextureAspect.UNSPECIFIED);
-        }
-
         public TextureView {
             Objects.requireNonNull(texture, "texture");
             Objects.requireNonNull(dimension, "dimension");

@@ -154,9 +154,11 @@ public final class SemanticReplayOracleSelfTest {
     private static void verifyAttachmentWritesAdvanceVersionsAndRetainViewedStorage() {
         Fixture fixture = new Fixture(false);
         RenderPassState clearPass = new RenderPassState("clear", List.of(
-                new RenderPassState.ColorAttachment(Optional.of(fixture.view), true,
+                new RenderPassState.ColorAttachment(Optional.of(fixture.view),
+                        Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(true)),
                         0.25f, 0.5f, 0.75f, 1.0f)), Optional.empty(),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         fixture.stream.beginRenderPass(clearPass);
         require(fixture.assets.contentVersion(fixture.texture) == 1L,
                 "pass clear did not advance the color attachment version");
@@ -184,21 +186,35 @@ public final class SemanticReplayOracleSelfTest {
         Fixture fixture = new Fixture(false);
         SemanticResourceId colorResolveTexture = new SemanticResourceId(8L);
         SemanticResourceId colorResolveView = new SemanticResourceId(9L);
+        SemanticResourceId colorSourceTexture = new SemanticResourceId(14L);
+        SemanticResourceId colorSourceView = new SemanticResourceId(15L);
         SemanticResourceId depthTexture = new SemanticResourceId(10L);
         SemanticResourceId depthView = new SemanticResourceId(11L);
         SemanticResourceId depthResolveTexture = new SemanticResourceId(12L);
         SemanticResourceId depthResolveView = new SemanticResourceId(13L);
         fixture.stream.registerResource(colorResolveTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
         fixture.stream.registerResource(colorResolveView,
-                new SemanticResourceDescriptor.TextureView(colorResolveTexture, 0, 1));
+                new SemanticResourceDescriptor.TextureView(colorResolveTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
+        fixture.stream.registerResource(colorSourceTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 4));
+        fixture.stream.registerResource(colorSourceView,
+                new SemanticResourceDescriptor.TextureView(colorSourceTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         fixture.stream.registerResource(depthTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
-        fixture.stream.registerResource(depthView, new SemanticResourceDescriptor.TextureView(depthTexture, 0, 1));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 4));
+        fixture.stream.registerResource(depthView, new SemanticResourceDescriptor.TextureView(depthTexture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.DEPTH));
         fixture.stream.registerResource(depthResolveTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
         fixture.stream.registerResource(depthResolveView,
-                new SemanticResourceDescriptor.TextureView(depthResolveTexture, 0, 1));
+                new SemanticResourceDescriptor.TextureView(depthResolveTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.DEPTH));
 
         RenderPassState.AttachmentLifecycle colorLifecycle = new RenderPassState.AttachmentLifecycle(
                 RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.DISCARD,
@@ -207,13 +223,14 @@ public final class SemanticReplayOracleSelfTest {
                 RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.DISCARD,
                 Optional.of(depthResolveView), 4);
         RenderPassState resolvePass = new RenderPassState("resolve", List.of(
-                new RenderPassState.ColorAttachment(Optional.of(fixture.view), Optional.of(colorLifecycle),
+                new RenderPassState.ColorAttachment(Optional.of(colorSourceView), Optional.of(colorLifecycle),
                         0.0f, 0.0f, 0.0f, 0.0f)), Optional.of(
                 new RenderPassState.DepthAttachment(depthView, depthLifecycle, 0.0)),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         fixture.stream.beginRenderPass(resolvePass);
         fixture.stream.endRenderPass();
-        require(fixture.assets.contentVersion(fixture.texture) == 1L
+        require(fixture.assets.contentVersion(colorSourceTexture) == 1L
                         && fixture.assets.contentVersion(depthTexture) == 1L,
                 "discarded source attachments did not advance their invalidation versions");
         require(fixture.assets.contentVersion(colorResolveTexture) == 1L
@@ -228,20 +245,26 @@ public final class SemanticReplayOracleSelfTest {
         SemanticResourceId wrongDepthTexture = new SemanticResourceId(10L);
         SemanticResourceId wrongDepthView = new SemanticResourceId(11L);
         wrongColor.stream.registerResource(wrongDepthTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.D32_FLOAT, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
         wrongColor.stream.registerResource(wrongDepthView,
-                new SemanticResourceDescriptor.TextureView(wrongDepthTexture, 0, 1));
+                new SemanticResourceDescriptor.TextureView(wrongDepthTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.DEPTH));
         RenderPassState invalidColorPass = new RenderPassState("invalid-color", List.of(
-                new RenderPassState.ColorAttachment(Optional.of(wrongDepthView), false,
+                new RenderPassState.ColorAttachment(Optional.of(wrongDepthView),
+                        Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(false)),
                         0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         expectFailure(() -> wrongColor.stream.beginRenderPass(invalidColorPass),
                 "depth texture was accepted as a color attachment");
 
         Fixture wrongDepth = new Fixture(false);
         RenderPassState invalidDepthPass = new RenderPassState("invalid-depth", List.of(), Optional.of(
-                new RenderPassState.DepthAttachment(wrongDepth.view, false, 0.0)),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.DepthAttachment(wrongDepth.view,
+                        RenderPassState.AttachmentLifecycle.singleSampledStored(false), 0.0)),
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         expectFailure(() -> wrongDepth.stream.beginRenderPass(invalidDepthPass),
                 "color texture was accepted as a depth attachment");
     }
@@ -250,17 +273,28 @@ public final class SemanticReplayOracleSelfTest {
         Fixture fixture = new Fixture(false);
         SemanticResourceId resolveTexture = new SemanticResourceId(8L);
         SemanticResourceId resolveView = new SemanticResourceId(9L);
+        SemanticResourceId sourceTexture = new SemanticResourceId(14L);
+        SemanticResourceId sourceView = new SemanticResourceId(15L);
+        fixture.stream.registerResource(sourceTexture,
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 4));
+        fixture.stream.registerResource(sourceView,
+                new SemanticResourceDescriptor.TextureView(sourceTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         fixture.stream.registerResource(resolveTexture,
-                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
+                new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                        SemanticTextureDimension.TEXTURE_2D, 1, 1));
         fixture.stream.registerResource(resolveView,
-                new SemanticResourceDescriptor.TextureView(resolveTexture, 0, 1));
+                new SemanticResourceDescriptor.TextureView(resolveTexture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         RenderPassState.AttachmentLifecycle lifecycle = new RenderPassState.AttachmentLifecycle(
                 RenderPassState.LoadOperation.LOAD, RenderPassState.StoreOperation.STORE,
                 Optional.of(resolveView), 4);
         RenderPassState pass = new RenderPassState("resolve-lifetime", List.of(
-                new RenderPassState.ColorAttachment(Optional.of(fixture.view), Optional.of(lifecycle),
+                new RenderPassState.ColorAttachment(Optional.of(sourceView), Optional.of(lifecycle),
                         0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
-                new RenderPassState.RenderArea(0, 0, 16, 16));
+                new RenderPassState.RenderArea(0, 0, 16, 16),
+                new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         fixture.stream.beginRenderPass(pass);
         // A rejected command cannot be followed by a submit on the same
         // stream; the isolated fixture makes that invalid continuation
@@ -349,8 +383,10 @@ public final class SemanticReplayOracleSelfTest {
             stream.registerResource(uniform, new SemanticResourceDescriptor.Buffer(0L, 4096L));
             stream.registerResource(index, new SemanticResourceDescriptor.Buffer(0L, 4096L));
             stream.registerResource(texture,
-                    new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false));
-            stream.registerResource(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1));
+                    new SemanticResourceDescriptor.Texture(0L, SemanticFormat.RGBA8_UNORM, 16, 16, 1, 1, false,
+                            SemanticTextureDimension.TEXTURE_2D, 1, 1));
+            stream.registerResource(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                    SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
             stream.registerResource(sampler, new SemanticResourceDescriptor.Sampler(
                     SemanticResourceDescriptor.AddressMode.REPEAT, SemanticResourceDescriptor.AddressMode.REPEAT,
                     SemanticResourceDescriptor.FilterMode.LINEAR, SemanticResourceDescriptor.FilterMode.LINEAR,
@@ -358,15 +394,17 @@ public final class SemanticReplayOracleSelfTest {
             stream.registerResource(indirect, new SemanticResourceDescriptor.Buffer(0L, 4096L));
             VertexLayout layout = new VertexLayout(16, 0,
                     List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
-            pipeline = new PipelineState("test", new PipelineState.ShaderProgram("vertex", "fragment",
-                    Optional.of("vertex"), Optional.of("fragment"), Map.of(), Set.of(), List.of()),
+            pipeline = new PipelineState("test", new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
+                    Optional.of("vertex"), Optional.of("fragment"), Map.of(), Set.of(), List.of(), Optional.empty()),
                     List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
                     new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
                     List.of(new PipelineState.ColorTarget(Optional.of(SemanticFormat.RGBA8_UNORM), 0xF,
                             Optional.empty())), Optional.empty());
             pass = new RenderPassState("test", List.of(new RenderPassState.ColorAttachment(Optional.of(view),
-                    false, 0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
-                    new RenderPassState.RenderArea(0, 0, 16, 16));
+                    Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(false)),
+                    0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
+                    new RenderPassState.RenderArea(0, 0, 16, 16),
+                    new RenderPassState.Viewport(0, 0, 16, 16, 0.0, 1.0));
         }
 
         private void bindCommon(boolean indexed) {

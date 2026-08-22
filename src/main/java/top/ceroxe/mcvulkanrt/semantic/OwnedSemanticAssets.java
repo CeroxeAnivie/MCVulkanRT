@@ -1,7 +1,9 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -10,7 +12,7 @@ import java.util.Objects;
  * It keeps one current content version per resource and delegates sparse bytes
  * to a paged store; no previous version or command history is retained.
  */
-public final class OwnedSemanticAssets {
+public final class OwnedSemanticAssets implements SemanticAssetView {
     public static final int DEFAULT_PAGE_SIZE = 64 * 1024;
 
     private final int maximumResources;
@@ -44,7 +46,7 @@ public final class OwnedSemanticAssets {
         this.byteStore = new PagedByteStore(maximumOwnedBytes, pageSize);
     }
 
-    public void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
+    public synchronized void register(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(descriptor, "descriptor");
         if (resources.containsKey(id)) {
@@ -67,15 +69,42 @@ public final class OwnedSemanticAssets {
         if (texture != null) texture.dependentViews = updatedDependentViews;
     }
 
-    public SemanticResourceDescriptor descriptor(SemanticResourceId id) {
+    public synchronized SemanticResourceDescriptor descriptor(SemanticResourceId id) {
         return requireOpenResource(id).descriptor;
     }
 
-    public long contentVersion(SemanticResourceId id) {
+    /**
+     * Returns a descriptor for a resource retained by an active capture hold.
+     * The ordinary descriptor lookup remains strict for source-handle callers;
+     * package sealing uses this explicit capture lifetime view.
+     */
+    public synchronized SemanticResourceDescriptor descriptorForCapture(SemanticResourceId id) {
+        SemanticResourceDescriptor descriptor = descriptorForCaptureIfRetained(id);
+        if (descriptor == null) {
+            Objects.requireNonNull(id, "id");
+            if (!resources.containsKey(id)) throw new IllegalStateException("Resource is not registered: " + id.value());
+            throw new IllegalStateException("Resource is closed: " + id.value());
+        }
+        return descriptor;
+    }
+
+    /**
+     * Allocation-free probe used by the package seal hot path. Missing or
+     * already-retired resources are ordinary fail-closed data, not exceptional
+     * control flow; callers that need diagnostics can use the strict method.
+     */
+    public synchronized SemanticResourceDescriptor descriptorForCaptureIfRetained(SemanticResourceId id) {
+        Objects.requireNonNull(id, "id");
+        ResourceEntry entry = resources.get(id);
+        if (entry == null || entry.sourceClosed && !captureHolds.containsKey(id)) return null;
+        return entry.descriptor;
+    }
+
+    public synchronized long contentVersion(SemanticResourceId id) {
         return requireOpenResource(id).contentVersion;
     }
 
-    public ContentPromotion promote(SemanticContentSlice destination, BorrowedByteWindow source) {
+    public synchronized ContentPromotion promote(SemanticContentSlice destination, BorrowedByteWindow source) {
         Objects.requireNonNull(source, "source");
         ResourceEntry entry = requireStorage(destination);
         PagedByteStore.WriteResult result = byteStore.promote(destination,
@@ -83,7 +112,7 @@ public final class OwnedSemanticAssets {
         return recordPromotion(entry, result);
     }
 
-    public ContentPromotion promoteTexture(SemanticTextureRegion destination, BorrowedByteWindow source) {
+    public synchronized ContentPromotion promoteTexture(SemanticTextureRegion destination, BorrowedByteWindow source) {
         Objects.requireNonNull(destination, "destination");
         Objects.requireNonNull(source, "source");
         ResourceEntry entry = requireOpenResource(destination.texture());
@@ -95,7 +124,7 @@ public final class OwnedSemanticAssets {
         return recordPromotion(entry, byteStore.promoteTexture(texture, destination, source));
     }
 
-    public ContentPromotion copy(SemanticContentSlice source, SemanticContentSlice destination) {
+    public synchronized ContentPromotion copy(SemanticContentSlice source, SemanticContentSlice destination) {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(destination, "destination");
         ResourceEntry sourceEntry = requireStorage(source);
@@ -110,7 +139,7 @@ public final class OwnedSemanticAssets {
         return new ContentPromotion(destinationEntry.contentVersion, true, 0L, result.newlyOwnedBytes());
     }
 
-    public void read(SemanticContentSlice source, ByteBuffer destination) {
+    public synchronized void read(SemanticContentSlice source, ByteBuffer destination) {
         requireStorage(source);
         byteStore.read(source, destination);
     }
@@ -122,7 +151,8 @@ public final class OwnedSemanticAssets {
      * projection boundary uses this predicate before constructing an API upload or binding;
      * an unknown range must remain unknown instead of being materialized as zeroes.</p>
      */
-    public boolean hasKnownContent(SemanticContentSlice source) {
+    @Override
+    public synchronized boolean hasKnownContent(SemanticContentSlice source) {
         requireRetainedStorage(source);
         return byteStore.hasKnown(source);
     }
@@ -130,12 +160,13 @@ public final class OwnedSemanticAssets {
     /**
      * Fails closed unless the complete requested range is owned, then reads it exactly once.
      */
-    public void readKnown(SemanticContentSlice source, ByteBuffer destination) {
+    @Override
+    public synchronized void readKnown(SemanticContentSlice source, ByteBuffer destination) {
         requireRetainedStorage(source);
         byteStore.read(source, destination);
     }
 
-    public long markExternallyModified(SemanticResourceId id) {
+    public synchronized long markExternallyModified(SemanticResourceId id) {
         ResourceEntry entry = requireOpenResource(id);
         if (entry.descriptor.contentPlaneCount() == 0) {
             throw new IllegalArgumentException("Resource does not contain mutable storage");
@@ -144,13 +175,13 @@ public final class OwnedSemanticAssets {
         return recordExternalMutation(entry);
     }
 
-    public long markExternallyModified(SemanticContentSlice slice) {
+    public synchronized long markExternallyModified(SemanticContentSlice slice) {
         ResourceEntry entry = requireStorage(slice);
         byteStore.invalidate(slice);
         return recordExternalMutation(entry);
     }
 
-    public long markExternallyModified(SemanticTextureRegion region) {
+    public synchronized long markExternallyModified(SemanticTextureRegion region) {
         Objects.requireNonNull(region, "region");
         ResourceEntry entry = requireOpenResource(region.texture());
         if (!(entry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
@@ -171,7 +202,7 @@ public final class OwnedSemanticAssets {
      * may already be closed while an existing view still legally owns and
      * addresses that storage.</p>
      */
-    public long markTextureViewExternallyModified(SemanticResourceId textureView) {
+    public synchronized long markTextureViewExternallyModified(SemanticResourceId textureView) {
         return markRenderTargetWritten(resolveRenderTargetWrite(textureView));
     }
 
@@ -181,7 +212,7 @@ public final class OwnedSemanticAssets {
      * caches the owned texture entry and exact base-mip planes selected by the
      * already registered generic view descriptor.
      */
-    public RenderTargetWrite resolveRenderTargetWrite(SemanticResourceId textureView) {
+    public synchronized RenderTargetWrite resolveRenderTargetWrite(SemanticResourceId textureView) {
         ResourceEntry viewEntry = requireOpenResource(textureView);
         if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
             throw new IllegalArgumentException("Render-target write does not reference a texture view");
@@ -202,7 +233,7 @@ public final class OwnedSemanticAssets {
      * A source texture may be closed while the view still owns its storage,
      * so attachment validation must not use the public source-handle lookup.
      */
-    public SemanticResourceDescriptor.Texture textureDescriptorForView(SemanticResourceId textureView) {
+    public synchronized SemanticResourceDescriptor.Texture textureDescriptorForView(SemanticResourceId textureView) {
         ResourceEntry viewEntry = requireOpenResource(textureView);
         if (!(viewEntry.descriptor instanceof SemanticResourceDescriptor.TextureView view)) {
             throw new IllegalArgumentException("Attachment does not reference a texture view");
@@ -219,14 +250,14 @@ public final class OwnedSemanticAssets {
      * invalidates only the cached pages of the attached mip. Callers may reuse
      * a token only while the originating view remains bound by an active pass.
      */
-    public long markRenderTargetWritten(RenderTargetWrite target) {
+    public synchronized long markRenderTargetWritten(RenderTargetWrite target) {
         Objects.requireNonNull(target, "target");
         if (target.owner != this) throw new IllegalArgumentException("Render-target token belongs to another asset store");
         byteStore.invalidate(target.keys);
         return recordExternalMutation(target.textureEntry);
     }
 
-    public void close(SemanticResourceId id) {
+    public synchronized void close(SemanticResourceId id) {
         Objects.requireNonNull(id, "id");
         ResourceEntry entry = requireOpenResource(id);
         entry.sourceClosed = true;
@@ -242,7 +273,7 @@ public final class OwnedSemanticAssets {
      * explicit and bounded by the resource table: it does not copy bytes or retain a Minecraft
      * object, it only delays physical release of data already promoted into this store.
      */
-    public void retainForCapture(SemanticResourceId id) {
+    public synchronized void retainForCapture(SemanticResourceId id) {
         Objects.requireNonNull(id, "id");
         ResourceEntry entry = requireRetainedResource(id);
         captureHolds.merge(id, 1, Math::addExact);
@@ -253,7 +284,7 @@ public final class OwnedSemanticAssets {
     }
 
     /** Releases one capture hold and performs any source close that was waiting behind it. */
-    public void releaseCapture(SemanticResourceId id) {
+    public synchronized void releaseCapture(SemanticResourceId id) {
         Objects.requireNonNull(id, "id");
         releaseCaptureHold(id);
         ResourceEntry entry = resources.get(id);
@@ -266,11 +297,48 @@ public final class OwnedSemanticAssets {
         }
     }
 
-    public State state() {
+    public synchronized State state() {
         PagedByteStore.KnownPageState knownPages = byteStore.knownPageState();
         return new State(resources.size(), byteStore.ownedBytes(), maximumResources, maximumOwnedBytes,
                 changedPromotions, unchangedPromotions, sourceBytesCopied, internalTransferBytes,
                 externalMutations, knownPages.fullPages(), knownPages.partialPages());
+    }
+
+    /**
+     * Takes ownership of only the immutable ranges a captured frame can decode. The source store
+     * is locked for the copy, so a following host upload cannot overwrite a matrix while a
+     * downstream consumer is assembling the frame. This is an explicit ownership lift.
+     */
+    public synchronized SemanticAssetView ownedViewFor(Iterable<SemanticContentSlice> requested) {
+        Objects.requireNonNull(requested, "requested");
+        return new OwnedView(byteStore.frameView(requested));
+    }
+
+    /** Stable byte view used by a downstream execution worker. */
+    public static final class OwnedView implements SemanticAssetView, AutoCloseable {
+        private final PagedByteStore.FrameView frameView;
+
+        private OwnedView(PagedByteStore.FrameView frameView) {
+            this.frameView = Objects.requireNonNull(frameView, "frameView");
+        }
+
+        @Override
+        public boolean hasKnownContent(SemanticContentSlice source) {
+            return frameView.hasKnown(source);
+        }
+
+        @Override
+        public void readKnown(SemanticContentSlice source, ByteBuffer destination) {
+            frameView.read(source, destination);
+        }
+
+        @Override
+        public long ownedBytes() {
+            return frameView.ownedBytes();
+        }
+
+        @Override
+        public void close() { frameView.close(); }
     }
 
     private ContentPromotion recordPromotion(ResourceEntry entry, PagedByteStore.WriteResult result) {

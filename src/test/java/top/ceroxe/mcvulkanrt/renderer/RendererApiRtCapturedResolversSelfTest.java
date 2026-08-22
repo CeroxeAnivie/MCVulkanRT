@@ -27,6 +27,8 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AffineTransform3x4;
 import top.ceroxe.rt.renderer.api.FrameOutputFormat;
 
@@ -46,7 +48,7 @@ public final class RendererApiRtCapturedResolversSelfTest {
         try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(matrix)) {
             assets.promote(new SemanticContentSlice(uniformId, 0, 0, 64), borrowed);
         }
-        RtCaptureCoordinator.CapturedDraw draw = draw(uniformId);
+        SemanticWorldFrame.Draw draw = draw(uniformId);
         var resolver = RendererApiRtCapturedResolvers.drawInputs(new RendererApiRtCapturedResolvers.TransformSpec(
                 "Transform", 0L, RendererApiRtCapturedResolvers.MatrixEncoding.ROW_MAJOR_4X4,
                 RendererApiRtCapturedResolvers.ByteOrderMode.LITTLE_ENDIAN, 0xff, 2, false, false));
@@ -65,7 +67,7 @@ public final class RendererApiRtCapturedResolversSelfTest {
                 "Transform", 0L, RendererApiRtCapturedResolvers.MatrixEncoding.ROW_MAJOR_4X4,
                 RendererApiRtCapturedResolvers.ByteOrderMode.LITTLE_ENDIAN, 0x100, 0, false, false));
         new RendererApiRtCapturedResolvers.FrameSpec(900L, 3, FrameOutputFormat.SDR_RGBA8, Map.of(), () -> true);
-        CapturedViewState view = new CapturedViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
+        SemanticViewState view = new SemanticViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
                 "AIR", false, identity(), identity());
         ByteBuffer framePayload = RendererApiRtFramePayloads.cameraStateV1(view);
         require(framePayload.remaining() == RendererApiRtFramePayloads.CAMERA_STATE_V1_BYTES,
@@ -85,16 +87,16 @@ public final class RendererApiRtCapturedResolversSelfTest {
         System.out.println("RENDERER_API_RT_CAPTURED_RESOLVERS_OK");
     }
 
-    private static RtCaptureCoordinator.CapturedDraw draw(SemanticResourceId uniformId) {
-        return new RtCaptureCoordinator.CapturedDraw(capturedPipeline(), List.of(), null, null,
-                List.of(new RtCaptureCoordinator.UniformBinding("Transform", uniformId, 0L, 64L)), List.of(),
+    private static SemanticWorldFrame.Draw draw(SemanticResourceId uniformId) {
+        return new SemanticWorldFrame.Draw(capturedPipeline(), List.of(), null, null,
+                List.of(new SemanticWorldFrame.UniformBinding("Transform", uniformId, 0L, 64L, false, -1)), List.of(),
                 false, 0, 0, 0, 0, 0, 0, 3, 1, 0, false);
     }
 
     private static PipelineState capturedPipeline() {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                "captured-vertex", "captured-fragment", Optional.of("void main() {}"),
-                Optional.of("void main() {}"), Map.of(), Set.of(), List.of());
+                "captured-vertex", "captured-fragment", "main", "main", Optional.of("void main() {}"),
+                Optional.of("void main() {}"), Map.of(), Set.of(), List.of(), Optional.empty());
         return new PipelineState("captured", shaders,
                 List.of(new PipelineState.VertexBinding(0, new VertexLayout(12, 0,
                         List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT))))),

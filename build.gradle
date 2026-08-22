@@ -149,10 +149,18 @@ tasks.register('semanticAssetOwnershipSelfTest', JavaExec) {
 
 tasks.register('semanticCommandStreamSelfTest', JavaExec) {
     group = 'verification'
-    description = 'Verifies synchronous complete draw state without command history or per-draw packets.'
+    description = 'Verifies synchronous complete draw state before immutable frame packaging.'
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticCommandStreamSelfTest'
+}
+
+tasks.register('semanticFramePackageSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies immutable frame intervals, submission counts, ownership release, and independent event audit.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticFramePackageSelfTest'
 }
 
 tasks.register('semanticReplayOracleSelfTest', JavaExec) {
@@ -298,6 +306,8 @@ tasks.register('verifyBorrowedCaptureSources') {
     doLast {
         def encoderMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.java')
                 .getText('UTF-8')
+        def commandEncoderMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTCommandEncoderMixin.java')
+                .getText('UTF-8')
         def requiredTargets = [
                 ['method = "createRenderPass"', 1],
                 ['method = "clearColorTexture"', 1],
@@ -326,6 +336,10 @@ tasks.register('verifyBorrowedCaptureSources') {
             if (actual != expected) {
                 throw new GradleException("Physical capture target mismatch: token=${token}, expected=${expected}, actual=${actual}")
             }
+        }
+        if (commandEncoderMixin.count('method = "writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V"') != 2
+                || commandEncoderMixin.count('writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V') != 1) {
+            throw new GradleException('NativeImage texture capture target mismatch')
         }
         def terminalCaptureForward = 'BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);'
         def terminalRtForward = 'RendererApiRuntime.current().terminalCommandsSubmitted();'
@@ -427,7 +441,10 @@ tasks.register('verifySemanticFoundationSources') {
         }
         def approvedCopyOwners = [
                 'PagedByteStore.java',
-                'CurrentDrawBindings.java'
+                'CurrentDrawBindings.java',
+                // Matrix snapshots are immutable semantic facts; this is the sole boundary
+                // where caller-owned camera arrays are copied into the frame value.
+                'SemanticViewState.java'
         ] as Set
         sourceByFile.each { source, text ->
             if (text.contains('System.arraycopy') && !approvedCopyOwners.contains(source.name)) {
@@ -485,6 +502,7 @@ tasks.register('verifyCaptureCandidate') {
                     'top/ceroxe/mcvulkanrt/bridge/MinecraftSemanticMappings.class',
                     'top/ceroxe/mcvulkanrt/bridge/SemanticSubmissionAdapter.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTCommandEncoderMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlRenderPassMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlPersistentTransientMemoryMixin.class',
@@ -547,6 +565,7 @@ tasks.register('semanticFoundationCheck') {
     description = 'Runs all platform-independent semantic ownership and synchronous-stream gates.'
     dependsOn tasks.named('semanticAssetOwnershipSelfTest')
     dependsOn tasks.named('semanticCommandStreamSelfTest')
+    dependsOn tasks.named('semanticFramePackageSelfTest')
     dependsOn tasks.named('semanticReplayOracleSelfTest')
     dependsOn tasks.named('semanticFrameTraceSelfTest')
     dependsOn tasks.named('identityResourceTableSelfTest')

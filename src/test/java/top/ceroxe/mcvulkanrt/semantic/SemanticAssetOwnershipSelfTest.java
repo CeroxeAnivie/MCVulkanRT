@@ -5,6 +5,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.Executor;
 
@@ -17,7 +18,9 @@ public final class SemanticAssetOwnershipSelfTest {
         verifyWholePageKnowledgeStaysBitmapFreeUntilPartialStateIsRequired();
         verifyTextureRegionPromotion();
         verifyOwnedCopiesAndInvalidation();
+        verifyFrameSnapshotUsesCopyOnWritePages();
         verifyTextureViewRetainsClosedTextureStorage();
+        verifyCaptureDescriptorSurvivesSourceClose();
         verifyRenderTargetInvalidationIsConfinedToAttachedMip();
         verifyLayeredRegionInvalidationAndSingleLayerPromotionGate();
         verifyRepeatedRenderTargetWritesPreserveUnrelatedOwnedContent();
@@ -31,9 +34,10 @@ public final class SemanticAssetOwnershipSelfTest {
         OwnedSemanticAssets assets = new OwnedSemanticAssets(2, 32 * 1024L, 256);
         SemanticResourceId textureId = new SemanticResourceId(5L);
         SemanticResourceDescriptor.Texture texture = new SemanticResourceDescriptor.Texture(0L,
-                SemanticFormat.RGBA8_UNORM, 64, 4, 1, 1, false);
+                SemanticFormat.RGBA8_UNORM, 64, 4, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
         assets.register(textureId, texture);
-        SemanticTextureRegion region = new SemanticTextureRegion(textureId, 0, 0, 1, 0, 62, 4);
+        SemanticTextureRegion region = new SemanticTextureRegion(textureId, 0, 0, 1, 0, 0, 62, 4);
         byte[] pixels = new byte[62 * 4 * 4];
         for (int i = 0; i < pixels.length; ++i) pixels[i] = (byte)(i * 17);
 
@@ -51,7 +55,7 @@ public final class SemanticAssetOwnershipSelfTest {
         require(Arrays.equals(pixels, readTextureRegion(assets, texture, region)),
                 "texture row layout changed during ownership promotion");
 
-        SemanticTextureRegion invalidated = new SemanticTextureRegion(textureId, 0, 0, 10, 1, 4, 1);
+        SemanticTextureRegion invalidated = new SemanticTextureRegion(textureId, 0, 0, 1, 10, 1, 4, 1);
         assets.markExternallyModified(invalidated);
         expectFailure(() -> readTextureRegion(assets, texture, region),
                 "partially invalidated texture content remained fully readable");
@@ -192,6 +196,45 @@ public final class SemanticAssetOwnershipSelfTest {
                 "resource close retained owned pages");
     }
 
+    private static void verifyFrameSnapshotUsesCopyOnWritePages() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(1, 4096L, 256);
+        SemanticResourceId id = new SemanticResourceId(12L);
+        SemanticResourceDescriptor.Buffer descriptor = new SemanticResourceDescriptor.Buffer(0L, 256L);
+        SemanticContentSlice slice = new SemanticContentSlice(id, 0, 0L, 256L);
+        assets.register(id, descriptor);
+        byte[] first = new byte[256];
+        Arrays.fill(first, (byte) 7);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(first))) {
+            assets.promote(slice, borrowed);
+        }
+        long ownedBeforeSnapshot = assets.state().ownedBytes();
+        AutoCloseable closable = (AutoCloseable) assets.ownedViewFor(List.of(slice));
+        SemanticAssetView view = (SemanticAssetView) closable;
+
+        byte[] second = new byte[256];
+        Arrays.fill(second, (byte) 9);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(ByteBuffer.wrap(second))) {
+            assets.promote(slice, borrowed);
+        }
+        ByteBuffer oldView = ByteBuffer.allocate(256);
+        view.readKnown(slice, oldView);
+        require(oldView.array()[0] == 7, "frame snapshot observed a later source mutation");
+        ByteBuffer current = ByteBuffer.allocate(256);
+        assets.read(slice, current);
+        require(current.array()[0] == 9, "live owned store did not receive the later mutation");
+        require(assets.state().ownedBytes() == ownedBeforeSnapshot * 2L,
+                "copy-on-write did not account for one pinned replacement page");
+
+        try {
+            closable.close();
+        } catch (Exception failure) {
+            throw new AssertionError("frame snapshot close failed", failure);
+        }
+        assets.close(id);
+        require(assets.state().ownedBytes() == 0L,
+                "closing a frame snapshot left detached pages resident");
+    }
+
     private static void verifyHardCapacityLimits() {
         OwnedSemanticAssets resourceLimited = new OwnedSemanticAssets(1, 4096L, 256);
         resourceLimited.register(new SemanticResourceId(20L), new SemanticResourceDescriptor.Buffer(0L, 1L));
@@ -215,9 +258,11 @@ public final class SemanticAssetOwnershipSelfTest {
         SemanticResourceId view = new SemanticResourceId(31L);
         SemanticResourceId lateView = new SemanticResourceId(32L);
         SemanticResourceDescriptor.Texture descriptor = new SemanticResourceDescriptor.Texture(0L,
-                SemanticFormat.RGBA8_UNORM, 4, 4, 1, 1, false);
+                SemanticFormat.RGBA8_UNORM, 4, 4, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
         assets.register(texture, descriptor);
-        assets.register(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1));
+        assets.register(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         try (BorrowedByteWindow bytes = BorrowedByteWindow.open(ByteBuffer.wrap(new byte[] {1, 2, 3, 4}))) {
             assets.promote(new SemanticContentSlice(texture, 0, 0L, 4L), bytes);
         }
@@ -227,7 +272,8 @@ public final class SemanticAssetOwnershipSelfTest {
                 "closing a viewed texture released storage still owned by its view");
         expectFailure(() -> assets.descriptor(texture), "closed texture handle remained directly accessible");
         expectFailure(() -> assets.register(lateView,
-                new SemanticResourceDescriptor.TextureView(texture, 0, 1)),
+                new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                        SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR)),
                 "a new view was created from a closed texture handle");
 
         assets.close(view);
@@ -235,18 +281,37 @@ public final class SemanticAssetOwnershipSelfTest {
                 "closing the last view did not release retained texture storage");
     }
 
+    private static void verifyCaptureDescriptorSurvivesSourceClose() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(2, 256L);
+        SemanticResourceId buffer = new SemanticResourceId(90L);
+        SemanticResourceDescriptor.Buffer descriptor = new SemanticResourceDescriptor.Buffer(0L, 16L);
+        assets.register(buffer, descriptor);
+        assets.retainForCapture(buffer);
+        assets.close(buffer);
+        require(assets.descriptorForCapture(buffer).equals(descriptor),
+                "capture hold did not preserve the closed resource descriptor");
+        expectFailure(() -> assets.descriptor(buffer),
+                "ordinary descriptor lookup crossed a closed source lifetime");
+        assets.releaseCapture(buffer);
+        require(assets.state().resources() == 0,
+                "capture descriptor release did not retire the closed resource");
+    }
+
     private static void verifyRepeatedRenderTargetWritesPreserveUnrelatedOwnedContent() {
         OwnedSemanticAssets assets = new OwnedSemanticAssets(4, 4096L, 256);
         SemanticResourceDescriptor.Texture descriptor = new SemanticResourceDescriptor.Texture(0L,
-                SemanticFormat.RGBA8_UNORM, 4, 4, 1, 1, false);
+                SemanticFormat.RGBA8_UNORM, 4, 4, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
         SemanticResourceId renderedTexture = new SemanticResourceId(40L);
         SemanticResourceId renderedView = new SemanticResourceId(41L);
         SemanticResourceId retainedTexture = new SemanticResourceId(42L);
         SemanticResourceId retainedView = new SemanticResourceId(43L);
         assets.register(renderedTexture, descriptor);
-        assets.register(renderedView, new SemanticResourceDescriptor.TextureView(renderedTexture, 0, 1));
+        assets.register(renderedView, new SemanticResourceDescriptor.TextureView(renderedTexture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         assets.register(retainedTexture, descriptor);
-        assets.register(retainedView, new SemanticResourceDescriptor.TextureView(retainedTexture, 0, 1));
+        assets.register(retainedView, new SemanticResourceDescriptor.TextureView(retainedTexture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
 
         SemanticContentSlice renderedBytes = new SemanticContentSlice(renderedTexture, 0, 0L, 4L);
         SemanticContentSlice retainedBytes = new SemanticContentSlice(retainedTexture, 0, 0L, 4L);
@@ -281,9 +346,11 @@ public final class SemanticAssetOwnershipSelfTest {
         SemanticResourceId textureId = new SemanticResourceId(44L);
         SemanticResourceId attachmentView = new SemanticResourceId(45L);
         SemanticResourceDescriptor.Texture texture = new SemanticResourceDescriptor.Texture(0L,
-                SemanticFormat.RGBA8_UNORM, 8, 8, 2, 3, false);
+                SemanticFormat.RGBA8_UNORM, 8, 8, 2, 3, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
         assets.register(textureId, texture);
-        assets.register(attachmentView, new SemanticResourceDescriptor.TextureView(textureId, 1, 2));
+        assets.register(attachmentView, new SemanticResourceDescriptor.TextureView(textureId, 1, 2, 0, 2,
+                SemanticTextureViewDimension.TEXTURE_2D_ARRAY, SemanticTextureAspect.COLOR));
 
         SemanticContentSlice attachedLayerZero = texturePlane(textureId, texture, 1, 0);
         SemanticContentSlice attachedLayerOne = texturePlane(textureId, texture, 1, 1);
@@ -311,7 +378,8 @@ public final class SemanticAssetOwnershipSelfTest {
         OwnedSemanticAssets assets = new OwnedSemanticAssets(1, 32 * 1024L, 256);
         SemanticResourceId textureId = new SemanticResourceId(46L);
         SemanticResourceDescriptor.Texture texture = new SemanticResourceDescriptor.Texture(0L,
-                SemanticFormat.RGBA8_UNORM, 4, 4, 3, 1, false);
+                SemanticFormat.RGBA8_UNORM, 4, 4, 3, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
         assets.register(textureId, texture);
         SemanticContentSlice retainedLayer = texturePlane(textureId, texture, 0, 0);
         SemanticContentSlice changedLayerOne = texturePlane(textureId, texture, 0, 1);

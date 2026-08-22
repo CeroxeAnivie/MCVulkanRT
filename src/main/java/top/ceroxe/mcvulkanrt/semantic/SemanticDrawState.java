@@ -28,6 +28,15 @@ public interface SemanticDrawState {
 
     long uniformLength(int index);
 
+    /** True only for an immediate binding whose lifetime ends with this physical draw. */
+    default boolean uniformDynamic(int index) {
+        return false;
+    }
+
+    default int uniformArrayElement(int index) {
+        return -1;
+    }
+
     int textureCount();
 
     String textureName(int index);
@@ -35,6 +44,10 @@ public interface SemanticDrawState {
     SemanticResourceId textureView(int index);
 
     SemanticResourceId sampler(int index);
+
+    default int textureArrayElement(int index) {
+        return -1;
+    }
 
     boolean scissorEnabled();
 

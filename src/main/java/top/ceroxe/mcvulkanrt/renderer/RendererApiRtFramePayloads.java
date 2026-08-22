@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
 
 /** Canonical, provider-independent encodings for captured frame-global facts. */
 public final class RendererApiRtFramePayloads {
@@ -18,7 +19,7 @@ public final class RendererApiRtFramePayloads {
      * category. The fixed-size medium field is bounded so a malformed or unbounded label cannot
      * allocate on the render path.
      */
-    public static ByteBuffer cameraStateV1(CapturedViewState view) {
+    public static ByteBuffer cameraStateV1(SemanticViewState view) {
         Objects.requireNonNull(view, "view");
         byte[] medium = view.medium().getBytes(StandardCharsets.UTF_8);
         if (medium.length > 32) throw new IllegalArgumentException("captured frame medium exceeds 32 UTF-8 bytes");

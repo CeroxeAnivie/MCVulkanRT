@@ -99,6 +99,16 @@ public final class RendererApiG2ToG3SelfTest {
                 projector.resourceContentPromoted(sourceSlice, promotion, borrowed);
             }
             projector.submitted(1L, 1L);
+            RendererApiExecutionBatch pending = projector.pendingCommandBatch();
+            require(pending != null, "projector did not publish its owned generic upload batch");
+            ResourceTransactionEvidence publication = session.submitProviderResources(
+                    pending.resourceTransaction());
+            require(publication.outcome() == ResourceTransactionEvidence.Outcome.ACCEPTED,
+                    "owned generic resource publication was not accepted");
+            projector.acknowledgeChangedResources(pending.changedResources());
+            CommandExecutionEvidence upload = session.submitProjectedCommands(pending);
+            require(upload.outcome().accepted(), "owned generic upload batch was not accepted");
+            projector.acknowledgeCommandBatch(pending, upload.transactionSequence());
 
             require(Arrays.equals(backend.writeBytes(positionsId.value()), expectedOwnedBytes),
                     "G2-owned vertex bytes did not reach the G3 upload exactly");

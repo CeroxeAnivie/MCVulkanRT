@@ -166,8 +166,10 @@ public final class SemanticFrameTraceSelfTest {
         SemanticResourceId view = new SemanticResourceId(3L);
         stream.registerResource(buffer, new SemanticResourceDescriptor.Buffer(0L, 4096L));
         stream.registerResource(texture, new SemanticResourceDescriptor.Texture(
-                0L, SemanticFormat.RGBA8_UNORM, 1, 1, 1, 1, false));
-        stream.registerResource(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1));
+                0L, SemanticFormat.RGBA8_UNORM, 1, 1, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1));
+        stream.registerResource(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         ByteBuffer bytes = ByteBuffer.allocate(8);
         bytes.put(0, value);
         try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(bytes)) {
@@ -176,16 +178,18 @@ public final class SemanticFrameTraceSelfTest {
         VertexLayout layout = new VertexLayout(16, 0,
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
         PipelineState pipeline = new PipelineState("trace-test", new PipelineState.ShaderProgram(
-                "vertex", "fragment", Optional.of("vertex"), Optional.of("fragment"),
-                Map.of(), Set.of(), List.of()), List.of(new PipelineState.VertexBinding(0, layout)),
+                "vertex", "fragment", "main", "main", Optional.of("vertex"), Optional.of("fragment"),
+                Map.of(), Set.of(), List.of(), Optional.empty()), List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
                 List.of(new PipelineState.ColorTarget(Optional.of(SemanticFormat.RGBA8_UNORM),
                         0xF, Optional.empty())), Optional.empty());
         RenderPassState pass = new RenderPassState("trace-test",
                 List.of(new RenderPassState.ColorAttachment(Optional.of(view),
-                        false, 0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
-                new RenderPassState.RenderArea(0, 0, 1, 1));
+                        Optional.of(RenderPassState.AttachmentLifecycle.singleSampledStored(false)),
+                        0.0f, 0.0f, 0.0f, 0.0f)), Optional.empty(),
+                new RenderPassState.RenderArea(0, 0, 1, 1),
+                new RenderPassState.Viewport(0, 0, 1, 1, 0.0, 1.0));
         stream.beginRenderPass(pass);
         stream.bindPipeline(pipeline);
         stream.bindVertexBuffer(0, buffer, 0L, 1024L);
@@ -207,8 +211,10 @@ public final class SemanticFrameTraceSelfTest {
         SemanticResourceId view = new SemanticResourceId(3L);
         oracle.resourceRegistered(buffer, new SemanticResourceDescriptor.Buffer(0L, 8L));
         oracle.resourceRegistered(texture, new SemanticResourceDescriptor.Texture(
-                0L, SemanticFormat.RGBA8_UNORM, 1, 1, 1, 1, false));
-        oracle.resourceRegistered(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1));
+                0L, SemanticFormat.RGBA8_UNORM, 1, 1, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1));
+        oracle.resourceRegistered(view, new SemanticResourceDescriptor.TextureView(texture, 0, 1, 0, 1,
+                SemanticTextureViewDimension.TEXTURE_2D, SemanticTextureAspect.COLOR));
         ByteBuffer bytes = ByteBuffer.allocate(8);
         bytes.put(0, value);
         try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(bytes)) {

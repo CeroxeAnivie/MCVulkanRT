@@ -5,9 +5,14 @@ import java.util.BitSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Collections;
+import java.util.List;
+import java.util.ArrayList;
 
 /** Sparse, bounded current-content storage shared by all semantic resources. */
 final class PagedByteStore {
@@ -15,6 +20,8 @@ final class PagedByteStore {
     private final int pageSize;
     private final byte[] transferScratch;
     private final Map<ContentKey, PagedContent> contentByPlane = new HashMap<>();
+    /** Pages detached by copy-on-write but still retained by an immutable frame view. */
+    private final Set<OwnedPage> detachedPages = Collections.newSetFromMap(new IdentityHashMap<>());
     /*
      * Render-target writes carry a new semantic version on every draw. Keeping a
      * resource-local index prevents one such write from scanning every texture
@@ -125,6 +132,133 @@ final class PagedByteStore {
             absoluteOffset += chunk;
             written += chunk;
         }
+    }
+
+    /**
+     * Creates a zero-copy immutable view of the requested ranges.
+     *
+     * <p>The old implementation copied every requested range into a new byte array at the
+     * terminal OpenGL callback.  That made the callback proportional to the whole Minecraft
+     * frame.  A frame view pins the already-owned pages instead; later promotions or invalidations
+     * clone only pages that are actually about to change.</p>
+     */
+    FrameView frameView(Iterable<SemanticContentSlice> requested) {
+        Objects.requireNonNull(requested, "requested");
+        LinkedHashMap<SliceKey, FrameSlice> slices = new LinkedHashMap<>();
+        IdentityHashMap<OwnedPage, Boolean> pinned = new IdentityHashMap<>();
+        try {
+            for (SemanticContentSlice slice : requested) {
+                Objects.requireNonNull(slice, "requested slice");
+                SliceKey key = new SliceKey(slice.resource(), slice.plane(), slice.offset(), slice.length());
+                if (slices.containsKey(key)) continue;
+                requireKnown(slice);
+                FrameSlice frameSlice = frameSlice(slice, pinned);
+                slices.put(key, frameSlice);
+            }
+            return new FrameView(this, List.copyOf(slices.values()), List.copyOf(pinned.keySet()));
+        } catch (RuntimeException failure) {
+            releaseSnapshotPages(pinned.keySet());
+            throw failure;
+        }
+    }
+
+    private FrameSlice frameSlice(SemanticContentSlice slice, IdentityHashMap<OwnedPage, Boolean> pinned) {
+        if (slice.length() == 0L) return new FrameSlice(slice.resource(), slice.plane(),
+                slice.offset(), slice.length(), 0L, List.of());
+        ContentKey key = new ContentKey(slice.resource(), slice.plane());
+        PagedContent content = contentByPlane.get(key);
+        if (content == null) throw new IllegalStateException("Source content has not been promoted");
+        long firstPage = slice.offset() / pageSize;
+        long lastPage = (Math.addExact(slice.offset(), slice.length()) - 1L) / pageSize;
+        ArrayList<OwnedPage> pages = new ArrayList<>(Math.toIntExact(lastPage - firstPage + 1L));
+        for (long pageIndex = firstPage; pageIndex <= lastPage; ++pageIndex) {
+            OwnedPage page = content.pages.get(pageIndex);
+            if (page == null) throw new IllegalStateException("Source content has an unknown page");
+            page.snapshotRefs = Math.addExact(page.snapshotRefs, 1);
+            pinned.put(page, Boolean.TRUE);
+            pages.add(page);
+        }
+        return new FrameSlice(slice.resource(), slice.plane(), slice.offset(), slice.length(),
+                firstPage, List.copyOf(pages));
+    }
+
+    private synchronized void releaseSnapshotPages(Iterable<OwnedPage> pages) {
+        for (OwnedPage page : pages) {
+            if (page.snapshotRefs <= 0) throw new IllegalStateException("frame-view page pin underflow");
+            --page.snapshotRefs;
+            if (page.snapshotRefs == 0 && detachedPages.remove(page)) {
+                ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+            }
+        }
+    }
+
+    /** Immutable page-backed content view used by one worker-owned frame. */
+    static final class FrameView implements AutoCloseable {
+        private final PagedByteStore owner;
+        private final List<FrameSlice> slices;
+        private final List<OwnedPage> pinnedPages;
+        private boolean closed;
+
+        private FrameView(PagedByteStore owner, List<FrameSlice> slices, List<OwnedPage> pinnedPages) {
+            this.owner = owner;
+            this.slices = slices;
+            this.pinnedPages = pinnedPages;
+        }
+
+        boolean hasKnown(SemanticContentSlice source) {
+            return find(source) != null;
+        }
+
+        void read(SemanticContentSlice source, ByteBuffer destination) {
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(destination, "destination");
+            FrameSlice value = find(source);
+            if (value == null) throw new IllegalStateException("frame view does not contain bytes: " + source);
+            if (destination.remaining() < source.length()) {
+                throw new IllegalArgumentException("Destination does not have enough remaining bytes");
+            }
+            if (source.length() == 0L) return;
+            long absolute = source.offset();
+            int written = 0;
+            while (written < source.length()) {
+                int pageIndex = Math.toIntExact(absolute / owner.pageSize - value.firstPage);
+                OwnedPage page = value.pages.get(pageIndex);
+                int pageOffset = Math.toIntExact(absolute % owner.pageSize);
+                int chunk = Math.min(Math.toIntExact(source.length() - written), page.data.length - pageOffset);
+                destination.put(page.data, pageOffset, chunk);
+                absolute += chunk;
+                written += chunk;
+            }
+        }
+
+        long ownedBytes() {
+            long total = 0L;
+            for (OwnedPage page : pinnedPages) total = Math.addExact(total, page.data.length);
+            return total;
+        }
+
+        private FrameSlice find(SemanticContentSlice source) {
+            long end = Math.addExact(source.offset(), source.length());
+            for (FrameSlice value : slices) {
+                if (!value.resource.equals(source.resource()) || value.plane != source.plane()) continue;
+                if (source.offset() >= value.offset && end <= Math.addExact(value.offset, value.length)) return value;
+            }
+            return null;
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            owner.releaseSnapshotPages(pinnedPages);
+        }
+    }
+
+    private record SliceKey(SemanticResourceId resource, int plane, long offset, long length) {
+    }
+
+    private record FrameSlice(SemanticResourceId resource, int plane, long offset, long length,
+            long firstPage, List<OwnedPage> pages) {
     }
 
     boolean hasKnown(SemanticContentSlice source) {
@@ -287,6 +421,7 @@ final class PagedByteStore {
             boolean known = page.hasKnownRange(pageOffset, chunk);
             if (!known || !bytesEqual(page.data, pageOffset, transferScratch, 0, chunk)) {
                 changed = true;
+                page = writablePage(content, absoluteOffset / pageSize);
                 System.arraycopy(transferScratch, 0, page.data, pageOffset, chunk);
                 page.markKnown(pageOffset, chunk);
             }
@@ -378,6 +513,7 @@ final class PagedByteStore {
             OwnedPage page = destination.pages.get(offset / pageSize);
             int pageOffset = (int)(offset % pageSize);
             int chunk = Math.min(length - copied, page.data.length - pageOffset);
+            page = writablePage(destination, offset / pageSize);
             System.arraycopy(transferScratch, copied, page.data, pageOffset, chunk);
             page.markKnown(pageOffset, chunk);
             offset += chunk;
@@ -407,9 +543,10 @@ final class PagedByteStore {
             int pageCapacity = page != null ? page.data.length : pageSize;
             int chunk = (int)Math.min(remaining, pageCapacity - pageOffset);
             if (page != null) {
+                page = writablePage(content, pageIndex);
                 if (!page.clearKnown(pageOffset, chunk)) {
                     content.pages.remove(pageIndex);
-                    ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+                    discardCurrentPage(page);
                 }
             }
             absoluteOffset += chunk;
@@ -435,9 +572,26 @@ final class PagedByteStore {
         if (keys.isEmpty()) contentKeysByResource.remove(key.resource());
     }
 
+    private OwnedPage writablePage(PagedContent content, long pageIndex) {
+        OwnedPage page = content.pages.get(pageIndex);
+        if (page == null) throw new IllegalStateException("content page is missing: " + pageIndex);
+        if (page.snapshotRefs == 0) return page;
+        OwnedPage copy = page.copy();
+        content.pages.put(pageIndex, copy);
+        detachedPages.add(page);
+        ownedBytes = Math.addExact(ownedBytes, copy.charge);
+        return copy;
+    }
+
+    private void discardCurrentPage(OwnedPage page) {
+        if (page.snapshotRefs == 0) ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+        else detachedPages.add(page);
+    }
+
     private void release(PagedContent content) {
         for (OwnedPage page : content.pages.values()) {
-            ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+            if (page.snapshotRefs == 0) ownedBytes = Math.subtractExact(ownedBytes, page.charge);
+            else detachedPages.add(page);
         }
     }
 
@@ -463,6 +617,7 @@ final class PagedByteStore {
 
         private final byte[] data;
         private final long charge;
+        private int snapshotRefs;
         /*
          * Terrain uploads normally cover whole pages.  Eagerly constructing a
          * bit per byte for those pages used an additional 12.5% heap and was
@@ -481,6 +636,16 @@ final class PagedByteStore {
         private OwnedPage(int bytes) {
             this.data = new byte[bytes];
             this.charge = charge(bytes);
+        }
+
+        private OwnedPage copy() {
+            OwnedPage copy = new OwnedPage(data.length);
+            System.arraycopy(data, 0, copy.data, 0, data.length);
+            copy.fullyKnown = fullyKnown;
+            copy.compactRanges = compactRanges == null ? null : compactRanges.clone();
+            copy.compactRangeCount = compactRangeCount;
+            copy.sparseKnown = sparseKnown == null ? null : (BitSet)sparseKnown.clone();
+            return copy;
         }
 
         private boolean hasKnownRange(int offset, int length) {

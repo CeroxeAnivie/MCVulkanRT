@@ -4,11 +4,15 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticAssetView;
+import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AccelerationStructureIndexFormat;
 import top.ceroxe.rt.renderer.api.AccelerationStructureTriangleGeometry;
 import top.ceroxe.rt.renderer.api.ByteRange;
@@ -148,6 +152,20 @@ public final class RayTracingGeometryMapper {
     public static MappedGeometry map(RendererApiResourceTable resources, SemanticDrawState state,
             int baseVertex, int firstElement, int elementCount, int instanceCount, int firstInstance,
             boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, PositionBinding position) {
+        return map(resources, state, baseVertex, firstElement, elementCount, instanceCount, firstInstance,
+                indexed, indexEncoding, position, null);
+    }
+
+    /**
+     * Maps a draw with an optional owned-byte view.  The view is used only to tighten indexed
+     * shader-source ranges from the maximum referenced index; the API index buffer remains the
+     * authoritative execution input.  Keeping this refinement at the geometry boundary prevents
+     * a reusable arena's untouched tail from becoming an artificial frame dependency.
+     */
+    private static MappedGeometry map(RendererApiResourceTable resources, SemanticDrawState state,
+            int baseVertex, int firstElement, int elementCount, int instanceCount, int firstInstance,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, PositionBinding position,
+            SemanticAssetView assets) {
         Objects.requireNonNull(resources, "resources");
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(position, "position");
@@ -258,6 +276,32 @@ public final class RayTracingGeometryMapper {
             apiIndexFormat = AccelerationStructureIndexFormat.UINT32;
             elementCount = generatedIndexCount;
         }
+        if (indexed && assets != null) {
+            if (indexLength > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("indexed draw index range is too large to inspect");
+            }
+            SemanticContentSlice indexSlice = new SemanticContentSlice(indexId, 0, indexOffset, indexLength);
+            if (!assets.hasKnownContent(indexSlice)) {
+                throw new IllegalArgumentException("indexed draw index bytes are not owned: " + indexSlice);
+            }
+            ByteBuffer indexBytes = ByteBuffer.allocate(Math.toIntExact(indexLength))
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            assets.readKnown(indexSlice, indexBytes);
+            indexBytes.flip();
+            long maximumIndex = 0L;
+            for (int index = 0; index < elementCount; ++index) {
+                long value = indexEncoding == SemanticDrawState.IndexEncoding.UINT16
+                        ? Short.toUnsignedLong(indexBytes.getShort())
+                        : Integer.toUnsignedLong(indexBytes.getInt());
+                maximumIndex = Math.max(maximumIndex, value);
+            }
+            if (maximumIndex >= vertexCount) {
+                throw new IllegalArgumentException("indexed draw references a vertex outside its binding: maxIndex="
+                        + maximumIndex + " vertexCount=" + vertexCount);
+            }
+            vertexCount = Math.toIntExact(Math.addExact(maximumIndex, 1L));
+            geometryBytes = Math.multiplyExact((long) vertexCount, layout.stride());
+        }
         long vertexVersion = resources.contentVersion(vertexId);
         if (vertexVersion < 0L) throw new IllegalArgumentException("vertex content was not captured");
         ResourceSlice.BufferSlice vertices = new ResourceSlice.BufferSlice(resources.buffer(vertexId),
@@ -272,10 +316,12 @@ public final class RayTracingGeometryMapper {
         GeometryKey key = new GeometryKey(vertexId, vertexVersion, positionOffset, geometryBytes,
                 indexId, indexVersion, indexOffset, indexLength, indexEncoding, layout.stride(), vertexCount,
                 elementCount, baseVertex, position);
+        long shaderVertexOffset = assets == null || !indexed ? vertexOffset : positionOffset;
+        long shaderVertexLength = assets == null || !indexed ? vertexLength : geometryBytes;
         ResourceSlice.BufferSlice shaderVertices = new ResourceSlice.BufferSlice(resources.buffer(vertexId),
-                new ByteRange(vertexOffset, vertexLength));
+                new ByteRange(shaderVertexOffset, shaderVertexLength));
         return new MappedGeometry(key, geometry,
-                new ShaderGeometry(shaderVertices, Math.subtractExact(positionOffset, vertexOffset)),
+                new ShaderGeometry(shaderVertices, Math.subtractExact(positionOffset, shaderVertexOffset)),
                 generatedIndexResource == null ? List.of() : List.of(generatedIndexResource));
     }
 
@@ -327,11 +373,177 @@ public final class RayTracingGeometryMapper {
      * observed at the physical draw boundary.
      */
     public static MappedGeometry map(RendererApiResourceTable resources,
-            RtCaptureCoordinator.CapturedDraw draw, PositionBinding position) {
+            SemanticWorldFrame.Draw draw, PositionBinding position) {
         Objects.requireNonNull(draw, "draw");
         return map(resources, new CapturedDrawState(draw), draw.baseVertex(), draw.firstElement(),
                 draw.elementCount(), draw.instanceCount(), draw.firstInstance(), draw.indexed(),
                 draw.indexEncoding(), position);
+    }
+
+    /**
+     * Maps line primitives from owned source bytes to a deterministic thin triangle strip.
+     * RendererAPI BLAS input is triangles; relabelling a line draw would therefore create an AS
+     * that disagrees with the shader-visible geometry. Unknown bytes, malformed indices, and
+     * degenerate segments fail the whole frame instead of silently dropping the draw.
+     */
+    public static MappedGeometry map(RendererApiResourceTable resources,
+            SemanticWorldFrame.Draw draw, PositionBinding position, SemanticAssetView assets) {
+        Objects.requireNonNull(draw, "draw");
+        Objects.requireNonNull(assets, "assets");
+        PipelineState.PrimitiveTopology topology = draw.pipeline().topology();
+        if (topology != PipelineState.PrimitiveTopology.LINES
+                && topology != PipelineState.PrimitiveTopology.DEBUG_LINES
+                && topology != PipelineState.PrimitiveTopology.DEBUG_LINE_STRIP) {
+            return map(resources, new CapturedDrawState(draw), draw.baseVertex(), draw.firstElement(),
+                    draw.elementCount(), draw.instanceCount(), draw.firstInstance(), draw.indexed(),
+                    draw.indexEncoding(), position, assets);
+        }
+        if (draw.instanceCount() != 1 || draw.firstInstance() != 0 || draw.elementCount() < 2
+                || (topology != PipelineState.PrimitiveTopology.DEBUG_LINE_STRIP && draw.elementCount() % 2 != 0)) {
+            throw new IllegalArgumentException("line draw is not a complete, non-instanced segment stream");
+        }
+        if (draw.vertexBuffers().isEmpty()) throw new IllegalArgumentException("line draw has no vertex buffer");
+        VertexLayout layout = draw.pipeline().vertexBindings().stream()
+                .filter(binding -> binding.slot() == position.slot())
+                .map(PipelineState.VertexBinding::layout).findFirst().orElse(null);
+        SemanticWorldFrame.BufferBinding binding = draw.vertexBuffers().stream()
+                .filter(value -> value.slot() == position.slot()).findFirst().orElse(null);
+        if (layout == null || binding == null) throw new IllegalArgumentException("line position binding is absent");
+        VertexLayout.Attribute attribute = layout.attributes().stream()
+                .filter(value -> value.name().equals(position.name()) && value.column() == position.column())
+                .findFirst().orElseThrow(() -> new IllegalArgumentException("line position attribute is absent"));
+        if (layout.stepRate() != 0 || layout.stride() < 12 || attribute.offset() < 0
+                || (attribute.format() != SemanticFormat.RGB32_FLOAT
+                    && attribute.format() != SemanticFormat.RGBA32_FLOAT)) {
+            throw new IllegalArgumentException("line position attribute is not a tightly addressable float3");
+        }
+        long vertexContentVersion = resources.contentVersion(binding.resource());
+        if (vertexContentVersion < 0L) throw new IllegalArgumentException("line vertex content was not captured");
+        if (binding.length() <= 0L || binding.length() > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("line vertex range is empty or too large");
+        }
+        BufferResource source = resources.buffer(binding.resource());
+        source.requireContained(new ByteRange(binding.offset(), binding.length()));
+        ByteBuffer sourceBytes = ByteBuffer.allocate(Math.toIntExact(binding.length())).order(ByteOrder.LITTLE_ENDIAN);
+        assets.readKnown(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(binding.resource(), 0,
+                binding.offset(), binding.length()), sourceBytes);
+        sourceBytes.flip();
+        int segmentCount = topology == PipelineState.PrimitiveTopology.DEBUG_LINE_STRIP
+                ? draw.elementCount() - 1 : draw.elementCount() / 2;
+        int sourceIndexBytes = draw.indexed()
+                ? Objects.requireNonNull(draw.indexEncoding(), "indexed line draw lacks index encoding").bytes() : 0;
+        ByteBuffer indexBytes = null;
+        long indexContentVersion = 0L;
+        if (draw.indexed()) {
+            if (draw.indexBuffer() == null) throw new IllegalArgumentException("indexed line draw lacks index buffer");
+            long indexOffset = Math.multiplyExact((long) draw.firstElement(), sourceIndexBytes);
+            long indexLength = Math.multiplyExact((long) draw.elementCount(), sourceIndexBytes);
+            resources.buffer(draw.indexBuffer()).requireContained(new ByteRange(indexOffset, indexLength));
+            indexContentVersion = resources.contentVersion(draw.indexBuffer());
+            if (indexContentVersion < 0L) throw new IllegalArgumentException("line index content was not captured");
+            indexBytes = ByteBuffer.allocate(Math.toIntExact(indexLength)).order(ByteOrder.LITTLE_ENDIAN);
+            assets.readKnown(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(draw.indexBuffer(), 0,
+                    indexOffset, indexLength), indexBytes);
+            indexBytes.flip();
+        }
+        int expandedVertices = Math.multiplyExact(segmentCount, 4);
+        int expandedIndices = Math.multiplyExact(segmentCount, 6);
+        ByteBuffer positions = ByteBuffer.allocate(Math.multiplyExact(expandedVertices, 3 * Float.BYTES))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer indices = ByteBuffer.allocate(Math.multiplyExact(expandedIndices, Integer.BYTES))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        for (int segment = 0; segment < segmentCount; ++segment) {
+            int logical0 = topology == PipelineState.PrimitiveTopology.DEBUG_LINE_STRIP ? segment : segment * 2;
+            int logical1 = logical0 + 1;
+            int vertexBaseOffset = draw.indexed() ? draw.baseVertex()
+                    : Math.addExact(draw.baseVertex(), draw.firstElement());
+            float[] first = linePosition(sourceBytes, binding.length(), layout.stride(), attribute.offset(),
+                    vertexBaseOffset + lineIndex(indexBytes, logical0, draw.indexed(), sourceIndexBytes));
+            float[] second = linePosition(sourceBytes, binding.length(), layout.stride(), attribute.offset(),
+                    vertexBaseOffset + lineIndex(indexBytes, logical1, draw.indexed(), sourceIndexBytes));
+            float[] side = lineSide(first, second);
+            int vertexBase = segment * 4;
+            putPosition(positions, first, side, 1.0f);
+            putPosition(positions, first, side, -1.0f);
+            putPosition(positions, second, side, 1.0f);
+            putPosition(positions, second, side, -1.0f);
+            indices.putInt(vertexBase).putInt(vertexBase + 1).putInt(vertexBase + 2)
+                    .putInt(vertexBase + 2).putInt(vertexBase + 1).putInt(vertexBase + 3);
+        }
+        positions.flip();
+        indices.flip();
+        long seed = 0x4d435652_4c494e45L;
+        seed = mix(seed, binding.resource().value());
+        seed = mix(seed, vertexContentVersion);
+        seed = mix(seed, draw.indexBuffer() == null ? 0L : draw.indexBuffer().value());
+        seed = mix(seed, indexContentVersion);
+        seed = mix(seed, draw.firstElement());
+        seed = mix(seed, draw.elementCount());
+        long vertexIdValue = (seed & Long.MAX_VALUE) | (1L << 62);
+        long indexIdValue = (mix(seed, 0x9e3779b97f4a7c15L) & Long.MAX_VALUE) | (1L << 62);
+        BufferResource generatedVertices = new BufferResource(new RenderResourceId(vertexIdValue),
+                ResourceVersion.initial(), positions.remaining(), Set.of(BufferUsage.VERTEX, BufferUsage.STORAGE_READ,
+                        BufferUsage.ACCELERATION_STRUCTURE_BUILD_INPUT, BufferUsage.COPY_SOURCE, BufferUsage.COPY_DESTINATION));
+        BufferResource generatedIndices = new BufferResource(new RenderResourceId(indexIdValue),
+                ResourceVersion.initial(), indices.remaining(), Set.of(BufferUsage.INDEX,
+                        BufferUsage.ACCELERATION_STRUCTURE_BUILD_INPUT, BufferUsage.COPY_SOURCE, BufferUsage.COPY_DESTINATION));
+        GeneratedResource generatedVertex = new GeneratedResource(generatedVertices,
+                new ByteRange(0L, positions.remaining()), new ResourceData(positions), true);
+        GeneratedResource generatedIndex = new GeneratedResource(generatedIndices,
+                new ByteRange(0L, indices.remaining()), new ResourceData(indices), true);
+        ResourceSlice.BufferSlice vertexSlice = new ResourceSlice.BufferSlice(generatedVertices,
+                new ByteRange(0L, generatedVertices.byteSize()));
+        ResourceSlice.BufferSlice indexSlice = new ResourceSlice.BufferSlice(generatedIndices,
+                new ByteRange(0L, generatedIndices.byteSize()));
+        AccelerationStructureTriangleGeometry geometry = new AccelerationStructureTriangleGeometry(vertexSlice,
+                3 * Float.BYTES, expandedVertices, indexSlice, AccelerationStructureIndexFormat.UINT32,
+                expandedIndices);
+        long generatedVersion = mix(vertexContentVersion, indexContentVersion);
+        GeometryKey key = new GeometryKey(new SemanticResourceId(vertexIdValue), generatedVersion, 0L,
+                generatedVertices.byteSize(), new SemanticResourceId(indexIdValue), generatedVersion, 0L,
+                generatedIndices.byteSize(), SemanticDrawState.IndexEncoding.UINT32, 3 * Float.BYTES,
+                expandedVertices, expandedIndices, 0, position);
+        return new MappedGeometry(key, geometry, new ShaderGeometry(vertexSlice, 0L),
+                List.of(generatedVertex, generatedIndex));
+    }
+
+    private static int lineIndex(ByteBuffer indices, int logical, boolean indexed, int indexBytes) {
+        if (!indexed) return logical;
+        if (indexBytes == 2) return Short.toUnsignedInt(indices.getShort(logical * 2));
+        return indices.getInt(logical * 4);
+    }
+
+    private static float[] linePosition(ByteBuffer bytes, long bindingLength, int stride,
+            int attributeOffset, int vertexIndex) {
+        if (vertexIndex < 0) throw new IllegalArgumentException("line vertex index is negative");
+        long relative = Math.addExact(Math.multiplyExact((long) vertexIndex, stride), attributeOffset);
+        if (relative < 0L || relative > bindingLength - 12L) {
+            throw new IllegalArgumentException("line vertex index exceeds captured vertex range");
+        }
+        int offset = Math.toIntExact(relative);
+        return new float[] {bytes.getFloat(offset), bytes.getFloat(offset + 4), bytes.getFloat(offset + 8)};
+    }
+
+    private static float[] lineSide(float[] first, float[] second) {
+        float dx = second[0] - first[0], dy = second[1] - first[1], dz = second[2] - first[2];
+        float length = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (!Float.isFinite(length) || length <= 1.0e-7f) throw new IllegalArgumentException("line segment is degenerate");
+        float ax = Math.abs(dx) <= Math.abs(dy) && Math.abs(dx) <= Math.abs(dz) ? 1.0f : 0.0f;
+        float ay = ax == 0.0f && Math.abs(dy) <= Math.abs(dz) ? 1.0f : 0.0f;
+        float az = ax == 0.0f && ay == 0.0f ? 1.0f : 0.0f;
+        float sx = dy * az - dz * ay, sy = dz * ax - dx * az, sz = dx * ay - dy * ax;
+        float sideLength = (float) Math.sqrt(sx * sx + sy * sy + sz * sz);
+        float width = Math.max(1.0e-4f, length * 1.0e-4f) / sideLength;
+        return new float[] {sx * width, sy * width, sz * width};
+    }
+
+    private static void putPosition(ByteBuffer output, float[] point, float[] side, float sign) {
+        output.putFloat(point[0] + side[0] * sign).putFloat(point[1] + side[1] * sign)
+                .putFloat(point[2] + side[2] * sign);
+    }
+
+    private static long mix(long value, long component) {
+        return (value ^ component) * 0x100000001b3L;
     }
 
     /**
@@ -340,7 +552,7 @@ public final class RayTracingGeometryMapper {
      * version; this mapper only validates the resulting generic triangle ABI.
      */
     public static MappedGeometry mapGeneratedVertices(RendererApiResourceTable resources,
-            RtCaptureCoordinator.CapturedDraw draw, PositionBinding position,
+            SemanticWorldFrame.Draw draw, PositionBinding position,
             SemanticResourceId generatedId, long generatedContentVersion,
             BufferResource generatedBuffer, ByteRange generatedRange, int vertexStride, int vertexCount,
             GeneratedResource generatedResource) {
@@ -382,9 +594,9 @@ public final class RayTracingGeometryMapper {
     }
 
     private static final class CapturedDrawState implements SemanticDrawState {
-        private final RtCaptureCoordinator.CapturedDraw draw;
+        private final SemanticWorldFrame.Draw draw;
 
-        private CapturedDrawState(RtCaptureCoordinator.CapturedDraw draw) {
+        private CapturedDrawState(SemanticWorldFrame.Draw draw) {
             this.draw = draw;
         }
 

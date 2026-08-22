@@ -20,6 +20,7 @@ public final class MixinTargetBytecodeSelfTest {
 
     public static void main(String[] args) throws IOException {
         int verified = 0;
+        verified += verifyCommandEncoder();
         verified += verifyEncoder();
         verified += verifyDevice();
         verified += verifyRenderPass();
@@ -27,6 +28,25 @@ public final class MixinTargetBytecodeSelfTest {
         verified += verifyMappedView();
         verified += verifyRenderLevelBoundary();
         System.out.println("MIXIN_TARGET_BYTECODE_OK methods=" + verified);
+    }
+
+    private static int verifyCommandEncoder() throws IOException {
+        ClassShape shape = read("com/mojang/blaze3d/systems/CommandEncoder");
+        String nativeImage = "(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;)V";
+        String nativeImageRegion = "(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V";
+        String byteBuffer = "(Lcom/mojang/blaze3d/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V";
+        requireMethods(shape, new String[][]{
+                {"writeToTexture", nativeImage},
+                {"writeToTexture", nativeImageRegion},
+                {"writeToTexture", byteBuffer}
+        });
+        requireInvocation(shape, "writeToTexture", nativeImage,
+                "com/mojang/blaze3d/systems/CommandEncoder.writeToTexture"
+                        + "(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V");
+        requireInvocation(shape, "writeToTexture", nativeImageRegion,
+                "com/mojang/blaze3d/systems/CommandEncoder.writeToTexture"
+                        + "(Lcom/mojang/blaze3d/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V");
+        return 3;
     }
 
     private static int verifyEncoder() throws IOException {

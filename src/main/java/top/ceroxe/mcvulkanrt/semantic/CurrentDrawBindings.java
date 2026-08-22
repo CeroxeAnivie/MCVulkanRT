@@ -16,6 +16,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
     private final long[] uniformOffsets;
     private final long[] uniformLengths;
     private final boolean[] uniformDynamic;
+    private final int[] uniformArrayElements;
     private final boolean[] uniformDynamicHadPersistentValue;
     private final SemanticResourceId[] uniformPreviousResources;
     private final long[] uniformPreviousOffsets;
@@ -23,6 +24,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
     private final String[] textureNames;
     private final SemanticResourceId[] textureViews;
     private final SemanticResourceId[] samplers;
+    private final int[] textureArrayElements;
     private PipelineState pipeline;
     private SemanticResourceId indexBuffer;
     private IndexEncoding indexEncoding;
@@ -43,6 +45,8 @@ final class CurrentDrawBindings implements SemanticDrawState {
         uniformOffsets = new long[maximumNamedBindings];
         uniformLengths = new long[maximumNamedBindings];
         uniformDynamic = new boolean[maximumNamedBindings];
+        uniformArrayElements = new int[maximumNamedBindings];
+        Arrays.fill(uniformArrayElements, -1);
         uniformDynamicHadPersistentValue = new boolean[maximumNamedBindings];
         uniformPreviousResources = new SemanticResourceId[maximumNamedBindings];
         uniformPreviousOffsets = new long[maximumNamedBindings];
@@ -50,6 +54,8 @@ final class CurrentDrawBindings implements SemanticDrawState {
         textureNames = new String[maximumNamedBindings];
         textureViews = new SemanticResourceId[maximumNamedBindings];
         samplers = new SemanticResourceId[maximumNamedBindings];
+        textureArrayElements = new int[maximumNamedBindings];
+        Arrays.fill(textureArrayElements, -1);
     }
 
     PipelineState bindPipeline(PipelineState value) {
@@ -282,6 +288,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
         Arrays.fill(uniformOffsets, 0, uniformCount, 0L);
         Arrays.fill(uniformLengths, 0, uniformCount, 0L);
         Arrays.fill(uniformDynamic, 0, uniformCount, false);
+        Arrays.fill(uniformArrayElements, 0, uniformCount, -1);
         Arrays.fill(uniformDynamicHadPersistentValue, 0, uniformCount, false);
         Arrays.fill(uniformPreviousResources, 0, uniformCount, null);
         Arrays.fill(uniformPreviousOffsets, 0, uniformCount, 0L);
@@ -290,6 +297,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
         Arrays.fill(textureNames, 0, textureCount, null);
         Arrays.fill(textureViews, 0, textureCount, null);
         Arrays.fill(samplers, 0, textureCount, null);
+        Arrays.fill(textureArrayElements, 0, textureCount, -1);
         textureCount = 0;
         setScissor(false, 0, 0, 0, 0);
     }
@@ -401,6 +409,20 @@ final class CurrentDrawBindings implements SemanticDrawState {
     }
 
     @Override
+    public boolean uniformDynamic(int index) {
+        requireReadable();
+        requireIndex(index, uniformCount);
+        return uniformDynamic[index];
+    }
+
+    @Override
+    public int uniformArrayElement(int index) {
+        requireReadable();
+        requireIndex(index, uniformCount);
+        return uniformArrayElements[index];
+    }
+
+    @Override
     public int textureCount() {
         requireReadable();
         return textureCount;
@@ -425,6 +447,13 @@ final class CurrentDrawBindings implements SemanticDrawState {
         requireReadable();
         requireIndex(index, textureCount);
         return samplers[index];
+    }
+
+    @Override
+    public int textureArrayElement(int index) {
+        requireReadable();
+        requireIndex(index, textureCount);
+        return textureArrayElements[index];
     }
 
     @Override

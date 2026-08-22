@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticCommandFanout;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.SemanticStateCatalog;
@@ -25,6 +27,8 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
 import top.ceroxe.mcvulkanrt.semantic.SynchronousSemanticStream;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.diagnostics.VulkanRtCapabilityProbe;
 import top.ceroxe.rt.renderer.api.BufferResource;
 import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
@@ -39,6 +43,7 @@ import top.ceroxe.rt.renderer.api.RenderResourceTransaction;
 import top.ceroxe.rt.renderer.api.Renderer;
 import top.ceroxe.rt.renderer.api.RendererBootstrap;
 import top.ceroxe.rt.renderer.api.RendererConfig;
+import top.ceroxe.rt.renderer.api.RendererDiagnostics;
 import top.ceroxe.rt.renderer.api.RendererPreset;
 import top.ceroxe.rt.renderer.api.ResourceGenerationKey;
 import top.ceroxe.rt.renderer.api.ResourceTransactionEvidence;
@@ -51,7 +56,7 @@ import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFramePresenterConfig;
  * <p>This is intentionally not a small hand-authored RT demo. The fixture emits the same
  * platform-neutral registration, ownership, pass, binding, indexed-draw, and terminal-submit
  * callbacks as the Minecraft adapter. Those callbacks synchronously feed both the production
- * resource projector and world-frame coordinator. The resulting {@link RtCaptureCoordinator.CapturedWorldFrame}
+ * resource projector and world-frame coordinator. The resulting {@link SemanticWorldFrame}
  * is then consumed by the built-in production provider, including its captured resolvers,
  * geometry arenas, BLAS/TLAS planners, six-binding shader ABI, composition, and managed Vulkan
  * presenter.</p>
@@ -66,6 +71,15 @@ public final class RendererApiG2ToG3HardwareIntegration {
     private static final int WIDTH = 320;
     private static final int HEIGHT = 240;
     private static final int OUTPUT_RING_SIZE = 3;
+    // Twelve frames only cover a few milliseconds on the reference GPU and can never expose a
+    // multi-second render-thread stall. Keep this as a real temporal observation, not a smoke-sized
+    // sample: the oracle below also requires the run to span several seconds.
+    private static final int TOTAL_FRAMES = 600;
+    private static final int STEADY_DRAW_COUNT = 128;
+    private static final int EXPANDED_DRAW_COUNT = 256;
+    private static final int PERFORMANCE_WARMUP_FRAMES = 30;
+    private static final long MIN_OBSERVATION_NANOS = Duration.ofSeconds(5).toNanos();
+    private static final long MAX_PRESENTATION_INTERVAL_NANOS = Duration.ofMillis(750).toNanos();
     private static final long TIMEOUT_NANOS = Duration.ofSeconds(15).toNanos();
 
     private static final long LEFT_VERTEX_ID = 0x5f47_3201L;
@@ -105,7 +119,8 @@ public final class RendererApiG2ToG3HardwareIntegration {
         RendererApiSession session = null;
         RendererApiRuntimeProvider.RuntimePlan runtimePlan = null;
         VulkanFramePresenter presenter = null;
-        RtCaptureCoordinator coordinator = new RtCaptureCoordinator(16);
+        RendererApiExecutionPath executionPath = null;
+        RtCaptureCoordinator coordinator = new RtCaptureCoordinator(1_024);
         OwnedSemanticAssets assets = new OwnedSemanticAssets(16, 1L << 20);
         String stage = "bootstrap";
         Throwable primaryFailure = null;
@@ -114,6 +129,7 @@ public final class RendererApiG2ToG3HardwareIntegration {
             runtimePlan = new RendererApiBuiltinRuntimeProvider().create();
             session = RendererApiSession.attachResourceOnly(renderer, assets, 64);
             require(session.rtTakeoverCapable(), "real provider does not expose the complete RT takeover contract");
+            executionPath = new RendererApiExecutionPath(session, runtimePlan.frames());
             ProductionCaptureFixture capture = new ProductionCaptureFixture(session, coordinator, assets);
 
             stage = "open managed Vulkan presenter window";
@@ -127,22 +143,33 @@ public final class RendererApiG2ToG3HardwareIntegration {
             presenter.setOverlayText("Production G2->G3 chain\nframe 0/7");
 
             ExpansionBaseline expansion = null;
-            for (long expectedSequence = 1L; expectedSequence <= 7L; ++expectedSequence) {
-                int drawCount = expectedSequence == 4L || expectedSequence == 7L ? 2 : 1;
+            ReversePerformanceOracle performance = new ReversePerformanceOracle(TOTAL_FRAMES,
+                    PERFORMANCE_WARMUP_FRAMES);
+            for (long expectedSequence = 1L; expectedSequence <= TOTAL_FRAMES; ++expectedSequence) {
+                int drawCount = expectedSequence == 1L ? 1
+                        : expectedSequence == 4L || expectedSequence == 7L
+                                ? 2 : STEADY_DRAW_COUNT;
                 stage = "capture production-shaped frame " + expectedSequence;
-                RtCaptureCoordinator.CapturedWorldFrame world = capture.capture(expectedSequence, drawCount);
+                SemanticFramePackage world = capture.capture(expectedSequence, drawCount);
                 require(world.sequence() == expectedSequence, "captured world sequence diverged from its terminal submit");
-                require(world.complete() && world.draws().size() == drawCount,
+                require(world.complete() && world.world().draws().size() == drawCount,
                         "world capture did not preserve every physical indexed draw");
 
-                stage = "prepare production RT frame " + expectedSequence;
-                runtimePlan.frames().beforePrepare(renderer);
-                RendererApiFrameProvider.PreparedFrame prepared = runtimePlan.frames()
-                        .prepare(world, session.projector().resources(), assets).orElse(null);
-                if (prepared == null) {
-                    throw new IllegalStateException("production provider rejected frame: "
-                            + runtimePlan.frames().lastFailure());
+                stage = "publish immutable production G2 frame " + expectedSequence;
+                // The production terminal callback publishes the projector's owned upload batch
+                // together with the captured frame. Omitting it here leaves the original G2
+                // vertex/index generations at ACCEPTED forever, so the readiness gate correctly
+                // refuses the first RT read and the integration test would exercise a different
+                // chain from Minecraft.
+                executionPath.offer(world);
+
+                stage = "await asynchronous production G3 frame " + expectedSequence;
+                RendererApiExecutionWorker.Result result = awaitWorker(executionPath, presenter);
+                if (result.state() != RendererApiExecutionWorker.State.COMPLETED) {
+                    throw new IllegalStateException("production provider rejected frame: " + result.failure());
                 }
+                RendererApiExecutionWorker.Continuation continuation = result.continuation();
+                RendererApiFrameProvider.PreparedFrame prepared = continuation.prepared();
                 require(prepared.submission().sequence() == expectedSequence,
                         "provider changed the captured frame sequence");
                 require(prepared.submission().output().texture().id().value()
@@ -162,61 +189,39 @@ public final class RendererApiG2ToG3HardwareIntegration {
                             "reusing an expanded slot republished an already accepted geometry generation");
                 }
 
-                stage = "submit production provider resources for frame " + expectedSequence;
-                boolean outcomeFinalized = false;
-                try {
-                    if (prepared.resources().isPresent()) {
-                        ResourceTransactionEvidence admitted = session.submitProviderResources(
-                                prepared.resources().orElseThrow());
-                        if (admitted.outcome() != ResourceTransactionEvidence.Outcome.ACCEPTED) {
-                            throw new IllegalStateException("provider resource transaction was rejected: " + admitted);
-                        }
-                        runtimePlan.frames().onResourcesAccepted(prepared, admitted);
-                    }
+                CommandExecutionEvidence produced = continuation.trace();
+                FrameCompositionRequest compositionRequest = continuation.compositionRequest();
+                FrameCompositionEvidence composed = result.composition();
+                require(produced.outcome().outputProduced(),
+                        "worker returned a frame without OUTPUT_PRODUCED evidence");
+                require(produced.outputResource().orElseThrow().equals(prepared.submission().output().texture().id()),
+                        "GPU output evidence names a different resource than the prepared frame");
+                require(compositionRequest.layers().getFirst().source().commandSequence()
+                                == produced.transactionSequence(),
+                        "composition did not use the API-assigned output mutation sequence");
+                require(composed.frameSequence() == expectedSequence,
+                        "composition evidence names a different captured frame");
 
-                    stage = "await production inputs for frame " + expectedSequence;
-                    awaitReadable(session, prepared.submission(), presenter);
-
-                    stage = "trace production frame " + expectedSequence;
-                    CommandExecutionEvidence accepted = session.submitRayTracing(prepared.submission());
-                    if (!accepted.outcome().accepted()) {
-                        throw new IllegalStateException("production RT command was not accepted: " + accepted.detail());
-                    }
-                    runtimePlan.frames().onTraceAccepted(prepared, accepted);
-                    outcomeFinalized = true;
-                    CommandExecutionEvidence produced = awaitOutput(renderer, accepted.transactionSequence(), presenter);
-                    require(produced.outputResource().orElseThrow().equals(prepared.submission().output().texture().id()),
-                            "GPU output evidence names a different resource than the prepared frame");
-
-                    stage = "compose production frame " + expectedSequence;
-                    FrameCompositionRequest compositionRequest = runtimePlan.frames()
-                            .compositionFor(prepared, produced);
-                    require(compositionRequest.layers().getFirst().source().commandSequence()
-                                    == produced.transactionSequence(),
-                            "composition did not use the API-assigned output mutation sequence");
-                    FrameCompositionEvidence submitted = session.composeFrame(compositionRequest);
-                    require(submitted.outcome() != FrameCompositionEvidence.Outcome.REJECTED,
-                            "production composition was rejected: " + submitted.detail());
-                    FrameCompositionEvidence composed = awaitComposition(session, expectedSequence, presenter);
-                    require(composed.frameSequence() == expectedSequence,
-                            "composition evidence names a different captured frame");
-
-                    stage = "present production frame " + expectedSequence;
-                    presenter.setOverlayText("Production G2->G3 chain\nframe " + expectedSequence + "/7");
-                    VulkanFramePresenter.PresentationResult presented = awaitPresentation(presenter);
-                    require(presented.outcome() == VulkanFramePresenter.Outcome.PRESENTED,
-                            "managed window did not present the RT frame: " + presented);
-                    require(presented.frameSequence() == expectedSequence,
-                            "managed window presented a different frame sequence");
-                } catch (Throwable failure) {
-                    if (!outcomeFinalized) runtimePlan.frames().onFrameRejected(prepared, failure.toString());
-                    throw failure;
-                }
+                stage = "present production frame " + expectedSequence;
+                presenter.setOverlayText("Production G2->G3 chain\nframe " + expectedSequence + "/"
+                        + TOTAL_FRAMES);
+                VulkanFramePresenter.PresentationResult presented = awaitPresentation(presenter);
+                require(presented.outcome() == VulkanFramePresenter.Outcome.PRESENTED,
+                        "managed window did not present the RT frame: " + presented);
+                require(presented.frameSequence() == expectedSequence,
+                        "managed window presented a different frame sequence");
+                performance.observe(expectedSequence, presented, produced, composed, renderer.diagnostics());
+                executionPath.acknowledge(result);
             }
+
+            performance.verify();
 
             System.out.println("RendererApiG2ToG3HardwareIntegration passed: device="
                     + capability.preferredDevice().name()
-                    + "; productionFrames=7; indexedDraws=8; outputRing=3; forcedExpansion=true; reusedExpandedSlot=true; presented=7");
+                    + "; productionFrames=" + TOTAL_FRAMES + "; indexedDraws="
+                    + STEADY_DRAW_COUNT + "/" + EXPANDED_DRAW_COUNT + "; outputRing=3; "
+                    + "forcedExpansion=true; reusedExpandedSlot=true; presented=" + TOTAL_FRAMES
+                    + "; reversePerformance=" + performance.summary());
         } catch (Throwable failure) {
             primaryFailure = failure;
             System.err.println("RendererApiG2ToG3HardwareIntegration failed during " + stage + ": " + failure);
@@ -226,6 +231,7 @@ public final class RendererApiG2ToG3HardwareIntegration {
             // always retire the native window and swapchain first.
             Throwable cleanupFailure = null;
             cleanupFailure = close("presenter", presenter, cleanupFailure);
+            cleanupFailure = close("renderer execution path", executionPath, cleanupFailure);
             if (runtimePlan != null) {
                 cleanupFailure = close("frame provider", runtimePlan.frames(), cleanupFailure);
                 cleanupFailure = close("frame consumer", runtimePlan.consumer(), cleanupFailure);
@@ -246,6 +252,7 @@ public final class RendererApiG2ToG3HardwareIntegration {
         private final RendererApiSession session;
         private final RtCaptureCoordinator coordinator;
         private final SynchronousSemanticStream stream;
+        private final SemanticFramePackage.Builder packageBuilder;
         private final PipelineState pipeline;
         private boolean resourcesRegistered;
 
@@ -254,22 +261,29 @@ public final class RendererApiG2ToG3HardwareIntegration {
             this.session = session;
             this.coordinator = coordinator;
             coordinator.attachAssets(assets);
+            packageBuilder = new SemanticFramePackage.Builder();
+            coordinator.attachPackageBuilder(packageBuilder);
             stream = new SynchronousSemanticStream(assets, new SemanticStateCatalog(8),
-                    new SemanticCommandFanout(session.projector(), coordinator), 8);
+                    new SemanticCommandFanout(new SemanticCommandFanout(session.projector(), packageBuilder), coordinator), 8);
             pipeline = capturedPipeline();
         }
 
-        private RtCaptureCoordinator.CapturedWorldFrame capture(long submitIndex, int drawCount) {
-            if (drawCount < 1 || drawCount > 2) throw new IllegalArgumentException("fixture draw count is out of range");
+        private SemanticFramePackage capture(long submitIndex, int drawCount) {
+            if (drawCount < 1 || drawCount > EXPANDED_DRAW_COUNT) {
+                throw new IllegalArgumentException("fixture draw count is out of range");
+            }
             session.projector().beginFrame();
             if (!resourcesRegistered) registerResources();
 
             coordinator.beginWorldFrame(capturedView());
             stream.beginRenderPass(capturedPass());
             stream.bindPipeline(pipeline);
-            emitIndexedDraw(new SemanticResourceId(LEFT_VERTEX_ID), new SemanticResourceId(LEFT_INDEX_ID));
-            if (drawCount == 2) {
-                emitIndexedDraw(new SemanticResourceId(RIGHT_VERTEX_ID), new SemanticResourceId(RIGHT_INDEX_ID));
+            for (int draw = 0; draw < drawCount; ++draw) {
+                if ((draw & 1) == 0) {
+                    emitIndexedDraw(new SemanticResourceId(LEFT_VERTEX_ID), new SemanticResourceId(LEFT_INDEX_ID));
+                } else {
+                    emitIndexedDraw(new SemanticResourceId(RIGHT_VERTEX_ID), new SemanticResourceId(RIGHT_INDEX_ID));
+                }
             }
             stream.endRenderPass();
             coordinator.endWorldFrame(WIDTH, HEIGHT);
@@ -277,8 +291,8 @@ public final class RendererApiG2ToG3HardwareIntegration {
             // LevelRenderer closes the world interval before GlCommandEncoder's terminal submit.
             stream.submit(submitIndex);
             session.projector().projectionFrameSnapshot().requireComplete();
-            RtCaptureCoordinator.CapturedWorldFrame result = coordinator.pollLatestWorldFrame().orElseThrow();
-            require(result.resources().containsKey(new SemanticResourceId(TRANSFORM_ID)),
+            SemanticFramePackage result = coordinator.pollLatestSemanticFramePackage().orElseThrow();
+            require(result.world().resources().containsKey(new SemanticResourceId(TRANSFORM_ID)),
                     "captured frame omitted the dynamic transform resource");
             return result;
         }
@@ -316,6 +330,103 @@ public final class RendererApiG2ToG3HardwareIntegration {
             try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(bytes)) {
                 stream.promote(new SemanticContentSlice(id, 0, 0L, bytes.remaining()), borrowed);
             }
+        }
+    }
+
+    /**
+     * Independent, evidence-only acceptance oracle. It intentionally has no access to the
+     * provider, assembler, cache signatures, or scene planners. A frame is considered healthy only
+     * when the outside world observed a presented frame, a produced RT output, completed
+     * composition, bounded residency, and a reasonable wall-clock interval.
+     */
+    private static final class ReversePerformanceOracle {
+        private final int totalFrames;
+        private final int warmupFrames;
+        private final ArrayList<Long> presentationIntervalsNanos = new ArrayList<>();
+        private long previousPresentationNanos = -1L;
+        private long lastSequence;
+        private long maxResidentInstances;
+        private long maxResidentMeshes;
+        private long maxGpuTotalNanos;
+        private long failedGpuSamples;
+        private int observations;
+        private long firstPresentationNanos = -1L;
+        private long lastPresentationNanos = -1L;
+
+        private ReversePerformanceOracle(int totalFrames, int warmupFrames) {
+            this.totalFrames = totalFrames;
+            this.warmupFrames = warmupFrames;
+        }
+
+        private void observe(long expectedSequence, VulkanFramePresenter.PresentationResult presented,
+                CommandExecutionEvidence produced, FrameCompositionEvidence composed,
+                RendererDiagnostics diagnostics) {
+            require(presented.outcome() == VulkanFramePresenter.Outcome.PRESENTED,
+                    "reverse oracle observed a non-presented frame");
+            require(produced.outcome().outputProduced(),
+                    "reverse oracle observed a frame without OUTPUT_PRODUCED evidence");
+            require(composed.outcome() != FrameCompositionEvidence.Outcome.REJECTED,
+                    "reverse oracle observed rejected composition: " + composed.detail());
+            require(presented.frameSequence() == expectedSequence,
+                    "presentation evidence does not identify the expected RT frame");
+            require(presented.frameSequence() == composed.frameSequence(),
+                    "presentation evidence does not identify the composed frame");
+            require(presented.frameSequence() > lastSequence,
+                    "presented frame sequence did not advance monotonically");
+            lastSequence = presented.frameSequence();
+
+            long now = System.nanoTime();
+            if (firstPresentationNanos < 0L) firstPresentationNanos = now;
+            if (previousPresentationNanos >= 0L && observations >= warmupFrames) {
+                presentationIntervalsNanos.add(Math.subtractExact(now, previousPresentationNanos));
+            }
+            previousPresentationNanos = now;
+            lastPresentationNanos = now;
+            observations++;
+
+            maxResidentInstances = Math.max(maxResidentInstances, diagnostics.residentInstances());
+            maxResidentMeshes = Math.max(maxResidentMeshes, diagnostics.residentMeshes());
+            RendererDiagnostics.FrameGpuTiming timing = diagnostics.frameGpuTiming();
+            if (timing.enabled()) {
+                maxGpuTotalNanos = Math.max(maxGpuTotalNanos, timing.maxTotalNanos());
+                failedGpuSamples = Math.max(failedGpuSamples, timing.failedSamples());
+            }
+        }
+
+        private void verify() {
+            require(observations == totalFrames,
+                    "reverse oracle observed " + observations + " of " + totalFrames + " frames");
+            require(!presentationIntervalsNanos.isEmpty(), "reverse oracle has no steady-state frame intervals");
+            require(firstPresentationNanos >= 0L && lastPresentationNanos - firstPresentationNanos >= MIN_OBSERVATION_NANOS,
+                    "reverse oracle observation was shorter than 5s: "
+                            + ((lastPresentationNanos - firstPresentationNanos) / 1_000_000.0) + "ms");
+            ArrayList<Long> sorted = new ArrayList<>(presentationIntervalsNanos);
+            sorted.sort(Long::compareTo);
+            long median = sorted.get(sorted.size() / 2);
+            long maximum = sorted.getLast();
+            // This is a diagnostic gate, not a claim about Minecraft's final frame budget. It
+            // rejects a frozen/deferred window while leaving ordinary GPU variance observable.
+            require(median <= Duration.ofSeconds(2).toNanos(),
+                    "reverse oracle median presented interval exceeded 2s: " + median + "ns");
+            require(maximum <= MAX_PRESENTATION_INTERVAL_NANOS,
+                    "reverse oracle presented interval exceeded 750ms: " + maximum + "ns");
+            require(maxResidentInstances <= 8,
+                    "reverse oracle detected unbounded resident instances: " + maxResidentInstances);
+            require(maxResidentMeshes <= 8,
+                    "reverse oracle detected unbounded resident meshes: " + maxResidentMeshes);
+            require(failedGpuSamples == 0,
+                    "reverse oracle detected failed GPU timing samples: " + failedGpuSamples);
+        }
+
+        private String summary() {
+            if (presentationIntervalsNanos.isEmpty()) return "no-steady-state-samples";
+            ArrayList<Long> sorted = new ArrayList<>(presentationIntervalsNanos);
+            sorted.sort(Long::compareTo);
+            return "medianIntervalMs=" + (sorted.get(sorted.size() / 2) / 1_000_000.0)
+                    + ";maxIntervalMs=" + (sorted.getLast() / 1_000_000.0)
+                    + ";maxResidentInstances=" + maxResidentInstances
+                    + ";maxResidentMeshes=" + maxResidentMeshes
+                    + ";maxGpuTotalMs=" + (maxGpuTotalNanos / 1_000_000.0);
         }
     }
 
@@ -361,15 +472,18 @@ public final class RendererApiG2ToG3HardwareIntegration {
 
     private static PipelineState capturedPipeline() {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
-                "integration/captured_vertex", "integration/captured_fragment",
+                "integration/captured_vertex", "integration/captured_fragment", "main", "main",
                 Optional.of("#version 150\nin vec3 Position;\n"
                         + "layout(std140) uniform ChunkSection { mat4 Transform; vec4 Reserved; ivec4 Translation; };\n"
                         + "void main(){ gl_Position=Transform*vec4(Position,1.0); }"),
                 Optional.of("#version 150\nout vec4 fragColor;\n"
                         + "void main(){ fragColor=vec4(1.0); }"),
-                Map.of(), Set.of(), List.of(new PipelineState.BindGroup(List.of(), List.of(
-                        new PipelineState.UniformBinding("ChunkSection", PipelineState.UniformKind.UNIFORM_BUFFER,
-                                Optional.empty())))));
+                Map.of(), Set.of(),
+                List.of(new PipelineState.BindGroup(
+                        List.of(),
+                        List.of(new PipelineState.UniformBinding(
+                                "ChunkSection", PipelineState.UniformKind.UNIFORM_BUFFER, Optional.empty())))),
+                Optional.empty());
         VertexLayout positions = new VertexLayout(12, 0,
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT)));
         return new PipelineState("integration/cfr-indexed", shaders,
@@ -388,9 +502,9 @@ public final class RendererApiG2ToG3HardwareIntegration {
                 new RenderPassState.Viewport(0, 0, WIDTH, HEIGHT, 0.0, 1.0));
     }
 
-    private static CapturedViewState capturedView() {
+    private static SemanticViewState capturedView() {
         float[] identity = identityMatrix();
-        return new CapturedViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1024.0f,
+        return new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1024.0f,
                 "AIR", false, identity, identity);
     }
 
@@ -436,6 +550,19 @@ public final class RendererApiG2ToG3HardwareIntegration {
             Thread.sleep(1L);
         } while (System.nanoTime() < deadline);
         throw new IllegalStateException("RT inputs did not become GPU-readable: " + unreadable.orElse("unknown"));
+    }
+
+    /** External-window oracle for the same bounded worker used by the client runtime. */
+    private static RendererApiExecutionWorker.Result awaitWorker(RendererApiExecutionPath path,
+            VulkanFramePresenter presenter) throws Exception {
+        long deadline = System.nanoTime() + TIMEOUT_NANOS;
+        do {
+            pump(presenter);
+            RendererApiExecutionWorker.Result result = path.completed();
+            if (result != null) return result;
+            Thread.sleep(1L);
+        } while (System.nanoTime() < deadline);
+        throw new IllegalStateException("G3 worker did not complete within the integration timeout");
     }
 
     private static CommandExecutionEvidence awaitOutput(Renderer renderer, long sequence,

@@ -9,8 +9,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
-import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
+import top.ceroxe.mcvulkanrt.semantic.SemanticAssetView;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
+import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.BindingKey;
 import top.ceroxe.rt.renderer.api.BindingLayoutEntry;
 import top.ceroxe.rt.renderer.api.BindingSet;
@@ -55,7 +57,36 @@ public final class RendererApiRtCapturedResolvers {
             List<TranslationSpec> translations) {
         Objects.requireNonNull(spec, "transform spec");
         List<TranslationSpec> translationSpecs = List.copyOf(Objects.requireNonNull(translations, "translations"));
-        return (draw, pipeline, resources, assets, drawIndex) -> {
+        return new DrawInputResolverImpl(spec, translationSpecs);
+    }
+
+    /**
+     * Render-thread-confined resolver.  Matrix and translation bytes are copied into reusable
+     * scratch buffers because the ownership boundary is synchronous; retaining one buffer here is
+     * safe and removes two short-lived allocations per transformed draw without retaining any G1
+     * object or changing the captured byte contract.
+     */
+    private static final class DrawInputResolverImpl implements RendererApiRtFrameAssembler.DrawInputResolver {
+        private final TransformSpec spec;
+        private final List<TranslationSpec> translations;
+        private final ByteBuffer matrixScratch;
+        private final ByteBuffer translationScratch;
+        /** One bounded entry per physical draw index; replaces the old per-frame matrix decode. */
+        private final Map<Integer, CachedInput> cachedInputs = new HashMap<>();
+
+        private DrawInputResolverImpl(TransformSpec spec, List<TranslationSpec> translations) {
+            this.spec = spec;
+            this.translations = translations;
+            this.matrixScratch = ByteBuffer.allocate(spec.encoding().byteSize()).order(spec.byteOrder().order());
+            int translationBytes = translations.stream().mapToInt(TranslationSpec::byteSize).max().orElse(0);
+            this.translationScratch = ByteBuffer.allocate(Math.max(1, translationBytes));
+        }
+
+        @Override
+        public Optional<RendererApiRtFrameAssembler.DrawInput> resolve(
+                SemanticWorldFrame.Draw draw,
+                RendererApiRtShaderProvider.ResolvedPipeline pipeline,
+                RendererApiResourceTable resources, SemanticAssetView assets, int drawIndex) {
             Objects.requireNonNull(pipeline, "resolved pipeline");
             for (var uniform : draw.uniforms()) {
                 if (!matchesTransformName(spec.uniformName(), uniform.name())) continue;
@@ -65,18 +96,28 @@ public final class RendererApiRtCapturedResolvers {
                     throw new IllegalArgumentException("transform uniform " + uniform.name()
                             + " is shorter than its declared matrix slice: uniformOffset=" + uniform.offset()
                             + " uniformLength=" + uniform.length() + " matrixOffset=" + spec.byteOffset()
-                            + " matrixBytes=" + required);
+                        + " matrixBytes=" + required);
                 }
+                // Isolated resolver tests may exercise byte decoding with only the ownership
+                // store. Without a resource table there is no safe invalidation key, so decode
+                // synchronously but deliberately skip retention for that call.
+                long contentVersion = resources == null ? -1L : resources.contentVersion(uniform.resource());
+                CacheKey cacheKey = new CacheKey(draw.pipeline().hashCode(), uniform.name(),
+                        uniform.resource(), uniform.offset(), uniform.length(), contentVersion,
+                        pipeline.shaderBindingTableRecordOffset());
+                CachedInput cached = cachedInputs.get(drawIndex);
+                if (cached != null && cached.key().equals(cacheKey)) return Optional.of(cached.input());
                 SemanticContentSlice slice = new SemanticContentSlice(uniform.resource(), 0, offset, required);
-                if (!assets.hasKnownContent(slice)) {
+                matrixScratch.clear();
+                try {
+                    assets.readKnown(slice, matrixScratch);
+                } catch (IllegalStateException failure) {
                     throw new IllegalArgumentException("transform uniform " + uniform.name()
-                            + " matrix bytes are not owned: " + slice);
+                            + " matrix bytes are not owned: " + slice, failure);
                 }
-                ByteBuffer bytes = ByteBuffer.allocate(Math.toIntExact(required)).order(spec.byteOrder().order());
-                assets.readKnown(slice, bytes);
-                bytes.flip();
-                AffineTransform3x4 transform = spec.encoding().read(bytes);
-                for (TranslationSpec translationSpec : translationSpecs) {
+                matrixScratch.flip();
+                AffineTransform3x4 transform = spec.encoding().read(matrixScratch);
+                for (TranslationSpec translationSpec : translations) {
                     if (!translationSpec.uniformName().equals(uniform.name())) continue;
                     long translationOffset = Math.addExact(uniform.offset(), translationSpec.byteOffset());
                     if (translationSpec.byteOffset() > uniform.length()
@@ -89,25 +130,42 @@ public final class RendererApiRtCapturedResolvers {
                     }
                     SemanticContentSlice translationSlice = new SemanticContentSlice(uniform.resource(), 0,
                             translationOffset, translationSpec.byteSize());
-                    if (!assets.hasKnownContent(translationSlice)) {
+                    translationScratch.clear();
+                    try {
+                        assets.readKnown(translationSlice, translationScratch);
+                    } catch (IllegalStateException failure) {
                         throw new IllegalArgumentException("transform uniform " + uniform.name()
-                                + " translation bytes are not owned: " + translationSlice);
+                                + " translation bytes are not owned: " + translationSlice, failure);
                     }
-                    ByteBuffer translationBytes = ByteBuffer.allocate(translationSpec.byteSize())
-                            .order(translationSpec.byteOrder().order());
-                    assets.readKnown(translationSlice, translationBytes);
-                    translationBytes.flip();
-                    transform = translationSpec.apply(transform, translationBytes);
+                    translationScratch.flip();
+                    ByteBuffer ordered = translationScratch.order(translationSpec.byteOrder().order());
+                    transform = translationSpec.apply(transform, ordered);
                     break;
                 }
-                return Optional.of(new RendererApiRtFrameAssembler.DrawInput(
+                RendererApiRtFrameAssembler.DrawInput result = new RendererApiRtFrameAssembler.DrawInput(
                         transform, drawIndex, spec.visibilityMask(),
                         Math.addExact(spec.shaderBindingTableRecordOffset(),
                                 pipeline.shaderBindingTableRecordOffset()),
-                        spec.forceOpaque(), spec.forceNoOpaque()));
+                        spec.forceOpaque(), spec.forceNoOpaque());
+                // Resource content versions are the invalidation boundary.  A changed UBO is
+                // decoded once for this draw and the immutable RT instance input is reused on
+                // later captures; no captured buffer or borrowed view is retained.
+                if (contentVersion >= 0L && cachedInputs.size() >= 262_144 && !cachedInputs.containsKey(drawIndex)) {
+                    cachedInputs.clear();
+                }
+                if (contentVersion >= 0L) cachedInputs.put(drawIndex, new CachedInput(cacheKey, result));
+                return Optional.of(result);
             }
             return Optional.empty();
-        };
+        }
+
+        private record CacheKey(int pipelineHash, String uniformName,
+                top.ceroxe.mcvulkanrt.semantic.SemanticResourceId resource,
+                long offset, long length, long contentVersion, int pipelineRecordOffset) {
+        }
+
+        private record CachedInput(CacheKey key, RendererApiRtFrameAssembler.DrawInput input) {
+        }
     }
 
     private static boolean matchesTransformName(String configured, String actual) {
@@ -274,7 +332,7 @@ public final class RendererApiRtCapturedResolvers {
 
     @FunctionalInterface
     public interface FrameDataEncoder {
-        ByteBuffer encode(CapturedViewState view);
+        ByteBuffer encode(SemanticViewState view);
     }
 
     public enum ByteOrderMode {
@@ -341,6 +399,7 @@ public final class RendererApiRtCapturedResolvers {
         private final RendererApiRtFrameDataResource.Output[] frameDataSlots;
         private final RendererApiRtFrameDataResource.Output[] geometryDataSlots;
         private final RendererApiRtGeometryArena.Frame[] geometryArenaSlots;
+        private final GeometryMetadataState[] geometryMetadataStates;
         private final long[] lastUsedSequence;
         private int width = -1;
         private int height = -1;
@@ -357,6 +416,8 @@ public final class RendererApiRtCapturedResolvers {
                     ? new RendererApiRtFrameDataResource.Output[spec.outputRingSize()] : null;
             this.geometryArenaSlots = spec.geometryData().isPresent()
                     ? new RendererApiRtGeometryArena.Frame[spec.outputRingSize()] : null;
+            this.geometryMetadataStates = spec.geometryData().isPresent()
+                    ? new GeometryMetadataState[spec.outputRingSize()] : null;
             this.lastUsedSequence = new long[spec.outputRingSize()];
             java.util.Arrays.fill(lastUsedSequence, -1L);
         }
@@ -374,9 +435,9 @@ public final class RendererApiRtCapturedResolvers {
         @Override
         public synchronized Optional<RendererApiRtFrameAssembler.FrameInput> resolve(
                 RendererApiRtFrameAssembler.FrameContext context,
-                RendererApiResourceTable resources, OwnedSemanticAssets assets) {
+                RendererApiResourceTable resources, SemanticAssetView assets) {
             RendererApiRtFrameAssembler.FrameContext checked = Objects.requireNonNull(context, "frame context");
-            RtCaptureCoordinator.CapturedWorldFrame frame = checked.frame();
+            SemanticWorldFrame frame = checked.frame();
             Objects.requireNonNull(frame, "frame");
             Objects.requireNonNull(resources, "resources");
             Objects.requireNonNull(assets, "assets");
@@ -446,9 +507,11 @@ public final class RendererApiRtCapturedResolvers {
                 }
                 bindings = Map.copyOf(withFrameData);
             }
-            RendererApiRtFrameDataResource.Output geometryData = null;
-            RendererApiRtGeometryArena.Frame arena = null;
-            if (spec.geometryData().isPresent()) {
+                RendererApiRtFrameDataResource.Output geometryData = null;
+                RendererApiRtGeometryArena.Frame arena = null;
+                boolean geometryDataReplaced = false;
+                GeometryMetadataState metadataState = null;
+                if (spec.geometryData().isPresent()) {
                 GeometryDataSpec dataSpec = spec.geometryData().orElseThrow();
                 RendererApiRtShaderProvider.ResolvedPipeline pipeline = checked.pipelines().getFirst();
                 RendererApiRtShaderProvider.ResolvedPipeline.GeometryBinding geometryAbi =
@@ -474,6 +537,7 @@ public final class RendererApiRtCapturedResolvers {
                         RendererApiRtGeometryMetadata.RECORD_BYTES);
                 geometryData = geometryDataSlots[slotIndex];
                 if (geometryData == null || geometryData.buffer().byteSize() < metadataBytes) {
+                    geometryDataReplaced = true;
                     long id = Math.addExact(dataSpec.resourceBaseId(), slotIndex);
                     int capacityRecords = Math.min(dataSpec.maximumRecords(),
                             nextPowerOfTwo(Math.max(1, checked.drawInputs().size())));
@@ -518,13 +582,21 @@ public final class RendererApiRtCapturedResolvers {
                             arena.vertexBuffer(), arena.indexBuffer(), arena);
                 }
                 if (!arena.copies().isEmpty()) preTrace.addAll(arena.copies());
-                ByteBuffer metadata = RendererApiRtGeometryMetadata.encodeArena(
-                        checked.geometries(), checked.drawInputs(), arena.placements(),
-                        Math.max(1, checked.drawInputs().size()));
-                preTrace.add(new top.ceroxe.rt.renderer.api.WriteBufferCommand(
-                        new top.ceroxe.rt.renderer.api.ResourceSlice.BufferSlice(geometryData.buffer(),
-                                new top.ceroxe.rt.renderer.api.ByteRange(0L, metadata.remaining())),
-                        new top.ceroxe.rt.renderer.api.ResourceData(metadata)));
+                GeometryMetadataState previousMetadata = geometryMetadataStates[slotIndex];
+                boolean metadataChanged = geometryDataReplaced || previousMetadata == null
+                        || !previousMetadata.matches(checked.geometries(), arena.placements());
+                metadataState = metadataChanged
+                        ? GeometryMetadataState.capture(checked.geometries(), arena.placements())
+                        : previousMetadata;
+                if (metadataChanged) {
+                    ByteBuffer metadata = RendererApiRtGeometryMetadata.encodeArena(
+                            checked.geometries(), checked.drawInputs(), arena.placements(),
+                            Math.max(1, checked.drawInputs().size()));
+                    preTrace.add(new top.ceroxe.rt.renderer.api.WriteBufferCommand(
+                            new top.ceroxe.rt.renderer.api.ResourceSlice.BufferSlice(geometryData.buffer(),
+                                    new top.ceroxe.rt.renderer.api.ByteRange(0L, metadata.remaining())),
+                            new top.ceroxe.rt.renderer.api.ResourceData(metadata)));
+                }
                 Map<BindingKey, List<BindingSet.Value>> withGeometry = new HashMap<>(bindings);
                 if (withGeometry.putIfAbsent(dataSpec.binding(), List.of(new BindingSet.BufferValue(
                         geometryData.buffer(), new top.ceroxe.rt.renderer.api.ByteRange(0L,
@@ -550,7 +622,7 @@ public final class RendererApiRtCapturedResolvers {
                     spec.format(), acceptedSceneRevision, previousTraceComplete, bindings, transaction,
                     preTraceCommands);
             pending = new Reservation(frame.sequence(), slotIndex, resolvedWidth, resolvedHeight, output, frameData,
-                    geometryData, arena);
+                    geometryData, arena, metadataState);
             return Optional.of(result);
         }
 
@@ -574,6 +646,9 @@ public final class RendererApiRtCapturedResolvers {
             Reservation reservation = requirePending(sequence);
             publishAllocated(reservation);
             lastUsedSequence[reservation.slotIndex] = sequence;
+            if (geometryMetadataStates != null && reservation.metadataState != null) {
+                geometryMetadataStates[reservation.slotIndex] = reservation.metadataState;
+            }
             lastSequence = sequence;
             pending = null;
         }
@@ -626,12 +701,13 @@ public final class RendererApiRtCapturedResolvers {
             private final RendererApiRtFrameDataResource.Output frameData;
             private final RendererApiRtFrameDataResource.Output geometryData;
             private final RendererApiRtGeometryArena.Frame geometryArena;
+            private final GeometryMetadataState metadataState;
             private boolean resourcesAccepted;
 
             private Reservation(long sequence, int slotIndex, int width, int height,
                     RendererApiRtOutputResource.Output output, RendererApiRtFrameDataResource.Output frameData,
                     RendererApiRtFrameDataResource.Output geometryData,
-                    RendererApiRtGeometryArena.Frame geometryArena) {
+                    RendererApiRtGeometryArena.Frame geometryArena, GeometryMetadataState metadataState) {
                 this.sequence = sequence;
                 this.slotIndex = slotIndex;
                 this.width = width;
@@ -640,6 +716,39 @@ public final class RendererApiRtCapturedResolvers {
                 this.frameData = frameData;
                 this.geometryData = geometryData;
                 this.geometryArena = geometryArena;
+                this.metadataState = metadataState;
+            }
+        }
+
+        /** Exact, allocation-free comparison against the last accepted metadata for one ring slot. */
+        private record GeometryMetadataState(
+                List<RayTracingGeometryMapper.GeometryKey> geometries,
+                List<RendererApiRtGeometryArena.Placement> placements) {
+            private GeometryMetadataState {
+                geometries = List.copyOf(Objects.requireNonNull(geometries, "geometries"));
+                placements = List.copyOf(Objects.requireNonNull(placements, "placements"));
+                if (geometries.size() != placements.size()) {
+                    throw new IllegalArgumentException("geometry metadata state sizes differ");
+                }
+            }
+
+            private static GeometryMetadataState capture(
+                    List<RayTracingGeometryMapper.MappedGeometry> geometries,
+                    List<RendererApiRtGeometryArena.Placement> placements) {
+                ArrayList<RayTracingGeometryMapper.GeometryKey> keys = new ArrayList<>(geometries.size());
+                for (RayTracingGeometryMapper.MappedGeometry geometry : geometries) keys.add(geometry.key());
+                return new GeometryMetadataState(keys, placements);
+            }
+
+            private boolean matches(List<RayTracingGeometryMapper.MappedGeometry> nextGeometries,
+                    List<RendererApiRtGeometryArena.Placement> nextPlacements) {
+                if (geometries.size() != nextGeometries.size()
+                        || placements.size() != nextPlacements.size()) return false;
+                for (int index = 0; index < geometries.size(); ++index) {
+                    if (!geometries.get(index).equals(nextGeometries.get(index).key())
+                            || !placements.get(index).equals(nextPlacements.get(index))) return false;
+                }
+                return true;
             }
         }
 
