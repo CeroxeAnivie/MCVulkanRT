@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.ArrayList;
 import java.util.OptionalDouble;
 import java.util.Set;
 import net.minecraft.client.renderer.ShaderDefines;
@@ -96,6 +97,8 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
     private long physicalPresents;
     private long physicalSubmits;
     private long physicalFenceWaits;
+    private long physicalBufferWrites;
+    private long physicalBufferCopies;
 
     public SemanticSubmissionAdapter() {
         int maximumResources = positiveIntegerProperty(
@@ -391,12 +394,28 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
 
     @Override
     public void bufferWritten(GpuBufferSlice destination, ByteBuffer source) {
+        long observation = HIGH_OBSERVATION ? ++physicalBufferWrites : 0L;
+        if (HIGH_OBSERVATION) {
+            SemanticResourceId resource = resources.require(destination.buffer());
+            logPhysical("buffer-write", "resource=" + resource.value() + " offset=" + destination.offset()
+                    + " length=" + source.remaining() + " bufferSize=" + resources.bufferSize(destination.buffer()),
+                    observation, false);
+        }
         logBufferWrite(destination.buffer(), "write", destination.offset(), source.remaining());
         observeBufferBytes(destination.buffer(), bufferOffset(destination, 0L, source.remaining()), source);
     }
 
     @Override
     public void bufferCopied(GpuBufferSlice source, ByteBuffer sourceMappedMemory, GpuBufferSlice destination) {
+        long observation = HIGH_OBSERVATION ? ++physicalBufferCopies : 0L;
+        if (HIGH_OBSERVATION) {
+            SemanticResourceId sourceResource = resources.require(source.buffer());
+            SemanticResourceId destinationResource = resources.require(destination.buffer());
+            logPhysical("buffer-copy", "source=" + sourceResource.value() + " sourceOffset=" + source.offset()
+                    + " destination=" + destinationResource.value() + " destinationOffset=" + destination.offset()
+                    + " length=" + source.length() + " sourceMapped=" + (sourceMappedMemory != null),
+                    observation, false);
+        }
         SemanticContentSlice sourceSlice = contentSlice(source, source.length());
         SemanticContentSlice destinationSlice = contentSlice(destination, source.length());
         // A persistent GL mapping is the authoritative source for a copy that
@@ -447,6 +466,14 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
             int copyHeight, int mipLevel, int arrayLayer) {
         SemanticTextureRegion destinationRegion = MinecraftSemanticMappings.textureRegion(destination, mipLevel,
                 arrayLayer, destinationX, destinationY, copyWidth, copyHeight, resources);
+        if (HIGH_OBSERVATION) {
+            SemanticResourceId sourceResource = resources.require(source.buffer());
+            LOGGER.info("G2 buffer-to-texture source={} sourceOffset={} sourceLength={} sourceGrid={}x{} "
+                            + "sourceXY={}x{} destination={} destinationRegion={}x{}@{}:{} mip={} layer={}",
+                    sourceResource.value(), source.offset(), source.length(), sourceWidth, sourceHeight,
+                    sourceX, sourceY, destinationRegion.texture().value(), destinationRegion.width(),
+                    destinationRegion.height(), destinationRegion.x(), destinationRegion.y(), mipLevel, arrayLayer);
+        }
         observeTextureWrite(destinationRegion.texture(), "buffer-copy", destinationRegion);
         stream.copyBufferToTexture(bufferSlice(source), sourceX, sourceY, sourceWidth, sourceHeight,
                 destinationRegion);
@@ -507,11 +534,13 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
         verifyDrawState(pass);
         int countPosition = counts.position();
         int vertexPosition = vertexOffsets.position();
+        ArrayList<SynchronousSemanticStream.DrawCall> calls = new ArrayList<>(Math.max(0, drawCount));
         if (indexType == null) {
             for (int i = 0; i < drawCount; ++i) {
-                stream.draw(0, vertexOffsets.get(vertexPosition + i), counts.get(countPosition + i),
-                        1, 0, false, null);
+                calls.add(new SynchronousSemanticStream.DrawCall(0, vertexOffsets.get(vertexPosition + i),
+                        counts.get(countPosition + i), 1, 0, false, null));
             }
+            stream.multiDraw(calls);
             return;
         }
         int indexBytes = indexType.bytes;
@@ -522,9 +551,10 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
             if (byteOffset < 0L || byteOffset % indexBytes != 0L || byteOffset / indexBytes > Integer.MAX_VALUE) {
                 throw new IllegalStateException("Multi-draw index offset cannot be represented exactly");
             }
-            stream.draw(vertexOffsets.get(vertexPosition + i), (int)(byteOffset / indexBytes),
-                    counts.get(countPosition + i), 1, 0, true, encoding);
+            calls.add(new SynchronousSemanticStream.DrawCall(vertexOffsets.get(vertexPosition + i),
+                    (int)(byteOffset / indexBytes), counts.get(countPosition + i), 1, 0, true, encoding));
         }
+        stream.multiDraw(calls);
     }
 
     @Override
@@ -812,6 +842,11 @@ public final class SemanticSubmissionAdapter implements BorrowedSubmissionObserv
                 executable.programId(), executable.vertexSource(), executable.fragmentSource(), mapped);
         if (shaderInterface.isPresent()) {
             mapped = MinecraftSemanticMappings.withShaderInterface(mapped, shaderInterface.orElseThrow());
+        } else {
+            // Keep the physical command flowing so Minecraft remains stable, but make the
+            // immutable G2 package fail closed. A missing linked ABI must never be interpreted
+            // as a usable pipeline by a future backend.
+            stream.captureRejected("SHADER_INTERFACE_REFLECTION_UNAVAILABLE pipeline=" + source.getLocation());
         }
         pipelines.put(source, mapped);
         return mapped;

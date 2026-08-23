@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.semantic;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.List;
 
 /**
  * Synchronous reducer for resource, transfer, pass, binding, draw, and submit commands.
@@ -47,6 +48,11 @@ public final class SynchronousSemanticStream {
         enterCommand();
         assets.register(id, descriptor);
         sink.resourceRegistered(id, descriptor);
+    }
+
+    /** Publishes a bounded fail-closed reason while preserving the physical callback path. */
+    public void captureRejected(String reason) {
+        sink.captureRejected(Objects.requireNonNull(reason, "reason"));
     }
 
     public ContentPromotion promote(SemanticContentSlice destination, BorrowedByteWindow source) {
@@ -182,8 +188,21 @@ public final class SynchronousSemanticStream {
         if (requiredBytes > source.length()) {
             throw new IllegalArgumentException("Texture copy source grid exceeds its buffer slice");
         }
-        long version = assets.markExternallyModified(destination);
-        sink.bufferToTextureCopied(source, sourceX, sourceY, sourceWidth, sourceHeight, destination, version);
+        SemanticContentSlice sourceContent = new SemanticContentSlice(source.buffer(), 0, source.offset(),
+                requiredBytes);
+        if (!assets.hasKnownContent(sourceContent)) {
+            // Preserve the physical command and fail closed when a backend-owned staging source
+            // was not observed. The destination remains unknown; no guessed texels enter the
+            // immutable semantic package.
+            long version = assets.markExternallyModified(destination);
+            sink.captureRejected("BUFFER_TO_TEXTURE_SOURCE_UNOWNED source=" + sourceContent);
+            sink.bufferToTextureCopied(source, sourceX, sourceY, sourceWidth, sourceHeight, destination, version);
+            return;
+        }
+        ContentPromotion promotion = assets.copyBufferToTexture(source, sourceX, sourceY, sourceWidth,
+                sourceHeight, destination);
+        sink.bufferToTextureCopied(source, sourceX, sourceY, sourceWidth, sourceHeight, destination,
+                promotion.resourceVersion());
     }
 
     public void copyTextureToBuffer(SemanticTextureRegion source, SemanticBufferSlice destination) {
@@ -355,6 +374,44 @@ public final class SynchronousSemanticStream {
         if (completed && elementCount > 0) recordDrawWrites(pipeline);
     }
 
+    /**
+     * Captures one physical multi-draw transaction without flattening its child boundaries.  The
+     * current bindings are snapshotted once per child while the callback is open, then dynamic
+     * bindings are consumed as one command exactly after all children have been observed.
+     */
+    public void multiDraw(List<DrawCall> calls) {
+        enterPassCommand();
+        Objects.requireNonNull(calls, "calls");
+        List<DrawCall> immutableCalls = List.copyOf(calls);
+        PipelineState pipeline = bindings.pipelineUnchecked();
+        java.util.ArrayList<SemanticDrawPacket> packets = new java.util.ArrayList<>(immutableCalls.size());
+        for (DrawCall call : immutableCalls) {
+            Objects.requireNonNull(call, "multi-draw call");
+            if (call.indexed() != (call.indexEncoding() != null)) {
+                throw new IllegalArgumentException("Invalid multi-draw index mode");
+            }
+            bindings.validateForDraw(call.firstElement(), call.elementCount(), call.instanceCount(),
+                    call.firstInstance(), call.indexed(), call.indexEncoding());
+            packets.add(SemanticDrawPacket.capture(bindings, call.baseVertex(), call.firstElement(),
+                    call.elementCount(), call.instanceCount(), call.firstInstance(), call.indexed(),
+                    call.indexEncoding()));
+        }
+        boolean completed = false;
+        bindings.openCallback();
+        try {
+            sink.multiDraw(new SemanticMultiDrawPacket(packets));
+            completed = true;
+        } finally {
+            bindings.closeCallback();
+            bindings.clearDynamicUniforms();
+        }
+        if (completed) {
+            for (SemanticDrawPacket packet : packets) {
+                if (packet.elementCount() > 0) recordDrawWrites(pipeline);
+            }
+        }
+    }
+
     public void indirectDraw(SemanticResourceId commandBuffer, long offset, int drawCount, boolean indexed,
             SemanticDrawState.IndexEncoding indexEncoding) {
         enterPassCommand();
@@ -374,6 +431,21 @@ public final class SynchronousSemanticStream {
             bindings.clearDynamicUniforms();
         }
         if (completed && drawCount > 0) recordDrawWrites(pipeline);
+    }
+
+    /** Primitive arguments read synchronously from the physical encoder callback. */
+    public record DrawCall(int baseVertex, int firstElement, int elementCount, int instanceCount,
+            int firstInstance, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
+        public DrawCall {
+            if (indexElementModeInvalid(indexed, indexEncoding)) {
+                throw new IllegalArgumentException("Invalid multi-draw index mode");
+            }
+        }
+
+        private static boolean indexElementModeInvalid(boolean indexed,
+                SemanticDrawState.IndexEncoding encoding) {
+            return indexed != (encoding != null);
+        }
     }
 
     public void endRenderPass() {

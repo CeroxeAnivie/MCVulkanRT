@@ -138,7 +138,9 @@ final class MinecraftSemanticMappings {
         return new PipelineState(source.getLocation().toString(), shaders, vertexBindings,
                 PipelineState.PrimitiveTopology.valueOf(source.getPrimitiveTopology().name()),
                 new PipelineState.RasterState(
-                        PipelineState.PolygonMode.valueOf(source.getPolygonMode().name()), source.isCull()),
+                        PipelineState.PolygonMode.valueOf(source.getPolygonMode().name()), source.isCull(),
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)),
                 colorTargets, Optional.ofNullable(source.getDepthStencilState()).map(
                         MinecraftSemanticMappings::depthState));
     }

@@ -89,12 +89,16 @@ public final class RendererApiRtShaderPackLoaderSelfTest {
     private static PipelineState capturedPipeline(String fragmentSource) {
         PipelineState.ShaderProgram shaders = new PipelineState.ShaderProgram(
                 "captured-vertex", "captured-fragment", "main", "main", Optional.of("void main() {}"),
-                Optional.of(fragmentSource), Map.of(), Set.of(), List.of(), Optional.empty());
+                Optional.of(fragmentSource), Map.of(), Set.of(), List.of(),
+                Optional.of(new PipelineState.ShaderInterface(List.of(), List.of(), List.of(), List.of(),
+                        List.of(), List.of(), Optional.empty())));
         return new PipelineState("captured", shaders,
                 List.of(new PipelineState.VertexBinding(0, new VertexLayout(12, 0,
                         List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT))))),
                 PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false), List.of(), Optional.empty());
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty());
     }
 
     private static void expectFailure(ThrowingRunnable action, String detail) throws Exception {

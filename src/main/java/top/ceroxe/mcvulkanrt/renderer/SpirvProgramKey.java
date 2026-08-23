@@ -52,7 +52,7 @@ public final class SpirvProgramKey {
     public static SpirvProgramKey from(PipelineState pipeline) {
         Objects.requireNonNull(pipeline, "pipeline");
         PipelineState.ShaderProgram shaders = pipeline.shaders();
-        if (!shaders.executable()) {
+        if (!shaders.sourceAvailable()) {
             throw new IllegalStateException("Cannot compile a pipeline without both captured GLSL stages");
         }
         CanonicalDigest digest = new CanonicalDigest();
@@ -88,6 +88,10 @@ public final class SpirvProgramKey {
                 digest.text(uniform.texelFormat().map(Enum::name).orElse(""));
             }
         }
+        // An absent linked ABI is deliberately distinguishable from a reflected program. The
+        // shader-pack admission gate still rejects the former; keeping the bit in the key avoids
+        // accidentally resolving an incomplete source-only capture to a reflected pack entry.
+        digest.number(shaders.interfaceContract().isPresent() ? 1 : 0);
 
         List<PipelineState.VertexBinding> bindings = new ArrayList<>(pipeline.vertexBindings());
         bindings.sort(Comparator.comparingInt(PipelineState.VertexBinding::slot));
@@ -102,6 +106,20 @@ public final class SpirvProgramKey {
         digest.text(pipeline.topology().name());
         digest.text(pipeline.raster().polygonMode().name());
         digest.number(pipeline.raster().cullBackFaces() ? 1 : 0);
+        digest.text(pipeline.raster().frontFace().name());
+        digest.number(pipeline.raster().stencil().isPresent() ? 1 : 0);
+        pipeline.raster().stencil().ifPresent(stencil -> {
+            digest.text(stencil.comparison().name());
+            digest.number(stencil.reference());
+            digest.number(stencil.compareMask());
+            digest.number(stencil.writeMask());
+            digest.text(stencil.failOperation().name());
+            digest.text(stencil.passOperation().name());
+            digest.text(stencil.depthFailOperation().name());
+        });
+        digest.number(pipeline.raster().multisample().sampleCount());
+        digest.number(pipeline.raster().multisample().alphaToCoverage() ? 1 : 0);
+        digest.number(pipeline.raster().multisample().sampleShading() ? 1 : 0);
         digest.number(pipeline.colorTargets().size());
         for (PipelineState.ColorTarget target : pipeline.colorTargets()) {
             target.format().ifPresentOrElse(value -> appendFormat(digest, value), () -> digest.text("NONE"));

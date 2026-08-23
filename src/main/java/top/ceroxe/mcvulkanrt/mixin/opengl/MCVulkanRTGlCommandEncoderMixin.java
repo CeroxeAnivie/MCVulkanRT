@@ -67,11 +67,15 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
 
     @Inject(method = "writeToBuffer", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$writeBuffer(GpuBufferSlice destination, ByteBuffer source, CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().physicalCommand("gl-command-encoder", "writeToBuffer", null, destination,
+                source == null ? -1 : source.remaining(), null);
         BorrowedCaptureRuntime.get().bufferWritten(destination, source);
     }
 
     @Inject(method = "copyToBuffer", at = @At("HEAD"), remap = false)
     private void mcvulkanrt$copyBuffer(GpuBufferSlice source, GpuBufferSlice destination, CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().physicalCommand("gl-command-encoder", "copyToBuffer", source, destination,
+                source == null ? -1 : (int)Math.min(Integer.MAX_VALUE, source.length()), null);
         BorrowedCaptureRuntime.get().bufferCopied(source, destination);
     }
 
@@ -189,6 +193,7 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$encoderClosed(CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.ENCODER);
     }
 }

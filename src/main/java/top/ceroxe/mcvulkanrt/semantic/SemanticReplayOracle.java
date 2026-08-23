@@ -343,7 +343,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         command(PIPELINE);
         requirePass();
         Objects.requireNonNull(pipeline, "pipeline");
-        if (!pipeline.shaders().executable()) throw new IllegalStateException("Pipeline executable is incomplete");
+        if (!pipeline.shaders().sourceAvailable()) throw new IllegalStateException("Pipeline source is incomplete");
         bindings.bindPipeline(pipeline);
         currentFingerprint = SemanticFingerprint.addObject(currentFingerprint, pipeline);
     }
@@ -616,7 +616,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         Objects.requireNonNull(state, "state");
         if (firstElement < 0 || elementCount < 0 || instanceCount <= 0 || firstInstance < 0
                 || indexed != (indexEncoding != null) || state.pipeline() == null
-                || !state.pipeline().shaders().executable()) {
+                || !state.pipeline().shaders().sourceAvailable()) {
             throw new IllegalStateException("Replay draw range or executable state is invalid");
         }
         if (indexed && (state.indexBuffer() == null || state.indexEncoding() != indexEncoding)) {

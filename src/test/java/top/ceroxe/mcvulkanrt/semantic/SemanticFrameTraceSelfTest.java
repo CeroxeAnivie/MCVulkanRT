@@ -181,7 +181,9 @@ public final class SemanticFrameTraceSelfTest {
                 "vertex", "fragment", "main", "main", Optional.of("vertex"), Optional.of("fragment"),
                 Map.of(), Set.of(), List.of(), Optional.empty()), List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true),
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)),
                 List.of(new PipelineState.ColorTarget(Optional.of(SemanticFormat.RGBA8_UNORM),
                         0xF, Optional.empty())), Optional.empty());
         RenderPassState pass = new RenderPassState("trace-test",

@@ -488,7 +488,9 @@ public final class RendererApiG2ToG3HardwareIntegration {
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGB32_FLOAT)));
         return new PipelineState("integration/cfr-indexed", shaders,
                 List.of(new PipelineState.VertexBinding(0, positions)), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false),
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)),
                 List.of(new PipelineState.ColorTarget(Optional.of(SemanticFormat.RGBA8_UNORM), 0xf,
                         Optional.empty())), Optional.empty());
     }

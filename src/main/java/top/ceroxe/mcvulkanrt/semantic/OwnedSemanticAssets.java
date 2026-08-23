@@ -139,6 +139,27 @@ public final class OwnedSemanticAssets implements SemanticAssetView {
         return new ContentPromotion(destinationEntry.contentVersion, true, 0L, result.newlyOwnedBytes());
     }
 
+    /**
+     * Promotes a buffer-to-texture copy as an owned semantic transfer.  The source is already
+     * immutable in this store (usually because a persistent transient upload was observed), so
+     * the texture receives exact row-wise bytes rather than being merely invalidated.
+     */
+    public synchronized ContentPromotion copyBufferToTexture(SemanticBufferSlice source, int sourceX,
+            int sourceY, int sourceWidth, int sourceHeight, SemanticTextureRegion destination) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(destination, "destination");
+        requireStorage(new SemanticContentSlice(source.buffer(), 0, source.offset(), source.length()));
+        ResourceEntry destinationEntry = requireOpenResource(destination.texture());
+        if (!(destinationEntry.descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+            throw new IllegalArgumentException("Texture copy destination is not a texture");
+        }
+        validateTextureRegion(texture, destination);
+        requireSingleLayerTransfer(destination);
+        PagedByteStore.WriteResult result = byteStore.copyBufferToTexture(source, sourceX, sourceY,
+                sourceWidth, sourceHeight, destination, texture);
+        return recordPromotion(destinationEntry, result);
+    }
+
     public synchronized void read(SemanticContentSlice source, ByteBuffer destination) {
         requireStorage(source);
         byteStore.read(source, destination);

@@ -40,12 +40,24 @@ public abstract class MCVulkanRTGlFallbackTransientMemoryMixin {
     @Inject(method = "uploadGpu", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$uploaded(List<ByteBuffer> sources, long alignment, int usage,
             long minimumAllocation, long elementSize, CallbackInfoReturnable<GpuBufferSlice> callback) {
+        if (BorrowedCaptureRuntime.highObservationEnabled()) {
+            long bytes = 0L;
+            for (ByteBuffer source : sources) bytes = Math.addExact(bytes, source.remaining());
+            BorrowedCaptureRuntime.get().physicalTransient("fallback", "uploadGpu-return", bytes, alignment, usage,
+                    sources.size(), bytes, callback.getReturnValue(), null);
+        }
         BorrowedCaptureRuntime.get().transientUploaded(sources, callback.getReturnValue(), null, alignment);
     }
 
     @Inject(method = "multiUploadGpu", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$multiUploaded(List<ByteBuffer> sources, long alignment, int usage,
             CallbackInfoReturnable<List<GpuBufferSlice>> callback) {
+        if (BorrowedCaptureRuntime.highObservationEnabled()) {
+            long bytes = 0L;
+            for (ByteBuffer source : sources) bytes = Math.addExact(bytes, source.remaining());
+            BorrowedCaptureRuntime.get().physicalTransient("fallback", "multiUploadGpu-return", bytes, alignment, usage,
+                    sources.size(), bytes, null, callback.getReturnValue());
+        }
         BorrowedCaptureRuntime.get().transientUploaded(sources, null, callback.getReturnValue(), alignment);
     }
 }

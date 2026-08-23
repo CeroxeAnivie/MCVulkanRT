@@ -21,9 +21,14 @@ public final class SemanticFramePackageSelfTest {
         SemanticEventSequenceRecorder independent = new SemanticEventSequenceRecorder();
         builder.resourceRegistered(buffer, descriptor);
         independent.resourceRegistered(buffer, descriptor);
+        builder.attachIndependentAudit(independent);
         builder.begin(7L);
+        builder.closeCommandInterval();
+        builder.resourceExternallyModified(buffer, 1L);
+        independent.resourceExternallyModified(buffer, 1L);
         builder.submitted(3L, 1L);
         independent.submitted(3L, 1L);
+        List<SemanticFramePackage.Kind> independentlyObserved = independent.currentFrameEvents();
         SemanticViewState view = new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
                 70.0f, 1024.0f, "test", false, identity(), identity());
         SemanticWorldFrame world = new SemanticWorldFrame(
@@ -33,7 +38,10 @@ public final class SemanticFramePackageSelfTest {
         SemanticFrameAudit.Report report = SemanticFrameAudit.verify(frame);
         require(report.baselineEvents() == 1L && report.submissions() == 1L,
                 "baseline/current submission split is not exact");
-        SemanticFrameAudit.verifyEventSequence(frame, independent.events());
+        require(frame.excludedEventCount() == 1L && frame.excludedEvents().size() == 1
+                        && frame.excludedEvents().get(0).kind() == SemanticFramePackage.Kind.RESOURCE_EXTERNALLY_MODIFIED,
+                "post-interval callback was silently discarded");
+        SemanticFrameAudit.verifyEventSequence(frame, independentlyObserved);
         SemanticEventSequenceRecorder replay = new SemanticEventSequenceRecorder();
         frame.replayTo(replay);
         require(replay.events().equals(List.of(SemanticFramePackage.Kind.RESOURCE_REGISTERED,
@@ -54,6 +62,7 @@ public final class SemanticFramePackageSelfTest {
         verifyProducedRenderTargetCoverage();
         verifyRenderTargetCoverageAcrossPackages();
         verifyDrawReadsOnlyReferencedVertexRange();
+        verifyCommandIntervalClosureIsRequired();
         System.out.println("SEMANTIC_FRAME_PACKAGE_OK");
     }
 
@@ -72,7 +81,9 @@ public final class SemanticFramePackageSelfTest {
                 new PipelineState.ShaderProgram("vertex", "fragment", "main", "main", Optional.empty(),
                         Optional.empty(), Map.of(), java.util.Set.of(), List.of(), Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false), List.of(), Optional.empty());
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty());
         SemanticDrawState state = new SemanticDrawState() {
             @Override public PipelineState pipeline() { return pipeline; }
             @Override public int vertexBufferCount() { return 1; }
@@ -105,6 +116,7 @@ public final class SemanticFramePackageSelfTest {
             builder.resourceContentBorrowed(new SemanticContentSlice(buffer, 0, 0L, vertex.length), source, 1L);
         }
         builder.draw(state, 0, 0, 1, 1, 0, false, null);
+        builder.closeCommandInterval();
         builder.submitted(1L, 1L);
         builder.presented(buffer, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(71L, 1, 1,
@@ -112,6 +124,22 @@ public final class SemanticFramePackageSelfTest {
                         "large-backing", false, identity(), identity()), true, null, List.of(worldDraw),
                 Map.of(buffer, new SemanticWorldFrame.ResourceFact(buffer, descriptor, 1L)), 1L), assets);
         require(frame.complete(), "draw coverage incorrectly required the entire backing allocation");
+        frame.close();
+    }
+
+    private static void verifyCommandIntervalClosureIsRequired() {
+        SemanticFramePackage.Builder builder = new SemanticFramePackage.Builder();
+        builder.begin(72L);
+        builder.submitted(1L, 1L);
+        builder.presented(new SemanticResourceId(720L), 1, 1);
+        SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
+                72L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
+                        70.0f, 1.0f, "missing-close", false, identity(), identity()),
+                true, null, List.of(), Map.of(), 1L), new OwnedSemanticAssets(2, 64L));
+        require(!frame.complete(), "unclosed command interval was accepted as complete");
+        require(frame.rejections().stream().anyMatch(rejection ->
+                        rejection.reason().equals("COMMAND_INTERVAL_NOT_CLOSED")),
+                "unclosed command interval did not produce a rejection");
         frame.close();
     }
 
@@ -150,6 +178,7 @@ public final class SemanticFramePackageSelfTest {
         builder.renderPassEnded();
         builder.renderPassStarted(pass);
         builder.renderPassEnded();
+        builder.closeCommandInterval();
         builder.submitted(1L, 1L);
         builder.presented(view, 2, 2);
         Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> resources = Map.of(
@@ -199,6 +228,7 @@ public final class SemanticFramePackageSelfTest {
         builder.renderTargetWritten(view, SemanticCommandSink.RenderTargetAspect.COLOR, 0,
                 SemanticCommandSink.RenderTargetWriteOrigin.DRAW, 1L);
         builder.renderPassEnded();
+        builder.closeCommandInterval();
         builder.submitted(1L, 1L);
         builder.presented(view, 2, 2);
         SemanticFramePackage first = builder.seal(new SemanticWorldFrame(
@@ -211,6 +241,7 @@ public final class SemanticFramePackageSelfTest {
         builder.begin(17L);
         builder.renderPassStarted(pass);
         builder.renderPassEnded();
+        builder.closeCommandInterval();
         builder.submitted(2L, 1L);
         builder.presented(view, 2, 2);
         SemanticFramePackage second = builder.seal(new SemanticWorldFrame(
@@ -240,6 +271,7 @@ public final class SemanticFramePackageSelfTest {
             builder.resourceContentBorrowed(second, bytes, 2L);
         }
         builder.resourceCopied(whole, new SemanticContentSlice(destination, 0, 0L, 8L), 3L);
+        builder.closeCommandInterval();
         builder.submitted(1L, 1L);
         builder.presented(destination, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
@@ -276,6 +308,7 @@ public final class SemanticFramePackageSelfTest {
         independent.presented(buffer, 1, 1);
 
         builder.begin(12L);
+        builder.closeCommandInterval();
         builder.submitted(2L, 1L);
         builder.presented(buffer, 1, 1);
         independent.submitted(2L, 1L);
@@ -313,6 +346,7 @@ public final class SemanticFramePackageSelfTest {
         builder.resourceRegistered(destination, descriptor);
         builder.begin(11L);
         builder.resourceCopied(sourceSlice, destinationSlice, 1L);
+        builder.closeCommandInterval();
         builder.submitted(1L, 1L);
         builder.presented(destination, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
