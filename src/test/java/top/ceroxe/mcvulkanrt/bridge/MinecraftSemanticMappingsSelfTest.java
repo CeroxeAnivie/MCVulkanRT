@@ -197,8 +197,8 @@ public final class MinecraftSemanticMappingsSelfTest {
                         && mapped.shaders().flags().equals(source.getShaderDefines().flags()),
                 "pipeline shader identity or defines changed");
         require(mapped.shaders().reflectionStatus()
-                        == PipelineState.ShaderProgram.ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE,
-                "retained shader interface was not explicitly marked for generic reflection");
+                        == PipelineState.ShaderProgram.ReflectionStatus.UNAVAILABLE,
+                "source-only shader reflection was not rejected");
         require(mapped.vertexBindings().size() == 1 && mapped.vertexBindings().getFirst().slot() == 2,
                 "vertex binding slot changed");
         var mappedLayout = mapped.vertexBindings().getFirst().layout();

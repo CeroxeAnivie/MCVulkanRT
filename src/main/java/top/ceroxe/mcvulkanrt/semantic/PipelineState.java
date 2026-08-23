@@ -64,22 +64,20 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
             bindGroups.forEach(group -> Objects.requireNonNull(group, "bindGroup"));
         }
 
-        /** A physical draw is valid only when both executable stages were captured. */
-        public boolean executable() {
+        /** Retained source is necessary but not sufficient for a complete semantic ABI. */
+        public boolean sourceAvailable() {
             return vertexSource.filter(source -> !source.isBlank()).isPresent()
                     && fragmentSource.filter(source -> !source.isBlank()).isPresent();
         }
 
-        /**
-         * This semantic carrier preserves the exact source, defines, entry
-         * points, vertex layout, and resource names but deliberately does not
-         * reinterpret them as a material. A generic backend must reflect this
-         * retained input before execution; missing source is an integrity
-         * failure, never permission to guess locations or layouts.
-         */
+        /** A physical draw is valid only when executable stages and linked reflection were captured. */
+        public boolean executable() {
+            return sourceAvailable() && interfaceContract.isPresent();
+        }
+
+        /** Missing linked reflection is an integrity failure, never permission to guess an ABI. */
         public ReflectionStatus reflectionStatus() {
-            return executable() && interfaceContract.isPresent() ? ReflectionStatus.COMPLETE
-                    : executable() ? ReflectionStatus.DEFERRED_FROM_RETAINED_SOURCE : ReflectionStatus.UNAVAILABLE;
+            return executable() ? ReflectionStatus.COMPLETE : ReflectionStatus.UNAVAILABLE;
         }
 
         public Optional<ShaderInterface> interfaceContract() {
@@ -88,7 +86,6 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
 
         public enum ReflectionStatus {
             COMPLETE,
-            DEFERRED_FROM_RETAINED_SOURCE,
             UNAVAILABLE
         }
     }
@@ -96,19 +93,44 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
     /** Complete backend-neutral shader ABI captured from the executable stages. */
     public record ShaderInterface(List<StageVariable> vertexInputs, List<StageVariable> vertexOutputs,
             List<StageVariable> fragmentInputs, List<StageVariable> fragmentOutputs,
-            List<InterfaceBinding> bindings, int pushConstantBytes) {
+            List<InterfaceBinding> bindings, List<UniformMember> uniformMembers,
+            Optional<PushConstantLayout> pushConstantLayout) {
         public ShaderInterface {
             vertexInputs = List.copyOf(Objects.requireNonNull(vertexInputs, "vertexInputs"));
             vertexOutputs = List.copyOf(Objects.requireNonNull(vertexOutputs, "vertexOutputs"));
             fragmentInputs = List.copyOf(Objects.requireNonNull(fragmentInputs, "fragmentInputs"));
             fragmentOutputs = List.copyOf(Objects.requireNonNull(fragmentOutputs, "fragmentOutputs"));
             bindings = List.copyOf(Objects.requireNonNull(bindings, "bindings"));
-            if (pushConstantBytes < 0) throw new IllegalArgumentException("push constant size is negative");
+            uniformMembers = List.copyOf(Objects.requireNonNull(uniformMembers, "uniformMembers"));
+            pushConstantLayout = Objects.requireNonNull(pushConstantLayout, "pushConstantLayout");
             vertexInputs.forEach(Objects::requireNonNull);
             vertexOutputs.forEach(Objects::requireNonNull);
             fragmentInputs.forEach(Objects::requireNonNull);
             fragmentOutputs.forEach(Objects::requireNonNull);
             bindings.forEach(Objects::requireNonNull);
+            uniformMembers.forEach(Objects::requireNonNull);
+        }
+    }
+
+    /** Exact linked uniform-block member layout, including array and matrix strides. */
+    public record UniformMember(String name, String typeName, int arrayElements, int offset,
+            int arrayStride, int matrixStride, boolean rowMajor, int byteSize) {
+        public UniformMember {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(typeName, "typeName");
+            if (name.isBlank() || typeName.isBlank() || arrayElements <= 0 || offset < 0
+                    || arrayStride < 0 || matrixStride < 0 || byteSize <= 0) {
+                throw new IllegalArgumentException("invalid uniform member layout");
+            }
+        }
+    }
+
+    /** Explicit push-like ABI. OpenGL programs normally have none, represented by Optional.empty(). */
+    public record PushConstantLayout(int byteSize, List<UniformMember> members) {
+        public PushConstantLayout {
+            members = List.copyOf(Objects.requireNonNull(members, "members"));
+            if (byteSize <= 0) throw new IllegalArgumentException("push-like layout size must be positive");
+            members.forEach(Objects::requireNonNull);
         }
     }
 
@@ -192,9 +214,55 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
         }
     }
 
-    public record RasterState(PolygonMode polygonMode, boolean cullBackFaces) {
+    public record RasterState(PolygonMode polygonMode, boolean cullBackFaces, FrontFace frontFace,
+            Optional<StencilState> stencil, MultisampleState multisample) {
         public RasterState {
             Objects.requireNonNull(polygonMode, "polygonMode");
+            Objects.requireNonNull(frontFace, "frontFace");
+            stencil = Objects.requireNonNull(stencil, "stencil");
+            multisample = Objects.requireNonNull(multisample, "multisample");
+        }
+    }
+
+    /** Complete winding state captured independently of backend raster defaults. */
+    public enum FrontFace {
+        CLOCKWISE,
+        COUNTER_CLOCKWISE
+    }
+
+    /** Explicit stencil compare/write operations; absent means stencil testing is disabled. */
+    public record StencilState(CompareOperation comparison, int reference, int compareMask, int writeMask,
+            StencilOperation failOperation, StencilOperation passOperation,
+            StencilOperation depthFailOperation) {
+        public StencilState {
+            Objects.requireNonNull(comparison, "comparison");
+            Objects.requireNonNull(failOperation, "failOperation");
+            Objects.requireNonNull(passOperation, "passOperation");
+            Objects.requireNonNull(depthFailOperation, "depthFailOperation");
+            if (reference < 0 || reference > 0xFF || compareMask < 0 || compareMask > 0xFF
+                    || writeMask < 0 || writeMask > 0xFF) {
+                throw new IllegalArgumentException("Stencil values must be unsigned bytes");
+            }
+        }
+    }
+
+    public enum StencilOperation {
+        KEEP,
+        ZERO,
+        REPLACE,
+        INCREMENT_CLAMP,
+        DECREMENT_CLAMP,
+        INVERT,
+        INCREMENT_WRAP,
+        DECREMENT_WRAP
+    }
+
+    /** Multisample state is part of the executable raster contract, even when sample count is one. */
+    public record MultisampleState(int sampleCount, boolean alphaToCoverage, boolean sampleShading) {
+        public MultisampleState {
+            if (sampleCount <= 0 || sampleCount > 64 || (sampleShading && sampleCount == 1)) {
+                throw new IllegalArgumentException("Invalid multisample state");
+            }
         }
     }
 

@@ -114,6 +114,58 @@ final class PagedByteStore {
         return new WriteResult(true, 0L, additional);
     }
 
+    /**
+     * Copies an owned buffer image into one texture region using the exact source grid and
+     * destination row pitch from the semantic command.  The previous implementation only
+     * invalidated the destination, which made atlas uploads appear as four unknown 128 KiB
+     * reads even though the transient staging bytes were already owned.
+     */
+    WriteResult copyBufferToTexture(SemanticBufferSlice source, int sourceX, int sourceY,
+            int sourceWidth, int sourceHeight, SemanticTextureRegion destination,
+            SemanticResourceDescriptor.Texture texture) {
+        int texelBytes = texture.format().byteSize();
+        int rowBytes = Math.multiplyExact(destination.width(), texelBytes);
+        long requiredSourceBytes = Math.multiplyExact(
+                Math.multiplyExact((long)sourceWidth, sourceHeight), texelBytes);
+        if (requiredSourceBytes > source.length()) {
+            throw new IllegalArgumentException("Texture copy source grid exceeds its buffer slice");
+        }
+        SemanticContentSlice sourceRange = new SemanticContentSlice(source.buffer(), 0, source.offset(),
+                requiredSourceBytes);
+        requireKnown(sourceRange);
+
+        int plane = texture.plane(destination.mipLevel(), destination.layer());
+        long capacity = texture.contentPlaneCapacity(plane);
+        int rowStride = Math.multiplyExact(texture.mipWidth(destination.mipLevel()), texelBytes);
+        long firstDestinationOffset = Math.multiplyExact((long)destination.y(), rowStride)
+                + Math.multiplyExact((long)destination.x(), texelBytes);
+        ContentKey key = new ContentKey(destination.texture(), plane);
+        PagedContent content = contentByPlane.get(key);
+        long additional = requiredTexturePageCharge(content, capacity, firstDestinationOffset, rowStride,
+                rowBytes, destination.height());
+        reserve(additional);
+        content = requireContent(key);
+        boolean changed = false;
+        PagedContent sourceContent = contentByPlane.get(new ContentKey(source.buffer(), 0));
+        for (int row = 0; row < destination.height(); ++row) {
+            long sourceOffset = Math.addExact(source.offset(), Math.multiplyExact(
+                    Math.addExact(Math.multiplyExact((long)sourceY + row, sourceWidth), sourceX), texelBytes));
+            long destinationOffset = Math.addExact(firstDestinationOffset,
+                    Math.multiplyExact((long)row, rowStride));
+            ensurePages(content, capacity, destinationOffset, rowBytes);
+            SemanticContentSlice sourceRow = new SemanticContentSlice(source.buffer(), 0, sourceOffset, rowBytes);
+            SemanticContentSlice destinationRow = new SemanticContentSlice(destination.texture(), plane,
+                    destinationOffset, rowBytes);
+            if (!ownedRangesEqual(sourceRow, destinationRow)) {
+                copyOwnedBytes(sourceContent, sourceOffset, content, destinationOffset, rowBytes, false);
+                changed = true;
+            }
+        }
+        if (!changed) return WriteResult.UNCHANGED;
+        ownedBytes = Math.addExact(ownedBytes, additional);
+        return new WriteResult(true, 0L, additional);
+    }
+
     void read(SemanticContentSlice source, ByteBuffer destination) {
         Objects.requireNonNull(destination, "destination");
         requireKnown(source);

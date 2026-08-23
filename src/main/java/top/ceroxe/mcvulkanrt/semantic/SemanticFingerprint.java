@@ -137,7 +137,33 @@ final class SemanticFingerprint {
                 result = addStringSet(result, binding.stages());
                 result = addOptionalFormat(result, binding.texelFormat());
             }
-            result = add(result, contract.pushConstantBytes());
+            result = add(result, contract.uniformMembers().size());
+            for (PipelineState.UniformMember member : contract.uniformMembers()) {
+                result = addText(result, member.name());
+                result = addText(result, member.typeName());
+                result = add(result, member.arrayElements());
+                result = add(result, member.offset());
+                result = add(result, member.arrayStride());
+                result = add(result, member.matrixStride());
+                result = addBoolean(result, member.rowMajor());
+                result = add(result, member.byteSize());
+            }
+            result = addBoolean(result, contract.pushConstantLayout().isPresent());
+            if (contract.pushConstantLayout().isPresent()) {
+                PipelineState.PushConstantLayout push = contract.pushConstantLayout().orElseThrow();
+                result = add(result, push.byteSize());
+                result = add(result, push.members().size());
+                for (PipelineState.UniformMember member : push.members()) {
+                    result = addText(result, member.name());
+                    result = addText(result, member.typeName());
+                    result = add(result, member.arrayElements());
+                    result = add(result, member.offset());
+                    result = add(result, member.arrayStride());
+                    result = add(result, member.matrixStride());
+                    result = addBoolean(result, member.rowMajor());
+                    result = add(result, member.byteSize());
+                }
+            }
         }
         result = addObject(result, pipeline.topology());
         result = add(result, pipeline.vertexBindings().size());
@@ -147,6 +173,21 @@ final class SemanticFingerprint {
         }
         result = addObject(result, pipeline.raster().polygonMode());
         result = addBoolean(result, pipeline.raster().cullBackFaces());
+        result = addObject(result, pipeline.raster().frontFace());
+        result = addBoolean(result, pipeline.raster().stencil().isPresent());
+        if (pipeline.raster().stencil().isPresent()) {
+            PipelineState.StencilState stencil = pipeline.raster().stencil().orElseThrow();
+            result = addObject(result, stencil.comparison());
+            result = add(result, stencil.reference());
+            result = add(result, stencil.compareMask());
+            result = add(result, stencil.writeMask());
+            result = addObject(result, stencil.failOperation());
+            result = addObject(result, stencil.passOperation());
+            result = addObject(result, stencil.depthFailOperation());
+        }
+        result = add(result, pipeline.raster().multisample().sampleCount());
+        result = addBoolean(result, pipeline.raster().multisample().alphaToCoverage());
+        result = addBoolean(result, pipeline.raster().multisample().sampleShading());
         result = add(result, pipeline.colorTargets().size());
         for (PipelineState.ColorTarget target : pipeline.colorTargets()) {
             result = addOptionalFormat(result, target.format());

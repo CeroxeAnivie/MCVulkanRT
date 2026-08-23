@@ -29,6 +29,8 @@ public final class SemanticFramePackage implements AutoCloseable {
     private final List<Event> events;
     private final List<Submission> submissions;
     private final List<Rejection> rejections;
+    private final List<ExcludedEvent> excludedEvents;
+    private final long excludedEventCount;
     private final SemanticAssetView assets;
     private final List<CapturedBytes> capturedBytes;
     private final OwnershipProof ownership;
@@ -36,13 +38,20 @@ public final class SemanticFramePackage implements AutoCloseable {
 
     private SemanticFramePackage(SemanticWorldFrame world, List<Event> baselineEvents,
             List<Event> events,
-            List<Submission> submissions, List<Rejection> rejections, SemanticAssetView assets,
+            List<Submission> submissions, List<Rejection> rejections, List<ExcludedEvent> excludedEvents,
+            long excludedEventCount,
+            SemanticAssetView assets,
             List<CapturedBytes> capturedBytes, OwnershipProof ownership) {
         this.world = Objects.requireNonNull(world, "world");
         this.baselineEvents = List.copyOf(Objects.requireNonNull(baselineEvents, "baselineEvents"));
         this.events = List.copyOf(Objects.requireNonNull(events, "events"));
         this.submissions = List.copyOf(Objects.requireNonNull(submissions, "submissions"));
         this.rejections = List.copyOf(Objects.requireNonNull(rejections, "rejections"));
+        this.excludedEvents = List.copyOf(Objects.requireNonNull(excludedEvents, "excludedEvents"));
+        if (excludedEventCount < this.excludedEvents.size()) {
+            throw new IllegalArgumentException("excluded event count is smaller than its samples");
+        }
+        this.excludedEventCount = excludedEventCount;
         this.assets = Objects.requireNonNull(assets, "assets");
         this.capturedBytes = List.copyOf(Objects.requireNonNull(capturedBytes, "capturedBytes"));
         this.ownership = Objects.requireNonNull(ownership, "ownership");
@@ -78,6 +87,21 @@ public final class SemanticFramePackage implements AutoCloseable {
     public List<Rejection> rejections() {
         requireOpen();
         return rejections;
+    }
+
+    /**
+     * Bounded evidence for callbacks observed after the world command interval was closed.
+     * These callbacks are intentionally outside this world package (for example HUD/UI work),
+     * but they must never disappear without a count and parameter digest.
+     */
+    public List<ExcludedEvent> excludedEvents() {
+        requireOpen();
+        return excludedEvents;
+    }
+
+    public long excludedEventCount() {
+        requireOpen();
+        return excludedEventCount;
     }
 
     public SemanticAssetView assets() {
@@ -196,6 +220,7 @@ public final class SemanticFramePackage implements AutoCloseable {
                 target.draw(packet.stateView(), packet.baseVertex(), packet.firstElement(), packet.elementCount(),
                         packet.instanceCount(), packet.firstInstance(), packet.indexed(), packet.indexEncoding());
             }
+            case MULTI_DRAW -> target.multiDraw(event.value(0, SemanticMultiDrawPacket.class));
             case INDIRECT_DRAW -> {
                 SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
                 SemanticDrawPacket state = packet.state();
@@ -600,6 +625,14 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
     }
 
+    /** Lightweight boundary evidence; it never retains source handles or borrowed bytes. */
+    public record ExcludedEvent(long observedOrdinal, Kind kind, long fact) {
+        public ExcludedEvent {
+            if (observedOrdinal < 0L) throw new IllegalArgumentException("excluded event ordinal is negative");
+            Objects.requireNonNull(kind, "kind");
+        }
+    }
+
     public record Submission(long submitIndex, long commandCount, long eventOrdinal) {
         public Submission {
             if (submitIndex < 0L || commandCount < 0L || eventOrdinal < 0L) {
@@ -629,6 +662,21 @@ public final class SemanticFramePackage implements AutoCloseable {
 
         private void validate() {
             if (ownedBytes < 0L) throw new IllegalArgumentException("owned byte count is negative");
+        }
+    }
+
+    /** Aggregate ordered-replay coverage evidence emitted only by high-observation sealing. */
+    private record CoverageSummary(long checks, long known, long unknown,
+            long requiredBytes, long producedRanges, long invalidatedRanges) {
+        private CoverageSummary {
+            if (checks < 0L || known < 0L || unknown < 0L || requiredBytes < 0L
+                    || producedRanges < 0L || invalidatedRanges < 0L || known + unknown > checks) {
+                throw new IllegalArgumentException("invalid replay coverage summary");
+            }
+        }
+
+        private static CoverageSummary disabled() {
+            return new CoverageSummary(0L, 0L, 0L, 0L, 0L, 0L);
         }
     }
 
@@ -665,6 +713,7 @@ public final class SemanticFramePackage implements AutoCloseable {
         TEXTURE_UNBOUND,
         SCISSOR_CHANGED,
         DRAW,
+        MULTI_DRAW,
         INDIRECT_DRAW,
         RENDER_PASS_ENDED,
         PRESENTED,
@@ -700,6 +749,8 @@ public final class SemanticFramePackage implements AutoCloseable {
         private final List<Event> events = new ArrayList<>();
         private final List<Submission> submissions = new ArrayList<>();
         private final List<Rejection> rejections = new ArrayList<>();
+        private static final int MAXIMUM_EXCLUDED_EVENT_SAMPLES = 256;
+        private final List<ExcludedEvent> excludedEvents = new ArrayList<>();
         private final List<CapturedBytes> capturedBytes = new ArrayList<>();
         /** One heap copy per exact semantic range/version; event references remain independent. */
         private final Map<Object, byte[]> payloadCache = new java.util.HashMap<>();
@@ -713,7 +764,10 @@ public final class SemanticFramePackage implements AutoCloseable {
                 new java.util.HashMap<>();
         private final long[] eventCounts = new long[Kind.values().length];
         private SemanticEventSequenceRecorder independentAudit;
+        private CoverageSummary coverageSummary = CoverageSummary.disabled();
         private long ordinal;
+        private long observedOrdinal;
+        private long excludedEventCount;
         private long sequence = -1L;
         private boolean active;
         private boolean sealed;
@@ -739,13 +793,17 @@ public final class SemanticFramePackage implements AutoCloseable {
             // terminal events and lets the recorder roll its storage after every sealed frame.
             if (independentAudit != null) independentAudit.beginFrame(baselineEvents.size());
             ordinal = baselineEvents.size();
+            observedOrdinal = ordinal;
             events.clear();
             submissions.clear();
             rejections.clear();
+            excludedEvents.clear();
+            excludedEventCount = 0L;
             capturedBytes.clear();
             capturedBytes.addAll(payloadsOf(baselineEvents));
             pendingCapturedBytes.clear();
             payloadCache.clear();
+            coverageSummary = CoverageSummary.disabled();
             for (CapturedBytes payload : capturedBytes) {
                 payloadCache.putIfAbsent(payload.key(), payload.storage());
             }
@@ -767,6 +825,11 @@ public final class SemanticFramePackage implements AutoCloseable {
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN rejection sequence={} ordinal={} index={} reason={}",
                         sequence, ordinal, rejections.size(), reason);
             }
+        }
+
+        @Override
+        public void captureRejected(String reason) {
+            reject(Objects.requireNonNull(reason, "reason"));
         }
 
         public SemanticFramePackage seal(SemanticWorldFrame world,
@@ -822,6 +885,9 @@ public final class SemanticFramePackage implements AutoCloseable {
                     reject("PAYLOAD_COVERAGE_FAILED: " + failure.getMessage());
                 }
             }
+            if (!commandIntervalClosed) {
+                reject("COMMAND_INTERVAL_NOT_CLOSED");
+            }
             if (!world.complete() && world.rejection() != null) reject(world.rejection());
             if (!events.stream().anyMatch(event -> event.kind() == Kind.SUBMITTED)) {
                 reject("MISSING_TERMINAL_SUBMIT");
@@ -833,6 +899,8 @@ public final class SemanticFramePackage implements AutoCloseable {
                 try {
                     SemanticFrameAudit.verifyEventSequence(baselineEvents, events,
                             independentAudit.currentFrameEvents());
+                    SemanticFrameAudit.verifyEventFacts(baselineEvents, events,
+                            independentAudit.currentFrameFacts());
                 } catch (RuntimeException mismatch) {
                     reject("G1_G2_EVENT_SEQUENCE_MISMATCH: " + mismatch.getMessage());
                 }
@@ -873,8 +941,17 @@ public final class SemanticFramePackage implements AutoCloseable {
                     nextCheckpoints.clear();
                 }
             }
+            if (independentAudit != null) {
+                try {
+                    SemanticFrameAudit.verifyExcludedEvents(excludedEvents,
+                            excludedEventCount, independentAudit.currentExcludedEvents(),
+                            independentAudit.currentExcludedEventCount());
+                } catch (RuntimeException mismatch) {
+                    reject("G1_G2_EXCLUDED_EVENT_MISMATCH: " + mismatch.getMessage());
+                }
+            }
             SemanticFramePackage result = new SemanticFramePackage(world, baselineEvents, events, submissions, rejections,
-                    owned, capturedBytes, proof);
+                    excludedEvents, excludedEventCount, owned, capturedBytes, proof);
             renderTargetCheckpoints.clear();
             renderTargetCheckpoints.putAll(nextCheckpoints);
             if (HIGH_OBSERVATION) {
@@ -885,6 +962,13 @@ public final class SemanticFramePackage implements AutoCloseable {
                         submissions.size(), count(Kind.PRESENTED), rejections.size(), ownedRequested.size(),
                         proof.ownedBytes(), proof.uniqueCapturedPayloads(), proof.capturedPayloadReferences(),
                         commandIntervalClosed);
+                OBSERVATION_LOGGER.info("SEMANTIC_CHAIN excluded events sequence={} count={} samples={}",
+                        sequence, excludedEventCount, excludedEvents.size());
+                OBSERVATION_LOGGER.info("SEMANTIC_CHAIN coverage sequence={} checks={} known={} unknown={} "
+                                + "requiredBytes={} producedRanges={} invalidatedRanges={} validation=ordered-replay",
+                        sequence, coverageSummary.checks(), coverageSummary.known(), coverageSummary.unknown(),
+                        coverageSummary.requiredBytes(), coverageSummary.producedRanges(),
+                        coverageSummary.invalidatedRanges());
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN render-target checkpoints sequence={} count={} complete={}",
                         sequence, renderTargetCheckpoints.size(), result.complete());
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN event counts sequence={} counts={}", sequence, eventCountsSummary());
@@ -894,6 +978,8 @@ public final class SemanticFramePackage implements AutoCloseable {
             active = false;
             sealed = true;
             ordinal = 0L;
+            observedOrdinal = 0L;
+            excludedEventCount = 0L;
             return result;
         }
 
@@ -940,6 +1026,15 @@ public final class SemanticFramePackage implements AutoCloseable {
                         reject("DRAW_EVENT_SNAPSHOT_MISMATCH draw=" + drawIndex);
                     }
                     ++drawIndex;
+                } else if (event.kind() == Kind.MULTI_DRAW) {
+                    SemanticMultiDrawPacket packet = event.value(0, SemanticMultiDrawPacket.class);
+                    for (SemanticDrawPacket child : packet.draws()) {
+                        if (drawIndex >= world.draws().size()
+                                || !packetMatches(child, world.draws().get(drawIndex))) {
+                            reject("MULTI_DRAW_SNAPSHOT_MISMATCH draw=" + drawIndex);
+                        }
+                        ++drawIndex;
+                    }
                 } else if (event.kind() == Kind.INDIRECT_DRAW) {
                     SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
                     if (packet.decodedDraws().isEmpty() && packet.drawCount() != 0) {
@@ -1006,10 +1101,14 @@ public final class SemanticFramePackage implements AutoCloseable {
             // still reported at the exact first read. This prevents a complete render-target
             // clear from being misclassified as missing CPU bytes while remaining fail-closed for
             // genuinely unknown initial content.
-            analyzeEvents(baselineEvents, descriptors, coverage, result);
-            analyzeEvents(events, descriptors, coverage, result);
-            for (SemanticWorldFrame.Draw draw : world.draws()) {
-                requireWorldDraw(draw, descriptors, coverage, result);
+            try {
+                analyzeEvents(baselineEvents, descriptors, coverage, result);
+                analyzeEvents(events, descriptors, coverage, result);
+                for (SemanticWorldFrame.Draw draw : world.draws()) {
+                    requireWorldDraw(draw, descriptors, coverage, result);
+                }
+            } finally {
+                coverageSummary = coverage.summary();
             }
             return List.copyOf(result);
         }
@@ -1279,9 +1378,10 @@ public final class SemanticFramePackage implements AutoCloseable {
 
         private static boolean require(SemanticContentSlice slice, ReplayCoverage coverage,
                 List<SemanticContentSlice> required) {
-            if (slice.length() == 0 || coverage.known(slice)) return true;
-            required.add(slice);
-            return false;
+            boolean known = slice.length() == 0 || coverage.known(slice);
+            coverage.recordRequirement(slice, known);
+            if (!known) required.add(slice);
+            return known;
         }
 
         /**
@@ -1321,6 +1421,10 @@ public final class SemanticFramePackage implements AutoCloseable {
             private final Map<RangeKey, List<Range>> produced = new java.util.HashMap<>();
             private final Map<RangeKey, List<Range>> invalidated = new java.util.HashMap<>();
             private final Set<SemanticResourceId> invalidatedResources = new HashSet<>();
+            private long checks;
+            private long knownChecks;
+            private long unknownChecks;
+            private long requiredBytes;
             /** Reused because indexed draws are validated synchronously on one render thread. */
             private byte[] indexScratchBytes = new byte[0];
             private ByteBuffer indexScratch = ByteBuffer.wrap(indexScratchBytes).order(ByteOrder.LITTLE_ENDIAN);
@@ -1415,6 +1519,24 @@ public final class SemanticFramePackage implements AutoCloseable {
                 } catch (RuntimeException unavailable) {
                     return false;
                 }
+            }
+
+            private void recordRequirement(SemanticContentSlice slice, boolean known) {
+                if (slice.length() == 0L) return;
+                ++checks;
+                if (known) {
+                    ++knownChecks;
+                } else {
+                    ++unknownChecks;
+                    requiredBytes = Math.addExact(requiredBytes, slice.length());
+                }
+            }
+
+            private CoverageSummary summary() {
+                long producedRanges = produced.values().stream().mapToLong(List::size).sum();
+                long invalidatedRanges = invalidated.values().stream().mapToLong(List::size).sum();
+                return new CoverageSummary(checks, knownChecks, unknownChecks, requiredBytes,
+                        producedRanges, invalidatedRanges);
             }
 
             private void indexBounds(SemanticContentSlice slice, SemanticDrawState.IndexEncoding encoding,
@@ -1742,11 +1864,13 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         private void add(Kind kind, Object... values) {
+            long observed = observedOrdinal++;
             if (active && commandIntervalClosed && !allowedAfterCommandInterval(kind)) {
                 // The host legitimately emits hand/UI work after LevelRenderer returns.  It is
                 // not part of this world package and must be excluded rather than turning a
                 // valid world capture into a false rejection.  Terminal resource and submit
                 // evidence remains recorded below until the encoder closes.
+                recordExcluded(kind, observed, values);
                 return;
             }
             Event event = new Event(ordinal++, kind, List.of(values));
@@ -1813,6 +1937,7 @@ public final class SemanticFramePackage implements AutoCloseable {
                 case FENCE_AWAITED -> "submit=" + values[0] + " completed=" + values[2];
                 case COMMAND_SOURCE_CLOSED -> "device=" + values[0];
                 case DRAW -> "draw=" + drawSummary((SemanticDrawPacket) values[0]);
+                case MULTI_DRAW -> "multiDraws=" + ((SemanticMultiDrawPacket) values[0]).draws().size();
                 case INDIRECT_DRAW -> "indirect=" + indirectSummary((SemanticIndirectDrawPacket) values[0]);
                 default -> "";
             };
@@ -1918,20 +2043,24 @@ public final class SemanticFramePackage implements AutoCloseable {
         @Override public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor d) { add(Kind.RESOURCE_REGISTERED, id, d); }
         @Override public void resourceContentObserved(SemanticContentSlice s, ContentPromotion p) { add(Kind.RESOURCE_CONTENT_OBSERVED, s, p); }
         @Override public void resourceContentPromoted(SemanticContentSlice s, ContentPromotion p, BorrowedByteWindow b) {
+            if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_PROMOTED, s, p, b)) return;
             if (p.changed()) add(Kind.RESOURCE_CONTENT_PROMOTED, s, p,
                     captureBuffer(s, b, ordinal, p.resourceVersion()));
             else add(Kind.RESOURCE_CONTENT_PROMOTED, s, p);
         }
         @Override public void resourceContentBorrowed(SemanticContentSlice s, BorrowedByteWindow b, long v) {
+            if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_BORROWED, s, v, b)) return;
             add(Kind.RESOURCE_CONTENT_BORROWED, s, v, captureBuffer(s, b, ordinal, v));
         }
         @Override public void textureContentObserved(SemanticTextureRegion r, ContentPromotion p) { add(Kind.TEXTURE_CONTENT_OBSERVED, r, p); }
         @Override public void textureContentPromoted(SemanticTextureRegion r, ContentPromotion p, BorrowedByteWindow b) {
+            if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_PROMOTED, r, p, b)) return;
             if (p.changed()) add(Kind.TEXTURE_CONTENT_PROMOTED, r, p,
                     captureTexture(r, b, ordinal, p.resourceVersion()));
             else add(Kind.TEXTURE_CONTENT_PROMOTED, r, p);
         }
         @Override public void textureContentBorrowed(SemanticTextureRegion r, BorrowedByteWindow b, long v) {
+            if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_BORROWED, r, v, b)) return;
             add(Kind.TEXTURE_CONTENT_BORROWED, r, v, captureTexture(r, b, ordinal, v));
         }
         @Override public void resourceCopied(SemanticContentSlice s, SemanticContentSlice d, long v) { add(Kind.RESOURCE_COPIED, s, d, v); }
@@ -1961,6 +2090,7 @@ public final class SemanticFramePackage implements AutoCloseable {
         @Override public void draw(SemanticDrawState s, int b, int f, int e, int i, int fi, boolean ix, SemanticDrawState.IndexEncoding ie) {
             add(Kind.DRAW, SemanticDrawPacket.capture(s, b, f, e, i, fi, ix, ie));
         }
+        @Override public void multiDraw(SemanticMultiDrawPacket packet) { add(Kind.MULTI_DRAW, packet); }
         @Override public void indirectDraw(SemanticDrawState s, SemanticResourceId c, long o, int n, boolean ix, SemanticDrawState.IndexEncoding ie) {
             add(Kind.INDIRECT_DRAW, new SemanticIndirectDrawPacket(
                     SemanticDrawPacket.capture(s, 0, 0, 0, 1, 0, ix, ie), c, o, n));
@@ -1986,6 +2116,43 @@ public final class SemanticFramePackage implements AutoCloseable {
             CapturedBytes payload = CapturedBytes.buffer(slice, bytes, eventOrdinal, key);
             (active ? capturedBytes : pendingCapturedBytes).add(payload);
             return payload;
+        }
+
+        private boolean recordExcludedIfNeeded(Kind kind, Object... values) {
+            if (!(active && commandIntervalClosed && !allowedAfterCommandInterval(kind))) return false;
+            recordExcluded(kind, observedOrdinal++, values);
+            return true;
+        }
+
+        private void recordExcluded(Kind kind, long observed, Object... values) {
+            excludedEventCount = Math.addExact(excludedEventCount, 1L);
+            if (excludedEvents.size() < MAXIMUM_EXCLUDED_EVENT_SAMPLES) {
+                // An unchanged promotion is intentionally represented as the corresponding
+                // observation event.  The normal recorder does not retain the borrowed window
+                // for that semantic form, so including it here would make the independent
+                // boundary audit disagree even though both observers saw the same callback.
+                Object[] normalized = factValues(kind, values);
+                excludedEvents.add(new ExcludedEvent(observed, kind,
+                        SemanticEventFacts.fingerprint(factKind(kind, normalized), normalized)));
+            }
+        }
+
+        private static Object[] factValues(Kind kind, Object[] values) {
+            if (values.length > 1 && values[1] instanceof ContentPromotion promotion
+                    && !promotion.changed()
+                    && (kind == Kind.RESOURCE_CONTENT_PROMOTED || kind == Kind.TEXTURE_CONTENT_PROMOTED)) {
+                return new Object[] { values[0], values[1] };
+            }
+            return values;
+        }
+
+        private static Kind factKind(Kind kind, Object... values) {
+            if (values.length > 1 && values[1] instanceof ContentPromotion promotion
+                    && !promotion.changed()) {
+                if (kind == Kind.RESOURCE_CONTENT_PROMOTED) return Kind.RESOURCE_CONTENT_OBSERVED;
+                if (kind == Kind.TEXTURE_CONTENT_PROMOTED) return Kind.TEXTURE_CONTENT_OBSERVED;
+            }
+            return kind;
         }
 
         private CapturedBytes captureTexture(SemanticTextureRegion region, BorrowedByteWindow source,

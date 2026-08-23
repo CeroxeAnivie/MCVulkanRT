@@ -203,6 +203,14 @@ tasks.register('pipelineExecutableCatalogSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.bridge.PipelineExecutableCatalogSelfTest'
 }
 
+tasks.register('shaderInterfaceCaptureSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies linked-program reflection buffer ordering and fail-closed result cardinality.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.bridge.ShaderInterfaceCaptureSelfTest'
+}
+
 tasks.register('rendererApiProjectionSelfTest', JavaExec) {
     group = 'verification'
     description = 'Verifies fail-closed RendererAPI 3.1.7 capability, format, and SPIR-V cache contracts.'
@@ -338,8 +346,19 @@ tasks.register('verifyBorrowedCaptureSources') {
             }
         }
         if (commandEncoderMixin.count('method = "writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V"') != 2
-                || commandEncoderMixin.count('writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V') != 1) {
+                || commandEncoderMixin.count('writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Ljava/nio/ByteBuffer;IIIIII)V') != 0) {
             throw new GradleException('NativeImage texture capture target mismatch')
+        }
+        def nativeImageCaptureStart = commandEncoderMixin.indexOf(
+                'method = "writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V"')
+        if (nativeImageCaptureStart < 0) {
+            throw new GradleException('NativeImage texture capture method declaration is missing')
+        }
+        def nativeImageCaptureEnd = commandEncoderMixin.indexOf('@Inject', nativeImageCaptureStart + 1)
+        if (nativeImageCaptureEnd < 0) nativeImageCaptureEnd = commandEncoderMixin.length()
+        def nativeImageCaptureBlock = commandEncoderMixin.substring(nativeImageCaptureStart, nativeImageCaptureEnd)
+        if (nativeImageCaptureBlock.count('@At("HEAD")') != 1) {
+            throw new GradleException('NativeImage texture capture must be installed at the physical overload entry')
         }
         def terminalCaptureForward = 'BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);'
         def terminalRtForward = 'RendererApiRuntime.current().terminalCommandsSubmitted();'
@@ -571,6 +590,7 @@ tasks.register('semanticFoundationCheck') {
     dependsOn tasks.named('identityResourceTableSelfTest')
     dependsOn tasks.named('minecraftSemanticMappingsSelfTest')
     dependsOn tasks.named('pipelineExecutableCatalogSelfTest')
+    dependsOn tasks.named('shaderInterfaceCaptureSelfTest')
     dependsOn tasks.named('verifySemanticFoundationSources')
     dependsOn tasks.named('verifyCaptureCandidate')
 }

@@ -36,6 +36,8 @@ public final class BorrowedCaptureRuntime {
     private static final BorrowedCaptureRuntime INSTANCE = new BorrowedCaptureRuntime();
     private static final boolean VERIFY_BINDING_STATE =
             Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
+    private static final boolean HIGH_OBSERVATION =
+            Boolean.getBoolean("mcvulkanrt.semantic.audit");
 
     private final long[] surfaceHits = new long[CaptureSurface.values().length];
     private volatile BorrowedSubmissionObserver observer = BorrowedSubmissionObserver.NOOP;
@@ -44,6 +46,21 @@ public final class BorrowedCaptureRuntime {
     private long borrowedBytes;
     private long rejectedEvents;
     private long verifiedStateChecks;
+    // These counters are runtime invariants, not log literals. Any future path that performs a
+    // forbidden copy, GPU COW, deferred borrow, or background borrow consumption must increment
+    // its corresponding scalar and make the smoke gate fail closed.
+    private long borrowedBytesCopied;
+    private long gpuCowBytes;
+    private long deferredBorrow;
+    private long backgroundBorrowConsumer;
+    private long physicalObservation;
+    /**
+     * High-observation smoke needs one durable aggregate even when the JVM exits
+     * before the historical 256-submit sampling boundary.  This is deliberately
+     * a scalar marker: it does not retain payloads or add work in normal mode.
+     */
+    private long lastTerminalSummarySubmission = -1L;
+    private boolean physicalTerminalSummaryReported;
     private final ThreadLocal<NativeImageForward> nativeImageForward = new ThreadLocal<>();
 
     private BorrowedCaptureRuntime() {
@@ -56,8 +73,9 @@ public final class BorrowedCaptureRuntime {
     public static void install() {
         if (!INSTANCE.installationReported) {
             INSTANCE.installationReported = true;
-            LOGGER.info("terminal submission relay active from first mixin hit; borrowedBytesCopied=0, gpuCowBytes=0, deferredBorrow=0, backgroundBorrowConsumer=0, bindingVerification={}",
-                    VERIFY_BINDING_STATE);
+            LOGGER.info("terminal submission relay active from first mixin hit; borrowedBytesCopied={}, gpuCowBytes={}, deferredBorrow={}, backgroundBorrowConsumer={}, bindingVerification={}",
+                    INSTANCE.borrowedBytesCopied, INSTANCE.gpuCowBytes, INSTANCE.deferredBorrow,
+                    INSTANCE.backgroundBorrowConsumer, VERIFY_BINDING_STATE);
         }
     }
 
@@ -106,6 +124,7 @@ public final class BorrowedCaptureRuntime {
     public void transientSliceAllocated(GpuBufferSlice slice, boolean cpuMapped) {
         enter(CaptureSurface.TRANSIENT_SLICE_ALLOCATE);
         require(validSlice(slice), "invalid transient slice");
+        physicalSlice("transient-slice-allocate", slice, cpuMapped);
         observer.transientSliceAllocated(slice, cpuMapped);
     }
 
@@ -117,6 +136,10 @@ public final class BorrowedCaptureRuntime {
     public void transientBackingCreated(GpuBuffer buffer, int usage, long size) {
         enter(CaptureSurface.BUFFER_CREATE);
         require(buffer != null && size >= 0L, "invalid transient backing creation");
+        if (HIGH_OBSERVATION) {
+            physical("transient-backing-create", "buffer=" + System.identityHashCode(buffer)
+                    + " size=" + size + " usage=" + Integer.toUnsignedLong(usage));
+        }
         observer.transientBackingCreated(buffer, usage, size);
     }
 
@@ -135,6 +158,14 @@ public final class BorrowedCaptureRuntime {
             require(source != null, "null transient upload source");
             borrowedBytes += source.remaining();
         }
+        if (HIGH_OBSERVATION) {
+            long total = 0L;
+            for (ByteBuffer source : sources) total = Math.addExact(total, source.remaining());
+            physical("transient-upload", "sources=" + sources.size() + " totalBytes=" + total
+                    + " destination=" + (destination == null ? "multi" : System.identityHashCode(destination.buffer())
+                    + "@" + destination.offset() + ":" + destination.length())
+                    + " alignment=" + alignment);
+        }
         observer.transientUploaded(sources, destination, destinations, alignment);
     }
 
@@ -148,6 +179,11 @@ public final class BorrowedCaptureRuntime {
         enter(CaptureSurface.MAPPED_BUFFER_COMMIT);
         require(validSlice(slice) && data != null && data.capacity() >= slice.length(), "invalid mapped-buffer commit");
         borrowedBytes += slice.length();
+        if (HIGH_OBSERVATION) {
+            physical("mapped-buffer-commit", "buffer=" + System.identityHashCode(slice.buffer())
+                    + " offset=" + slice.offset() + " length=" + slice.length()
+                    + " dataRemaining=" + data.remaining() + " dataCapacity=" + data.capacity());
+        }
         observer.mappedBufferCommitted(slice, data);
     }
 
@@ -300,6 +336,11 @@ public final class BorrowedCaptureRuntime {
         require(validSlice(destination) && source != null && source.remaining() <= destination.length(),
                 "invalid buffer write");
         borrowedBytes += source.remaining();
+        if (HIGH_OBSERVATION) {
+            physical("buffer-write", "buffer=" + System.identityHashCode(destination.buffer())
+                    + " offset=" + destination.offset() + " sliceLength=" + destination.length()
+                    + " bytes=" + source.remaining());
+        }
         observer.bufferWritten(destination, source);
     }
 
@@ -307,6 +348,12 @@ public final class BorrowedCaptureRuntime {
         enter(CaptureSurface.BUFFER_COPY);
         require(validSlice(source) && validSlice(destination) && source.length() <= destination.length(),
                 "invalid buffer copy");
+        if (HIGH_OBSERVATION) {
+            physical("buffer-copy", "sourceBuffer=" + System.identityHashCode(source.buffer())
+                    + " sourceOffset=" + source.offset() + " sourceLength=" + source.length()
+                    + " destinationBuffer=" + System.identityHashCode(destination.buffer())
+                    + " destinationOffset=" + destination.offset() + " destinationLength=" + destination.length());
+        }
         observer.bufferCopied(source, borrowedMappedMemory(source.buffer()), destination);
     }
 
@@ -350,6 +397,11 @@ public final class BorrowedCaptureRuntime {
         require(pixels != null && pixels.remaining() >= requiredBytes,
                 "NativeImage pixels do not cover the destination region");
         borrowedBytes += requiredBytes;
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 physical kind=texture-native-image-write texture={} mip={} layer={} x={} y={} width={} height={} bytes={}",
+                    System.identityHashCode(destination), mipLevel, depthOrLayer, destinationX, destinationY,
+                    width, height, requiredBytes);
+        }
         observer.textureWrittenFromNativeImage(
                 destination, pixels, mipLevel, depthOrLayer, destinationX, destinationY, width, height);
         nativeImageForward.set(new NativeImageForward(
@@ -459,14 +511,17 @@ public final class BorrowedCaptureRuntime {
         require(submitIndex >= 0L, "invalid submit index");
         observer.submitted(submitIndex);
         long submissions = surfaceHits[CaptureSurface.SUBMIT.ordinal()];
-        if ((submissions & 255L) == 0L) {
-            LOGGER.info("terminal capture: submissions={}, passes={}, draws={}, direct={}, multi={}, indirect={}, resourceCreates={}, resourceWrites={}, binds={}, presents={}, borrowedBytes={}, rejected={}, copied=0, cow=0, deferred=0, background=0, stateChecks={}",
-                    submissions, surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()], drawCount(),
-                    surfaceHits[CaptureSurface.DIRECT_DRAW.ordinal()], surfaceHits[CaptureSurface.MULTI_DRAW.ordinal()],
-                    surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()], resourceCreateCount(), resourceWriteCount(),
-                    bindingCount(), surfaceHits[CaptureSurface.PRESENT.ordinal()], borrowedBytes, rejectedEvents,
-                    verifiedStateChecks);
-        }
+        emitTerminalSummary(false, submissions);
+    }
+
+    /**
+     * Emits the final terminal aggregate from the real encoder/device teardown
+     * path.  High observation is intentionally the only mode that enables this
+     * diagnostic; the ordinary render path keeps the previous zero-log cost.
+     */
+    public void flushTerminalSummary() {
+        if (!HIGH_OBSERVATION) return;
+        emitTerminalSummary(true, surfaceHits[CaptureSurface.SUBMIT.ordinal()]);
     }
 
     public void resourceOwnerClosed(Object owner, CaptureResourceKind kind) {
@@ -480,7 +535,7 @@ public final class BorrowedCaptureRuntime {
     public Snapshot snapshot() {
         return new Snapshot(surfaceHits[CaptureSurface.SUBMIT.ordinal()],
                 surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()], drawCount(), borrowedBytes,
-                rejectedEvents, 0L, 0L, 0L, 0L);
+                rejectedEvents, borrowedBytesCopied, gpuCowBytes, deferredBorrow, backgroundBorrowConsumer);
     }
 
     public long surfaceHits(CaptureSurface surface) {
@@ -546,6 +601,23 @@ public final class BorrowedCaptureRuntime {
                 + surfaceHits[CaptureSurface.SCISSOR_CHANGE.ordinal()];
     }
 
+    private void emitTerminalSummary(boolean force, long submissions) {
+        if (!HIGH_OBSERVATION || submissions <= 0L) return;
+        long passes = surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()];
+        long draws = drawCount();
+        if (passes <= 0L || draws <= 0L) return;
+        boolean sample = force || !physicalTerminalSummaryReported || (submissions & 255L) == 0L;
+        if (!sample || lastTerminalSummarySubmission == submissions) return;
+        physicalTerminalSummaryReported = true;
+        lastTerminalSummarySubmission = submissions;
+        LOGGER.info("terminal capture: submissions={}, passes={}, draws={}, direct={}, multi={}, indirect={}, resourceCreates={}, resourceWrites={}, binds={}, presents={}, borrowedBytes={}, rejected={}, copied={}, cow={}, deferred={}, background={}, stateChecks={}",
+                submissions, passes, draws,
+                surfaceHits[CaptureSurface.DIRECT_DRAW.ordinal()], surfaceHits[CaptureSurface.MULTI_DRAW.ordinal()],
+                surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()], resourceCreateCount(), resourceWriteCount(),
+                bindingCount(), surfaceHits[CaptureSurface.PRESENT.ordinal()], borrowedBytes, rejectedEvents,
+                borrowedBytesCopied, gpuCowBytes, deferredBorrow, backgroundBorrowConsumer, verifiedStateChecks);
+    }
+
     private void enter(CaptureSurface surface) {
         Thread current = Thread.currentThread();
         if (submissionThread == null) {
@@ -584,6 +656,58 @@ public final class BorrowedCaptureRuntime {
     private void reject(String message) {
         ++rejectedEvents;
         throw new IllegalStateException("Capture integrity failure: " + message);
+    }
+
+    /**
+     * Records a physical-chain observation without becoming part of the semantic stream. The
+     * guard is inside this method so ordinary mode pays only one predictable branch at each
+     * physical hook and never allocates diagnostic strings.
+     */
+    private void physical(String kind, String detail) {
+        if (!HIGH_OBSERVATION) return;
+        LOGGER.info("G2 physical-chain observation={} kind={} {}", ++physicalObservation, kind, detail);
+    }
+
+    private void physicalSlice(String kind, GpuBufferSlice slice, boolean cpuMapped) {
+        if (!HIGH_OBSERVATION) return;
+        physical(kind, "buffer=" + System.identityHashCode(slice.buffer()) + " offset=" + slice.offset()
+                + " length=" + slice.length() + " cpuMapped=" + cpuMapped);
+    }
+
+    public static boolean highObservationEnabled() {
+        return HIGH_OBSERVATION;
+    }
+
+    public void physicalCommand(String layer, String kind, GpuBufferSlice source, GpuBufferSlice destination,
+            int byteCount, String detail) {
+        if (!HIGH_OBSERVATION) return;
+        StringBuilder value = new StringBuilder(160).append("layer=").append(layer)
+                .append(" source=");
+        if (source == null) value.append("-");
+        else value.append(System.identityHashCode(source.buffer())).append('@').append(source.offset())
+                .append(':').append(source.length());
+        value.append(" destination=");
+        if (destination == null) value.append("-");
+        else value.append(System.identityHashCode(destination.buffer())).append('@').append(destination.offset())
+                .append(':').append(destination.length());
+        value.append(" bytes=").append(byteCount);
+        if (detail != null && !detail.isEmpty()) value.append(' ').append(detail);
+        physical(kind, value.toString());
+    }
+
+    public void physicalTransient(String layer, String operation, long requestedSize, long alignment, int usage,
+            int sourceCount, long sourceBytes, GpuBufferSlice result, List<GpuBufferSlice> results) {
+        if (!HIGH_OBSERVATION) return;
+        StringBuilder detail = new StringBuilder(192).append("layer=").append(layer)
+                .append(" operation=").append(operation).append(" requestedSize=").append(requestedSize)
+                .append(" alignment=").append(alignment).append(" usage=").append(Integer.toUnsignedLong(usage))
+                .append(" sourceCount=").append(sourceCount).append(" sourceBytes=").append(sourceBytes);
+        if (result != null) {
+            detail.append(" result=").append(System.identityHashCode(result.buffer())).append('@')
+                    .append(result.offset()).append(':').append(result.length());
+        }
+        if (results != null) detail.append(" resultCount=").append(results.size());
+        physical("transient-" + operation, detail.toString());
     }
 
     private static boolean validSlice(GpuBufferSlice slice) {

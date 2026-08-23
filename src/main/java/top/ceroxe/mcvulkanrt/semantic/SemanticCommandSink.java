@@ -13,6 +13,10 @@ public interface SemanticCommandSink {
     default void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
     }
 
+    /** Records a fail-closed semantic rejection without inventing a backend command event. */
+    default void captureRejected(String reason) {
+    }
+
     default void resourceContentObserved(SemanticContentSlice slice, ContentPromotion promotion) {
     }
 
@@ -145,6 +149,14 @@ public interface SemanticCommandSink {
     default void draw(SemanticDrawState state, int baseVertex, int firstElement, int elementCount,
             int instanceCount, int firstInstance, boolean indexed,
             SemanticDrawState.IndexEncoding indexEncoding) {
+    }
+
+    /** One physical multi-draw transaction; generic consumers may expand it explicitly. */
+    default void multiDraw(SemanticMultiDrawPacket packet) {
+        for (SemanticDrawPacket draw : packet.draws()) {
+            draw(draw.stateView(), draw.baseVertex(), draw.firstElement(), draw.elementCount(),
+                    draw.instanceCount(), draw.firstInstance(), draw.indexed(), draw.indexEncoding());
+        }
     }
 
     default void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset,

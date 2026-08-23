@@ -111,6 +111,7 @@ public abstract class MCVulkanRTGlDeviceMixin {
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$deviceClosed(CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.DEVICE);
     }
 }

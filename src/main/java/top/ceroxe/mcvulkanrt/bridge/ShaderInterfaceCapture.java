@@ -10,8 +10,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.nio.IntBuffer;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL43C;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
 
@@ -25,6 +28,8 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticFormat;
  * That distinction is important because a plausible source guess is not an ABI proof.</p>
  */
 final class ShaderInterfaceCapture {
+    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/ShaderReflection");
+    private static final ProgramResourceQuery PROGRAM_RESOURCE_QUERY = GL43C::glGetProgramResourceiv;
     private static final Pattern PREPROCESSOR = Pattern.compile("(?m)^\\s*#.*(?:\\R|$)");
     private static final Pattern INTERFACE_BLOCK = Pattern.compile(
             "\\b(?:in|out)\\s+[A-Za-z_]\\w*\\s*\\{");
@@ -62,16 +67,21 @@ final class ShaderInterfaceCapture {
             List<PipelineState.StageVariable> fragmentInputs = variables(fragment.inputs());
             List<PipelineState.InterfaceBinding> bindings = bindings(programId, pipeline.shaders().bindGroups());
             return Optional.of(new PipelineState.ShaderInterface(vertexInputs, vertexOutputs,
-                    fragmentInputs, fragmentOutputs, bindings, 0));
+                    fragmentInputs, fragmentOutputs, bindings, uniformMembers(programId), Optional.empty()));
         } catch (RuntimeException | LinkageError unsupported) {
             // Reflection is an admission gate, never a reason to crash the render thread.
+            if (Boolean.getBoolean("mcvulkanrt.semantic.audit")) {
+                String reason = unsupported.getMessage();
+                LOGGER.info("G2 shader reflection rejected program={} pipeline={} type={} reason={}",
+                        programId, pipeline.label(), unsupported.getClass().getSimpleName(),
+                        reason == null || reason.isBlank() ? "unspecified" : reason);
+            }
             return Optional.empty();
         }
     }
 
     private static StageFacts parseStage(String source, boolean vertexStage) {
         String clean = PREPROCESSOR.matcher(stripComments(source)).replaceAll("");
-        if (INTERFACE_BLOCK.matcher(clean).find() || MULTI_DECLARATION.matcher(clean).find()) return null;
         ArrayList<Variable> inputs = new ArrayList<>();
         ArrayList<Variable> outputs = new ArrayList<>();
         Matcher matcher = DECLARATION.matcher(clean);
@@ -118,6 +128,109 @@ final class ShaderInterfaceCapture {
             }
         }
         return List.copyOf(result);
+    }
+
+    /** Reads std140/std430-relevant member layout directly from the linked program. */
+    private static List<PipelineState.UniformMember> uniformMembers(int programId) {
+        int count = GL43C.glGetProgramInterfacei(programId, GL43C.GL_UNIFORM, GL43C.GL_ACTIVE_RESOURCES);
+        if (count < 0 || count > 16384) throw new IllegalStateException("invalid uniform member count");
+        int[] properties = {GL43C.GL_TYPE, GL43C.GL_ARRAY_SIZE, GL43C.GL_BLOCK_INDEX, GL43C.GL_OFFSET,
+                GL43C.GL_ARRAY_STRIDE, GL43C.GL_MATRIX_STRIDE, GL43C.GL_IS_ROW_MAJOR};
+        ArrayList<PipelineState.UniformMember> result = new ArrayList<>();
+        for (int index = 0; index < count; index++) {
+            String rawName = GL43C.glGetProgramResourceName(programId, GL43C.GL_UNIFORM, index);
+            int[] values = resourceValues(programId, GL43C.GL_UNIFORM, index, properties);
+            if (values[2] < 0 || rawName.startsWith("gl_")) continue;
+            int arrayElements = Math.max(1, values[1]);
+            int arrayStride = Math.max(0, values[4]);
+            int matrixStride = Math.max(0, values[5]);
+            int scalarBytes = typeByteSize(values[0]);
+            boolean rowMajor = values[6] != 0;
+            int matrixVectors = matrixVectorCount(values[0], rowMajor);
+            int elementBytes = matrixStride > 0 && matrixVectors > 0
+                    ? Math.multiplyExact(matrixStride, matrixVectors)
+                    : Math.max(scalarBytes, matrixStride > 0 ? matrixStride : scalarBytes);
+            int byteSize = arrayStride > 0
+                    ? Math.multiplyExact(arrayStride, arrayElements) : elementBytes;
+            result.add(new PipelineState.UniformMember(rawName, typeName(values[0]), arrayElements,
+                    values[3], arrayStride, matrixStride, rowMajor, byteSize));
+        }
+        return List.copyOf(result);
+    }
+
+    private static int typeByteSize(int type) {
+        return switch (type) {
+            case GL43C.GL_FLOAT, GL43C.GL_INT, GL43C.GL_UNSIGNED_INT, GL43C.GL_BOOL -> 4;
+            case GL43C.GL_FLOAT_VEC2, GL43C.GL_INT_VEC2, GL43C.GL_UNSIGNED_INT_VEC2, GL43C.GL_BOOL_VEC2 -> 8;
+            case GL43C.GL_FLOAT_VEC3, GL43C.GL_INT_VEC3, GL43C.GL_UNSIGNED_INT_VEC3, GL43C.GL_BOOL_VEC3 -> 12;
+            case GL43C.GL_FLOAT_VEC4, GL43C.GL_INT_VEC4, GL43C.GL_UNSIGNED_INT_VEC4, GL43C.GL_BOOL_VEC4 -> 16;
+            case GL43C.GL_FLOAT_MAT2 -> 16;
+            case GL43C.GL_FLOAT_MAT3 -> 36;
+            case GL43C.GL_FLOAT_MAT4 -> 64;
+            case GL43C.GL_FLOAT_MAT2x3, GL43C.GL_FLOAT_MAT2x4, GL43C.GL_FLOAT_MAT3x2,
+                    GL43C.GL_FLOAT_MAT3x4, GL43C.GL_FLOAT_MAT4x2, GL43C.GL_FLOAT_MAT4x3 -> 64;
+            default -> throw new IllegalStateException("unsupported uniform member type: " + type);
+        };
+    }
+
+    /** Number of column/row vectors physically occupied by a linked matrix member. */
+    private static int matrixVectorCount(int type, boolean rowMajor) {
+        int columns = switch (type) {
+            case GL43C.GL_FLOAT_MAT2 -> 2;
+            case GL43C.GL_FLOAT_MAT3 -> 3;
+            case GL43C.GL_FLOAT_MAT4 -> 4;
+            case GL43C.GL_FLOAT_MAT2x3 -> 2;
+            case GL43C.GL_FLOAT_MAT2x4 -> 2;
+            case GL43C.GL_FLOAT_MAT3x2 -> 3;
+            case GL43C.GL_FLOAT_MAT3x4 -> 3;
+            case GL43C.GL_FLOAT_MAT4x2 -> 4;
+            case GL43C.GL_FLOAT_MAT4x3 -> 4;
+            default -> 0;
+        };
+        if (columns == 0) return 0;
+        int rows = switch (type) {
+            case GL43C.GL_FLOAT_MAT2 -> 2;
+            case GL43C.GL_FLOAT_MAT3 -> 3;
+            case GL43C.GL_FLOAT_MAT4 -> 4;
+            case GL43C.GL_FLOAT_MAT2x3 -> 3;
+            case GL43C.GL_FLOAT_MAT2x4 -> 4;
+            case GL43C.GL_FLOAT_MAT3x2, GL43C.GL_FLOAT_MAT4x2 -> 2;
+            case GL43C.GL_FLOAT_MAT3x4 -> 4;
+            case GL43C.GL_FLOAT_MAT4x3 -> 3;
+            default -> 0;
+        };
+        return rowMajor ? rows : columns;
+    }
+
+    private static String typeName(int type) {
+        return switch (type) {
+            case GL43C.GL_FLOAT -> "float";
+            case GL43C.GL_FLOAT_VEC2 -> "vec2";
+            case GL43C.GL_FLOAT_VEC3 -> "vec3";
+            case GL43C.GL_FLOAT_VEC4 -> "vec4";
+            case GL43C.GL_INT -> "int";
+            case GL43C.GL_INT_VEC2 -> "ivec2";
+            case GL43C.GL_INT_VEC3 -> "ivec3";
+            case GL43C.GL_INT_VEC4 -> "ivec4";
+            case GL43C.GL_UNSIGNED_INT -> "uint";
+            case GL43C.GL_UNSIGNED_INT_VEC2 -> "uvec2";
+            case GL43C.GL_UNSIGNED_INT_VEC3 -> "uvec3";
+            case GL43C.GL_UNSIGNED_INT_VEC4 -> "uvec4";
+            case GL43C.GL_BOOL -> "bool";
+            case GL43C.GL_BOOL_VEC2 -> "bvec2";
+            case GL43C.GL_BOOL_VEC3 -> "bvec3";
+            case GL43C.GL_BOOL_VEC4 -> "bvec4";
+            case GL43C.GL_FLOAT_MAT2 -> "mat2";
+            case GL43C.GL_FLOAT_MAT3 -> "mat3";
+            case GL43C.GL_FLOAT_MAT4 -> "mat4";
+            case GL43C.GL_FLOAT_MAT2x3 -> "mat2x3";
+            case GL43C.GL_FLOAT_MAT2x4 -> "mat2x4";
+            case GL43C.GL_FLOAT_MAT3x2 -> "mat3x2";
+            case GL43C.GL_FLOAT_MAT3x4 -> "mat3x4";
+            case GL43C.GL_FLOAT_MAT4x2 -> "mat4x2";
+            case GL43C.GL_FLOAT_MAT4x3 -> "mat4x3";
+            default -> "glType#" + type;
+        };
     }
 
     private static List<PipelineState.StageVariable> variables(List<Variable> sourceVariables) {
@@ -223,14 +336,39 @@ final class ShaderInterfaceCapture {
     }
 
     private static int[] resourceValues(int programId, int interfaceKind, int index, int[] properties) {
+        return resourceValues(programId, interfaceKind, index, properties, PROGRAM_RESOURCE_QUERY);
+    }
+
+    /**
+     * Executes one linked-resource query while keeping LWJGL's two output buffers unambiguous.
+     * The native signature places the optional result-count buffer before the parameter buffer;
+     * reversing them silently limits the native query to one value and makes that value look like
+     * the returned count. Keeping this adapter independently testable protects the ABI boundary
+     * without requiring a live OpenGL context in the host-side semantic suite.
+     */
+    static int[] resourceValues(int programId, int interfaceKind, int index, int[] properties,
+            ProgramResourceQuery query) {
+        Objects.requireNonNull(properties, "properties");
+        Objects.requireNonNull(query, "query");
+        if (programId <= 0 || properties.length == 0 || properties.length > 64) {
+            throw new IllegalArgumentException("invalid linked resource query");
+        }
         var propertyBuffer = BufferUtils.createIntBuffer(properties.length).put(properties).flip();
         var valueBuffer = BufferUtils.createIntBuffer(properties.length);
         var lengthBuffer = BufferUtils.createIntBuffer(1);
-        GL43C.glGetProgramResourceiv(programId, interfaceKind, index, propertyBuffer, valueBuffer, lengthBuffer);
-        if (lengthBuffer.get(0) != properties.length) throw new IllegalStateException("incomplete linked resource reflection");
+        query.query(programId, interfaceKind, index, propertyBuffer, lengthBuffer, valueBuffer);
+        if (lengthBuffer.get(0) != properties.length) {
+            throw new IllegalStateException("incomplete linked resource reflection");
+        }
         int[] result = new int[properties.length];
         valueBuffer.get(result);
         return result;
+    }
+
+    @FunctionalInterface
+    interface ProgramResourceQuery {
+        void query(int programId, int interfaceKind, int index, IntBuffer properties,
+                IntBuffer resultLength, IntBuffer values);
     }
 
     private static SemanticFormat format(String type) {

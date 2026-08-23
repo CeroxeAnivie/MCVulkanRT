@@ -149,7 +149,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
 
     void validateForDraw(int firstElement, int elementCount, int instanceCount, int firstInstance,
             boolean indexed, IndexEncoding requestedEncoding) {
-        if (pipeline == null || !pipeline.shaders().executable() || firstElement < 0 || elementCount < 0
+        if (pipeline == null || !pipeline.shaders().sourceAvailable() || firstElement < 0 || elementCount < 0
                 || instanceCount <= 0 || firstInstance < 0) {
             throw new IllegalStateException("Draw state or range is incomplete");
         }

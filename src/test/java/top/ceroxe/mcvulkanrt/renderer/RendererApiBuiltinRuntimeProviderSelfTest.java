@@ -125,7 +125,9 @@ public final class RendererApiBuiltinRuntimeProviderSelfTest {
                 Optional.of("CloudFaces CloudInfo gl_VertexID"), Optional.of("void main() {}"),
                 Map.of(), Set.of(), List.of(), Optional.empty());
         return new PipelineState("cloud", shaders, List.of(), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false), List.of(), Optional.empty());
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty());
     }
 
     private static RendererApiRtShaderProvider.ResolvedPipeline resolvedPipeline() {

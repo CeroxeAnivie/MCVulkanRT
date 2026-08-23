@@ -52,6 +52,7 @@ TERMINAL_CAPTURE_MARKER = "terminal capture:"
 SEMANTIC_STREAM_MARKER = "semantic stream:"
 SEMANTIC_PAGES_MARKER = "semantic owned pages:"
 SEMANTIC_PACKAGE_MARKER = "G2 semantic package sealed"
+SEMANTIC_COVERAGE_MARKER = "SEMANTIC_CHAIN coverage"
 RUNTIME_ACTIVE_MARKER = "RendererAPI runtime active"
 RT_ACCEPTED_MARKER = "RendererAPI RT frame accepted"
 RT_VISIBLE_MARKER = "RendererAPI RT frame visible"
@@ -703,7 +704,10 @@ def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,
     memory_reason = audit.evidence_reason()
     if memory_reason:
         return memory_reason
-    reason = relay_reason(log)
+    # Ordinary G2 deliberately omits the diagnostic terminal aggregate so its
+    # performance run measures the semantic path without high-observation log
+    # traffic. G1 and high-observation G2 still require that physical summary.
+    reason = relay_reason(log, require_terminal=(stage == "g1" or high_observation))
     if reason or stage == "g1":
         return reason
     # G2 isolation emits one durable package-seal line per captured world.  G3
@@ -717,14 +721,14 @@ def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,
     return takeover_reason(log)
 
 
-def relay_reason(log: str) -> str:
+def relay_reason(log: str, require_terminal: bool = True) -> str:
     if TERMINAL_RELAY_MARKER not in log:
         return "terminalRelayMarkerMissing"
     if not re.search(r"borrowedBytesCopied=0, gpuCowBytes=0, deferredBorrow=0, backgroundBorrowConsumer=0", log):
         return "terminalRelayOwnershipInvariantMissing"
     line = latest_log_line(log, TERMINAL_CAPTURE_MARKER)
     if line is None:
-        return "terminalCaptureAggregateMissing"
+        return "" if not require_terminal else "terminalCaptureAggregateMissing"
     fields = numeric_fields(line, ("submissions", "passes", "draws", "rejected", "copied", "cow", "deferred", "background"))
     if fields is None:
         return "terminalCaptureAggregateMalformed"
@@ -801,6 +805,21 @@ def high_observation_reason(log: str, trace_path: Path | None,
     replay = numeric_fields(semantic, ("replayCommands", "replayResources"))
     if replay is None or replay["replayCommands"] <= 0:
         return "highObservationReplayMissing"
+    packages = [line for line in log.splitlines() if SEMANTIC_PACKAGE_MARKER in line]
+    coverage_lines = [line for line in log.splitlines() if SEMANTIC_COVERAGE_MARKER in line]
+    if len(coverage_lines) != len(packages):
+        return "highObservationCoverageEvidenceMissing"
+    for line in coverage_lines:
+        fields = numeric_fields(line, ("checks", "known", "unknown", "requiredBytes",
+                                       "producedRanges", "invalidatedRanges"))
+        if fields is None or "validation=ordered-replay" not in line:
+            return "highObservationCoverageMalformed"
+        if fields["checks"] <= 0:
+            return "highObservationCoverageChecksMissing"
+        if fields["known"] + fields["unknown"] != fields["checks"]:
+            return "highObservationCoverageCountMismatch"
+        if fields["unknown"] != 0 or fields["requiredBytes"] != 0:
+            return "highObservationCoverageUnknownRange"
     if trace_path is None or not trace_path.is_file() or trace_path.stat().st_size <= 0:
         return "highObservationTraceMissing"
     if java is not None and candidate is not None:

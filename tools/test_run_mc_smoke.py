@@ -26,6 +26,8 @@ SEMANTIC = (
     "history=0, deferred=0, transientLive=0, preparedPipelines=5, replayCommands=900, "
     "replayFingerprint=42, replayResources=30, replayDynamicPending=0\n"
     "[12:00:01] [Render thread/INFO] semantic owned pages: fullKnown=10, partialKnown=2\n"
+    "[12:00:01] [Render thread/INFO] SEMANTIC_CHAIN coverage sequence=1 checks=900 known=900 unknown=0 "
+    "requiredBytes=0 producedRanges=40 invalidatedRanges=2 validation=ordered-replay\n"
     "[12:00:01] [Render thread/INFO] G2 semantic package sealed sequence=1 complete=true "
     "events=900 baselineEvents=10 submissions=1 rejections=0 uniquePayloads=30 capturedPayloadReferences=30"
 )
@@ -74,6 +76,16 @@ class GateEvidenceTest(unittest.TestCase):
         self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY, _Audit(), _Jfr()), "semanticPackageSealMissing")
         self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY + SEMANTIC, _Audit(), _Jfr()), "")
 
+    def test_ordinary_g2_does_not_require_high_observation_terminal_logging(self) -> None:
+        relay_marker_only = RELAY.splitlines()[0]
+        self.assertEqual(run_mc_smoke.smoke_reason(
+            "g2", relay_marker_only + SEMANTIC, _Audit(), _Jfr(), high_observation=False), "")
+        self.assertEqual(run_mc_smoke.smoke_reason(
+            "g2", relay_marker_only + SEMANTIC, _Audit(), _Jfr(), high_observation=True),
+            "terminalCaptureAggregateMissing")
+        self.assertEqual(run_mc_smoke.smoke_reason(
+            "g1", relay_marker_only, _Audit(), _Jfr()), "terminalCaptureAggregateMissing")
+
     def test_g2_rejects_history_or_deferred_semantics(self) -> None:
         self.assertEqual(
             run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("history=0", "history=1")),
@@ -109,6 +121,17 @@ class GateEvidenceTest(unittest.TestCase):
             run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("replayDynamicPending=0", "replayDynamicPending=1")),
             "semanticStreamRetainsUnconsumedHistory",
         )
+
+    def test_high_observation_rejects_missing_or_unknown_coverage(self) -> None:
+        observed = (RELAY + SEMANTIC).replace("stateChecks=0", "stateChecks=100")
+        missing = observed.replace(
+            "[12:00:01] [Render thread/INFO] SEMANTIC_CHAIN coverage sequence=1 checks=900 known=900 unknown=0 "
+            "requiredBytes=0 producedRanges=40 invalidatedRanges=2 validation=ordered-replay\n", "")
+        self.assertEqual(run_mc_smoke.high_observation_reason(missing, _Trace()),
+                         "highObservationCoverageEvidenceMissing")
+        unknown = observed.replace("known=900 unknown=0", "known=899 unknown=1").replace("requiredBytes=0", "requiredBytes=4")
+        self.assertEqual(run_mc_smoke.high_observation_reason(unknown, _Trace()),
+                         "highObservationCoverageUnknownRange")
 
     def test_g3_requires_accepted_and_visible_host_evidence(self) -> None:
         complete = RELAY + SEMANTIC + TAKEOVER

@@ -18,6 +18,12 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
     }
 
     @Override
+    public void captureRejected(String reason) {
+        first.captureRejected(reason);
+        if (secondAccepting()) second.captureRejected(reason);
+    }
+
+    @Override
     public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
         first.resourceRegistered(id, descriptor);
         if (secondAccepting()) second.resourceRegistered(id, descriptor);
@@ -219,6 +225,12 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
             int instanceCount, int firstInstance, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
         first.draw(state, baseVertex, firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
         if (secondAccepting()) second.draw(state, baseVertex, firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
+    }
+
+    @Override
+    public void multiDraw(SemanticMultiDrawPacket packet) {
+        first.multiDraw(packet);
+        if (secondAccepting()) second.multiDraw(packet);
     }
 
     @Override

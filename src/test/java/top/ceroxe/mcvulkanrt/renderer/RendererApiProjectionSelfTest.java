@@ -263,7 +263,9 @@ public final class RendererApiProjectionSelfTest {
                 new PipelineState.ShaderProgram("vertex", "fragment", "main", "main", Optional.empty(),
                         Optional.of("void main() {}"), Map.of(), Set.of(), List.of(), Optional.empty()),
                 List.of(), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true), List.of(), Optional.empty())),
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty())),
                 "missing GLSL source was accepted for compilation");
     }
 
@@ -297,7 +299,9 @@ public final class RendererApiProjectionSelfTest {
                 Map.of(), Set.of(), List.of(), Optional.empty()), List.of(new PipelineState.VertexBinding(0,
                         new VertexLayout(12, 0, List.of(new VertexLayout.Attribute("Position", 0, 0,
                                 SemanticFormat.RGB32_FLOAT))))), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false), List.of(), Optional.empty());
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, false,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty());
         SemanticDrawState draw = new FixedDrawState(pipeline, vertex, 36L, null,
                 SemanticDrawState.IndexEncoding.UINT32);
         RayTracingGeometryMapper.PositionBinding position =
@@ -583,7 +587,9 @@ public final class RendererApiProjectionSelfTest {
                                 "ModelViewMat", PipelineState.UniformKind.UNIFORM_BUFFER, Optional.empty())))),
                 Optional.empty()),
                 List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
-                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true), List.of(), Optional.empty());
+                new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
+                        PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
+                        new PipelineState.MultisampleState(1, false, false)), List.of(), Optional.empty());
     }
 
     private static void expectFailure(Runnable action, String message) {
