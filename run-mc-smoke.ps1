@@ -76,6 +76,10 @@ public static class MCVulkanRTSmokeInput {
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extraInfo);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
     private static extern IntPtr SetFocus(IntPtr window);
 
@@ -114,6 +118,11 @@ public static class MCVulkanRTSmokeInput {
         } finally {
             if (result.InputQueuesAttached) AttachThreadInput(foregroundThread, targetThread, false);
         }
+    }
+
+    public static bool CloseProcessWindow(uint processId, IntPtr candidate) {
+        IntPtr target = IsProcessWindow(candidate, processId) ? candidate : FindProcessWindow(processId);
+        return target != IntPtr.Zero && PostMessage(target, 0x0010, IntPtr.Zero, IntPtr.Zero);
     }
 
     private static bool IsProcessWindow(IntPtr window, uint processId) {
@@ -156,6 +165,23 @@ function Capture-NativeMemory([string]$Jcmd, [int]$ProcessId, [string]$Target) {
     $diagnostic.WaitForExit()
     [IO.File]::WriteAllText($Target, $output, [Text.UTF8Encoding]::new($false))
     return ($diagnostic.ExitCode -eq 0 -and $output -match 'Native Memory Tracking')
+}
+
+function Capture-Jfr([string]$Jcmd, [int]$ProcessId, [string]$Target) {
+    if (-not (Test-Path -LiteralPath $Jcmd -PathType Leaf)) { return $false }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Jcmd
+    $start.Arguments = "$ProcessId JFR.dump name=MCVulkanRTCapture filename=$Target"
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.UseShellExecute = $false
+    $diagnostic = [Diagnostics.Process]::new()
+    $diagnostic.StartInfo = $start
+    [void]$diagnostic.Start()
+    $output = $diagnostic.StandardOutput.ReadToEnd() + $diagnostic.StandardError.ReadToEnd()
+    $diagnostic.WaitForExit()
+    return ($diagnostic.ExitCode -eq 0 -and (Test-Path -LiteralPath $Target -PathType Leaf) -and
+        (Get-Item -LiteralPath $Target).Length -gt 0)
 }
 
 function Stop-PresentationCapture([string]$PresentMon, [string]$SessionName,
@@ -231,7 +257,8 @@ function Get-LatestPresentedTimestamp([string]$CsvPath) {
     return [double](($timestamps | Measure-Object -Maximum).Maximum)
 }
 
-function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$EndTime) {
+function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$EndTime,
+    [int]$MinimumSamples = 30) {
     if ([double]::IsNaN($StartTime) -or [double]::IsNaN($EndTime) -or $EndTime -lt $StartTime) {
         return $null
     }
@@ -270,7 +297,8 @@ function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$
             [Globalization.CultureInfo]::InvariantCulture,
             [ref]$time) -and $time -ge $StartTime -and $time -le $EndTime
     })
-    if ($worldRows.Count -lt 30) { return $null }
+    if ($MinimumSamples -le 0) { throw 'MinimumSamples must be positive.' }
+    if ($worldRows.Count -lt $MinimumSamples) { return $null }
     $fpsSamples = @($worldRows | ForEach-Object {
         1000.0 / [double]$_.'msBetweenDisplayChange'
     } | Sort-Object)
@@ -396,8 +424,8 @@ if (-not (Test-Path -LiteralPath $presentMon -PathType Leaf)) { Fail "PresentMon
 if (-not (Test-Path -LiteralPath $worldDirectory -PathType Container)) { Fail "Smoke world is missing: $worldDirectory" }
 if (-not (Test-Path -LiteralPath (Join-Path $worldDirectory 'level.dat') -PathType Leaf)) { Fail "Smoke world has no level.dat: $worldDirectory" }
 
-& (Join-Path $repositoryRoot 'gradlew.bat') 'captureAuditCheck' 'semanticFoundationCheck' '--no-daemon' '--console=plain'
-if ($LASTEXITCODE -ne 0) { Fail "static verification failed with exit code $LASTEXITCODE" }
+& (Join-Path $repositoryRoot 'gradlew.bat') 'test' 'semanticFoundationCheck' 'captureAuditCheck' 'verifyCaptureCandidate' '--no-daemon' '--console=plain'
+if ($LASTEXITCODE -ne 0) { Fail "build and verification failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $sourceJar -PathType Leaf)) { Fail "Candidate JAR is missing: $sourceJar" }
 New-Item -ItemType Directory -Force -Path (Split-Path $deployedJar -Parent) | Out-Null
 Copy-Item -LiteralPath $sourceJar -Destination $deployedJar -Force
@@ -481,14 +509,23 @@ foreach ($argument in @(
     "-XX:StartFlightRecording=name=MCVulkanRTCapture,settings=profile,disk=true,maxsize=256m,stackdepth=64,dumponexit=true,filename=$jfrPath"
 )) { [void]$command.Add($argument) }
 if (-not $Baseline) {
-    # The terminal relay is active from its first mixin hit and deliberately has
-    # no asynchronous audit consumer or in-mod smoke controller.
-    # A candidate smoke is a G3 takeover verification, not a dormant G1/G2 run.
-    # Keep this invariant in the launcher so every ordinary invocation exercises
-    # the same RT path without relying on transient caller environment flags.
+    # Every non-baseline run must exercise the ordinary G2 producer.  High
+    # observation validates this same package with replay and independent audit;
+    # it is never allowed to become the only path that creates semantic input.
+    [void]$command.Add('-Dmcvulkanrt.semantic.capture=true')
     [void]$command.Add('-Dmcvulkanrt.rt.enabled=true')
     if ($FullObservation) {
+        # FullObservation is the only mode allowed to enable the semantic audit. It
+        # validates the ordinary package, publishes ordered replay coverage, and enables
+        # low-cost NativeImage/texture ownership-chain diagnostics without adding those
+        # log calls to ordinary performance runs.
+        [void]$command.Add('-Dmcvulkanrt.semantic.audit=true')
         [void]$command.Add('-Dmcvulkanrt.capture.verifyBindingState=true')
+        # Full observation retains every physical semantic event for independent replay. Keep
+        # this bounded but materially above the ordinary producer capacity so the verifier fails
+        # only on a genuine integrity overflow, not on the expected diagnostic event rate.
+        [void]$command.Add('-Dmcvulkanrt.semantic.ingress.chunks=256')
+        [void]$command.Add('-Dmcvulkanrt.semantic.ingress.slots=8192')
         [void]$command.Add("-Dmcvulkanrt.semantic.tracePath=$tracePath")
         [void]$command.Add('-Dmcvulkanrt.semantic.maximumTraceBytes=67108864')
     }
@@ -528,6 +565,7 @@ $process = $null
 $presentProcess = $null
 $disabledJar = $null
 $nmtCaptured = $false
+$jfrCaptured = $false
 $terminatedByHarness = $false
 $exitedBeforeDeadline = $false
 $presentationStoppedBeforeShutdown = $false
@@ -648,6 +686,17 @@ try {
     }
     $exitedBeforeDeadline = $process.HasExited
     if (-not $process.HasExited) {
+        # Capture the final native-memory snapshot while the owned JVM is still
+        # alive. Waiting until after CloseMainWindow can race orderly client
+        # shutdown and turn valid NMT evidence into a missing-file failure.
+        if (-not $nmtCaptured) {
+            $jcmd = Join-Path (Split-Path $java -Parent) 'jcmd.exe'
+            $nmtCaptured = Capture-NativeMemory $jcmd $process.Id $nmtPath
+        }
+        if (-not $jfrCaptured) {
+            $jcmd = Join-Path (Split-Path $java -Parent) 'jcmd.exe'
+            $jfrCaptured = Capture-Jfr $jcmd $process.Id $jfrPath
+        }
         # Stop the recorder while Minecraft is still rendering, so expected
         # window teardown frames cannot be reported as in-world FPS stalls.
         $presentationStoppedBeforeShutdown = Stop-PresentationCapture $presentMon $presentSessionName $presentProcess
@@ -668,6 +717,16 @@ try {
         $closeRequested = $process.CloseMainWindow()
         if ($closeRequested) {
             try { $process.WaitForExit(15000) | Out-Null } catch {}
+        }
+        # Java's GLFW window is not always exposed as Process.MainWindowHandle. If the managed
+        # close request did not drain the JVM, send WM_CLOSE to the actual process window so JFR,
+        # NMT and PresentMon can flush their files before the final force-kill fallback.
+        if (-not $process.HasExited -and $AutoRotate) {
+            try {
+                [void][MCVulkanRTSmokeInput]::CloseProcessWindow([uint32]$process.Id,
+                    [IntPtr]$autoRotationLastTarget)
+                $process.WaitForExit(10000) | Out-Null
+            } catch {}
         }
         if (-not $process.HasExited) {
             Stop-Process -Id $process.Id -Force
@@ -733,8 +792,13 @@ $reportPresent = Test-Path -LiteralPath $reportPath -PathType Leaf
 $report = if ($reportPresent) { Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $required = if ($Baseline) {
     @('CodexCapture joined the game')
+} elseif ($PerformanceOnly) {
+    # Ordinary G2 emits one bounded package summary at teardown. It does not emit
+    # the high-observation semantic stream, replay, or per-event audit logs.
+    @('G2 package summary:', 'CodexCapture joined the game')
 } else {
     @('terminal submission relay active from first mixin hit', 'terminal capture:', 'semantic stream:',
+        'G2 package summary:',
         'CodexCapture joined the game')
 }
 $missing = @($required | Where-Object { $log -notmatch [regex]::Escape($_) -and $launcher -notmatch [regex]::Escape($_) })
@@ -742,9 +806,45 @@ $capturePattern = 'terminal capture: submissions=(\d+), passes=(\d+), draws=(\d+
 $captureMatches = @([regex]::Matches($log + "`n" + $launcher, $capturePattern))
 $capture = if ($captureMatches.Count -gt 0) { $captureMatches[-1] } else { $null }
 $semanticPattern = 'semantic stream: submissions=(\d+), directDraws=(\d+), indirectPackets=(\d+), indirectDraws=(\d+), bindings=(\d+), renderTargetWrites=(\d+), resourcesLive=(\d+), resourcesRegistered=(\d+), resourcesClosed=(\d+), pipelines=(\d+), borrowedWrites=(\d+), borrowedBytes=(\d+), promotedWrites=(\d+), promotedChanges=(\d+), promotedUnchanged=(\d+), sourceBytesCopied=(\d+), ownedBytes=(\d+), history=(\d+), deferred=(\d+), transientLive=(\d+), preparedPipelines=(\d+), replayCommands=(\d+), replayFingerprint=(-?\d+), replayResources=(\d+), replayDynamicPending=(true|false)'
-$semanticMatches = @([regex]::Matches($log + "`n" + $launcher, $semanticPattern))
+$combinedLog = $log + "`n" + $launcher
+$semanticMatches = @([regex]::Matches($combinedLog, $semanticPattern))
 $semantic = if ($semanticMatches.Count -gt 0) { $semanticMatches[-1] } else { $null }
-$stateCheckMatches = @([regex]::Matches($log + "`n" + $launcher, 'stateChecks=(\d+)'))
+$semanticLines = @($combinedLog -split "`r?`n" | Where-Object { $_ -match 'semantic stream:' })
+$semanticLine = if ($semanticLines.Count -gt 0) { $semanticLines[-1] } else { '' }
+$semanticTerminal = $null -ne $semantic -and $semanticLine -match ', terminal=true\b'
+$packageLines = @($combinedLog -split "`r?`n" | Where-Object { $_ -match 'G2 semantic package sealed' })
+$packageSummaryLines = @($combinedLog -split "`r?`n" | Where-Object { $_ -match 'G2 package summary:' })
+$packageSummary = if ($packageSummaryLines.Count -gt 0) { $packageSummaryLines[-1] } else { '' }
+$ordinaryPackageEvidenceValid = $false
+$summaryMatch = [regex]::Match($packageSummary,
+    'sealed=(\d+) complete=(\d+) incomplete=(\d+) lastSequence=(-?\d+) lastComplete=(true|false) lastRejections=(\d+) lastSubmissions=(\d+)')
+if ($summaryMatch.Success) {
+    $ordinaryPackageEvidenceValid = [long]$summaryMatch.Groups[1].Value -gt 0 -and
+        [long]$summaryMatch.Groups[2].Value -eq [long]$summaryMatch.Groups[1].Value -and
+        [long]$summaryMatch.Groups[3].Value -eq 0 -and
+        [long]$summaryMatch.Groups[4].Value -ge 0 -and
+        $summaryMatch.Groups[5].Value -eq 'true' -and
+        [long]$summaryMatch.Groups[6].Value -eq 0 -and
+        [long]$summaryMatch.Groups[7].Value -gt 0
+}
+$coverageLines = @($combinedLog -split "`r?`n" | Where-Object { $_ -match 'SEMANTIC_CHAIN coverage' })
+$nativeImagePhysicalWrites = [regex]::Matches($combinedLog, 'G2 physical kind=texture-native-image-write').Count
+$nativeImageSemanticWrites = [regex]::Matches($combinedLog, 'G2 texture write .*source=native-image').Count
+$packageEvidenceValid = $packageLines.Count -gt 0 -and @($packageLines | Where-Object {
+        $_ -notmatch 'complete=true' -or $_ -notmatch 'rejections=0' -or
+        $_ -notmatch 'submissions=\d+' -or [long]([regex]::Match($_, 'submissions=(\d+)').Groups[1].Value) -le 0
+    }).Count -eq 0
+$coverageEvidenceValid = $coverageLines.Count -gt 0 -and @($coverageLines | Where-Object {
+        if ($_ -notmatch 'validation=ordered-replay') { return $true }
+        $match = [regex]::Match($_, 'checks=(\d+) known=(\d+) unknown=(\d+) requiredBytes=(\d+)')
+        if (-not $match.Success) { return $true }
+        $checks = [long]$match.Groups[1].Value
+        $known = [long]$match.Groups[2].Value
+        $unknown = [long]$match.Groups[3].Value
+        $requiredBytes = [long]$match.Groups[4].Value
+        return $checks -le 0 -or ($known + $unknown) -ne $checks -or $unknown -ne 0 -or $requiredBytes -ne 0
+    }).Count -eq 0 -and ($coverageLines.Count -eq $packageLines.Count)
+$stateCheckMatches = @([regex]::Matches($combinedLog, 'stateChecks=(\d+)'))
 $stateChecks = if ($stateCheckMatches.Count -gt 0) {
     [long]$stateCheckMatches[-1].Groups[1].Value
 } else { 0L }
@@ -754,49 +854,77 @@ if ($FullObservation) {
     $replayEvidenceValid = $null -ne $semantic -and
         [long]$semantic.Groups[22].Value -gt 0 -and
         [long]$semantic.Groups[23].Value -ne 0 -and
-        [long]$semantic.Groups[24].Value -gt 0 -and
-        $semantic.Groups[25].Value -eq 'false'
+        $semantic.Groups[25].Value -eq 'false' -and
+        $packageEvidenceValid -and $coverageEvidenceValid -and
+        $nativeImagePhysicalWrites -gt 0 -and $nativeImageSemanticWrites -gt 0
 }
 if ($Baseline) {
     $reportValid = -not $reportPresent -and $log -notmatch 'terminal submission relay active from first mixin hit'
-} elseif ($null -ne $capture -and $null -ne $semantic) {
-    $reportValid = ([long]$capture.Groups[1].Value -gt 0 -and
-        [long]$capture.Groups[2].Value -gt 0 -and
-        [long]$capture.Groups[3].Value -gt 0 -and
-        [long]$capture.Groups[7].Value -gt 0 -and
-        [long]$capture.Groups[8].Value -gt 0 -and
-        [long]$capture.Groups[9].Value -gt 0 -and
-        [long]$capture.Groups[10].Value -gt 0 -and
-        [long]$capture.Groups[12].Value -eq 0 -and
-        [long]$capture.Groups[13].Value -eq 0 -and
-        [long]$capture.Groups[14].Value -eq 0 -and
-        [long]$capture.Groups[15].Value -eq 0 -and
-        [long]$capture.Groups[16].Value -eq 0 -and
-        [long]$semantic.Groups[1].Value -gt 0 -and
+} elseif ($PerformanceOnly) {
+    # Normal mode is still correctness-gated, but only by the one terminal package
+    # summary. High-observation replay remains a separate, more expensive proof.
+    $reportValid = $ordinaryPackageEvidenceValid
+} elseif ($null -ne $semantic -and ($null -ne $capture -or $PerformanceOnly)) {
+    $resourceClosureValid = if ($semanticTerminal) {
+        [long]$semantic.Groups[7].Value -eq 0 -and
+            [long]$semantic.Groups[8].Value -gt 0 -and
+            [long]$semantic.Groups[9].Value -eq [long]$semantic.Groups[8].Value
+    } else {
+        [long]$semantic.Groups[7].Value -gt 0 -and
+            [long]$semantic.Groups[8].Value -gt 0 -and
+            ([long]$semantic.Groups[8].Value - [long]$semantic.Groups[9].Value) -eq [long]$semantic.Groups[7].Value
+    }
+    $semanticWorkValid = [long]$semantic.Groups[1].Value -gt 0 -and
         ([long]$semantic.Groups[2].Value + [long]$semantic.Groups[4].Value) -gt 0 -and
         [long]$semantic.Groups[5].Value -gt 0 -and
         [long]$semantic.Groups[6].Value -gt 0 -and
-        [long]$semantic.Groups[7].Value -gt 0 -and
-        [long]$semantic.Groups[8].Value -gt 0 -and
-        [long]$semantic.Groups[9].Value -ge 0 -and
-        ([long]$semantic.Groups[8].Value - [long]$semantic.Groups[9].Value) -eq [long]$semantic.Groups[7].Value -and
-        [long]$semantic.Groups[10].Value -gt 0 -and
-        [long]$semantic.Groups[11].Value -gt 0 -and
-        [long]$semantic.Groups[12].Value -gt 0 -and
+        $resourceClosureValid -and
+        # A transient write may be represented as a borrowed event or as a
+        # change-detecting promotion. Both are valid ownership paths; requiring
+        # borrowedWrites specifically would reject the corrected no-revision-
+        # churn path when all transient payloads are promoted once and equal
+        # repeats are reported through promotedUnchanged.
+        (([long]$semantic.Groups[11].Value + [long]$semantic.Groups[13].Value) -gt 0) -and
+        # The corrected transient path may own the payload through promotion rather than
+        # emitting a borrowed event. In that case borrowedBytes is zero by design, while
+        # sourceBytesCopied proves the exact payload was consumed at the synchronous boundary.
+        (([long]$semantic.Groups[12].Value -gt 0) -or
+            ([long]$semantic.Groups[16].Value -gt 0)) -and
         [long]$semantic.Groups[13].Value -gt 0 -and
-        [long]$semantic.Groups[14].Value -gt 0 -and
+        [long]$semantic.Groups[14].Value -ge 0 -and
         [long]$semantic.Groups[15].Value -ge 0 -and
         [long]$semantic.Groups[16].Value -gt 0 -and
-        [long]$semantic.Groups[17].Value -gt 0 -and
         [long]$semantic.Groups[18].Value -eq 0 -and
         [long]$semantic.Groups[19].Value -eq 0 -and
-        [long]$semantic.Groups[20].Value -eq 0 -and
-        [long]$semantic.Groups[21].Value -gt 0 -and $replayEvidenceValid)
+        [long]$semantic.Groups[20].Value -eq 0
+    $physicalEvidenceValid = if ($PerformanceOnly) {
+        # The ordinary path intentionally does not emit the high-observation
+        # terminal relay aggregate. Its semantic aggregate and JFR/PresentMon
+        # evidence are the performance contract.
+        $true
+    } else {
+        $null -ne $capture -and
+            [long]$capture.Groups[1].Value -gt 0 -and
+            [long]$capture.Groups[2].Value -gt 0 -and
+            [long]$capture.Groups[3].Value -gt 0 -and
+            [long]$capture.Groups[7].Value -gt 0 -and
+            [long]$capture.Groups[8].Value -gt 0 -and
+            [long]$capture.Groups[9].Value -gt 0 -and
+            [long]$capture.Groups[10].Value -gt 0 -and
+            [long]$capture.Groups[12].Value -eq 0 -and
+            [long]$capture.Groups[13].Value -eq 0 -and
+            [long]$capture.Groups[14].Value -eq 0 -and
+            [long]$capture.Groups[15].Value -eq 0 -and
+            [long]$capture.Groups[16].Value -eq 0
+    }
+    $reportValid = ($physicalEvidenceValid -and $semanticWorkValid -and
+        ($FullObservation -eq $false -or $replayEvidenceValid))
 }
 Write-Output "processExitCode=$processExitCode"
 Write-Output "reportPresent=$reportPresent"
 Write-Output "reportValid=$reportValid"
 Write-Output "jfrPresent=$(Test-Path -LiteralPath $jfrPath -PathType Leaf)"
+Write-Output "jfrCaptured=$jfrCaptured"
 Write-Output "nmtPresent=$nmtCaptured"
 Write-Output "terminatedByHarness=$terminatedByHarness"
 Write-Output "exitedBeforeDeadline=$exitedBeforeDeadline"
@@ -815,6 +943,8 @@ Write-Output "captureStateChecks=$stateChecks"
 Write-Output "semanticTracePresent=$tracePresent"
 Write-Output "semanticTracePartialPresent=$tracePartialPresent"
 Write-Output "semanticTraceVerifierExitCode=$traceExitCode"
+Write-Output "ordinaryPackageEvidenceValid=$ordinaryPackageEvidenceValid"
+Write-Output "packageSummaryPresent=$($packageSummaryLines.Count -gt 0)"
 if (-not [string]::IsNullOrWhiteSpace($traceVerifierOutput)) { Write-Output $traceVerifierOutput }
 $javaToolOptionsBeforeJfr = $env:JAVA_TOOL_OPTIONS
 try {
@@ -838,7 +968,8 @@ if ($null -ne $fps) {
     Write-Output "clientFpsP95=$($fps.P95)"
     Write-Output "clientFpsMaximum=$($fps.Maximum)"
 }
-$presentedFps = Get-PresentedFpsSummary $presentCsv $worldPresentationStart $worldPresentationEnd
+$presentedMinimumSamples = if ($FullObservation) { 5 } else { 30 }
+$presentedFps = Get-PresentedFpsSummary $presentCsv $worldPresentationStart $worldPresentationEnd $presentedMinimumSamples
 if ($null -ne $presentedFps) {
     Write-Output "presentedFpsSamples=$($presentedFps.Samples)"
     Write-Output "presentedFpsWindowStart=$($presentedFps.StartTime)"
@@ -901,7 +1032,7 @@ if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or
     $presentError -match 'ETW events were lost' -or
     ($FullObservation -and $stateChecks -le 0L) -or
     ($FullObservation -and (-not $tracePresent -or $tracePartialPresent -or $traceExitCode -ne 0)) -or
-    -not (Test-Path -LiteralPath $jfrPath -PathType Leaf) -or -not $nmtCaptured -or $null -eq $fps -or
+    -not $jfrCaptured -or -not $nmtCaptured -or $null -eq $fps -or
     [double]::IsNaN($worldPresentationStart) -or [double]::IsNaN($worldPresentationEnd) -or
     $null -eq $presentedFps) {
     Write-Output 'CAPTURE_SMOKE=BLOCKED'

@@ -21,6 +21,7 @@ public final class SemanticReplayOracleSelfTest {
         verifyIndexedAndNonIndexedRanges();
         verifyIndirectPacketRange();
         verifyContentVersionsAndPostSubmitRelease();
+        verifyBorrowedContentOnlyAdvancesOnChange();
         verifyFingerprintDeterminism();
         verifyBorrowedBytesAffectFullObservationDigest();
         verifyPromotedBytesAffectFullObservationDigest();
@@ -82,6 +83,14 @@ public final class SemanticReplayOracleSelfTest {
 
     private static void verifyIndirectPacketRange() {
         Fixture fixture = new Fixture(false);
+        ByteBuffer commands = ByteBuffer.allocate(60).order(java.nio.ByteOrder.nativeOrder());
+        for (int index = 0; index < 3; ++index) {
+            commands.putInt(6).putInt(1).putInt(0).putInt(0).putInt(0);
+        }
+        commands.flip();
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(commands)) {
+            fixture.stream.promote(new SemanticContentSlice(fixture.indirect, 0, 32L, 60L), borrowed);
+        }
         fixture.stream.beginRenderPass(fixture.pass);
         fixture.bindCommon(true);
         fixture.stream.indirectDraw(fixture.indirect, 32L, 3, true, SemanticDrawState.IndexEncoding.UINT16);
@@ -113,6 +122,29 @@ public final class SemanticReplayOracleSelfTest {
 
         expectFailure(() -> fixture.stream.markExternallyModified(transientResource),
                 "closed post-submit resource remained usable");
+    }
+
+    private static void verifyBorrowedContentOnlyAdvancesOnChange() {
+        Fixture fixture = new Fixture(true);
+        SemanticContentSlice slice = new SemanticContentSlice(fixture.vertex, 0, 0L, 8L);
+        ByteBuffer first = ByteBuffer.allocate(8);
+        first.put(0, (byte) 7);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(first)) {
+            require(fixture.stream.borrow(slice, borrowed) == 1L,
+                    "first borrowed content did not establish revision one");
+        }
+        ByteBuffer same = ByteBuffer.allocate(8);
+        same.put(0, (byte) 7);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(same)) {
+            require(fixture.stream.borrow(slice, borrowed) == 1L,
+                    "unchanged borrowed content advanced its revision");
+        }
+        ByteBuffer changed = ByteBuffer.allocate(8);
+        changed.put(0, (byte) 9);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(changed)) {
+            require(fixture.stream.borrow(slice, borrowed) == 2L,
+                    "changed borrowed content did not advance its revision");
+        }
     }
 
     private static void verifyFingerprintDeterminism() {
@@ -395,7 +427,9 @@ public final class SemanticReplayOracleSelfTest {
             VertexLayout layout = new VertexLayout(16, 0,
                     List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
             pipeline = new PipelineState("test", new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
-                    Optional.of("vertex"), Optional.of("fragment"), Map.of(), Set.of(), List.of(), Optional.empty()),
+                    Optional.of("vertex"), Optional.of("fragment"), Map.of(), Set.of(), List.of(),
+                    Optional.of(new PipelineState.ShaderInterface(List.of(), List.of(), List.of(), List.of(),
+                            List.of(), List.of(), Optional.empty()))),
                     List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
                     new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
                             PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),

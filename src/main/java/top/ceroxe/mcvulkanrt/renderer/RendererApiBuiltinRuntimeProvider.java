@@ -61,7 +61,7 @@ public final class RendererApiBuiltinRuntimeProvider implements RendererApiRunti
                 ? Optional.of(resolved) : Optional.empty();
         RendererApiRtCapturedResolvers.FrameDataSpec frameData =
                 new RendererApiRtCapturedResolvers.FrameDataSpec(key(2), 0x7fff_0000L,
-                        RendererApiRtFramePayloads.CAMERA_STATE_V1_BYTES, RendererApiRtFramePayloads::cameraStateV1);
+                        RendererApiRtFramePayloads.CAMERA_STATE_V3_BYTES, RendererApiRtFramePayloads::cameraStateV3);
         RendererApiRtCapturedResolvers.GeometryDataSpec geometryData =
                 new RendererApiRtCapturedResolvers.GeometryDataSpec(key(5), 0x7ffe_0000L, MAX_DRAW_RECORDS,
                         0x7ffa_0000L, 0x7ffb_0000L);

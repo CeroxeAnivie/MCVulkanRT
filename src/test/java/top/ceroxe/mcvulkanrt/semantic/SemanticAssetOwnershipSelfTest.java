@@ -250,6 +250,34 @@ public final class SemanticAssetOwnershipSelfTest {
         }
         require(byteLimited.state().ownedBytes() == 0L && byteLimited.contentVersion(buffer) == 0L,
                 "failed capacity check partially mutated the asset store");
+
+        // A 256-byte page charges its exact data plus the compact known-range metadata (288
+        // bytes total).  Leave capacity for the initial page but not for its pinned COW copy.
+        OwnedSemanticAssets cowLimited = new OwnedSemanticAssets(1, 288L, 256);
+        SemanticResourceId cowBuffer = new SemanticResourceId(23L);
+        SemanticContentSlice cowSlice = new SemanticContentSlice(cowBuffer, 0, 0L, 256L);
+        cowLimited.register(cowBuffer, new SemanticResourceDescriptor.Buffer(0L, 256L));
+        try (BorrowedByteWindow first = BorrowedByteWindow.open(ByteBuffer.wrap(new byte[256]))) {
+            cowLimited.promote(cowSlice, first);
+        }
+        AutoCloseable pinned = (AutoCloseable) cowLimited.ownedViewFor(List.of(cowSlice));
+        try {
+            byte[] changed = new byte[256];
+            Arrays.fill(changed, (byte) 1);
+            try (BorrowedByteWindow second = BorrowedByteWindow.open(ByteBuffer.wrap(changed))) {
+                expectFailure(() -> cowLimited.promote(cowSlice, second),
+                        "pinned-page COW exceeded capacity without rejection");
+            }
+            require(cowLimited.state().ownedBytes() == 288L && cowLimited.contentVersion(cowBuffer) == 1L,
+                    "pinned-page capacity rejection mutated ownership or version");
+        } finally {
+            try {
+                pinned.close();
+            } catch (Exception failure) {
+                throw new AssertionError("pinned-page capacity view close failed", failure);
+            }
+            cowLimited.close(cowBuffer);
+        }
     }
 
     private static void verifyTextureViewRetainsClosedTextureStorage() {

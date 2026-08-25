@@ -33,6 +33,49 @@ final class SemanticFingerprint {
         return add(current, value ? 1L : 0L);
     }
 
+    static long addView(long current, SemanticViewState view) {
+        long result = addDouble(current, view.x());
+        result = addDouble(result, view.y());
+        result = addDouble(result, view.z());
+        result = addFloat(result, view.xRotation());
+        result = addFloat(result, view.yRotation());
+        result = addFloat(result, view.fieldOfView());
+        result = addFloat(result, view.depthFar());
+        result = addText(result, view.medium());
+        result = addBoolean(result, view.detached());
+        result = addObject(result, view.matrixLayout());
+        float[] matrix = new float[16];
+        view.copyViewMatrixTo(matrix);
+        for (float value : matrix) result = addFloat(result, value);
+        view.copyViewRotationTo(matrix);
+        for (float value : matrix) result = addFloat(result, value);
+        view.copyViewRotationProjectionTo(matrix);
+        for (float value : matrix) result = addFloat(result, value);
+        view.copyProjectionMatrixTo(matrix);
+        for (float value : matrix) result = addFloat(result, value);
+        result = addObject(result, view.depthConvention());
+        result = addObject(result, view.framebufferOrigin());
+        SemanticViewState.Viewport viewport = view.viewport();
+        result = add(result, viewport.x());
+        result = add(result, viewport.y());
+        result = add(result, viewport.width());
+        result = add(result, viewport.height());
+        result = addDouble(result, viewport.minDepth());
+        result = addDouble(result, viewport.maxDepth());
+        SemanticEnvironmentState environment = view.environment();
+        result = addText(result, environment.fogType());
+        result = addFloat(result, environment.fogRed());
+        result = addFloat(result, environment.fogGreen());
+        result = addFloat(result, environment.fogBlue());
+        result = addFloat(result, environment.fogAlpha());
+        result = addFloat(result, environment.environmentalStart());
+        result = addFloat(result, environment.environmentalEnd());
+        result = addFloat(result, environment.renderDistanceStart());
+        result = addFloat(result, environment.renderDistanceEnd());
+        result = addFloat(result, environment.skyEnd());
+        return addFloat(result, environment.cloudEnd());
+    }
+
     static long addFloat(long current, float value) {
         return add(current, Float.floatToRawIntBits(value));
     }
@@ -136,9 +179,11 @@ final class SemanticFingerprint {
                 result = addBoolean(result, binding.dynamic());
                 result = addStringSet(result, binding.stages());
                 result = addOptionalFormat(result, binding.texelFormat());
+                result = add(result, binding.byteSize());
             }
             result = add(result, contract.uniformMembers().size());
             for (PipelineState.UniformMember member : contract.uniformMembers()) {
+                result = addText(result, member.blockName());
                 result = addText(result, member.name());
                 result = addText(result, member.typeName());
                 result = add(result, member.arrayElements());
@@ -154,6 +199,7 @@ final class SemanticFingerprint {
                 result = add(result, push.byteSize());
                 result = add(result, push.members().size());
                 for (PipelineState.UniformMember member : push.members()) {
+                    result = addText(result, member.blockName());
                     result = addText(result, member.name());
                     result = addText(result, member.typeName());
                     result = add(result, member.arrayElements());

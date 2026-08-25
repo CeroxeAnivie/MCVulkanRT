@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.List;
@@ -8,7 +10,7 @@ import java.util.List;
  * Synchronous reducer for resource, transfer, pass, binding, draw, and submit commands.
  * It forwards inline and retains only the currently active pass.
  */
-public final class SynchronousSemanticStream {
+public final class SynchronousSemanticStream implements SemanticCommandReducer {
     private final OwnedSemanticAssets assets;
     private SemanticCommandSink sink;
     private final CurrentDrawBindings bindings;
@@ -16,6 +18,8 @@ public final class SynchronousSemanticStream {
             new OwnedSemanticAssets.RenderTargetWrite[8];
     private final OwnedSemanticAssets.RenderTargetWrite[] activeColorResolveWrites =
             new OwnedSemanticAssets.RenderTargetWrite[8];
+    private static final boolean HIGH_OBSERVATION = Boolean.getBoolean("mcvulkanrt.semantic.audit")
+            || Boolean.getBoolean("mcvulkanrt.semantic.replay");
     private Thread owner;
     private RenderPassState activePass;
     private OwnedSemanticAssets.RenderTargetWrite activeDepthWrite;
@@ -24,6 +28,7 @@ public final class SynchronousSemanticStream {
     private long totalCommandCount;
     private long submissionCount;
     private long lastSubmitIndex = -1L;
+    private long renderPassEpoch;
 
     public SynchronousSemanticStream(OwnedSemanticAssets assets, SemanticStateCatalog stateCatalog,
             SemanticCommandSink sink, int maximumNamedBindings) {
@@ -62,15 +67,53 @@ public final class SynchronousSemanticStream {
         return promotion;
     }
 
+    /**
+     * Promotes an exact draw-input range without publishing a second diagnostic event.  The
+     * ordinary producer and the high-observation producer share this same owned store; only the
+     * latter needs one ingress record per range so its independent audit can prove the promotion
+     * path.  The package's immutable draw coverage still names the range in both modes.
+     */
+    public ContentPromotion promoteDrawInput(SemanticContentSlice destination, BorrowedByteWindow source) {
+        enterCommand();
+        return assets.promote(destination, source);
+    }
+
+    /**
+     * Publishes a detached ordinary-mode payload without touching the ownership pages on the
+     * Render thread.  The ingress worker applies the bytes before the package seal barrier, so
+     * event order and ownership state remain identical to the synchronous path.
+     */
+    public void deferResourceContent(SemanticContentSlice destination, BorrowedByteWindow source) {
+        enterCommand();
+        Objects.requireNonNull(destination, "destination");
+        Objects.requireNonNull(source, "source");
+        if (source.length() != destination.length()) {
+            throw new IllegalArgumentException("Deferred buffer bytes do not match destination range");
+        }
+        sink.resourceContentDeferred(destination, source, assets.contentVersion(destination.resource()));
+    }
+
+    /** Publishes a detached ordinary-mode texture payload to the worker ingress. */
+    public void deferTextureContent(SemanticTextureRegion destination, BorrowedByteWindow source) {
+        enterCommand();
+        Objects.requireNonNull(destination, "destination");
+        Objects.requireNonNull(source, "source");
+        sink.textureContentDeferred(destination, source, assets.contentVersion(destination.texture()));
+    }
+
     public long borrow(SemanticContentSlice destination, BorrowedByteWindow source) {
         enterCommand();
         Objects.requireNonNull(source, "source");
         if (source.length() != destination.length()) {
             throw new IllegalArgumentException("Borrowed buffer bytes do not match their destination range");
         }
-        long version = assets.markExternallyModified(destination);
-        sink.resourceContentBorrowed(destination, source, version);
-        return version;
+        // A transient source is still a content write, not an unconditional invalidation.
+        // Promotion compares against the current owned pages and advances the revision only
+        // when the borrowed bytes actually differ. This keeps repeated uploads from rebuilding
+        // downstream state while preserving exact bytes for the sealed semantic package.
+        ContentPromotion promotion = assets.promote(destination, source);
+        sink.resourceContentPromoted(destination, promotion, source);
+        return promotion.resourceVersion();
     }
 
     public ContentPromotion promoteTexture(SemanticTextureRegion destination, BorrowedByteWindow source) {
@@ -89,13 +132,32 @@ public final class SynchronousSemanticStream {
         if (source.length() != requiredBytes) {
             throw new IllegalArgumentException("Borrowed texture bytes do not match their destination region");
         }
-        long version = assets.markExternallyModified(destination);
-        sink.textureContentBorrowed(destination, source, version);
-        return version;
+        // Use the same change-detecting ownership boundary as buffer uploads. In particular,
+        // equal atlas rows must not invalidate the texture or advance its content revision.
+        ContentPromotion promotion = assets.promoteTexture(destination, source);
+        sink.textureContentPromoted(destination, promotion, source);
+        return promotion.resourceVersion();
     }
 
     public ContentPromotion copy(SemanticContentSlice source, SemanticContentSlice destination) {
         enterCommand();
+        requireContentSlice(source);
+        requireContentSlice(destination);
+        if (source.length() != destination.length()) {
+            throw new IllegalArgumentException("Resource copy lengths differ");
+        }
+        /*
+         * A GPU copy can legally source bytes that were never exposed through a CPU upload
+         * callback.  That is an unknown semantic fact, not a host-fatal reducer error.  Preserve
+         * the physical copy event and invalidate the destination; package sealing will then
+         * reject the first later read that depends on the unknown source.  Known sources retain
+         * the exact zero-extra-copy path below.
+         */
+        if (!assets.hasKnownContentIfRetained(source)) {
+            long version = assets.markExternallyModified(destination);
+            sink.resourceCopied(source, destination, version);
+            return new ContentPromotion(version, true, 0L, 0L);
+        }
         ContentPromotion promotion = assets.copy(source, destination);
         sink.resourceContentCopied(source, destination, promotion);
         return promotion;
@@ -117,7 +179,12 @@ public final class SynchronousSemanticStream {
         if (source.length() != destination.length() || source.length() != sourceBytes.length()) {
             throw new IllegalArgumentException("Borrowed buffer copy ranges differ");
         }
-        ContentPromotion promotion = assets.promote(destination, sourceBytes);
+        // The source range is a real input to the physical copy. Promote it first so the
+        // package owns the exact bytes needed for replay and coverage; destination-only
+        // promotion would leave the source range unknown and make the copy unverifiable.
+        ContentPromotion sourcePromotion = assets.promote(source, sourceBytes);
+        sink.resourceContentPromotedForCopy(source, sourcePromotion, sourceBytes);
+        ContentPromotion promotion = assets.copy(source, destination);
         sink.resourceContentCopied(source, destination, promotion);
         return promotion;
     }
@@ -138,6 +205,15 @@ public final class SynchronousSemanticStream {
         enterCommand();
         long version = assets.markExternallyModified(id);
         sink.resourceExternallyModified(id, version);
+        return version;
+    }
+
+    /** Invalidates only one committed logical range, preserving known bytes elsewhere. */
+    public long markExternallyModified(SemanticContentSlice slice) {
+        enterCommand();
+        Objects.requireNonNull(slice, "slice");
+        long version = assets.markExternallyModified(slice);
+        sink.resourceExternallyModified(slice.resource(), version);
         return version;
     }
 
@@ -263,6 +339,7 @@ public final class SynchronousSemanticStream {
         validateAttachments(Objects.requireNonNull(pass, "pass"));
         prepareActiveRenderTargets(pass);
         activePass = pass;
+        renderPassEpoch = Math.incrementExact(renderPassEpoch);
         sink.renderPassStarted(pass);
         recordPassClearWrites(pass);
     }
@@ -424,13 +501,60 @@ public final class SynchronousSemanticStream {
         boolean completed = false;
         bindings.openCallback();
         try {
-            sink.indirectDraw(bindings, commandBuffer, offset, drawCount, indexed, indexEncoding);
+            DecodedIndirectDraws decoded = decodeIndirectDraws(bindings, commandBuffer, offset, drawCount,
+                    indexed, indexEncoding);
+            sink.indirectDraw(bindings, commandBuffer, offset, drawCount, indexed, indexEncoding,
+                    decoded.draws(), decoded.complete());
             completed = true;
         } finally {
             bindings.closeCallback();
             bindings.clearDynamicUniforms();
         }
         if (completed && drawCount > 0) recordDrawWrites(pipeline);
+    }
+
+    /** Decodes the native OpenGL indirect layout while the owned bytes are still frame-retained. */
+    private DecodedIndirectDraws decodeIndirectDraws(SemanticDrawState state, SemanticResourceId commandBuffer,
+            long offset, int drawCount, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
+        long byteCount = Math.multiplyExact((long) drawCount, indexed ? 20L : 16L);
+        SemanticContentSlice source = new SemanticContentSlice(commandBuffer, 0, offset, byteCount);
+        if (!assets.hasKnownContent(source)) {
+            sink.captureRejected("INDIRECT_DRAW_BYTES_NOT_DECODED commandBuffer=" + commandBuffer.value()
+                    + " offset=" + offset + " bytes=" + byteCount);
+            return new DecodedIndirectDraws(List.of(), false);
+        }
+        if (byteCount > Integer.MAX_VALUE) {
+            sink.captureRejected("INDIRECT_DRAW_BYTES_TOO_LARGE bytes=" + byteCount);
+            return new DecodedIndirectDraws(List.of(), false);
+        }
+        ArrayList<SemanticDrawPacket> decoded = new ArrayList<>(drawCount);
+        for (int index = 0; index < drawCount; ++index) {
+            long commandOffset = Math.multiplyExact((long) index, indexed ? 20L : 16L);
+            long count = Integer.toUnsignedLong(assets.readIntKnown(source, commandOffset, ByteOrder.nativeOrder()));
+            long instances = Integer.toUnsignedLong(assets.readIntKnown(source, commandOffset + 4L, ByteOrder.nativeOrder()));
+            long first = Integer.toUnsignedLong(assets.readIntKnown(source, commandOffset + 8L, ByteOrder.nativeOrder()));
+            long baseVertex = indexed ? assets.readIntKnown(source, commandOffset + 12L, ByteOrder.nativeOrder()) : 0L;
+            long firstInstance = indexed
+                    ? Integer.toUnsignedLong(assets.readIntKnown(source, commandOffset + 16L, ByteOrder.nativeOrder()))
+                    : Integer.toUnsignedLong(assets.readIntKnown(source, commandOffset + 12L, ByteOrder.nativeOrder()));
+            if (count == 0L || instances == 0L) continue;
+            if (count > Integer.MAX_VALUE || instances > Integer.MAX_VALUE || first > Integer.MAX_VALUE
+                    || firstInstance > Integer.MAX_VALUE || baseVertex < Integer.MIN_VALUE
+                    || baseVertex > Integer.MAX_VALUE) {
+                sink.captureRejected("INDIRECT_DRAW_FIELD_OUT_OF_RANGE index=" + index);
+                return new DecodedIndirectDraws(List.of(), false);
+            }
+            decoded.add(SemanticDrawPacket.capture(state, Math.toIntExact(baseVertex), Math.toIntExact(first),
+                    Math.toIntExact(count), Math.toIntExact(instances), Math.toIntExact(firstInstance), indexed,
+                    indexEncoding));
+        }
+        return new DecodedIndirectDraws(List.copyOf(decoded), true);
+    }
+
+    private record DecodedIndirectDraws(List<SemanticDrawPacket> draws, boolean complete) {
+        private DecodedIndirectDraws {
+            draws = List.copyOf(Objects.requireNonNull(draws, "draws"));
+        }
     }
 
     /** Primitive arguments read synchronously from the physical encoder callback. */
@@ -488,6 +612,11 @@ public final class SynchronousSemanticStream {
         lastSubmitIndex = submitIndex;
         ++submissionCount;
         currentCommandCount = 0L;
+    }
+
+    /** Completes the terminal submission after post-submit lifetime facts have been emitted. */
+    public void submissionTail() {
+        sink.submissionTail();
     }
 
     public void writeTimestamp(SemanticResourceId queryPool, int index) {
@@ -653,16 +782,29 @@ public final class SynchronousSemanticStream {
         // that omission as "writes nothing" loses the atlas state before the next frame's LOAD.
         // The linked shader interface is the backend-neutral proof that a fragment output exists;
         // it keeps depth-only pipelines (which have no fragment output) from being promoted.
-        boolean implicitFragmentColorWrite = pipeline.colorTargets().stream()
-                .noneMatch(target -> target.format().isPresent())
-                && pipeline.shaders().interfaceContract()
-                        .map(interfaceContract -> !interfaceContract.fragmentOutputs().isEmpty())
-                        .orElse(false);
+        boolean hasExplicitColorTarget = false;
+        for (PipelineState.ColorTarget target : pipeline.colorTargets()) {
+            if (target.format().isPresent()) {
+                hasExplicitColorTarget = true;
+                break;
+            }
+        }
+        boolean implicitFragmentColorWrite = !hasExplicitColorTarget;
+        if (implicitFragmentColorWrite) {
+            var interfaceContract = pipeline.shaders().interfaceContract().orElse(null);
+            implicitFragmentColorWrite = interfaceContract != null
+                    && !interfaceContract.fragmentOutputs().isEmpty();
+            // Minecraft's atlas/particle blit pipelines intentionally leave the pipeline
+            // color-target list empty and inherit the active framebuffer attachment. The
+            // attachment count, not the empty declaration list, is the executable write fact.
+            if (implicitFragmentColorWrite) targetCount = activePass.colorAttachments().size();
+        }
         for (int index = 0; index < targetCount; ++index) {
             RenderPassState.ColorAttachment attachment = activePass.colorAttachments().get(index);
-            PipelineState.ColorTarget target = pipeline.colorTargets().get(index);
+            PipelineState.ColorTarget target = index < pipeline.colorTargets().size()
+                    ? pipeline.colorTargets().get(index) : null;
             if (attachment.textureView().isPresent()
-                    && ((target.format().isPresent() && target.writeMask() != 0)
+                    && ((target != null && target.format().isPresent() && target.writeMask() != 0)
                             || implicitFragmentColorWrite)) {
                 recordRenderTargetWrite(requireActiveColorWrite(index), attachment.textureView().get(),
                         SemanticCommandSink.RenderTargetAspect.COLOR, index,
@@ -771,7 +913,10 @@ public final class SynchronousSemanticStream {
         // a pass-local target token; repeating that validation per physical
         // draw would add work without adding an invariant.
         enterCommand();
-        long version = assets.markRenderTargetWritten(target);
+        long version;
+        // The attachment token carries the current pass epoch. This keeps page invalidation
+        // once-per-attachment/pass without retaining a per-command history map in the stream.
+        version = assets.markRenderTargetWritten(target, renderPassEpoch).contentVersion();
         sink.renderTargetWritten(textureView, aspect, colorAttachmentIndex, origin, version);
     }
 

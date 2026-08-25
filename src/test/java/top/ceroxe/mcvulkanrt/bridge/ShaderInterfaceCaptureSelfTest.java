@@ -10,6 +10,7 @@ public final class ShaderInterfaceCaptureSelfTest {
     public static void main(String[] args) {
         verifyLengthAndValuesUseTheirNativePositions();
         verifyIncompleteNativeResultsFailClosed();
+        verifyUniformBlockQueryUsesOnlySupportedProperties();
         System.out.println("SHADER_INTERFACE_CAPTURE_OK");
     }
 
@@ -42,6 +43,20 @@ public final class ShaderInterfaceCaptureSelfTest {
             rejected = expected.getMessage().contains("incomplete linked resource reflection");
         }
         require(rejected, "partial linked reflection did not fail closed");
+    }
+
+    private static void verifyUniformBlockQueryUsesOnlySupportedProperties() {
+        int[] properties = ShaderInterfaceCapture.uniformBlockResourceProperties();
+        require(properties.length == 3, "uniform block query property count changed");
+        require(!contains(properties, org.lwjgl.opengl.GL43C.GL_ARRAY_SIZE),
+                "GL_UNIFORM_BLOCK query must not use GL_ARRAY_SIZE");
+        require(contains(properties, org.lwjgl.opengl.GL43C.GL_BUFFER_DATA_SIZE),
+                "uniform block byte size is not reflected");
+    }
+
+    private static boolean contains(int[] values, int expected) {
+        for (int value : values) if (value == expected) return true;
+        return false;
     }
 
     private static void require(boolean condition, String message) {

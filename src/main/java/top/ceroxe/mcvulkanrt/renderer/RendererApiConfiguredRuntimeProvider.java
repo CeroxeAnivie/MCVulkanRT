@@ -39,7 +39,7 @@ public final class RendererApiConfiguredRuntimeProvider implements RendererApiRu
                 parseBinding(frameBinding, "mcvulkanrt.renderer.frameData.binding"),
                 nonNegativeLong("mcvulkanrt.renderer.frameData.resourceBaseId", Long.MAX_VALUE - 1_000_000L),
                 integer("mcvulkanrt.renderer.frameData.byteSize",
-                        RendererApiRtFramePayloads.CAMERA_STATE_V1_BYTES, 1, 1 << 20),
+                        RendererApiRtFramePayloads.CAMERA_STATE_V3_BYTES, 1, 1 << 20),
                 frameEncoder(required("mcvulkanrt.renderer.frameData.encoding")));
         RendererApiRtCapturedResolvers.GeometryDataSpec geometryData =
                 new RendererApiRtCapturedResolvers.GeometryDataSpec(
@@ -72,10 +72,11 @@ public final class RendererApiConfiguredRuntimeProvider implements RendererApiRu
     }
 
     private static RendererApiRtCapturedResolvers.FrameDataEncoder frameEncoder(String value) {
-        if (!"CAMERA_STATE_V1".equals(value.toUpperCase(Locale.ROOT))) {
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (!"CAMERA_STATE_V3".equals(normalized)) {
             throw new IllegalArgumentException("unsupported RT frame-data encoding: " + value);
         }
-        return RendererApiRtFramePayloads::cameraStateV1;
+        return RendererApiRtFramePayloads::cameraStateV3;
     }
 
     private static BindingKey parseBinding(String value, String property) {

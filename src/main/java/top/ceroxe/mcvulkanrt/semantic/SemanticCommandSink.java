@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.util.List;
+
 /**
  * Inline consumer of platform-independent rendering commands.
  *
@@ -9,6 +11,10 @@ package top.ceroxe.mcvulkanrt.semantic;
 public interface SemanticCommandSink {
     SemanticCommandSink NOOP = new SemanticCommandSink() {
     };
+
+    /** Frame-global facts are replayed before command events so an oracle can validate both. */
+    default void frameView(SemanticViewState view) {
+    }
 
     default void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
     }
@@ -26,8 +32,27 @@ public interface SemanticCommandSink {
         resourceContentObserved(slice, promotion);
     }
 
+    /**
+     * Records source ownership materialized inside one physical buffer-copy command.
+     * The fact is part of the semantic package, but consumers which count physical commands
+     * must not treat this internal promotion as a second submitted command.
+     */
+    default void resourceContentPromotedForCopy(SemanticContentSlice slice, ContentPromotion promotion,
+            BorrowedByteWindow source) {
+        resourceContentPromoted(slice, promotion, source);
+    }
+
     default void resourceContentBorrowed(SemanticContentSlice slice, BorrowedByteWindow source,
             long contentVersion) {
+    }
+
+    /**
+     * A producer-owned payload whose bytes are detached once and applied by a worker ingress.
+     * Sinks that do not own an asynchronous ingress observe the same semantic fact immediately.
+     */
+    default void resourceContentDeferred(SemanticContentSlice slice, BorrowedByteWindow source,
+            long contentVersion) {
+        resourceContentBorrowed(slice, source, contentVersion);
     }
 
     default void textureContentObserved(SemanticTextureRegion region, ContentPromotion promotion) {
@@ -41,6 +66,12 @@ public interface SemanticCommandSink {
 
     default void textureContentBorrowed(SemanticTextureRegion region, BorrowedByteWindow source,
             long contentVersion) {
+    }
+
+    /** Worker-ingress counterpart of {@link #resourceContentDeferred}. */
+    default void textureContentDeferred(SemanticTextureRegion region, BorrowedByteWindow source,
+            long contentVersion) {
+        textureContentBorrowed(region, source, contentVersion);
     }
 
     default void resourceCopied(SemanticContentSlice source, SemanticContentSlice destination,
@@ -163,6 +194,28 @@ public interface SemanticCommandSink {
             int drawCount, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
     }
 
+    /**
+     * One indirect transaction together with the exact child draw facts decoded from its
+     * owned command bytes. Consumers that only model the physical packet may use the raw
+     * overload; semantic recorders and replay oracles must retain/validate the children.
+     */
+    default void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset,
+            int drawCount, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding,
+            List<SemanticDrawPacket> decodedDraws) {
+        indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding, decodedDraws, false);
+    }
+
+    /**
+     * One indirect transaction with an explicit proof that the command range was decoded.  The
+     * boolean is deliberately separate from the child list because zero-valued commands are
+     * valid and therefore produce an empty child list even when decoding succeeded.
+     */
+    default void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset,
+            int drawCount, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding,
+            List<SemanticDrawPacket> decodedDraws, boolean decodeComplete) {
+        indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding);
+    }
+
     default void renderPassEnded() {
     }
 
@@ -170,6 +223,10 @@ public interface SemanticCommandSink {
     }
 
     default void submitted(long submitIndex, long commandCount) {
+    }
+
+    /** Terminal barrier after submit-side lifetime facts have been emitted. */
+    default void submissionTail() {
     }
 
     default void timestampWritten(SemanticResourceId queryPool, int index) {

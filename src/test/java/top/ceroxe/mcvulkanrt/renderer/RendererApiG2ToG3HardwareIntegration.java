@@ -507,7 +507,13 @@ public final class RendererApiG2ToG3HardwareIntegration {
     private static SemanticViewState capturedView() {
         float[] identity = identityMatrix();
         return new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1024.0f,
-                "AIR", false, identity, identity);
+                "AIR", false, identity, SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identity, identity, identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, WIDTH, HEIGHT, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
     }
 
     private static ByteBuffer triangle(float minimumX, float maximumX) {

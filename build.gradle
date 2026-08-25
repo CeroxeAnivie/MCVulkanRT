@@ -37,6 +37,25 @@ def rendererApiAudit = configurations.create('rendererApiAudit') {
         )
     }
 }
+def rendererRuntimeEmbed = configurations.create('rendererRuntimeEmbed') {
+    canBeConsumed = false
+    canBeResolved = true
+    transitive = false
+    attributes {
+        attribute(
+                org.gradle.api.attributes.Usage.USAGE_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Usage, org.gradle.api.attributes.Usage.JAVA_RUNTIME)
+        )
+        attribute(
+                org.gradle.api.attributes.Category.CATEGORY_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.Category, org.gradle.api.attributes.Category.LIBRARY)
+        )
+        attribute(
+                org.gradle.api.attributes.LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE,
+                objects.named(org.gradle.api.attributes.LibraryElements, org.gradle.api.attributes.LibraryElements.JAR)
+        )
+    }
+}
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
@@ -63,6 +82,9 @@ dependencies {
     include rendererCoreCoordinate
     include rendererNvidiaCoordinate
     add('rendererApiAudit', rendererApiCoordinate)
+    add('rendererRuntimeEmbed', rendererApiCoordinate)
+    add('rendererRuntimeEmbed', rendererCoreCoordinate)
+    add('rendererRuntimeEmbed', rendererNvidiaCoordinate)
 }
 
 java {
@@ -161,6 +183,14 @@ tasks.register('semanticFramePackageSelfTest', JavaExec) {
     dependsOn tasks.named('testClasses')
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticFramePackageSelfTest'
+}
+
+tasks.register('semanticPackageIngressSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks bounded capture ingress lifecycle and submit ordering.'
+    dependsOn tasks.named('compileTestJava')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.pipeline.SemanticPackageIngressSelfTest'
 }
 
 tasks.register('semanticReplayOracleSelfTest', JavaExec) {
@@ -329,6 +359,7 @@ tasks.register('verifyBorrowedCaptureSources') {
                 ['method = "copyTextureToTexture"', 1],
                 ['method = "presentTexture"', 1],
                 ['method = "drawFromBuffers"', 1],
+                ['method = "executeDraw"', 1],
                 ['method = "executeDraws"', 1],
                 ['method = "executeDrawIndirect"', 1],
                 ['method = "lambda$executeDrawMultiple$0"', 1],
@@ -454,7 +485,10 @@ tasks.register('verifySemanticFoundationSources') {
                 throw new GradleException("Semantic source contains forbidden deferred/copy mechanism: ${token}")
             }
         }
-        def forbiddenArchitecture = ~/(?i)\b(g1|g2|g3|lease|generation|journal|snapshot|authority|actor)\b/
+        // A bounded payload lease and generation-owned immutable snapshot are the explicit
+        // ownership boundaries in the production ingress. Reject phase/backend terminology, but
+        // allow the two architecture terms that name those boundaries.
+        def forbiddenArchitecture = ~/(?i)\b(g1|g2|g3|journal|authority|actor)\b/
         if (forbiddenArchitecture.matcher(allSources).find()) {
             throw new GradleException('Semantic source contains a forbidden legacy or phase-specific contract')
         }
@@ -495,10 +529,98 @@ tasks.register('verifyRendererApiVersion') {
     }
 }
 
+tasks.register('ensureRendererRuntimeJars') {
+    group = 'verification'
+    description = 'Ensures every RendererAPI runtime module is nested in the remapped capture candidate.'
+    dependsOn tasks.named('remapJar')
+    inputs.files(rendererRuntimeEmbed)
+    doLast {
+        def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
+        def expectedVersion = project.rt_renderer_version.toString()
+        def expectedModules = ['renderer-api', 'renderer-core', 'renderer-nvidia']
+        def runtimeFiles = rendererRuntimeEmbed.resolve().collectEntries { file ->
+            def module = expectedModules.find { name -> file.name == "${name}-${expectedVersion}.jar" }
+            if (module == null) {
+                throw new GradleException("Unexpected RendererAPI runtime artifact ${file.name}")
+            }
+            [(module): file]
+        }
+        expectedModules.each { module ->
+            if (!runtimeFiles.containsKey(module)) {
+                throw new GradleException("RendererAPI runtime artifact is unresolved: ${module}-${expectedVersion}.jar")
+            }
+        }
+
+        def nestedPaths = expectedModules.collectEntries { module ->
+            [(module): "META-INF/jars/${module}-${expectedVersion}.jar"]
+        }
+        def nestedPathStrings = nestedPaths.values().collect { path -> path.toString() } as Set<String>
+        def temporary = new File(candidate.parentFile, ".${candidate.name}.${UUID.randomUUID()}.tmp")
+        def input = new java.util.zip.ZipFile(candidate)
+        try {
+            def fabricEntry = input.getEntry('fabric.mod.json')
+            if (fabricEntry == null) {
+                throw new GradleException('Remapped candidate is missing fabric.mod.json')
+            }
+            def fabricJson
+            def reader = new java.io.InputStreamReader(input.getInputStream(fabricEntry), 'UTF-8')
+            try {
+                fabricJson = new groovy.json.JsonSlurper().parseText(reader.text)
+            } finally {
+                reader.close()
+            }
+            def nestedFiles = new java.util.LinkedHashSet<String>()
+            (fabricJson.jars ?: []).each { item ->
+                if (item instanceof Map && item.file != null) {
+                    nestedFiles.add(item.file.toString())
+                }
+            }
+            nestedPaths.values().each { path -> nestedFiles.add(path) }
+            fabricJson.jars = nestedFiles.collect { path -> [file: path] }
+            def fabricBytes = (groovy.json.JsonOutput.prettyPrint(
+                    groovy.json.JsonOutput.toJson(fabricJson)) + '\n').getBytes('UTF-8')
+
+            def output = new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(
+                    new java.io.FileOutputStream(temporary)))
+            try {
+                input.entries().each { entry ->
+                    if (entry.name != 'fabric.mod.json' && !nestedPathStrings.contains(entry.name.toString())) {
+                        output.putNextEntry(new java.util.zip.ZipEntry(entry.name))
+                        input.getInputStream(entry).withCloseable { stream -> stream.transferTo(output) }
+                        output.closeEntry()
+                    }
+                }
+                output.putNextEntry(new java.util.zip.ZipEntry('fabric.mod.json'))
+                output.write(fabricBytes)
+                output.closeEntry()
+                expectedModules.each { module ->
+                    def path = nestedPaths[module]
+                    output.putNextEntry(new java.util.zip.ZipEntry(path))
+                    runtimeFiles[module].withInputStream { stream -> stream.transferTo(output) }
+                    output.closeEntry()
+                }
+            } finally {
+                output.close()
+            }
+        } finally {
+            input.close()
+        }
+        try {
+            java.nio.file.Files.move(temporary.toPath(), candidate.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+            java.nio.file.Files.move(temporary.toPath(), candidate.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+        logger.lifecycle("RENDERER_RUNTIME_NESTED modules=${expectedModules.join(',')} candidate=${candidate.name}")
+    }
+}
+
 tasks.register('verifyCaptureCandidate') {
     group = 'verification'
     description = 'Checks that the remapped candidate contains the submission relay and platform-neutral semantics.'
-    dependsOn tasks.named('remapJar')
+    dependsOn tasks.named('ensureRendererRuntimeJars')
     doLast {
         def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
         def archive = new java.util.zip.ZipFile(candidate)
@@ -585,6 +707,7 @@ tasks.register('semanticFoundationCheck') {
     dependsOn tasks.named('semanticAssetOwnershipSelfTest')
     dependsOn tasks.named('semanticCommandStreamSelfTest')
     dependsOn tasks.named('semanticFramePackageSelfTest')
+    dependsOn tasks.named('semanticPackageIngressSelfTest')
     dependsOn tasks.named('semanticReplayOracleSelfTest')
     dependsOn tasks.named('semanticFrameTraceSelfTest')
     dependsOn tasks.named('identityResourceTableSelfTest')

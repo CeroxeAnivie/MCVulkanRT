@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -10,17 +11,26 @@ import java.util.Objects;
 public final class SemanticCommandFanout implements SemanticCommandSink {
     private final SemanticCommandSink first;
     private final SemanticCommandSink second;
+    /** Flattened callback targets for hot state and draw events. */
+    private final SemanticCommandSink[] hotTargets;
     private boolean secondAccepting = true;
 
     public SemanticCommandFanout(SemanticCommandSink first, SemanticCommandSink second) {
         this.first = Objects.requireNonNull(first, "first");
         this.second = Objects.requireNonNull(second, "second");
+        this.hotTargets = flatten(first, second);
     }
 
     @Override
     public void captureRejected(String reason) {
         first.captureRejected(reason);
         if (secondAccepting()) second.captureRejected(reason);
+    }
+
+    @Override
+    public void frameView(SemanticViewState view) {
+        first.frameView(view);
+        if (secondAccepting()) second.frameView(view);
     }
 
     @Override
@@ -43,9 +53,22 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
     }
 
     @Override
+    public void resourceContentPromotedForCopy(SemanticContentSlice slice, ContentPromotion promotion,
+            BorrowedByteWindow source) {
+        first.resourceContentPromotedForCopy(slice, promotion, source);
+        if (secondAccepting()) second.resourceContentPromotedForCopy(slice, promotion, source);
+    }
+
+    @Override
     public void resourceContentBorrowed(SemanticContentSlice slice, BorrowedByteWindow source, long contentVersion) {
         first.resourceContentBorrowed(slice, source, contentVersion);
         if (secondAccepting()) second.resourceContentBorrowed(slice, source, contentVersion);
+    }
+
+    @Override
+    public void resourceContentDeferred(SemanticContentSlice slice, BorrowedByteWindow source, long contentVersion) {
+        first.resourceContentDeferred(slice, source, contentVersion);
+        if (secondAccepting()) second.resourceContentDeferred(slice, source, contentVersion);
     }
 
     @Override
@@ -65,6 +88,12 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
     public void textureContentBorrowed(SemanticTextureRegion region, BorrowedByteWindow source, long contentVersion) {
         first.textureContentBorrowed(region, source, contentVersion);
         if (secondAccepting()) second.textureContentBorrowed(region, source, contentVersion);
+    }
+
+    @Override
+    public void textureContentDeferred(SemanticTextureRegion region, BorrowedByteWindow source, long contentVersion) {
+        first.textureContentDeferred(region, source, contentVersion);
+        if (secondAccepting()) second.textureContentDeferred(region, source, contentVersion);
     }
 
     @Override
@@ -162,82 +191,116 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
 
     @Override
     public void pipelineBound(PipelineState pipeline) {
-        first.pipelineBound(pipeline);
-        if (secondAccepting()) second.pipelineBound(pipeline);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.pipelineBound(pipeline);
+        }
     }
 
     @Override
     public void vertexBufferBound(int slot, SemanticResourceId buffer, long offset, long length) {
-        first.vertexBufferBound(slot, buffer, offset, length);
-        if (secondAccepting()) second.vertexBufferBound(slot, buffer, offset, length);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.vertexBufferBound(slot, buffer, offset, length);
+        }
     }
 
     @Override
     public void vertexBufferUnbound(int slot) {
-        first.vertexBufferUnbound(slot);
-        if (secondAccepting()) second.vertexBufferUnbound(slot);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.vertexBufferUnbound(slot);
+        }
     }
 
     @Override
     public void indexBufferBound(SemanticResourceId buffer, SemanticDrawState.IndexEncoding encoding) {
-        first.indexBufferBound(buffer, encoding);
-        if (secondAccepting()) second.indexBufferBound(buffer, encoding);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.indexBufferBound(buffer, encoding);
+        }
     }
 
     @Override
     public void indexBufferUnbound(SemanticDrawState.IndexEncoding encoding) {
-        first.indexBufferUnbound(encoding);
-        if (secondAccepting()) second.indexBufferUnbound(encoding);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.indexBufferUnbound(encoding);
+        }
     }
 
     @Override
     public void uniformBound(String name, SemanticResourceId buffer, long offset, long length) {
-        first.uniformBound(name, buffer, offset, length);
-        if (secondAccepting()) second.uniformBound(name, buffer, offset, length);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.uniformBound(name, buffer, offset, length);
+        }
     }
 
     @Override
     public void dynamicUniformBound(String name, SemanticResourceId buffer, long offset, long length) {
-        first.dynamicUniformBound(name, buffer, offset, length);
-        if (secondAccepting()) second.dynamicUniformBound(name, buffer, offset, length);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.dynamicUniformBound(name, buffer, offset, length);
+        }
     }
 
     @Override
     public void textureBound(String name, SemanticResourceId textureView, SemanticResourceId sampler) {
-        first.textureBound(name, textureView, sampler);
-        if (secondAccepting()) second.textureBound(name, textureView, sampler);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.textureBound(name, textureView, sampler);
+        }
     }
 
     @Override
     public void textureUnbound(String name) {
-        first.textureUnbound(name);
-        if (secondAccepting()) second.textureUnbound(name);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.textureUnbound(name);
+        }
     }
 
     @Override
     public void scissorChanged(boolean enabled, int x, int y, int width, int height) {
-        first.scissorChanged(enabled, x, y, width, height);
-        if (secondAccepting()) second.scissorChanged(enabled, x, y, width, height);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.scissorChanged(enabled, x, y, width, height);
+        }
     }
 
     @Override
     public void draw(SemanticDrawState state, int baseVertex, int firstElement, int elementCount,
             int instanceCount, int firstInstance, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
-        first.draw(state, baseVertex, firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
-        if (secondAccepting()) second.draw(state, baseVertex, firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) {
+                target.draw(state, baseVertex, firstElement, elementCount, instanceCount, firstInstance,
+                        indexed, indexEncoding);
+            }
+        }
     }
 
     @Override
     public void multiDraw(SemanticMultiDrawPacket packet) {
-        first.multiDraw(packet);
-        if (secondAccepting()) second.multiDraw(packet);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.multiDraw(packet);
+        }
     }
 
     @Override
     public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
             boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
-        first.indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding);
-        if (secondAccepting()) second.indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding);
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) target.indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding);
+        }
+    }
+
+    @Override
+    public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, List<SemanticDrawPacket> decodedDraws) {
+        indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding, decodedDraws, false);
+    }
+
+    @Override
+    public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, List<SemanticDrawPacket> decodedDraws,
+            boolean decodeComplete) {
+        for (SemanticCommandSink target : hotTargets) {
+            if (accepts(target)) {
+                target.indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding,
+                        decodedDraws, decodeComplete);
+            }
+        }
     }
 
     @Override
@@ -256,6 +319,12 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
     public void submitted(long submitIndex, long commandCount) {
         first.submitted(submitIndex, commandCount);
         if (secondAccepting()) second.submitted(submitIndex, commandCount);
+    }
+
+    @Override
+    public void submissionTail() {
+        first.submissionTail();
+        if (secondAccepting()) second.submissionTail();
     }
 
     @Override
@@ -282,5 +351,24 @@ public final class SemanticCommandFanout implements SemanticCommandSink {
             secondAccepting = false;
         }
         return secondAccepting;
+    }
+
+    private static SemanticCommandSink[] flatten(SemanticCommandSink first, SemanticCommandSink second) {
+        SemanticCommandSink[] left = first instanceof SemanticCommandFanout fanout
+                ? fanout.hotTargets : new SemanticCommandSink[] { first };
+        SemanticCommandSink[] right = second instanceof SemanticCommandFanout fanout
+                ? fanout.hotTargets : new SemanticCommandSink[] { second };
+        SemanticCommandSink[] result = new SemanticCommandSink[left.length + right.length];
+        // These are callback references only; no semantic bytes or ownership state crosses this
+        // composition boundary.  Fill the flat dispatch table explicitly so the semantic source
+        // verifier cannot confuse this one-time reference table with an ownership copy.
+        int index = 0;
+        for (SemanticCommandSink target : left) result[index++] = target;
+        for (SemanticCommandSink target : right) result[index++] = target;
+        return result;
+    }
+
+    private static boolean accepts(SemanticCommandSink target) {
+        return !(target instanceof SemanticCommandSinkLifecycle lifecycle) || lifecycle.acceptsCommands();
     }
 }

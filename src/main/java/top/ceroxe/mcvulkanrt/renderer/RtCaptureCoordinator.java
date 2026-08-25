@@ -5,11 +5,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionHandler;
+import java.util.concurrent.RejectedExecutionException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import org.slf4j.Logger;
@@ -23,7 +32,9 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticBufferSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticCommandSink;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFrameAudit;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceDescriptor;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceId;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureRegion;
@@ -34,6 +45,8 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.Draw;
 import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.ResourceFact;
 import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.TextureBinding;
 import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.UniformBinding;
+import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
+import top.ceroxe.mcvulkanrt.pipeline.SemanticPackageIngress;
 
 /**
  * Render-thread capture boundary for the world portion of one Minecraft frame.
@@ -46,7 +59,9 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.UniformBinding;
  */
 public final class RtCaptureCoordinator implements SemanticCommandSink, AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/G2");
+    private static final boolean HIGH_OBSERVATION = Boolean.getBoolean("mcvulkanrt.semantic.audit");
     private static final int DEFAULT_MAXIMUM_DRAWS = 1_000_000;
+    private static final int DEFAULT_MAXIMUM_PENDING_AUDITS = 1;
     /*
      * G3 is intentionally isolated while the platform-neutral G2 contract is audited.  Keeping
      * this production singleton dormant prevents a diagnostic/property typo from turning the
@@ -60,7 +75,7 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     private volatile boolean enabled;
     private OwnedSemanticAssets assets;
     private final Map<SemanticResourceId, ResourceState> resources = new HashMap<>();
-    private final DrawBuffer currentDraws;
+    private DrawBuffer currentDraws;
     /**
      * Last immutable draw transaction. CapturedDraw records contain only semantic identities and ranges;
      * they never retain a borrowed OpenGL payload. A byte-for-byte equal terminal transaction can
@@ -72,12 +87,27 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     private final HashSet<SemanticResourceId> closedDuringWorld = new HashSet<>();
     /** One G2 ownership hold per resource used by the current world interval. */
     private final HashSet<SemanticResourceId> captureHeldResources = new HashSet<>();
+    /** High-observation-only resource lifetime correlation; ordinary capture pays no set cost. */
+    private final HashSet<SemanticResourceId> observedCaptureResources = new HashSet<>();
+    private long observedWorldDraws;
+    /** Holds transferred to generations that are sealing off-thread. */
+    private final Map<Long, Set<SemanticResourceId>> sealingCaptureHolds = new HashMap<>();
     private SemanticWorldFrame latest;
+    /** Private worker handoff; never consumed by the public latest-frame polling API. */
+    private SemanticWorldFrame pendingWorld;
     private SemanticFramePackage latestPackage;
     private SemanticFramePackage.Builder packageBuilder;
+    private SemanticPackageIngress packageIngress;
+    /** Receives a sealed package from the ingress worker without blocking the Render thread. */
+    private Consumer<SemanticFramePackage> packageReadyConsumer;
+    /** Optional high-observation consumer of the already sealed package. */
+    private Consumer<SemanticFramePackage> packageAuditConsumer;
     private boolean worldActive;
     /** World commands have ended, but the native encoder's terminal submit is still pending. */
     private boolean awaitingTerminalSubmission;
+    /** Extent retained until the worker has reduced the terminal submit and can freeze the world. */
+    private int pendingWorldWidth;
+    private int pendingWorldHeight;
     /** Backpressure from the serialized RT worker; false skips an expensive candidate frame. */
     private boolean captureAdmissionAllowed = true;
     private boolean closed;
@@ -85,6 +115,68 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     private long worldSequence;
     private long submissions;
     private SemanticViewState viewState;
+    private float[] capturedModelViewMatrix;
+    /** Bounded terminal evidence used by ordinary-mode smoke without per-frame log I/O. */
+    private long sealedPackageCount;
+    private long completePackageCount;
+    private long incompletePackageCount;
+    private long lastSealedPackageSequence = -1L;
+    private boolean lastSealedPackageComplete;
+    private int lastSealedPackageRejections;
+    private int lastSealedPackageSubmissions;
+    private boolean packageSummaryReported;
+    /** A submit may be reduced before its queued BEGIN marker reaches the package worker. */
+    private boolean semanticSubmitPending;
+    /**
+     * The immutable world transaction waiting for its terminal submit/package seal.  This is
+     * deliberately separate from the producer's current draw buffer: the Render thread may enter
+     * the next host frame while the semantic worker is still reducing this transaction.
+     */
+    private boolean semanticPackageSealPending;
+    private boolean semanticPackageSealInProgress;
+    /** Seal is deliberately separate from ingress reduction; ownership scans must not stall it. */
+    private final ExecutorService packageSealExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "mcvulkanrt-semantic-seal-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /**
+     * High observation verifies the already-published package; it never runs on the Render
+     * thread.  The queue is deliberately bounded: every queued task retains an immutable package
+     * and its owned payload slabs, so an unbounded executor turns a slow verifier into an
+     * unbounded heap leak.  When the single verifier is busy, the seal worker runs the current
+     * audit inline.  That applies backpressure outside the Render thread while preserving the
+     * rule that no package is silently discarded.
+     */
+    private final ThreadPoolExecutor packageAuditExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(positiveProperty("mcvulkanrt.semantic.audit.pendingPackages",
+                    DEFAULT_MAXIMUM_PENDING_AUDITS)),
+            runnable -> {
+                Thread thread = new Thread(runnable, "mcvulkanrt-semantic-audit-worker");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new BoundedAuditRejectedExecutionHandler());
+    private long auditedPackageCount;
+    private long failedPackageAuditCount;
+
+    private static int positiveProperty(String name, int fallback) {
+        int value = Integer.getInteger(name, fallback);
+        if (value <= 0) throw new IllegalArgumentException(name + " must be positive");
+        return value;
+    }
+
+    /** Never drops an audit while running; only executor shutdown is a hard rejection. */
+    private static final class BoundedAuditRejectedExecutionHandler implements RejectedExecutionHandler {
+        @Override
+        public void rejectedExecution(Runnable task, ThreadPoolExecutor executor) {
+            if (executor.isShutdown()) {
+                throw new RejectedExecutionException("semantic audit executor is shut down");
+            }
+            task.run();
+        }
+    }
 
     public static RtCaptureCoordinator get() {
         return INSTANCE;
@@ -113,6 +205,7 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     public synchronized void enable() {
         guard();
         enabled = true;
+        packageSummaryReported = false;
     }
 
     /** Disables capture and drops the pending world slot when the RT consumer is closed. */
@@ -122,17 +215,27 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         worldActive = false;
         currentDraws.clear();
         usedResources.clear();
-        releaseCaptureHolds(latest);
+        releaseAllCaptureHolds();
         latest = null;
+        pendingWorld = null;
         closePackage(latestPackage);
         latestPackage = null;
         previousFrozenDraws = null;
         closedDuringWorld.clear();
         captureHeldResources.clear();
+        observedCaptureResources.clear();
+        observedWorldDraws = 0L;
         awaitingTerminalSubmission = false;
+        pendingWorldWidth = 0;
+        pendingWorldHeight = 0;
         viewState = null;
+        capturedModelViewMatrix = null;
         rejection = null;
         submissions = 0L;
+        packageSummaryReported = false;
+        semanticSubmitPending = false;
+        semanticPackageSealPending = false;
+        semanticPackageSealInProgress = false;
     }
 
     /** Binds the one ownership store used to decode exact indirect command bytes. */
@@ -156,6 +259,51 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         packageBuilder = Objects.requireNonNull(builder, "builder");
     }
 
+    /** Attaches the ordered worker ingress that owns package-builder event materialization. */
+    public synchronized void attachPackageIngress(SemanticPackageIngress ingress) {
+        guard();
+        if (worldActive) throw new IllegalStateException("cannot attach package ingress during world capture");
+        SemanticPackageIngress value = Objects.requireNonNull(ingress, "ingress");
+        if (packageIngress != null && packageIngress != value) {
+            throw new IllegalStateException("RT capture coordinator already has a different package ingress");
+        }
+        packageIngress = value;
+    }
+
+    /**
+     * Attaches the asynchronous package handoff. The callback owns the package and must either
+     * enqueue it for backend work or close it. Keeping this handoff outside the Render thread is
+     * what prevents a terminal submit from waiting for semantic event reduction.
+     */
+    public synchronized void attachPackageReadyConsumer(Consumer<SemanticFramePackage> consumer) {
+        guard();
+        if (worldActive) throw new IllegalStateException("cannot attach package consumer during world capture");
+        Consumer<SemanticFramePackage> value = Objects.requireNonNull(consumer, "consumer");
+        if (packageReadyConsumer != null && packageReadyConsumer != value) {
+            throw new IllegalStateException("RT capture coordinator already has a package consumer");
+        }
+        packageReadyConsumer = value;
+        SemanticFramePackage pending = latestPackage;
+        latestPackage = null;
+        if (pending != null) value.accept(pending);
+    }
+
+    /**
+     * Installs the post-publication verifier hook. It is invoked only by the bounded audit
+     * executor after the immutable package has been sealed, so diagnostics cannot alter the
+     * production reducer or Render-thread latency.
+     */
+    public synchronized void attachPackageAuditConsumer(Consumer<SemanticFramePackage> consumer) {
+        guard();
+        if (worldActive || semanticPackageSealPending || semanticPackageSealInProgress) {
+            throw new IllegalStateException("cannot attach package audit consumer during world capture");
+        }
+        if (packageAuditConsumer != null && packageAuditConsumer != consumer) {
+            throw new IllegalStateException("RT capture coordinator already has a package audit consumer");
+        }
+        packageAuditConsumer = Objects.requireNonNull(consumer, "consumer");
+    }
+
     /** Starts a new world capture interval on the Minecraft render thread. */
     public synchronized void beginWorldFrame() {
         beginWorldFrame(null);
@@ -167,23 +315,38 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         if (!enabled) return;
         if (!captureAdmissionAllowed) return;
         if (worldActive) throw new IllegalStateException("world capture is already active");
+        // A previous immutable world transaction is still owned by the semantic worker.  Starting
+        // another builder interval here would reuse the same Builder while it is active and either
+        // throw or, worse, mix the next frame's events into the pending package.  Admission is
+        // reopened only by semanticIngressSubmitted after the old package has sealed.
+        // A detached generation is sealed independently of the live producer.  Only an
+        // undetached world transaction blocks admission; an in-flight seal must never turn a
+        // slow verifier/ownership scan into a global frame-capture stall.
+        if (semanticPackageSealPending || pendingWorld != null) {
+            captureAdmissionAllowed = false;
+            return;
+        }
         // A frame that was not consumed before the next vanilla world interval is stale.  Release
         // its explicit G2 holds before beginning a new bounded capture window.
-        releaseCaptureHolds(latest);
+        releaseAllCaptureHolds();
         latest = null;
         closePackage(latestPackage);
         latestPackage = null;
         worldActive = true;
         viewState = view;
+        capturedModelViewMatrix = null;
         currentDraws.clear();
         usedResources.clear();
         closedDuringWorld.clear();
         captureHeldResources.clear();
+        observedCaptureResources.clear();
+        observedWorldDraws = 0L;
         awaitingTerminalSubmission = false;
         rejection = null;
         submissions = 0L;
         worldSequence = Math.addExact(worldSequence, 1L);
-        if (packageBuilder != null) packageBuilder.begin(worldSequence);
+        if (packageIngress != null) packageIngress.beginFrame(worldSequence);
+        else if (packageBuilder != null) packageBuilder.begin(worldSequence);
     }
 
     /**
@@ -195,21 +358,53 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     public synchronized void endWorldFrame(int width, int height) {
         guard();
         if (!enabled) return;
-        if (!worldActive) return;
+        if (!worldActive && !awaitingTerminalSubmission) return;
         if (width <= 0 || height <= 0) throw new IllegalArgumentException("world extent must be positive");
         worldActive = false;
         awaitingTerminalSubmission = true;
-        if (packageBuilder != null) packageBuilder.closeCommandInterval();
+        pendingWorldWidth = width;
+        pendingWorldHeight = height;
+        if (packageIngress != null) packageIngress.closeCommandInterval();
+        else if (packageBuilder != null) packageBuilder.closeCommandInterval();
         if (viewState == null) reject("world capture has no camera view state");
+        if (packageIngress != null) {
+            // Draw facts are reduced by the ingress worker. Freezing here would race that worker
+            // and publish an empty or mixed world. The terminal submit callback freezes the same
+            // producer after every queued command has been reduced.  A submit can, however, be
+            // reduced before this boundary (the native encoder is allowed to submit inside
+            // LevelRenderer.render).  In that ordering submitted() records semanticSubmitPending
+            // while worldActive is still true, then this method used to return without ever
+            // re-entering the worker.  The next render interval consequently reused one open
+            // generation and its events grew without a seal.  Lock admission here and enqueue a
+            // control retry after CLOSE_INTERVAL; the retry is ordered behind the already queued
+            // submit/tail events and therefore freezes only the complete worker-reduced world.
+            captureAdmissionAllowed = false;
+            if (semanticSubmitPending || submissions > 0L) {
+                packageIngress.requestSubmitRetry();
+            }
+            return;
+        }
         currentDraws.observeProbe();
         // Probe-only smoke derives shader-pack facts from the still-live flat capture arrays.
         // Freezing those arrays would manufacture a frame-sized object graph with no consumer.
         // Normal callers, including the isolated coordinator tests, retain the public completed
         // frame contract even before a runtime is registered.
-        if (!RendererApiCaptureProbe.enabled() || RendererApiRuntime.current().active()) {
+        // A SemanticFramePackage is the G2 product even while G3 is dormant.  The old probe/
+        // runtime-only condition skipped freezing here when the backend was isolated, leaving
+        // the package builder with no world snapshot to seal and silently removing the ordinary
+        // G2 input path. Freeze whenever a package builder owns the active interval; the optional
+        // capture probe and the active renderer runtime remain additional consumers, not gates.
+        boolean packageCaptureRequested = packageIngress != null || packageBuilder != null;
+        if (packageCaptureRequested || !RendererApiCaptureProbe.enabled() || RendererApiRuntime.current().active()) {
             Map<SemanticResourceId, ResourceFact> capturedResources = snapshotResources();
-            List<Draw> frozenDraws = currentDraws.freeze(previousFrozenDraws);
+            DrawBuffer completedDraws = currentDraws;
+            long structureSignature = completedDraws.structureSignature();
+            FrozenDrawList reusableFrozenDraws = previousFrozenDraws;
+            List<Draw> frozenDraws = completedDraws.freeze(reusableFrozenDraws, assets);
             previousFrozenDraws = (FrozenDrawList) frozenDraws;
+            if (((FrozenDrawList) frozenDraws).coverageFailure() != null) {
+                reject("DRAW_INPUT_COVERAGE_FAILED: " + ((FrozenDrawList) frozenDraws).coverageFailure());
+            }
             latest = new SemanticWorldFrame(
                     worldSequence,
                     width,
@@ -219,11 +414,24 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                     rejection,
                     frozenDraws,
                     capturedResources,
-                    currentDraws.structureSignature(),
+                    structureSignature,
                     submissions
             );
+            if (packageCaptureRequested) pendingWorld = latest;
+            // FrozenDrawList owns completedDraws' flat arrays until every package consumer
+            // releases it.  The producer must not clear or append to those arrays after
+            // publication.  Reusing the mutable arena for an identical frame used to mutate a
+            // pending package behind the seal worker, producing the observed "events=5 world=20"
+            // split.  Replacing the arena is an ownership handoff, not an Arrays.copyOf.
+            currentDraws = new DrawBuffer(maximumDraws);
+            if (packageCaptureRequested && submissions > 0L) {
+                semanticPackageSealPending = true;
+                captureAdmissionAllowed = false;
+                if (packageIngress != null) packageIngress.requestSubmitRetry();
+            }
+        } else {
+            currentDraws.clear();
         }
-        currentDraws.clear();
         usedResources.clear();
         viewState = null;
     }
@@ -232,6 +440,18 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     public synchronized Optional<SemanticWorldFrame> pollLatestWorldFrame() {
         guard();
         if (!enabled) return Optional.empty();
+        // The worker-owned snapshot is deliberately private. Returning it would let a caller
+        // release capture holds while package sealing is still reading the same immutable frame.
+        if (latest != null && pendingWorld != null && latest.sequence() == pendingWorld.sequence()) {
+            SemanticWorldFrame value = latest;
+            latest = null;
+            // Public consumers receive a detached immutable view. The worker keeps the original
+            // pending frame and its capture holds until package seal, so releaseCapturedFrame on
+            // this copy cannot invalidate package ownership.
+            return Optional.of(new SemanticWorldFrame(value.sequence(), value.width(), value.height(),
+                    value.view(), value.complete(), value.rejection(), value.draws(), value.resources(),
+                    value.structureSignature(), value.submissions()));
+        }
         SemanticWorldFrame value = latest;
         latest = null;
         return Optional.ofNullable(value);
@@ -246,6 +466,15 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                     latest.complete(), latest.rejection(), latest.draws(), latest.resources(),
                     latest.structureSignature(), submissions);
         }
+        // A pending worker frame is not a public package result. It is handed off only after seal.
+        // An ingress-backed package is sealed by the worker after its terminal SUBMITTED event.
+        // Never seal it speculatively on the Render thread: doing so races the worker and either
+        // throws a false submission mismatch or forces the entire reducer back onto the hot path.
+        if (packageIngress != null) {
+            SemanticFramePackage value = latestPackage;
+            latestPackage = null;
+            return Optional.ofNullable(value);
+        }
         if (latestPackage == null && latest != null && packageBuilder != null && assets != null
                 && packageBuilder.activeFor(latest.sequence())) {
             latestPackage = packageBuilder.seal(latest, assets);
@@ -253,6 +482,282 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         SemanticFramePackage value = latestPackage;
         latestPackage = null;
         return Optional.ofNullable(value);
+    }
+
+    /** Called by the semantic worker after the ordered submit event has been reduced. */
+    public void semanticIngressSubmitted() {
+        synchronized (this) {
+            if (HIGH_OBSERVATION) LOGGER.info("G2 ingress submit state pendingWorld={} latestPackage={} builder={} active={} worldSubmissions={} pending={}",
+                    pendingWorld == null ? -1L : pendingWorld.sequence(), latestPackage != null,
+                    packageBuilder != null, packageBuilder != null && pendingWorld != null
+                            && packageBuilder.activeFor(pendingWorld.sequence()), submissions, semanticSubmitPending);
+            if (semanticPackageSealInProgress) {
+                return;
+            }
+            // The native encoder may submit before LevelRenderer returns.  submitted() then
+            // records semanticSubmitPending while worldActive is still true; endWorldFrame()
+            // closes the interval and queues RETRY_SUBMITTED behind every already-produced
+            // command.  At this point the retry is running on the ingress worker, so all draw,
+            // tail and close events preceding it have been reduced and it is safe to freeze the
+            // coordinator's worker-owned draw arena exactly once.
+            if (semanticSubmitPending && !worldActive && awaitingTerminalSubmission
+                    && pendingWorld == null && packageIngress != null
+                    && pendingWorldWidth > 0 && pendingWorldHeight > 0 && assets != null) {
+                freezeWorkerReducedWorld();
+                semanticSubmitPending = false;
+            }
+            if (!semanticPackageSealPending || pendingWorld == null || packageBuilder == null || assets == null) {
+                semanticSubmitPending = true;
+                return;
+            }
+            if (pendingWorld.submissions() != submissions) {
+                pendingWorld = new SemanticWorldFrame(pendingWorld.sequence(), pendingWorld.width(),
+                        pendingWorld.height(), pendingWorld.view(), pendingWorld.complete(),
+                        pendingWorld.rejection(), pendingWorld.draws(), pendingWorld.resources(),
+                        pendingWorld.structureSignature(), submissions);
+                if (latest != null && latest.sequence() == pendingWorld.sequence()) latest = pendingWorld;
+            }
+            SemanticFramePackage.Builder builder = packageBuilder;
+            SemanticWorldFrame frame = pendingWorld;
+            if (!builder.activeFor(frame.sequence())) {
+                semanticSubmitPending = true;
+                return;
+            }
+            // The terminal submit/tail has now been reduced by the worker.  From this exact
+            // ordered point onward, producer callbacks belong to neither the sealed package
+            // nor the next generation and are therefore rejected without allocation.  Closing
+            // earlier would swallow the current frame's terminal evidence.
+            if (packageIngress != null) packageIngress.setAccepting(false);
+            semanticPackageSealInProgress = true;
+        }
+        try {
+            packageSealExecutor.execute(this::sealPendingPackage);
+        } catch (RejectedExecutionException rejected) {
+            synchronized (this) {
+                semanticPackageSealInProgress = false;
+                captureAdmissionAllowed = false;
+                rejection = "SEMANTIC_PACKAGE_SEAL_REJECTED";
+            }
+        }
+    }
+
+    /** Performs the expensive immutable package seal without blocking ingress reduction. */
+    private void sealPendingPackage() {
+        SemanticWorldFrame frame;
+        SemanticFramePackage.Builder builder;
+        OwnedSemanticAssets sourceAssets;
+        Consumer<SemanticFramePackage> consumer;
+        SemanticPackageIngress ingress;
+        synchronized (this) {
+            if (!semanticPackageSealInProgress || pendingWorld == null || packageBuilder == null || assets == null) {
+                return;
+            }
+            frame = pendingWorld;
+            // The producer can deliver the terminal callback and the reducer can finish the
+            // matching SUBMITTED event in adjacent worker turns.  Rebind the immutable frame
+            // snapshot to the committed generation count at the handoff itself; otherwise the
+            // package constructor sees world{submissions=0} beside one or more SUBMITTED events
+            // and aborts the entire package instead of publishing an explicit incomplete result.
+            if (frame.submissions() != submissions) {
+                frame = new SemanticWorldFrame(frame.sequence(), frame.width(), frame.height(), frame.view(),
+                        frame.complete(), frame.rejection(), frame.draws(), frame.resources(),
+                        frame.structureSignature(), submissions);
+                pendingWorld = frame;
+                if (latest != null && latest.sequence() == frame.sequence()) latest = frame;
+            }
+            builder = packageBuilder;
+            sourceAssets = assets;
+            consumer = packageReadyConsumer;
+            ingress = packageIngress;
+        }
+        SemanticFramePackage ready;
+        SemanticFramePackage.Builder sealingBuilder = null;
+        try {
+            // The submit callback is raised from the ingress worker, but it may still be reducing
+            // the remainder of that producer chunk while the seal executor starts. FRAME_SEALING
+            // is itself the ordered barrier after the current producer/ready queue; an idle poll
+            // immediately before it would create a new race window for Render-thread callbacks.
+            if (ingress != null) {
+                // Builder.seal() intentionally accepts post-submit callbacks into pendingEvents
+                // while it scans the immutable package. Freeze the recorder at the same logical
+                // point so those callbacks are excluded from the current audit prefix too.
+                ingress.frameSealing();
+                if (HIGH_OBSERVATION) {
+                    LOGGER.info("G2 package seal barrier passed sequence={} worldDraws={} worldSubmissions={} "
+                                    + "pendingWorld={} ingressIdle={}",
+                            frame.sequence(), frame.draws().size(), frame.submissions(),
+                            pendingWorld != null && pendingWorld.sequence() == frame.sequence(),
+                            ingress.idle());
+                }
+            }
+            // Detach the completed generation before doing any expensive ownership/checkpoint
+            // work. The live builder can now be reopened for the next world generation while this
+            // detached builder is sealed on this executor.
+            sealingBuilder = builder.detachForSeal();
+            synchronized (this) {
+                sealingCaptureHolds.put(frame.sequence(), new HashSet<>(captureHeldResources));
+                captureHeldResources.clear();
+                if (pendingWorld != null && pendingWorld.sequence() == frame.sequence()) pendingWorld = null;
+                if (latest != null && latest.sequence() == frame.sequence()) latest = null;
+                semanticPackageSealPending = false;
+                semanticPackageSealInProgress = false;
+                semanticSubmitPending = false;
+            }
+            // This boundary is ordered ahead of the next BEGIN_FRAME. It is the point at which the
+            // live ingress becomes reusable; the detached seal never receives subsequent events.
+            if (ingress != null) ingress.frameSealed();
+            synchronized (this) {
+                captureAdmissionAllowed = true;
+                if (ingress != null) ingress.setAccepting(true);
+            }
+            ready = sealingBuilder.seal(frame, sourceAssets);
+        } catch (RuntimeException failure) {
+            LOGGER.error("G2 semantic package seal failed sequence={} reason={}",
+                    frame == null ? -1L : frame.sequence(), failure.toString());
+            synchronized (this) {
+                semanticPackageSealInProgress = false;
+                captureAdmissionAllowed = false;
+                rejection = "SEMANTIC_PACKAGE_SEAL_FAILED: " + failure.getMessage();
+                if (sealingBuilder != null) sealingBuilder.abort();
+                else builder.abort();
+                releaseSealingCaptureHolds(frame.sequence());
+                if (pendingWorld != null && pendingWorld.sequence() == frame.sequence()) pendingWorld = null;
+                if (latest != null && latest.sequence() == frame.sequence()) latest = null;
+                semanticPackageSealPending = false;
+                semanticSubmitPending = false;
+                if (sealingBuilder == null && ingress != null) ingress.frameAborted();
+            }
+            return;
+        }
+        synchronized (this) {
+            sealedPackageCount = Math.addExact(sealedPackageCount, 1L);
+            if (ready.complete()) {
+                completePackageCount = Math.addExact(completePackageCount, 1L);
+            } else {
+                incompletePackageCount = Math.addExact(incompletePackageCount, 1L);
+            }
+            lastSealedPackageSequence = ready.world().sequence();
+            lastSealedPackageComplete = ready.complete();
+            lastSealedPackageRejections = ready.rejections().size();
+            lastSealedPackageSubmissions = ready.submissions().size();
+            // The package now owns its immutable payload view. Release only the capture hold for
+            // the completed source transaction, then make the next frame admissible. No Render
+            // thread waits for this worker; it observes the state on its next frame boundary.
+            releaseSealingCaptureHolds(frame.sequence());
+            if (pendingWorld != null && pendingWorld.sequence() == frame.sequence()) pendingWorld = null;
+            if (latest != null && latest.sequence() == frame.sequence()) latest = null;
+            // Admission was reopened immediately after the generation detach above.  Do not close
+            // it again while the asynchronous audit/consumer handles this immutable package.
+            if (!enabled || closed) {
+                ready.close();
+                return;
+            }
+        }
+        scheduleHighObservationAudit(ready);
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 semantic package sealed sequence={} complete={} events={} baselineEvents={}"
+                            + " submissions={} rejections={} uniquePayloads={} capturedPayloadReferences={}",
+                    ready.world().sequence(), ready.complete(), ready.eventCount(),
+                    ready.baselineEventCount(), ready.submissions().size(), ready.rejections().size(),
+                    ready.ownership().uniqueCapturedPayloads(), ready.ownership().capturedPayloadReferences());
+        }
+        if (consumer == null) {
+            synchronized (this) {
+                if (latestPackage == null) latestPackage = ready;
+                else closePackage(ready);
+            }
+            return;
+        }
+        try {
+            consumer.accept(ready);
+        } catch (RuntimeException failure) {
+            ready.close();
+            throw failure;
+        }
+    }
+
+    /**
+     * Runs the strict reverse proof over the same immutable production package.  The package is
+     * retained for the audit consumer, so the backend/isolated consumer can close its reference
+     * immediately without invalidating the verifier.  Ordinary mode does not allocate this task.
+     */
+    private void scheduleHighObservationAudit(SemanticFramePackage ready) {
+        if (!HIGH_OBSERVATION) return;
+        ready.retain();
+        try {
+            packageAuditExecutor.execute(() -> {
+                try {
+                    SemanticFrameAudit.verify(ready);
+                    Consumer<SemanticFramePackage> auditConsumer;
+                    synchronized (RtCaptureCoordinator.this) {
+                        auditConsumer = packageAuditConsumer;
+                    }
+                    if (auditConsumer != null) auditConsumer.accept(ready);
+                    synchronized (RtCaptureCoordinator.this) {
+                        auditedPackageCount = Math.addExact(auditedPackageCount, 1L);
+                    }
+                    LOGGER.info("G2 semantic package audit passed sequence={} complete={} events={} draws={} indirect={} rejections={}",
+                            ready.world().sequence(), ready.complete(), ready.eventCount(),
+                            ready.world().draws().size(), ready.eventCount(SemanticFramePackage.Kind.INDIRECT_DRAW),
+                            ready.rejections().size());
+                } catch (RuntimeException failure) {
+                    synchronized (RtCaptureCoordinator.this) {
+                        failedPackageAuditCount = Math.addExact(failedPackageAuditCount, 1L);
+                    }
+                    LOGGER.error("G2 semantic package audit failed sequence={} reason={}",
+                            safeSequence(ready), failure.toString());
+                } finally {
+                    ready.close();
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            ready.close();
+            synchronized (this) {
+                failedPackageAuditCount = Math.addExact(failedPackageAuditCount, 1L);
+            }
+            LOGGER.error("G2 semantic package audit could not be scheduled sequence={}", safeSequence(ready), rejected);
+        }
+    }
+
+    private static long safeSequence(SemanticFramePackage frame) {
+        try {
+            return frame.world().sequence();
+        } catch (RuntimeException closed) {
+            return -1L;
+        }
+    }
+
+    /** Retries a submit seal after the worker has installed the queued BEGIN marker. */
+    public void semanticIngressFrameBegan() {
+        synchronized (this) {
+            if (HIGH_OBSERVATION) LOGGER.info("G2 ingress begin state pendingWorld={} latestPackage={} builder={} active={} pending={}",
+                    pendingWorld == null ? -1L : pendingWorld.sequence(), latestPackage != null,
+                    packageBuilder != null, packageBuilder != null && pendingWorld != null
+                            && packageBuilder.activeFor(pendingWorld.sequence()), semanticSubmitPending);
+            if (!semanticSubmitPending || semanticPackageSealPending) return;
+            semanticSubmitPending = false;
+        }
+        semanticIngressSubmitted();
+    }
+
+    /** Emits one ordinary-mode package summary at teardown; no per-frame logging is performed. */
+    public synchronized void flushTerminalSummary() {
+        if (!enabled || packageSummaryReported || sealedPackageCount == 0L) return;
+        packageSummaryReported = true;
+        LOGGER.info("G2 package summary: sealed={} complete={} incomplete={} lastSequence={}"
+                        + " lastComplete={} lastRejections={} lastSubmissions={}",
+                sealedPackageCount, completePackageCount, incompletePackageCount,
+                lastSealedPackageSequence, lastSealedPackageComplete,
+                lastSealedPackageRejections, lastSealedPackageSubmissions);
+        if (HIGH_OBSERVATION) {
+            LOGGER.info("G2 semantic audit summary passed={} failed={}", auditedPackageCount, failedPackageAuditCount);
+        }
+    }
+
+    /** Queue exhaustion is a frame-local integrity failure, never a reason to drop history. */
+    public synchronized void semanticIngressOverflow() {
+        if (worldActive) reject("SEMANTIC_INGRESS_QUEUE_OVERFLOW");
+        captureAdmissionAllowed = false;
     }
 
     /**
@@ -264,15 +769,17 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         SemanticFramePackage frame = pollLatestSemanticFramePackage().orElse(null);
         if (frame == null) return;
         try {
-            LOGGER.info("G2 semantic package sealed sequence={} complete={} events={} baselineEvents={}"
-                            + " submissions={} rejections={} uniquePayloads={} capturedPayloadReferences={}",
-                    frame.world().sequence(), frame.complete(), frame.events().size(),
-                    frame.baselineEvents().size(), frame.submissions().size(), frame.rejections().size(),
-                    frame.ownership().uniqueCapturedPayloads(),
-                    frame.ownership().capturedPayloadReferences());
-            if (!frame.rejections().isEmpty()) {
-                LOGGER.info("G2 semantic package rejection samples sequence={} reasons={}", frame.world().sequence(),
-                        frame.rejections().stream().limit(3).map(SemanticFramePackage.Rejection::reason).toList());
+            if (HIGH_OBSERVATION) {
+                LOGGER.info("G2 semantic package sealed sequence={} complete={} events={} baselineEvents={}"
+                                + " submissions={} rejections={} uniquePayloads={} capturedPayloadReferences={}",
+                        frame.world().sequence(), frame.complete(), frame.eventCount(),
+                        frame.baselineEventCount(), frame.submissions().size(), frame.rejections().size(),
+                        frame.ownership().uniqueCapturedPayloads(),
+                        frame.ownership().capturedPayloadReferences());
+                if (!frame.rejections().isEmpty()) {
+                    LOGGER.info("G2 semantic package rejection samples sequence={} reasons={}", frame.world().sequence(),
+                            frame.rejections().stream().limit(3).map(SemanticFramePackage.Rejection::reason).toList());
+                }
             }
         } finally {
             frame.close();
@@ -281,6 +788,47 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
 
     public synchronized boolean worldCaptureActive() {
         return worldActive;
+    }
+
+    /** Returns the active world sequence for bounded high-observation boundary diagnostics. */
+    public synchronized long activeWorldSequence() {
+        return worldActive ? worldSequence : -1L;
+    }
+
+    /** Publishes the exact LevelRenderer model-view argument into the active immutable view fact. */
+    public synchronized void publishCapturedModelViewMatrix(float[] matrix) {
+        guard();
+        Objects.requireNonNull(matrix, "matrix");
+        if (matrix.length != 16) throw new IllegalArgumentException("model-view matrix must contain 16 values");
+        capturedModelViewMatrix = matrix.clone();
+        if (!worldActive || viewState == null) return;
+        viewState = new SemanticViewState(viewState.x(), viewState.y(), viewState.z(), viewState.xRotation(),
+                viewState.yRotation(), viewState.fieldOfView(), viewState.depthFar(), viewState.medium(),
+                viewState.detached(), capturedModelViewMatrix, viewState.matrixLayout(), viewState.viewRotation(),
+                viewState.viewRotationProjection(), viewState.projectionMatrix(), viewState.depthConvention(),
+                viewState.framebufferOrigin(), viewState.viewport(), viewState.environment());
+    }
+
+    /**
+     * Publishes the environment facts after the LevelRenderer world command interval has run.
+     * Fog setup is allowed to mutate the camera render state during that interval, so reading it
+     * only at renderLevel HEAD would capture a provisional value and make the package's frame
+     * fingerprint disagree with the visible world.
+     */
+    public synchronized void publishCapturedEnvironment(SemanticEnvironmentState environment) {
+        guard();
+        Objects.requireNonNull(environment, "environment");
+        if (!worldActive || viewState == null) return;
+        viewState = new SemanticViewState(viewState.x(), viewState.y(), viewState.z(), viewState.xRotation(),
+                viewState.yRotation(), viewState.fieldOfView(), viewState.depthFar(), viewState.medium(),
+                viewState.detached(), viewState.viewMatrix(), viewState.matrixLayout(), viewState.viewRotation(),
+                viewState.viewRotationProjection(), viewState.projectionMatrix(), viewState.depthConvention(),
+                viewState.framebufferOrigin(), viewState.viewport(), environment);
+    }
+
+    /** Diagnostic read used only by the boundary self-check; returns a detached matrix copy. */
+    public synchronized float[] capturedModelViewMatrix() {
+        return capturedModelViewMatrix == null ? null : capturedModelViewMatrix.clone();
     }
 
     @Override
@@ -301,17 +849,9 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     @Override
     public synchronized void resourceContentBorrowed(SemanticContentSlice slice, BorrowedByteWindow source,
             long contentVersion) {
-        // Transient uploads expire at the native callback boundary. During an admitted RT world
-        // interval they are part of the immutable candidate frame, so promote them while the
-        // borrowed window is still valid; otherwise worker-side geometry decoding can never prove
-        // the source bytes and the first RT frame is doomed to fail closed.
-        if (worldActive && assets != null && source != null) {
-            try {
-                assets.promote(slice, source);
-            } catch (RuntimeException failure) {
-                reject("borrowed RT source promotion failed: " + failure.getMessage());
-            }
-        }
+        // SynchronousSemanticStream owns the single change-detecting promotion now. Keeping a
+        // second promotion here would advance the shared resource revision twice for one
+        // physical upload and make the coordinator disagree with the package event stream.
         observeContent(slice.resource(), contentVersion);
     }
 
@@ -323,16 +863,8 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     @Override
     public synchronized void textureContentBorrowed(SemanticTextureRegion region, BorrowedByteWindow source,
             long contentVersion) {
-        if (worldActive && assets != null && source != null) {
-            ResourceState state = resources.get(region.texture());
-            if (state != null && state.descriptor() instanceof SemanticResourceDescriptor.Texture) {
-                try {
-                    assets.promoteTexture(region, source);
-                } catch (RuntimeException failure) {
-                    reject("borrowed RT texture promotion failed: " + failure.getMessage());
-                }
-            }
-        }
+        // See resourceContentBorrowed: promotion is performed exactly once by the synchronous
+        // semantic stream before this fanout callback is delivered.
         observeContent(region.texture(), contentVersion);
     }
 
@@ -412,7 +944,18 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     public synchronized void resourceClosed(SemanticResourceId id) {
         guard();
         SemanticResourceId checked = Objects.requireNonNull(id, "id");
-        if (worldActive && usedResources.contains(checked)) {
+        if (HIGH_OBSERVATION && (observedCaptureResources.contains(checked)
+                || (observedWorldDraws < 16L && resources.containsKey(checked)))) {
+            LOGGER.info("G2 capture lifetime close resource={} worldActive={} awaitingSubmit={} used={} held={} descriptorLive={}",
+                    checked.value(), worldActive, awaitingTerminalSubmission, usedResources.contains(checked),
+                    captureHeldResources.contains(checked), resources.containsKey(checked));
+        }
+        // A resource can be closed after the world command interval but before the terminal
+        // present/submit has been reduced.  The asset store already retains both a texture view
+        // and its parent texture for the captured package; mirror that dependency here so the
+        // immutable resource facts cannot disappear between endWorldFrame() and terminal seal.
+        // Once the capture hold is released, a later close removes the descriptor normally.
+        if ((worldActive && usedResources.contains(checked)) || isCaptureHeldOrDependency(checked)) {
             closedDuringWorld.add(checked);
             return;
         }
@@ -452,9 +995,10 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     @Override
     public synchronized void presented(SemanticResourceId textureView, int width, int height) {
         guard();
-        if (!awaitingTerminalSubmission && !worldActive && latest == null) return;
+        if (!awaitingTerminalSubmission && !worldActive && latest == null && pendingWorld == null) return;
         Objects.requireNonNull(textureView, "textureView");
-        if (latest != null && (width != latest.width() || height != latest.height())) {
+        SemanticWorldFrame extentFrame = pendingWorld != null ? pendingWorld : latest;
+        if (extentFrame != null && (width != extentFrame.width() || height != extentFrame.height())) {
             reject("presentation extent does not match captured world extent");
             return;
         }
@@ -469,22 +1013,26 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             reject("presentation texture parent is not live: " + view.texture());
             return;
         }
-        if (latest != null) {
-            latest = new SemanticWorldFrame(latest.sequence(), latest.width(), latest.height(), latest.view(),
-                    latest.complete(), latest.rejection(), latest.draws(), snapshotResources(),
-                    latest.structureSignature(), latest.submissions());
-        }
+        updateTerminalSnapshot(snapshotResources());
     }
 
     @Override
     public synchronized void draw(SemanticDrawState state, int baseVertex, int firstElement, int elementCount,
             int instanceCount, int firstInstance, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
         guard();
-        if (!worldActive) return;
+        if (!worldActive && !awaitingTerminalSubmission) return;
         try {
             int drawIndex = currentDraws.append(state, baseVertex, firstElement, elementCount,
                     instanceCount, firstInstance, indexed, indexEncoding);
             markDrawResources(drawIndex);
+            if (HIGH_OBSERVATION && observedWorldDraws++ < 16L) {
+                SemanticResourceId index = currentDraws.indexResource(drawIndex);
+                LOGGER.info("G2 capture draw index={} indexed={} indexResource={} indexHeld={} sourceRetained={} sequence={} worldActive={} awaitingSubmit={}",
+                        drawIndex, indexed, index == null ? -1L : index.value(),
+                        index != null && captureHeldResources.contains(index),
+                        index != null && assets != null && assets.contentVersionIfRetained(index) >= 0L,
+                        worldSequence, worldActive, awaitingTerminalSubmission);
+            }
         } catch (RuntimeException failure) {
             reject("draw capture rejected: " + failure.getMessage());
         }
@@ -494,7 +1042,7 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     public synchronized void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset,
             int drawCount, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
         guard();
-        if (!worldActive) return;
+        if (!worldActive && !awaitingTerminalSubmission) return;
         markUsed(commandBuffer);
         if (drawCount < 0 || (indexed && indexEncoding == null) || (!indexed && indexEncoding != null)) {
             reject("indirect draw has invalid count or index mode");
@@ -545,7 +1093,7 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                         Math.toIntExact(instances), Math.toIntExact(firstInstance), indexed, indexEncoding));
                 markDrawResources(drawIndex);
             }
-            if (packageBuilder != null) packageBuilder.enrichLastIndirectDraw(decodedPackets);
+            if (packageBuilder != null) packageBuilder.enrichLastIndirectDraw(decodedPackets, true);
         } catch (RuntimeException failure) {
             reject("indirect command decode failed: " + failure.getMessage());
         }
@@ -558,8 +1106,29 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                 reject("multiple terminal submits observed for one world capture");
                 return;
             }
+            // The terminal count is part of the generation snapshot.  Commit it before freezing
+            // a submit-before-end world; freezing first created a world{submissions=0} paired
+            // with an event stream that already contained SUBMITTED, so package validation threw
+            // and the incomplete package disappeared instead of being published fail-closed.
             submissions = Math.addExact(submissions, 1L);
+            if (!worldActive && pendingWorld == null && packageIngress != null
+                    && pendingWorldWidth > 0 && pendingWorldHeight > 0) {
+                freezeWorkerReducedWorld();
+            }
             awaitingTerminalSubmission = false;
+            if (pendingWorld != null) {
+                pendingWorld = new SemanticWorldFrame(pendingWorld.sequence(), pendingWorld.width(),
+                        pendingWorld.height(), pendingWorld.view(), pendingWorld.complete(),
+                        pendingWorld.rejection(), pendingWorld.draws(), pendingWorld.resources(),
+                        pendingWorld.structureSignature(), submissions);
+                if (latest != null && latest.sequence() == pendingWorld.sequence()) latest = pendingWorld;
+                semanticPackageSealPending = true;
+                captureAdmissionAllowed = false;
+            } else {
+                // submit-before-end is reduced on the worker before the world snapshot exists;
+                // endWorldFrame() will arm the seal once it publishes that snapshot.
+                semanticSubmitPending = true;
+            }
         }
     }
 
@@ -576,15 +1145,48 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         awaitingTerminalSubmission = false;
         currentDraws.clear();
         usedResources.clear();
-        releaseCaptureHolds(latest);
+        releaseAllCaptureHolds();
         resources.clear();
         latest = null;
+        pendingWorld = null;
         closePackage(latestPackage);
         latestPackage = null;
         previousFrozenDraws = null;
         closedDuringWorld.clear();
         captureHeldResources.clear();
         viewState = null;
+        capturedModelViewMatrix = null;
+        semanticPackageSealPending = false;
+        semanticPackageSealInProgress = false;
+        packageSealExecutor.shutdownNow();
+        packageAuditExecutor.shutdownNow();
+    }
+
+    /** Freezes the worker-owned draw arena only after the ordered terminal command is reduced. */
+    private void freezeWorkerReducedWorld() {
+        currentDraws.observeProbe();
+        Map<SemanticResourceId, ResourceFact> capturedResources = snapshotResources();
+        DrawBuffer completedDraws = currentDraws;
+        long structureSignature = completedDraws.structureSignature();
+        FrozenDrawList reusableFrozenDraws = previousFrozenDraws;
+        List<Draw> frozenDraws = completedDraws.freeze(reusableFrozenDraws, assets);
+        previousFrozenDraws = (FrozenDrawList) frozenDraws;
+        if (((FrozenDrawList) frozenDraws).coverageFailure() != null) {
+            reject("DRAW_INPUT_COVERAGE_FAILED: " + ((FrozenDrawList) frozenDraws).coverageFailure());
+        }
+        latest = new SemanticWorldFrame(worldSequence, pendingWorldWidth, pendingWorldHeight, viewState,
+                rejection == null, rejection, frozenDraws, capturedResources, structureSignature, submissions);
+        pendingWorld = latest;
+        // The frozen list owns the arrays transferred by DrawBuffer.freeze().  Even when an
+        // identical immutable list is reused, its mutable source remains detached from the next
+        // producer interval.
+        currentDraws = new DrawBuffer(maximumDraws);
+        usedResources.clear();
+        viewState = null;
+        pendingWorldWidth = 0;
+        pendingWorldHeight = 0;
+        semanticPackageSealPending = true;
+        captureAdmissionAllowed = false;
     }
 
     private void markDrawResources(int drawIndex) {
@@ -641,6 +1243,38 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
     private void markUsed(SemanticResourceId id) {
         if ((!worldActive && !awaitingTerminalSubmission) || id == null || !usedResources.add(id)) return;
         if (assets != null && captureHeldResources.add(id)) assets.retainForCapture(id);
+        if (HIGH_OBSERVATION && observedCaptureResources.add(id)) {
+            LOGGER.info("G2 capture hold resource={} sequence={} worldActive={} awaitingSubmit={} sourceRetained={}",
+                    id.value(), worldSequence, worldActive, awaitingTerminalSubmission,
+                    assets != null && assets.contentVersionIfRetained(id) >= 0L);
+        }
+    }
+
+    /**
+     * Checks the coordinator's logical capture holds, including a texture view's parent storage.
+     * {@link OwnedSemanticAssets#retainForCapture(SemanticResourceId)} retains that parent
+     * implicitly, so recording the dependency here must not acquire a second asset-store hold.
+     */
+    private boolean isCaptureHeldOrDependency(SemanticResourceId id) {
+        if (captureHeldResources.contains(id)) return true;
+        for (SemanticResourceId held : captureHeldResources) {
+            ResourceState state = resources.get(held);
+            if (state != null && state.descriptor() instanceof SemanticResourceDescriptor.TextureView view
+                    && view.texture().equals(id)) {
+                return true;
+            }
+        }
+        for (Set<SemanticResourceId> generation : sealingCaptureHolds.values()) {
+            if (generation.contains(id)) return true;
+            for (SemanticResourceId held : generation) {
+                ResourceState state = resources.get(held);
+                if (state != null && state.descriptor() instanceof SemanticResourceDescriptor.TextureView view
+                        && view.texture().equals(id)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -650,6 +1284,10 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
      */
     public synchronized void releaseCapturedFrame(SemanticWorldFrame frame) {
         Objects.requireNonNull(frame, "frame");
+        if (pendingWorld == frame) {
+            throw new IllegalStateException("pending semantic frame is owned by the package worker");
+        }
+        if (pendingWorld != null && frame.sequence() == pendingWorld.sequence()) return;
         releaseCaptureHolds(frame);
         if (latest == frame) latest = null;
     }
@@ -660,6 +1298,57 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             assets.releaseCapture(id);
             captureHeldResources.remove(id);
             if (closedDuringWorld.remove(id)) resources.remove(id);
+        }
+    }
+
+    private void releaseAllCaptureHolds() {
+        if (assets == null) return;
+        for (SemanticResourceId id : new HashSet<>(captureHeldResources)) {
+            assets.releaseCapture(id);
+            if (closedDuringWorld.remove(id)) resources.remove(id);
+        }
+        captureHeldResources.clear();
+        for (Long sequence : new ArrayList<>(sealingCaptureHolds.keySet())) {
+            releaseSealingCaptureHolds(sequence);
+        }
+    }
+
+    private void releaseSealingCaptureHolds(long sequence) {
+        Set<SemanticResourceId> holds = sealingCaptureHolds.remove(sequence);
+        if (assets == null || holds == null) return;
+        for (SemanticResourceId id : holds) {
+            assets.releaseCapture(id);
+            if (!captureHeldResources.contains(id) && !isHeldByOtherSealingGeneration(id)
+                    && closedDuringWorld.remove(id)) {
+                resources.remove(id);
+            }
+        }
+    }
+
+    private boolean isHeldByOtherSealingGeneration(SemanticResourceId id) {
+        for (Set<SemanticResourceId> holds : sealingCaptureHolds.values()) {
+            if (holds.contains(id)) return true;
+        }
+        return false;
+    }
+
+    /** Rebuilds both public and worker snapshots from the same terminal resource facts. */
+    private void updateTerminalSnapshot(Map<SemanticResourceId, ResourceFact> capturedResources) {
+        Map<SemanticResourceId, ResourceFact> mergedResources = new HashMap<>();
+        SemanticWorldFrame base = pendingWorld != null ? pendingWorld : latest;
+        if (base != null) mergedResources.putAll(base.resources());
+        mergedResources.putAll(capturedResources);
+        Map<SemanticResourceId, ResourceFact> immutableResources = Map.copyOf(mergedResources);
+        if (pendingWorld != null) {
+            pendingWorld = new SemanticWorldFrame(pendingWorld.sequence(), pendingWorld.width(),
+                    pendingWorld.height(), pendingWorld.view(), pendingWorld.complete(), pendingWorld.rejection(),
+                    pendingWorld.draws(), immutableResources, pendingWorld.structureSignature(),
+                    pendingWorld.submissions());
+        }
+        if (latest != null && latest != pendingWorld) {
+            latest = new SemanticWorldFrame(latest.sequence(), latest.width(), latest.height(), latest.view(),
+                    latest.complete(), latest.rejection(), latest.draws(), immutableResources,
+                    latest.structureSignature(), latest.submissions());
         }
     }
 
@@ -717,6 +1406,20 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         private int vertexSize;
         private int uniformSize;
         private int textureSize;
+        /**
+         * Most Minecraft draws are runs over one unchanged pipeline/binding tuple.  The old
+         * reducer copied every binding row into the flat arrays for every draw, even when the
+         * next callback described the exact same state.  This cache is only an optimization of
+         * immutable fact storage: it is accepted only after a field-for-field comparison, and
+         * each draw still receives its own primitive draw arguments and ownership marker.
+         */
+        private int lastBindingStateDraw = -1;
+        private long lastBindingStateToken = Long.MIN_VALUE;
+        /**
+         * Exact input ranges are indexed as primitive tuples while callbacks arrive.  This is
+         * deliberately separate from the public lazy Draw records: ordinary package sealing can
+         * consume the index without reconstructing every draw just to rediscover its bindings.
+         */
         private int[] vertexSlots = new int[INITIAL_FLAT_CAPACITY];
         private SemanticResourceId[] vertexResources = new SemanticResourceId[INITIAL_FLAT_CAPACITY];
         private long[] vertexOffsets = new long[INITIAL_FLAT_CAPACITY];
@@ -753,33 +1456,44 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             int vertexStart = vertexSize;
             int uniformStart = uniformSize;
             int textureStart = textureSize;
-            ensureVertexCapacity(Math.addExact(vertexSize, vertexCount));
-            ensureUniformCapacity(Math.addExact(uniformSize, uniformCount));
-            ensureTextureCapacity(Math.addExact(textureSize, textureCount));
-            for (int index = 0; index < vertexCount; ++index) {
-                int target = vertexSize++;
-                vertexSlots[target] = source.vertexBufferSlot(index);
-                vertexResources[target] = Objects.requireNonNull(source.vertexBufferResource(index),
-                        "vertex buffer resource");
-                vertexOffsets[target] = source.vertexBufferOffset(index);
-                vertexLengths[target] = source.vertexBufferLength(index);
-            }
-            for (int index = 0; index < uniformCount; ++index) {
-                int target = uniformSize++;
-                uniformNames[target] = Objects.requireNonNull(source.uniformName(index), "uniform name");
-                uniformResources[target] = Objects.requireNonNull(source.uniformResource(index),
-                        "uniform resource");
-                uniformOffsets[target] = source.uniformOffset(index);
-                uniformLengths[target] = source.uniformLength(index);
-                uniformDynamics[target] = source.uniformDynamic(index);
-                uniformArrayElements[target] = source.uniformArrayElement(index);
-            }
-            for (int index = 0; index < textureCount; ++index) {
-                int target = textureSize++;
-                textureNames[target] = Objects.requireNonNull(source.textureName(index), "texture name");
-                textureViews[target] = Objects.requireNonNull(source.textureView(index), "texture view");
-                samplers[target] = Objects.requireNonNull(source.sampler(index), "sampler");
-                textureArrayElements[target] = source.textureArrayElement(index);
+            long bindingToken = source.bindingStateToken();
+            boolean reusedBindingState = bindingToken != Long.MIN_VALUE
+                    ? bindingToken == lastBindingStateToken
+                    : sameBindingState(source, vertexCount, uniformCount, textureCount);
+            if (reusedBindingState) {
+                int previous = lastBindingStateDraw;
+                vertexStart = vertexStarts[previous];
+                uniformStart = uniformStarts[previous];
+                textureStart = textureStarts[previous];
+            } else {
+                ensureVertexCapacity(Math.addExact(vertexSize, vertexCount));
+                ensureUniformCapacity(Math.addExact(uniformSize, uniformCount));
+                ensureTextureCapacity(Math.addExact(textureSize, textureCount));
+                for (int index = 0; index < vertexCount; ++index) {
+                    int target = vertexSize++;
+                    vertexSlots[target] = source.vertexBufferSlot(index);
+                    vertexResources[target] = Objects.requireNonNull(source.vertexBufferResource(index),
+                            "vertex buffer resource");
+                    vertexOffsets[target] = source.vertexBufferOffset(index);
+                    vertexLengths[target] = source.vertexBufferLength(index);
+                }
+                for (int index = 0; index < uniformCount; ++index) {
+                    int target = uniformSize++;
+                    uniformNames[target] = Objects.requireNonNull(source.uniformName(index), "uniform name");
+                    uniformResources[target] = Objects.requireNonNull(source.uniformResource(index),
+                            "uniform resource");
+                    uniformOffsets[target] = source.uniformOffset(index);
+                    uniformLengths[target] = source.uniformLength(index);
+                    uniformDynamics[target] = source.uniformDynamic(index);
+                    uniformArrayElements[target] = source.uniformArrayElement(index);
+                }
+                for (int index = 0; index < textureCount; ++index) {
+                    int target = textureSize++;
+                    textureNames[target] = Objects.requireNonNull(source.textureName(index), "texture name");
+                    textureViews[target] = Objects.requireNonNull(source.textureView(index), "texture view");
+                    samplers[target] = Objects.requireNonNull(source.sampler(index), "sampler");
+                    textureArrayElements[target] = source.textureArrayElement(index);
+                }
             }
             pipelines[draw] = Objects.requireNonNull(source.pipeline(), "pipeline");
             vertexStarts[draw] = vertexStart;
@@ -802,6 +1516,12 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             instanceCounts[draw] = instanceCount;
             firstInstances[draw] = firstInstance;
             this.indexed[draw] = indexed;
+            lastBindingStateDraw = draw;
+            lastBindingStateToken = bindingToken;
+            if (indexed && indexResources[draw] != null && elementCount > 0) {
+                long indexBytes = Math.multiplyExact((long) elementCount, encoding.bytes());
+                long indexOffset = Math.multiplyExact((long) firstElement, encoding.bytes());
+            }
             structureSignature = mix(structureSignature, source.pipeline().label().hashCode());
             structureSignature = mix(structureSignature, source.pipeline().shaders().vertexModule().hashCode());
             structureSignature = mix(structureSignature, source.pipeline().shaders().fragmentModule().hashCode());
@@ -845,28 +1565,151 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             return mix(structureSignature, drawCount);
         }
 
-        private List<Draw> freeze(FrozenDrawList previous) {
+        private List<Draw> freeze(FrozenDrawList previous, OwnedSemanticAssets assets) {
             if (previous != null && previous.matches(this)) return previous;
+            CoverageBuild coverage = buildInputCoverage(assets);
             return new FrozenDrawList(new Frozen(
-                    Arrays.copyOf(pipelines, drawCount),
-                    Arrays.copyOf(vertexStarts, drawCount), Arrays.copyOf(vertexCounts, drawCount),
-                    Arrays.copyOf(uniformStarts, drawCount), Arrays.copyOf(uniformCounts, drawCount),
-                    Arrays.copyOf(textureStarts, drawCount), Arrays.copyOf(textureCounts, drawCount),
-                    Arrays.copyOf(indexResources, drawCount), Arrays.copyOf(indexEncodings, drawCount),
-                    Arrays.copyOf(scissors, drawCount), Arrays.copyOf(scissorX, drawCount),
-                    Arrays.copyOf(scissorY, drawCount), Arrays.copyOf(scissorWidth, drawCount),
-                    Arrays.copyOf(scissorHeight, drawCount), Arrays.copyOf(baseVertices, drawCount),
-                    Arrays.copyOf(firstElements, drawCount), Arrays.copyOf(elementCounts, drawCount),
-                    Arrays.copyOf(instanceCounts, drawCount), Arrays.copyOf(firstInstances, drawCount),
-                    Arrays.copyOf(indexed, drawCount),
-                    Arrays.copyOf(vertexSlots, vertexSize), Arrays.copyOf(vertexResources, vertexSize),
-                    Arrays.copyOf(vertexOffsets, vertexSize), Arrays.copyOf(vertexLengths, vertexSize),
-                    Arrays.copyOf(uniformNames, uniformSize), Arrays.copyOf(uniformResources, uniformSize),
-                    Arrays.copyOf(uniformOffsets, uniformSize), Arrays.copyOf(uniformLengths, uniformSize),
-                    Arrays.copyOf(uniformDynamics, uniformSize),
-                    Arrays.copyOf(uniformArrayElements, uniformSize),
-                    Arrays.copyOf(textureNames, textureSize), Arrays.copyOf(textureViews, textureSize),
-                    Arrays.copyOf(samplers, textureSize), Arrays.copyOf(textureArrayElements, textureSize)));
+                    pipelines, vertexStarts, vertexCounts, uniformStarts, uniformCounts,
+                    textureStarts, textureCounts, indexResources, indexEncodings, scissors, scissorX,
+                    scissorY, scissorWidth, scissorHeight, baseVertices, firstElements, elementCounts,
+                    instanceCounts, firstInstances, indexed, vertexSlots, vertexResources, vertexOffsets,
+                    vertexLengths, uniformNames, uniformResources, uniformOffsets, uniformLengths,
+                    uniformDynamics, uniformArrayElements, textureNames, textureViews, samplers,
+                    textureArrayElements, drawCount, vertexSize, uniformSize, textureSize,
+                    coverage.value(), coverage.failure()));
+        }
+
+        /**
+         * Builds the producer-side ownership index once, after the primitive draw arena has
+         * reached the worker boundary.  The index contains only exact ranges that a draw can
+         * read; it never promotes a whole backing allocation merely because a binding names it.
+         */
+        private CoverageBuild buildInputCoverage(OwnedSemanticAssets assets) {
+            ContentRangeSet ranges = new ContentRangeSet();
+            LinkedHashSet<SemanticResourceId> textureViewSet = new LinkedHashSet<>();
+            ByteBuffer indexBytes = null;
+            try {
+                for (int draw = 0; draw < drawCount; ++draw) {
+                    if (elementCounts[draw] <= 0 || instanceCounts[draw] <= 0) continue;
+                    long minimum;
+                    long maximum;
+                    boolean conservativeIndexed = false;
+                    if (indexed[draw]) {
+                        SemanticResourceId indexResource = indexResources[draw];
+                        int bytesPerIndex = indexEncodings[draw] == 0 ? 2 : indexEncodings[draw] == 1 ? 4 : -1;
+                        if (indexResource == null || bytesPerIndex < 0) {
+                            return CoverageBuild.failure("indexed draw has no index resource or encoding");
+                        }
+                        long indexOffset = Math.multiplyExact((long) firstElements[draw], bytesPerIndex);
+                        long indexLength = Math.multiplyExact((long) elementCounts[draw], bytesPerIndex);
+                        SemanticContentSlice indexSlice = new SemanticContentSlice(indexResource, 0,
+                                indexOffset, indexLength);
+                        ranges.add(indexResource, 0, indexOffset, indexLength);
+                        if (assets == null) {
+                            // Isolated fixtures may not attach a store. The exact production path
+                            // always has one; retaining the binding is conservative for fixtures.
+                            conservativeIndexed = true;
+                            minimum = 0L;
+                            maximum = 0L;
+                        } else {
+                            if (indexLength > Integer.MAX_VALUE || !assets.hasKnownContentIfRetained(indexSlice)) {
+                                return CoverageBuild.failure("indexed draw index bytes are not owned: " + indexSlice);
+                            }
+                            int length = Math.toIntExact(indexLength);
+                            if (indexBytes == null || indexBytes.capacity() < length) {
+                                indexBytes = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN);
+                            }
+                            indexBytes.clear();
+                            indexBytes.limit(length);
+                            assets.readKnown(indexSlice, indexBytes);
+                            indexBytes.flip();
+                            minimum = Long.MAX_VALUE;
+                            maximum = Long.MIN_VALUE;
+                            for (int index = 0; index < elementCounts[draw]; ++index) {
+                                long value = bytesPerIndex == 2
+                                        ? Short.toUnsignedLong(indexBytes.getShort())
+                                        : Integer.toUnsignedLong(indexBytes.getInt());
+                                long vertex = Math.addExact((long) baseVertices[draw], value);
+                                minimum = Math.min(minimum, vertex);
+                                maximum = Math.max(maximum, vertex);
+                            }
+                        }
+                    } else {
+                        minimum = Math.addExact((long) baseVertices[draw], firstElements[draw]);
+                        maximum = Math.addExact(minimum, elementCounts[draw] - 1L);
+                    }
+                    if (minimum < 0L || maximum < minimum) {
+                        return CoverageBuild.failure("draw addresses a negative vertex index");
+                    }
+                    for (int index = 0; index < vertexCounts[draw]; ++index) {
+                        int source = vertexStarts[draw] + index;
+                        PipelineState.VertexBinding binding = null;
+                        for (PipelineState.VertexBinding candidate : pipelines[draw].vertexBindings()) {
+                            if (candidate.slot() == vertexSlots[source]) {
+                                binding = candidate;
+                                break;
+                            }
+                        }
+                        if (binding == null) {
+                            return CoverageBuild.failure("draw vertex slot is absent from pipeline: "
+                                    + vertexSlots[source]);
+                        }
+                        VertexLayout layout = binding.layout();
+                        if (conservativeIndexed) {
+                            ranges.add(vertexResources[source], 0, vertexOffsets[source], vertexLengths[source]);
+                            continue;
+                        }
+                        long elementStart;
+                        long elementEnd;
+                        if (layout.stepRate() == 0) {
+                            elementStart = minimum;
+                            elementEnd = maximum;
+                        } else {
+                            elementStart = Math.floorDiv((long) firstInstances[draw], layout.stepRate());
+                            elementEnd = Math.floorDiv(Math.addExact((long) firstInstances[draw],
+                                    instanceCounts[draw] - 1L), layout.stepRate());
+                        }
+                        long attributeEnd = 0L;
+                        for (VertexLayout.Attribute attribute : layout.attributes()) {
+                            attributeEnd = Math.max(attributeEnd,
+                                    Math.addExact((long) attribute.offset(), attribute.format().byteSize()));
+                        }
+                        long bindingOffset = vertexOffsets[source];
+                        long start = Math.addExact(bindingOffset,
+                                Math.multiplyExact(elementStart, layout.stride()));
+                        long end = Math.addExact(bindingOffset,
+                                Math.addExact(Math.multiplyExact(elementEnd, layout.stride()), attributeEnd));
+                        long bindingEnd = Math.addExact(bindingOffset, vertexLengths[source]);
+                        if (start < bindingOffset || end > bindingEnd || end <= start) {
+                            return CoverageBuild.failure("draw reads beyond vertex binding: slot="
+                                    + vertexSlots[source]);
+                        }
+                        ranges.add(vertexResources[source], 0, start, Math.subtractExact(end, start));
+                    }
+                    for (int index = 0; index < uniformCounts[draw]; ++index) {
+                        int source = uniformStarts[draw] + index;
+                        ranges.add(uniformResources[source], 0, uniformOffsets[source], uniformLengths[source]);
+                    }
+                    for (int index = 0; index < textureCounts[draw]; ++index) {
+                        textureViewSet.add(this.textureViews[textureStarts[draw] + index]);
+                    }
+                }
+                return new CoverageBuild(new SemanticWorldFrame.InputCoverage(ranges.toSlices(),
+                        List.copyOf(textureViewSet)), null);
+            } catch (RuntimeException failure) {
+                return CoverageBuild.failure(failure.getMessage() == null
+                        ? failure.getClass().getSimpleName() : failure.getMessage());
+            }
+        }
+
+        private record CoverageBuild(SemanticWorldFrame.InputCoverage value, String failure) {
+            private CoverageBuild {
+                Objects.requireNonNull(value, "value");
+            }
+
+            private static CoverageBuild failure(String reason) {
+                return new CoverageBuild(SemanticWorldFrame.InputCoverage.empty(), reason);
+            }
         }
 
         private void clear() {
@@ -886,6 +1729,52 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             vertexSize = 0;
             uniformSize = 0;
             textureSize = 0;
+            lastBindingStateDraw = -1;
+            lastBindingStateToken = Long.MIN_VALUE;
+        }
+
+        private boolean sameBindingState(SemanticDrawState source, int vertexCount, int uniformCount,
+                int textureCount) {
+            if (lastBindingStateDraw < 0) return false;
+            int previous = lastBindingStateDraw;
+            if (!Objects.equals(pipelines[previous], source.pipeline())
+                    || vertexCounts[previous] != vertexCount
+                    || uniformCounts[previous] != uniformCount
+                    || textureCounts[previous] != textureCount
+                    || !Objects.equals(indexResources[previous], source.indexBuffer())
+                    || (indexEncodings[previous] == 0) != (source.indexEncoding() == SemanticDrawState.IndexEncoding.UINT16)
+                    || (indexEncodings[previous] == 1) != (source.indexEncoding() == SemanticDrawState.IndexEncoding.UINT32)
+                    || scissors[previous] != source.scissorEnabled()
+                    || scissorX[previous] != source.scissorX() || scissorY[previous] != source.scissorY()
+                    || scissorWidth[previous] != source.scissorWidth()
+                    || scissorHeight[previous] != source.scissorHeight()) return false;
+            int vertexStart = vertexStarts[previous];
+            for (int index = 0; index < vertexCount; ++index) {
+                int at = vertexStart + index;
+                if (vertexSlots[at] != source.vertexBufferSlot(index)
+                        || !Objects.equals(vertexResources[at], source.vertexBufferResource(index))
+                        || vertexOffsets[at] != source.vertexBufferOffset(index)
+                        || vertexLengths[at] != source.vertexBufferLength(index)) return false;
+            }
+            int uniformStart = uniformStarts[previous];
+            for (int index = 0; index < uniformCount; ++index) {
+                int at = uniformStart + index;
+                if (!Objects.equals(uniformNames[at], source.uniformName(index))
+                        || !Objects.equals(uniformResources[at], source.uniformResource(index))
+                        || uniformOffsets[at] != source.uniformOffset(index)
+                        || uniformLengths[at] != source.uniformLength(index)
+                        || uniformDynamics[at] != source.uniformDynamic(index)
+                        || uniformArrayElements[at] != source.uniformArrayElement(index)) return false;
+            }
+            int textureStart = textureStarts[previous];
+            for (int index = 0; index < textureCount; ++index) {
+                int at = textureStart + index;
+                if (!Objects.equals(textureNames[at], source.textureName(index))
+                        || !Objects.equals(textureViews[at], source.textureView(index))
+                        || !Objects.equals(samplers[at], source.sampler(index))
+                        || textureArrayElements[at] != source.textureArrayElement(index)) return false;
+            }
+            return true;
         }
 
         /** Emits bounded metadata while the flat arrays are still valid; it does not freeze draws. */
@@ -1016,6 +1905,10 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             private final String[] textureNames;
             private final SemanticResourceId[] textureViews, samplers;
             private final int[] textureArrayElements;
+            private final int drawCount;
+            private final int vertexSize;
+            private final int uniformSize;
+            private final int textureSize;
             private final Draw[] cache;
 
             private Frozen(PipelineState[] pipelines, int[] vertexStarts, int[] vertexCounts, int[] uniformStarts,
@@ -1028,7 +1921,9 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                     long[] uniformOffsets, long[] uniformLengths, boolean[] uniformDynamics,
                     int[] uniformArrayElements, String[] textureNames,
                     SemanticResourceId[] textureViews, SemanticResourceId[] samplers,
-                    int[] textureArrayElements) {
+                    int[] textureArrayElements, int drawCount, int vertexSize, int uniformSize,
+                    int textureSize, SemanticWorldFrame.InputCoverage inputCoverage,
+                    String coverageFailure) {
                 this.pipelines = pipelines;
                 this.vertexStarts = vertexStarts;
                 this.vertexCounts = vertexCounts;
@@ -1063,12 +1958,21 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
                 this.textureViews = textureViews;
                 this.samplers = samplers;
                 this.textureArrayElements = textureArrayElements;
-                this.cache = new Draw[pipelines.length];
+                this.drawCount = drawCount;
+                this.vertexSize = vertexSize;
+                this.uniformSize = uniformSize;
+                this.textureSize = textureSize;
+                this.inputCoverage = Objects.requireNonNull(inputCoverage, "inputCoverage");
+                this.coverageFailure = coverageFailure;
+                this.cache = new Draw[drawCount];
             }
+
+            private final SemanticWorldFrame.InputCoverage inputCoverage;
+            private final String coverageFailure;
 
             @Override
             public Draw get(int index) {
-                if (index < 0 || index >= pipelines.length) throw new IndexOutOfBoundsException(index);
+                if (index < 0 || index >= drawCount) throw new IndexOutOfBoundsException(index);
                 Draw value = cache[index];
                 if (value != null) return value;
                 ArrayList<BufferBinding> vertices = new ArrayList<>(vertexCounts[index]);
@@ -1102,83 +2006,84 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
             }
 
             @Override
-            public int size() { return pipelines.length; }
+            public int size() { return drawCount; }
 
             private boolean matches(DrawBuffer source) {
                 Objects.requireNonNull(source, "source");
-                if (pipelines.length != source.drawCount
-                        || vertexResources.length != source.vertexSize
-                        || uniformResources.length != source.uniformSize
-                        || textureViews.length != source.textureSize) return false;
-                if (!Arrays.equals(pipelines, 0, pipelines.length,
+                if (drawCount != source.drawCount
+                        || vertexSize != source.vertexSize
+                        || uniformSize != source.uniformSize
+                        || textureSize != source.textureSize) return false;
+                if (!Arrays.equals(pipelines, 0, drawCount,
                         source.pipelines, 0, source.drawCount)
-                        || !Arrays.equals(vertexStarts, 0, vertexStarts.length,
+                        || !Arrays.equals(vertexStarts, 0, drawCount,
                                 source.vertexStarts, 0, source.drawCount)
-                        || !Arrays.equals(vertexCounts, 0, vertexCounts.length,
+                        || !Arrays.equals(vertexCounts, 0, drawCount,
                                 source.vertexCounts, 0, source.drawCount)
-                        || !Arrays.equals(uniformStarts, 0, uniformStarts.length,
+                        || !Arrays.equals(uniformStarts, 0, drawCount,
                                 source.uniformStarts, 0, source.drawCount)
-                        || !Arrays.equals(uniformCounts, 0, uniformCounts.length,
+                        || !Arrays.equals(uniformCounts, 0, drawCount,
                                 source.uniformCounts, 0, source.drawCount)
-                        || !Arrays.equals(textureStarts, 0, textureStarts.length,
+                        || !Arrays.equals(textureStarts, 0, drawCount,
                                 source.textureStarts, 0, source.drawCount)
-                        || !Arrays.equals(textureCounts, 0, textureCounts.length,
+                        || !Arrays.equals(textureCounts, 0, source.drawCount,
                                 source.textureCounts, 0, source.drawCount)
-                        || !Arrays.equals(indexResources, 0, indexResources.length,
+                        || !Arrays.equals(indexResources, 0, drawCount,
                                 source.indexResources, 0, source.drawCount)
-                        || !Arrays.equals(indexEncodings, 0, indexEncodings.length,
+                        || !Arrays.equals(indexEncodings, 0, drawCount,
                                 source.indexEncodings, 0, source.drawCount)
-                        || !Arrays.equals(scissors, 0, scissors.length,
+                        || !Arrays.equals(scissors, 0, drawCount,
                                 source.scissors, 0, source.drawCount)
-                        || !Arrays.equals(scissorX, 0, scissorX.length,
+                        || !Arrays.equals(scissorX, 0, drawCount,
                                 source.scissorX, 0, source.drawCount)
-                        || !Arrays.equals(scissorY, 0, scissorY.length,
+                        || !Arrays.equals(scissorY, 0, drawCount,
                                 source.scissorY, 0, source.drawCount)
-                        || !Arrays.equals(scissorWidth, 0, scissorWidth.length,
+                        || !Arrays.equals(scissorWidth, 0, drawCount,
                                 source.scissorWidth, 0, source.drawCount)
-                        || !Arrays.equals(scissorHeight, 0, scissorHeight.length,
+                        || !Arrays.equals(scissorHeight, 0, drawCount,
                                 source.scissorHeight, 0, source.drawCount)
-                        || !Arrays.equals(baseVertices, 0, baseVertices.length,
+                        || !Arrays.equals(baseVertices, 0, drawCount,
                                 source.baseVertices, 0, source.drawCount)
-                        || !Arrays.equals(firstElements, 0, firstElements.length,
+                        || !Arrays.equals(firstElements, 0, drawCount,
                                 source.firstElements, 0, source.drawCount)
-                        || !Arrays.equals(elementCounts, 0, elementCounts.length,
+                        || !Arrays.equals(elementCounts, 0, drawCount,
                                 source.elementCounts, 0, source.drawCount)
-                        || !Arrays.equals(instanceCounts, 0, instanceCounts.length,
+                        || !Arrays.equals(instanceCounts, 0, drawCount,
                                 source.instanceCounts, 0, source.drawCount)
-                        || !Arrays.equals(firstInstances, 0, firstInstances.length,
+                        || !Arrays.equals(firstInstances, 0, drawCount,
                                 source.firstInstances, 0, source.drawCount)
-                        || !Arrays.equals(indexed, 0, indexed.length,
+                        || !Arrays.equals(indexed, 0, drawCount,
                                 source.indexed, 0, source.drawCount)) return false;
-                return Arrays.equals(vertexSlots, 0, vertexSlots.length,
+                return Arrays.equals(vertexSlots, 0, vertexSize,
                                 source.vertexSlots, 0, source.vertexSize)
-                        && Arrays.equals(vertexResources, 0, vertexResources.length,
+                        && Arrays.equals(vertexResources, 0, vertexSize,
                                 source.vertexResources, 0, source.vertexSize)
-                        && Arrays.equals(vertexOffsets, 0, vertexOffsets.length,
+                        && Arrays.equals(vertexOffsets, 0, vertexSize,
                                 source.vertexOffsets, 0, source.vertexSize)
-                        && Arrays.equals(vertexLengths, 0, vertexLengths.length,
+                        && Arrays.equals(vertexLengths, 0, vertexSize,
                                 source.vertexLengths, 0, source.vertexSize)
-                        && Arrays.equals(uniformNames, 0, uniformNames.length,
+                        && Arrays.equals(uniformNames, 0, uniformSize,
                                 source.uniformNames, 0, source.uniformSize)
-                        && Arrays.equals(uniformResources, 0, uniformResources.length,
+                        && Arrays.equals(uniformResources, 0, uniformSize,
                                 source.uniformResources, 0, source.uniformSize)
-                        && Arrays.equals(uniformOffsets, 0, uniformOffsets.length,
+                        && Arrays.equals(uniformOffsets, 0, uniformSize,
                                 source.uniformOffsets, 0, source.uniformSize)
-                        && Arrays.equals(uniformLengths, 0, uniformLengths.length,
+                        && Arrays.equals(uniformLengths, 0, uniformSize,
                                 source.uniformLengths, 0, source.uniformSize)
-                        && Arrays.equals(uniformDynamics, 0, uniformDynamics.length,
+                        && Arrays.equals(uniformDynamics, 0, uniformSize,
                                 source.uniformDynamics, 0, source.uniformSize)
-                        && Arrays.equals(uniformArrayElements, 0, uniformArrayElements.length,
+                        && Arrays.equals(uniformArrayElements, 0, uniformSize,
                                 source.uniformArrayElements, 0, source.uniformSize)
-                        && Arrays.equals(textureNames, 0, textureNames.length,
+                        && Arrays.equals(textureNames, 0, textureSize,
                                 source.textureNames, 0, source.textureSize)
-                        && Arrays.equals(textureViews, 0, textureViews.length,
+                        && Arrays.equals(textureViews, 0, textureSize,
                                 source.textureViews, 0, source.textureSize)
-                        && Arrays.equals(samplers, 0, samplers.length,
+                        && Arrays.equals(samplers, 0, textureSize,
                                 source.samplers, 0, source.textureSize)
-                        && Arrays.equals(textureArrayElements, 0, textureArrayElements.length,
+                        && Arrays.equals(textureArrayElements, 0, textureSize,
                                 source.textureArrayElements, 0, source.textureSize);
             }
+
         }
     }
 
@@ -1196,8 +2101,110 @@ public final class RtCaptureCoordinator implements SemanticCommandSink, AutoClos
         @Override
         public int size() { return delegate.size(); }
 
+        @Override
+        public SemanticWorldFrame.InputCoverage inputCoverage() {
+            return delegate.inputCoverage;
+        }
+
+        @Override
+        public boolean hasInputCoverage() {
+            return true;
+        }
+
+        private String coverageFailure() {
+            return delegate.coverageFailure;
+        }
+
         private boolean matches(DrawBuffer source) {
             return delegate.matches(source);
+        }
+
+    }
+
+    /**
+     * Small open-addressed set for exact content tuples.  It avoids one Range/Key object per
+     * draw while retaining the immutable range facts needed by the ordinary package path.
+     */
+    private static final class ContentRangeSet {
+        private static final int INITIAL_CAPACITY = 1024;
+        private int size;
+        private int mask = INITIAL_CAPACITY - 1;
+        private long[] resourceValues = new long[INITIAL_CAPACITY];
+        private SemanticResourceId[] resources = new SemanticResourceId[INITIAL_CAPACITY];
+        private int[] planes = new int[INITIAL_CAPACITY];
+        private long[] offsets = new long[INITIAL_CAPACITY];
+        private long[] lengths = new long[INITIAL_CAPACITY];
+        private boolean[] used = new boolean[INITIAL_CAPACITY];
+
+        private void add(SemanticResourceId resource, int plane, long offset, long length) {
+            Objects.requireNonNull(resource, "resource");
+            if (plane < 0 || offset < 0L || length <= 0L) {
+                throw new IllegalArgumentException("invalid ownership range");
+            }
+            Math.addExact(offset, length);
+            if (size * 2 >= used.length) grow();
+            int slot = slot(resource.value(), plane, offset, length);
+            while (used[slot]) {
+                if (resourceValues[slot] == resource.value() && planes[slot] == plane
+                        && offsets[slot] == offset && lengths[slot] == length) return;
+                slot = (slot + 1) & mask;
+            }
+            used[slot] = true;
+            resourceValues[slot] = resource.value();
+            resources[slot] = resource;
+            planes[slot] = plane;
+            offsets[slot] = offset;
+            lengths[slot] = length;
+            ++size;
+        }
+
+        private List<SemanticContentSlice> toSlices() {
+            ArrayList<SemanticContentSlice> result = new ArrayList<>(size);
+            for (int slot = 0; slot < used.length; ++slot) {
+                if (used[slot]) {
+                    result.add(new SemanticContentSlice(resources[slot], planes[slot], offsets[slot], lengths[slot]));
+                }
+            }
+            return List.copyOf(result);
+        }
+
+        private void clear() {
+            Arrays.fill(used, false);
+            Arrays.fill(resources, null);
+            size = 0;
+        }
+
+        private void grow() {
+            long[] oldValues = resourceValues;
+            SemanticResourceId[] oldResources = resources;
+            int[] oldPlanes = planes;
+            long[] oldOffsets = offsets;
+            long[] oldLengths = lengths;
+            boolean[] oldUsed = used;
+            int capacity = oldUsed.length << 1;
+            mask = capacity - 1;
+            resourceValues = new long[capacity];
+            resources = new SemanticResourceId[capacity];
+            planes = new int[capacity];
+            offsets = new long[capacity];
+            lengths = new long[capacity];
+            used = new boolean[capacity];
+            size = 0;
+            for (int slot = 0; slot < oldUsed.length; ++slot) {
+                if (!oldUsed[slot]) continue;
+                add(oldResources[slot], oldPlanes[slot], oldOffsets[slot], oldLengths[slot]);
+            }
+        }
+
+        private int slot(long resource, int plane, long offset, long length) {
+            long value = resource * 0x9E3779B97F4A7C15L;
+            value ^= Integer.toUnsignedLong(plane) * 0xC2B2AE3D27D4EB4FL;
+            value ^= offset * 0x165667B19E3779F9L;
+            value ^= length * 0x85EBCA77C2B2AE63L;
+            value ^= value >>> 33;
+            value *= 0xFF51AFD7ED558CCDL;
+            value ^= value >>> 33;
+            return ((int) value) & mask;
         }
     }
 

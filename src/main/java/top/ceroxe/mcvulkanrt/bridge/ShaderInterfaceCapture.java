@@ -43,6 +43,13 @@ final class ShaderInterfaceCapture {
                     + "(?:(?:lowp|mediump|highp)\\s+)?"
                     + "([A-Za-z_]\\w*)\\s+([A-Za-z_]\\w*)"
                     + "(?:\\s*\\[\\s*(\\d+)\\s*\\])?\\s*;");
+    /** GL_UNIFORM_BLOCK does not expose GL_ARRAY_SIZE; keep its valid query set explicit. */
+    private static final int[] UNIFORM_BLOCK_PROPERTIES = {
+            GL43C.GL_BUFFER_DATA_SIZE,
+            GL43C.GL_REFERENCED_BY_VERTEX_SHADER,
+            GL43C.GL_REFERENCED_BY_FRAGMENT_SHADER
+    };
+    private static final Pattern BLOCK_ARRAY_ELEMENT = Pattern.compile("^\\[(\\d+)](?:\\.|$)");
 
     private ShaderInterfaceCapture() {
     }
@@ -54,9 +61,13 @@ final class ShaderInterfaceCapture {
         Objects.requireNonNull(pipeline, "pipeline");
         if (programId <= 0 || vertexSource.isBlank() || fragmentSource.isBlank()) return Optional.empty();
         try {
+            if (GL43C.glGetProgrami(programId, GL43C.GL_LINK_STATUS) != GL43C.GL_TRUE) {
+                throw new IllegalStateException("linked shader program is not linked");
+            }
             StageFacts vertex = parseStage(vertexSource, true);
             StageFacts fragment = parseStage(fragmentSource, false);
             if (vertex == null || fragment == null) return Optional.empty();
+            validateStageLink(vertex.outputs(), fragment.inputs());
             validateStageResources(programId, GL43C.GL_PROGRAM_INPUT, vertex.inputs());
             validateStageResources(programId, GL43C.GL_PROGRAM_OUTPUT, fragment.outputs());
             List<PipelineState.StageVariable> vertexInputs = resolveLocations(
@@ -82,6 +93,10 @@ final class ShaderInterfaceCapture {
 
     private static StageFacts parseStage(String source, boolean vertexStage) {
         String clean = PREPROCESSOR.matcher(stripComments(source)).replaceAll("");
+        // These forms carry members and locations that the bounded declaration parser cannot
+        // represent.  Reject the stage explicitly so an omitted declaration can never look like
+        // a complete ABI.  A future parser may add a lossless block representation.
+        if (INTERFACE_BLOCK.matcher(clean).find() || MULTI_DECLARATION.matcher(clean).find()) return null;
         ArrayList<Variable> inputs = new ArrayList<>();
         ArrayList<Variable> outputs = new ArrayList<>();
         Matcher matcher = DECLARATION.matcher(clean);
@@ -152,7 +167,8 @@ final class ShaderInterfaceCapture {
                     : Math.max(scalarBytes, matrixStride > 0 ? matrixStride : scalarBytes);
             int byteSize = arrayStride > 0
                     ? Math.multiplyExact(arrayStride, arrayElements) : elementBytes;
-            result.add(new PipelineState.UniformMember(rawName, typeName(values[0]), arrayElements,
+            String blockName = uniformBlockName(programId, values[2]);
+            result.add(new PipelineState.UniformMember(blockName, rawName, typeName(values[0]), arrayElements,
                     values[3], arrayStride, matrixStride, rowMajor, byteSize));
         }
         return List.copyOf(result);
@@ -250,6 +266,32 @@ final class ShaderInterfaceCapture {
         }
     }
 
+    /**
+     * The GL program interface exposes the first-stage inputs and final-stage outputs, but not
+     * every intermediate varying as a portable resource list. The linker has already accepted
+     * the executable; retain the exact source-side varying contract and fail closed when the two
+     * stages disagree on name, type, array cardinality, explicit location, or interpolation.
+     */
+    private static void validateStageLink(List<Variable> vertexOutputs, List<Variable> fragmentInputs) {
+        Map<String, Variable> outputs = new HashMap<>();
+        for (Variable output : vertexOutputs) {
+            if (outputs.put(output.name(), output) != null) {
+                throw new IllegalStateException("duplicate vertex output: " + output.name());
+            }
+        }
+        for (Variable input : fragmentInputs) {
+            Variable output = outputs.get(input.name());
+            if (output == null) {
+                throw new IllegalStateException("fragment input has no linked vertex output: " + input.name());
+            }
+            if (output.format() != input.format() || output.arrayElements() != input.arrayElements()
+                    || output.interpolation() != input.interpolation()
+                    || output.location() >= 0 && input.location() >= 0 && output.location() != input.location()) {
+                throw new IllegalStateException("linked stage varying ABI differs: " + input.name());
+            }
+        }
+    }
+
     private static Map<String, ResourceFacts> linkedResources(int programId, int interfaceKind) {
         int count = GL43C.glGetProgramInterfacei(programId, interfaceKind, GL43C.GL_ACTIVE_RESOURCES);
         if (count < 0 || count > 4096) throw new IllegalStateException("invalid linked resource count");
@@ -286,14 +328,19 @@ final class ShaderInterfaceCapture {
                 GL43C.GL_ACTIVE_RESOURCES);
         if (blockCount < 0 || blockCount > 4096) throw new IllegalStateException("invalid uniform block count");
         for (int index = 0; index < blockCount; index++) {
-            String name = stripArraySuffix(GL43C.glGetProgramResourceName(programId, GL43C.GL_UNIFORM_BLOCK, index));
+            String rawName = GL43C.glGetProgramResourceName(programId, GL43C.GL_UNIFORM_BLOCK, index);
+            String name = stripArraySuffix(rawName);
             BindingDescription description = descriptions.get(name);
             if (description == null || description.kind() != PipelineState.UniformKind.UNIFORM_BUFFER) {
                 throw new IllegalStateException("linked uniform block is absent from the retained bind groups: " + name);
             }
             int[] values = resourceValues(programId, GL43C.GL_UNIFORM_BLOCK, index,
-                    new int[]{GL43C.GL_REFERENCED_BY_VERTEX_SHADER, GL43C.GL_REFERENCED_BY_FRAGMENT_SHADER});
-            result.add(description.toInterface(name, stages(values[0], values[1]), 1));
+                    UNIFORM_BLOCK_PROPERTIES);
+            int arrayElements = uniformBlockArrayElements(programId, index, rawName);
+            if (values[0] <= 0) {
+                throw new IllegalStateException("linked uniform block has no complete array/layout size: " + name);
+            }
+            result.add(description.toInterface(name, stages(values[1], values[2]), arrayElements, values[0]));
         }
 
         int uniformCount = GL43C.glGetProgramInterfacei(programId, GL43C.GL_UNIFORM, GL43C.GL_ACTIVE_RESOURCES);
@@ -315,9 +362,57 @@ final class ShaderInterfaceCapture {
             if (description.kind() == PipelineState.UniformKind.TEXEL_BUFFER && !isSampler(values[0])) {
                 throw new IllegalStateException("retained texel buffer has a non-sampler linked type: " + name);
             }
-            result.add(description.toInterface(name, stages(values[3], values[4]), values[1]));
+            result.add(description.toInterface(name, stages(values[3], values[4]), values[1], 0));
         }
         return List.copyOf(result);
+    }
+
+    /**
+     * Derives active uniform-block array cardinality from linked member names.
+     * GL_UNIFORM_BLOCK has no GL_ARRAY_SIZE property; asking for it generates
+     * GL_INVALID_OPERATION on the driver. Array blocks must expose indexed
+     * active members, otherwise the ABI is rejected instead of narrowed to one.
+     */
+    private static int uniformBlockArrayElements(int programId, int blockIndex, String blockName) {
+        int count = GL43C.glGetProgramInterfacei(programId, GL43C.GL_UNIFORM,
+                GL43C.GL_ACTIVE_RESOURCES);
+        if (count < 0 || count > 16384) throw new IllegalStateException("invalid uniform member count");
+        String baseName = stripArraySuffix(blockName);
+        boolean arrayBlock = !baseName.equals(blockName);
+        int maximumElement = -1;
+        for (int index = 0; index < count; index++) {
+            int memberBlock = resourceValues(programId, GL43C.GL_UNIFORM, index,
+                    new int[]{GL43C.GL_BLOCK_INDEX})[0];
+            if (memberBlock != blockIndex) continue;
+            String memberName = GL43C.glGetProgramResourceName(programId, GL43C.GL_UNIFORM, index);
+            int element = blockArrayElement(memberName, baseName);
+            if (element >= 0) maximumElement = Math.max(maximumElement, element);
+        }
+        if (!arrayBlock) return 1;
+        if (maximumElement < 0) {
+            throw new IllegalStateException("linked uniform block array has no indexed active members: " + blockName);
+        }
+        return Math.addExact(maximumElement, 1);
+    }
+
+    private static int blockArrayElement(String memberName, String blockName) {
+        if (memberName == null || !memberName.startsWith(blockName)) return -1;
+        Matcher matcher = BLOCK_ARRAY_ELEMENT.matcher(memberName.substring(blockName.length()));
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : -1;
+    }
+
+    static int[] uniformBlockResourceProperties() {
+        return UNIFORM_BLOCK_PROPERTIES.clone();
+    }
+
+    private static String uniformBlockName(int programId, int blockIndex) {
+        if (blockIndex < 0) throw new IllegalStateException("uniform member has no block index");
+        int blockCount = GL43C.glGetProgramInterfacei(programId, GL43C.GL_UNIFORM_BLOCK,
+                GL43C.GL_ACTIVE_RESOURCES);
+        if (blockIndex >= blockCount) throw new IllegalStateException("uniform member block index is out of range");
+        String name = GL43C.glGetProgramResourceName(programId, GL43C.GL_UNIFORM_BLOCK, blockIndex);
+        if (name == null || name.isBlank()) throw new IllegalStateException("linked uniform block has no name");
+        return stripArraySuffix(name);
     }
 
     private static void putDescription(Map<String, BindingDescription> descriptions, String name,
@@ -465,9 +560,10 @@ final class ShaderInterfaceCapture {
 
     private record BindingDescription(int set, int binding, PipelineState.UniformKind kind,
             Optional<SemanticFormat> texelFormat) {
-        private PipelineState.InterfaceBinding toInterface(String name, Set<String> stages, int arrayElements) {
+        private PipelineState.InterfaceBinding toInterface(String name, Set<String> stages, int arrayElements,
+                int byteSize) {
             return new PipelineState.InterfaceBinding(name, set, binding, kind, arrayElements, false, stages,
-                    texelFormat);
+                    texelFormat, byteSize);
         }
     }
 }

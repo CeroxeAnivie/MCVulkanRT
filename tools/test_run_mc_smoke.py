@@ -40,6 +40,11 @@ TAKEOVER = (
 
 
 class GateEvidenceTest(unittest.TestCase):
+    def test_one_click_parser_does_not_require_machine_paths(self) -> None:
+        parsed = run_mc_smoke.parse_args([])
+        self.assertIsNone(parsed.version_dir)
+        self.assertEqual(parsed.gate_stage, "g2")
+
     def test_only_three_public_gates_exist(self) -> None:
         self.assertEqual(run_mc_smoke.GATES, ("g1", "g2", "g3"))
         parsed = run_mc_smoke.parse_args(["--version-dir", "D:/game", "--gate-stage", "g3"])
@@ -73,8 +78,18 @@ class GateEvidenceTest(unittest.TestCase):
 
     def test_g2_requires_semantics_but_g1_does_not(self) -> None:
         self.assertEqual(run_mc_smoke.smoke_reason("g1", RELAY, _Audit(), _Jfr()), "")
-        self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY, _Audit(), _Jfr()), "semanticPackageSealMissing")
+        self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY, _Audit(), _Jfr()), "semanticStreamAggregateMissing")
         self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY + SEMANTIC, _Audit(), _Jfr()), "")
+
+    def test_ordinary_g2_requires_aggregate_but_not_package_seal(self) -> None:
+        package_line = next(line for line in SEMANTIC.splitlines()
+                            if "G2 semantic package sealed" in line)
+        package_only = RELAY.splitlines()[0] + "\n" + package_line
+        self.assertEqual(run_mc_smoke.semantic_reason(package_only, require_aggregate=False), "")
+        self.assertEqual(run_mc_smoke.semantic_reason(package_only), "semanticStreamAggregateMissing")
+        ordinary_log = RELAY + "\n".join(line for line in SEMANTIC.splitlines()
+                                            if "G2 semantic package sealed" not in line)
+        self.assertEqual(run_mc_smoke.smoke_reason("g2", ordinary_log, _Audit(), _Jfr()), "")
 
     def test_ordinary_g2_does_not_require_high_observation_terminal_logging(self) -> None:
         relay_marker_only = RELAY.splitlines()[0]
@@ -91,6 +106,18 @@ class GateEvidenceTest(unittest.TestCase):
             run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("history=0", "history=1")),
             "semanticStreamRetainsUnconsumedHistory",
         )
+
+    def test_terminal_semantic_aggregate_allows_closed_resources_only(self) -> None:
+        terminal = SEMANTIC.replace("resourcesLive=30", "resourcesLive=0").replace(
+            "resourcesClosed=10", "resourcesClosed=40")
+        terminal = terminal.replace("replayDynamicPending=0", "replayDynamicPending=0, terminal=true")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + terminal), "")
+        still_open = terminal.replace("resourcesClosed=40", "resourcesClosed=39")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + still_open),
+                         "semanticTerminalResourcesRemainOpen")
+        non_terminal_zero = SEMANTIC.replace("resourcesLive=30", "resourcesLive=0")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + non_terminal_zero),
+                         "semanticStreamHasNoResources")
 
     def test_g2_rejects_incomplete_sealed_package_even_with_healthy_aggregates(self) -> None:
         failed_package = SEMANTIC.replace("complete=true", "complete=false").replace(

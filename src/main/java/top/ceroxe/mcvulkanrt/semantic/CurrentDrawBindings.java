@@ -30,6 +30,13 @@ final class CurrentDrawBindings implements SemanticDrawState {
     private IndexEncoding indexEncoding;
     private int uniformCount;
     private int textureCount;
+    /** Number of populated vertex slots; maintained at mutation time instead of rescanning 16 slots per draw. */
+    private int vertexBufferCount;
+    /** State epoch for the draw invariants checked by validateForDraw. */
+    private long drawValidationEpoch;
+    private long validatedEpoch = Long.MIN_VALUE;
+    private boolean validatedIndexed;
+    private IndexEncoding validatedEncoding;
     private boolean scissorEnabled;
     private int scissorX;
     private int scissorY;
@@ -59,13 +66,21 @@ final class CurrentDrawBindings implements SemanticDrawState {
     }
 
     PipelineState bindPipeline(PipelineState value) {
-        pipeline = catalog.intern(Objects.requireNonNull(value, "value"));
+        PipelineState interned = catalog.intern(Objects.requireNonNull(value, "value"));
+        if (!Objects.equals(pipeline, interned)) {
+            pipeline = interned;
+            ++drawValidationEpoch;
+        }
         return pipeline;
     }
 
     void bindVertexBuffer(int slot, SemanticResourceId resource, long offset, long length) {
         requireVertexSlot(slot);
         requireSlice(resource, offset, length);
+        if (vertexBufferResources[slot] == null) ++vertexBufferCount;
+        if (Objects.equals(vertexBufferResources[slot], resource)
+                && vertexBufferOffsets[slot] == offset && vertexBufferLengths[slot] == length) return;
+        ++drawValidationEpoch;
         vertexBufferResources[slot] = resource;
         vertexBufferOffsets[slot] = offset;
         vertexBufferLengths[slot] = length;
@@ -73,25 +88,36 @@ final class CurrentDrawBindings implements SemanticDrawState {
 
     void unbindVertexBuffer(int slot) {
         requireVertexSlot(slot);
+        if (vertexBufferResources[slot] != null) {
+            --vertexBufferCount;
+            ++drawValidationEpoch;
+        }
         vertexBufferResources[slot] = null;
         vertexBufferOffsets[slot] = 0L;
         vertexBufferLengths[slot] = 0L;
     }
 
     void bindIndexBuffer(SemanticResourceId value, IndexEncoding encoding) {
+        if (Objects.equals(indexBuffer, value) && indexEncoding == encoding) return;
         indexBuffer = Objects.requireNonNull(value, "value");
         indexEncoding = Objects.requireNonNull(encoding, "encoding");
+        ++drawValidationEpoch;
     }
 
     void unbindIndexBuffer(IndexEncoding encoding) {
+        if (indexBuffer == null && indexEncoding == encoding) return;
         indexBuffer = null;
         indexEncoding = Objects.requireNonNull(encoding, "encoding");
+        ++drawValidationEpoch;
     }
 
     void bindUniform(String name, SemanticResourceId resource, long offset, long length) {
         int index = findOrAppendName(name, uniformNames, uniformCount);
         if (index == uniformCount) ++uniformCount;
         requireSlice(resource, offset, length);
+        if (!uniformDynamic[index] && Objects.equals(uniformResources[index], resource)
+                && uniformOffsets[index] == offset && uniformLengths[index] == length) return;
+        ++drawValidationEpoch;
         uniformResources[index] = resource;
         uniformOffsets[index] = offset;
         uniformLengths[index] = length;
@@ -103,6 +129,8 @@ final class CurrentDrawBindings implements SemanticDrawState {
         boolean existingPersistentValue = index < uniformCount;
         if (!existingPersistentValue) ++uniformCount;
         requireSlice(resource, offset, length);
+        if (uniformDynamic[index] && Objects.equals(uniformResources[index], resource)
+                && uniformOffsets[index] == offset && uniformLengths[index] == length) return;
         if (!uniformDynamic[index]) {
             uniformDynamic[index] = true;
             uniformDynamicHadPersistentValue[index] = existingPersistentValue;
@@ -115,13 +143,18 @@ final class CurrentDrawBindings implements SemanticDrawState {
         uniformResources[index] = resource;
         uniformOffsets[index] = offset;
         uniformLengths[index] = length;
+        ++drawValidationEpoch;
     }
 
     void bindTexture(String name, SemanticResourceId textureView, SemanticResourceId sampler) {
         int index = findOrAppendName(name, textureNames, textureCount);
         if (index == textureCount) ++textureCount;
-        textureViews[index] = Objects.requireNonNull(textureView, "textureView");
-        samplers[index] = Objects.requireNonNull(sampler, "sampler");
+        SemanticResourceId checkedView = Objects.requireNonNull(textureView, "textureView");
+        SemanticResourceId checkedSampler = Objects.requireNonNull(sampler, "sampler");
+        if (Objects.equals(textureViews[index], checkedView) && Objects.equals(samplers[index], checkedSampler)) return;
+        textureViews[index] = checkedView;
+        samplers[index] = checkedSampler;
+        ++drawValidationEpoch;
     }
 
     void unbindTexture(String name) {
@@ -137,29 +170,41 @@ final class CurrentDrawBindings implements SemanticDrawState {
         textureNames[textureCount] = null;
         textureViews[textureCount] = null;
         samplers[textureCount] = null;
+        ++drawValidationEpoch;
     }
 
     void setScissor(boolean enabled, int x, int y, int width, int height) {
+        if (scissorEnabled == enabled && scissorX == x && scissorY == y
+                && scissorWidth == width && scissorHeight == height) return;
         scissorEnabled = enabled;
         scissorX = x;
         scissorY = y;
         scissorWidth = width;
         scissorHeight = height;
+        ++drawValidationEpoch;
     }
 
     void validateForDraw(int firstElement, int elementCount, int instanceCount, int firstInstance,
             boolean indexed, IndexEncoding requestedEncoding) {
-        if (pipeline == null || !pipeline.shaders().sourceAvailable() || firstElement < 0 || elementCount < 0
-                || instanceCount <= 0 || firstInstance < 0) {
-            throw new IllegalStateException("Draw state or range is incomplete");
+        if (firstElement < 0 || elementCount < 0 || instanceCount <= 0 || firstInstance < 0) {
+            throw new IllegalStateException("Draw range is incomplete");
         }
-        if (indexed && (indexBuffer == null || indexEncoding != requestedEncoding)) {
-            throw new IllegalStateException("Indexed draw does not match its bound index state");
-        }
-        for (PipelineState.VertexBinding binding : pipeline.vertexBindings()) {
-            if (vertexBufferResources[binding.slot()] == null) {
-                throw new IllegalStateException("Pipeline vertex binding is not populated: " + binding.slot());
+        if (drawValidationEpoch != validatedEpoch || validatedIndexed != indexed
+                || validatedEncoding != requestedEncoding) {
+            if (pipeline == null || !pipeline.shaders().executable()) {
+                throw new IllegalStateException("Draw state lacks a complete linked shader ABI");
             }
+            if (indexed && (indexBuffer == null || indexEncoding != requestedEncoding)) {
+                throw new IllegalStateException("Indexed draw does not match its bound index state");
+            }
+            for (PipelineState.VertexBinding binding : pipeline.vertexBindings()) {
+                if (vertexBufferResources[binding.slot()] == null) {
+                    throw new IllegalStateException("Pipeline vertex binding is not populated: " + binding.slot());
+                }
+            }
+            validatedEpoch = drawValidationEpoch;
+            validatedIndexed = indexed;
+            validatedEncoding = requestedEncoding;
         }
     }
 
@@ -247,8 +292,10 @@ final class CurrentDrawBindings implements SemanticDrawState {
     }
 
     void clearDynamicUniforms() {
+        boolean changed = false;
         for (int index = uniformCount - 1; index >= 0; --index) {
             if (!uniformDynamic[index]) continue;
+            changed = true;
             if (uniformDynamicHadPersistentValue[index]) {
                 uniformResources[index] = uniformPreviousResources[index];
                 uniformOffsets[index] = uniformPreviousOffsets[index];
@@ -258,6 +305,13 @@ final class CurrentDrawBindings implements SemanticDrawState {
                 removeUniform(index);
             }
         }
+        if (changed) ++drawValidationEpoch;
+    }
+
+    @Override
+    public long bindingStateToken() {
+        requireReadable();
+        return drawValidationEpoch;
     }
 
     boolean references(SemanticResourceId id) {
@@ -294,6 +348,8 @@ final class CurrentDrawBindings implements SemanticDrawState {
         Arrays.fill(uniformPreviousOffsets, 0, uniformCount, 0L);
         Arrays.fill(uniformPreviousLengths, 0, uniformCount, 0L);
         uniformCount = 0;
+        vertexBufferCount = 0;
+        ++drawValidationEpoch;
         Arrays.fill(textureNames, 0, textureCount, null);
         Arrays.fill(textureViews, 0, textureCount, null);
         Arrays.fill(samplers, 0, textureCount, null);
@@ -315,11 +371,7 @@ final class CurrentDrawBindings implements SemanticDrawState {
     }
 
     int vertexBufferCountUnchecked() {
-        int count = 0;
-        for (SemanticResourceId resource : vertexBufferResources) {
-            if (resource != null) ++count;
-        }
-        return count;
+        return vertexBufferCount;
     }
 
     int uniformCountUnchecked() {
