@@ -37,7 +37,7 @@ public final class BorrowedCaptureRuntime {
     private static final boolean VERIFY_BINDING_STATE =
             Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
     private static final boolean HIGH_OBSERVATION =
-            Boolean.getBoolean("mcvulkanrt.semantic.audit");
+            Boolean.getBoolean("mcvulkanrt.capture.highObservation");
 
     private final long[] surfaceHits = new long[CaptureSurface.values().length];
     private volatile BorrowedSubmissionObserver observer = BorrowedSubmissionObserver.NOOP;
@@ -398,7 +398,7 @@ public final class BorrowedCaptureRuntime {
                 "NativeImage pixels do not cover the destination region");
         borrowedBytes += requiredBytes;
         if (HIGH_OBSERVATION) {
-            LOGGER.info("G2 physical kind=texture-native-image-write texture={} mip={} layer={} x={} y={} width={} height={} bytes={}",
+            LOGGER.info("G1 physical kind=texture-native-image-write texture={} mip={} layer={} x={} y={} width={} height={} bytes={}",
                     System.identityHashCode(destination), mipLevel, depthOrLayer, destinationX, destinationY,
                     width, height, requiredBytes);
         }
@@ -469,9 +469,15 @@ public final class BorrowedCaptureRuntime {
                 && vertexOffsets.remaining() >= drawCount
                 && (indexType == null || firstIndexOffsets != null && firstIndexOffsets.remaining() >= drawCount),
                 "invalid multi-draw packet");
-        borrowedBytes += (long)counts.remaining() * Integer.BYTES;
-        borrowedBytes += (long)vertexOffsets.remaining() * Integer.BYTES;
-        if (firstIndexOffsets != null) borrowedBytes += (long)firstIndexOffsets.remaining() * Long.BYTES;
+        // GL consumes exactly drawCount records from each array.  Counting the
+        // unused suffix made the ledger report bytes that were never part of
+        // the terminal transaction, which weakened the strict borrowed-input
+        // accounting and obscured real coverage in high-observation reports.
+        borrowedBytes += Math.multiplyExact((long)drawCount, Integer.BYTES);
+        borrowedBytes += Math.multiplyExact((long)drawCount, Integer.BYTES);
+        if (firstIndexOffsets != null) {
+            borrowedBytes += Math.multiplyExact((long)drawCount, Long.BYTES);
+        }
         observer.multiDraw(view, indexType, firstIndexOffsets, counts, vertexOffsets, drawCount);
     }
 
@@ -520,7 +526,6 @@ public final class BorrowedCaptureRuntime {
      * diagnostic; the ordinary render path keeps the previous zero-log cost.
      */
     public void flushTerminalSummary() {
-        if (!HIGH_OBSERVATION) return;
         emitTerminalSummary(true, surfaceHits[CaptureSurface.SUBMIT.ordinal()]);
     }
 
@@ -602,7 +607,7 @@ public final class BorrowedCaptureRuntime {
     }
 
     private void emitTerminalSummary(boolean force, long submissions) {
-        if (!HIGH_OBSERVATION || submissions <= 0L) return;
+        if ((!HIGH_OBSERVATION && !force) || submissions <= 0L) return;
         long passes = surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()];
         long draws = drawCount();
         if (passes <= 0L || draws <= 0L) return;
@@ -616,6 +621,22 @@ public final class BorrowedCaptureRuntime {
                 surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()], resourceCreateCount(), resourceWriteCount(),
                 bindingCount(), surfaceHits[CaptureSurface.PRESENT.ordinal()], borrowedBytes, rejectedEvents,
                 borrowedBytesCopied, gpuCowBytes, deferredBorrow, backgroundBorrowConsumer, verifiedStateChecks);
+        LOGGER.info("terminal capture surfaces={}", surfaceHitSummary());
+    }
+
+    /**
+     * Emits the exact per-surface ledger once per terminal summary.  The
+     * summary is deliberately built only at shutdown or at the bounded high
+     * observation checkpoints, so ordinary rendering never allocates a second
+     * event representation or a diagnostic string per callback.
+     */
+    private String surfaceHitSummary() {
+        StringBuilder summary = new StringBuilder(CaptureSurface.values().length * 20);
+        for (CaptureSurface surface : CaptureSurface.values()) {
+            if (summary.length() != 0) summary.append(',');
+            summary.append(surface.name()).append('=').append(surfaceHits[surface.ordinal()]);
+        }
+        return summary.toString();
     }
 
     private void enter(CaptureSurface surface) {
@@ -659,7 +680,7 @@ public final class BorrowedCaptureRuntime {
     }
 
     /**
-     * Records a physical-chain observation without becoming part of the semantic stream. The
+     * Records a physical-chain observation without becoming part of the terminal event stream. The
      * guard is inside this method so ordinary mode pays only one predictable branch at each
      * physical hook and never allocates diagnostic strings.
      */
@@ -670,7 +691,7 @@ public final class BorrowedCaptureRuntime {
         // every callback to Log4j turns observation into an unbounded allocation queue.  Keep a
         // logarithmic chain sample and rely on the terminal aggregate for exact hit counts.
         if (observation > 2L && (observation & (observation - 1L)) != 0L) return;
-        LOGGER.info("G2 physical-chain observation={} kind={} {}", observation, kind, detail);
+        LOGGER.info("G1 physical-chain observation={} kind={} {}", observation, kind, detail);
     }
 
     private void physicalSlice(String kind, GpuBufferSlice slice, boolean cpuMapped) {

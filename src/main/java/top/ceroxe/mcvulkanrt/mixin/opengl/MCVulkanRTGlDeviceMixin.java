@@ -24,7 +24,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.CaptureResourceKind;
-import top.ceroxe.mcvulkanrt.renderer.RtCaptureCoordinator;
 
 @Mixin(targets = "com.mojang.blaze3d.opengl.GlDevice", remap = false)
 public abstract class MCVulkanRTGlDeviceMixin {
@@ -112,8 +111,9 @@ public abstract class MCVulkanRTGlDeviceMixin {
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$deviceClosed(CallbackInfo callback) {
-        BorrowedCaptureRuntime.get().flushTerminalSummary();
-        RtCaptureCoordinator.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.DEVICE);
+        // The device close is part of the terminal ownership interval and
+        // must be visible in the final aggregate before it is flushed.
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
     }
 }

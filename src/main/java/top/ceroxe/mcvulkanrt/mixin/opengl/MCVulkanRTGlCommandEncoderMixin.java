@@ -22,8 +22,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.CaptureResourceKind;
-import top.ceroxe.mcvulkanrt.renderer.RendererApiRuntime;
-import top.ceroxe.mcvulkanrt.renderer.RtCaptureCoordinator;
 
 @Mixin(targets = "com.mojang.blaze3d.opengl.GlCommandEncoder", remap = false)
 public abstract class MCVulkanRTGlCommandEncoderMixin {
@@ -209,20 +207,14 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
     @Inject(method = "submit", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$submitted(CallbackInfo callback) {
         BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);
-        // The capture fan-out publishes the exact resource transaction above.  RT may only read
-        // it after this native terminal submit has closed; doing so at renderLevel return races
-        // every upload and permanently produces ACCEPTED instead of GPU_READY evidence.
-        RendererApiRuntime.current().terminalCommandsSubmitted();
-        // G3 is intentionally isolated during the G2 audit. Consume the sealed package at the
-        // real terminal boundary without constructing any RT provider or acceleration structure.
-        if (RendererApiRuntime.g3Isolated()) {
-            RtCaptureCoordinator.get().consumeLatestSemanticFramePackageForG2Audit();
-        }
     }
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$encoderClosed(CallbackInfo callback) {
-        BorrowedCaptureRuntime.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.ENCODER);
+        // Publish after the close event so the final surface ledger includes
+        // the complete encoder lifetime rather than a snapshot taken one
+        // callback too early.
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
     }
 }

@@ -39,8 +39,7 @@ public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewSta
                 // back to the complete slice, preserving fail-closed behavior for writers that use
                 // absolute puts instead of the sequential cursor.
                 ByteBuffer committed = data().duplicate();
-                boolean highObservation = Boolean.getBoolean("mcvulkanrt.semantic.audit")
-                        || Boolean.getBoolean("mcvulkanrt.semantic.replay");
+                boolean highObservation = BorrowedCaptureRuntime.highObservationEnabled();
                 if (!highObservation && committed.position() > 0 && committed.position() < committed.capacity()) {
                     committed.flip();
                 } else {

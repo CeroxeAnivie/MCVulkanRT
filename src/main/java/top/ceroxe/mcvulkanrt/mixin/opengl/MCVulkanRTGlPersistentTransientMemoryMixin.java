@@ -36,7 +36,7 @@ public abstract class MCVulkanRTGlPersistentTransientMemoryMixin {
         }
         // PersistentMapping writes directly into its mapped transient allocation and therefore
         // never reaches the fallback upload callback. Publish the borrowed sources at the same
-        // physical return boundary so G2 can own them before copyBufferToTexture consumes them.
+        // physical return boundary while the callback-owned sources are still valid.
         BorrowedCaptureRuntime.get().transientUploaded(sources, callback.getReturnValue(), null, alignment);
     }
 
