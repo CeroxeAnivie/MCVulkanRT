@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Objects;
 
 /** Allocation-light parameter digest shared by the package and the independent callback audit. */
 final class SemanticEventFacts {
@@ -19,6 +20,35 @@ final class SemanticEventFacts {
 
     static long fingerprint(SemanticFramePackage.Event event) {
         return fingerprint(event.kind(), event.values().toArray());
+    }
+
+    /**
+     * Returns the stable semantic portion of an event used by the excluded-event audit.
+     * Borrowed windows and detached payload arrays are transport ownership, not command facts;
+     * retaining them here makes two independent observers disagree solely because they use
+     * different lifetime-safe wrappers for the same callback.
+     */
+    static Object[] excludedValues(SemanticFramePackage.Kind kind, Object... values) {
+        return switch (kind) {
+            case RESOURCE_CONTENT_PROMOTED, RESOURCE_CONTENT_BORROWED,
+                    TEXTURE_CONTENT_PROMOTED, TEXTURE_CONTENT_BORROWED ->
+                    values.length >= 2 ? new Object[] { values[0], values[1] } : values;
+            default -> values;
+        };
+    }
+
+    /** Maps unchanged promotion callbacks to the observation fact used by both observers. */
+    static SemanticFramePackage.Kind excludedFactKind(SemanticFramePackage.Kind kind,
+            SemanticFramePackage.Kind factKind, Object... values) {
+        if (values.length > 1 && values[1] instanceof ContentPromotion promotion && !promotion.changed()) {
+            if (kind == SemanticFramePackage.Kind.RESOURCE_CONTENT_PROMOTED) {
+                return SemanticFramePackage.Kind.RESOURCE_CONTENT_OBSERVED;
+            }
+            if (kind == SemanticFramePackage.Kind.TEXTURE_CONTENT_PROMOTED) {
+                return SemanticFramePackage.Kind.TEXTURE_CONTENT_OBSERVED;
+            }
+        }
+        return factKind;
     }
 
     private static long add(long result, Object value) {
@@ -112,5 +142,48 @@ final class SemanticEventFacts {
         result = SemanticFingerprint.add(result, packet.firstInstance());
         result = SemanticFingerprint.addBoolean(result, packet.indexed());
         return SemanticFingerprint.addObject(result, packet.indexEncoding());
+    }
+
+    /**
+     * Computes the exact draw packet digest directly from the callback state. This is used by
+     * the independent recorder so high observation does not allocate a nested packet graph for
+     * every physical draw merely to compare it with the immutable world draw fact.
+     */
+    static long fingerprintDraw(SemanticFramePackage.Kind kind, SemanticDrawState state,
+            int baseVertex, int firstElement, int elementCount, int instanceCount, int firstInstance,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
+        Objects.requireNonNull(state, "state");
+        long result = fingerprint(kind);
+        result = SemanticFingerprint.addPipeline(result, state.pipeline());
+        result = SemanticFingerprint.add(result, state.vertexBufferCount());
+        for (int index = 0; index < state.vertexBufferCount(); ++index) {
+            result = SemanticFingerprint.add(result, state.vertexBufferSlot(index));
+            result = SemanticFingerprint.addResource(result, state.vertexBufferResource(index));
+            result = SemanticFingerprint.add(result, state.vertexBufferOffset(index));
+            result = SemanticFingerprint.add(result, state.vertexBufferLength(index));
+        }
+        SemanticResourceId indexBuffer = state.indexBuffer();
+        Object indexBinding = indexBuffer == null ? null : java.util.Objects.hash(indexBuffer, indexEncoding);
+        result = add(result, indexBinding);
+        result = SemanticFingerprint.add(result, state.uniformCount());
+        for (int index = 0; index < state.uniformCount(); ++index) {
+            result = add(result, java.util.Objects.hash(state.uniformName(index), state.uniformResource(index),
+                    state.uniformOffset(index), state.uniformLength(index), state.uniformDynamic(index),
+                    state.uniformArrayElement(index)));
+        }
+        result = SemanticFingerprint.add(result, state.textureCount());
+        for (int index = 0; index < state.textureCount(); ++index) {
+            result = add(result, java.util.Objects.hash(state.textureName(index), state.textureView(index),
+                    state.sampler(index), state.textureArrayElement(index)));
+        }
+        result = add(result, java.util.Objects.hash(state.scissorEnabled(), state.scissorX(), state.scissorY(),
+                state.scissorWidth(), state.scissorHeight()));
+        result = SemanticFingerprint.add(result, baseVertex);
+        result = SemanticFingerprint.add(result, firstElement);
+        result = SemanticFingerprint.add(result, elementCount);
+        result = SemanticFingerprint.add(result, instanceCount);
+        result = SemanticFingerprint.add(result, firstInstance);
+        result = SemanticFingerprint.addBoolean(result, indexed);
+        return SemanticFingerprint.addObject(result, indexEncoding);
     }
 }

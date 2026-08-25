@@ -113,9 +113,10 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
     }
 
     /** Exact linked uniform-block member layout, including array and matrix strides. */
-    public record UniformMember(String name, String typeName, int arrayElements, int offset,
+    public record UniformMember(String blockName, String name, String typeName, int arrayElements, int offset,
             int arrayStride, int matrixStride, boolean rowMajor, int byteSize) {
         public UniformMember {
+            Objects.requireNonNull(blockName, "blockName");
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(typeName, "typeName");
             if (name.isBlank() || typeName.isBlank() || arrayElements <= 0 || offset < 0
@@ -123,6 +124,7 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
                 throw new IllegalArgumentException("invalid uniform member layout");
             }
         }
+
     }
 
     /** Explicit push-like ABI. OpenGL programs normally have none, represented by Optional.empty(). */
@@ -151,7 +153,7 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
 
     /** One reflected resource binding, independent of any backend binding-key implementation. */
     public record InterfaceBinding(String name, int set, int binding, UniformKind kind, int arrayElements,
-            boolean dynamic, Set<String> stages, Optional<SemanticFormat> texelFormat) {
+            boolean dynamic, Set<String> stages, Optional<SemanticFormat> texelFormat, int byteSize) {
         public InterfaceBinding {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(kind, "kind");
@@ -159,10 +161,13 @@ public record PipelineState(String label, ShaderProgram shaders, List<VertexBind
             Objects.requireNonNull(texelFormat, "texelFormat");
             stages = Set.copyOf(stages);
             if (name.isBlank() || set < 0 || binding < 0 || arrayElements <= 0 || stages.isEmpty()
+                    || byteSize < 0 || (kind == UniformKind.UNIFORM_BUFFER && byteSize <= 0)
+                    || (kind != UniformKind.UNIFORM_BUFFER && byteSize != 0)
                     || (kind == UniformKind.TEXEL_BUFFER) != texelFormat.isPresent()) {
                 throw new IllegalArgumentException("invalid shader interface binding");
             }
         }
+
     }
 
     public enum Interpolation {

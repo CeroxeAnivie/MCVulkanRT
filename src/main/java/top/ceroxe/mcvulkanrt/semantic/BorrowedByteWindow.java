@@ -65,6 +65,18 @@ public final class BorrowedByteWindow implements AutoCloseable {
         target.put(data.duplicate());
     }
 
+    /**
+     * Transfers the current callback view to the bounded semantic ingress without copying it.
+     * The caller must not use this window after transfer; {@link #close()} becomes a no-op for
+     * the transferred window.  This is the only supported way for a borrowed payload to cross
+     * into the worker-owned reducer.
+     */
+    public BorrowedPayloadLease transferToWorker() {
+        ByteBuffer data = checkedSource();
+        source = null;
+        return BorrowedPayloadLease.transfer(data);
+    }
+
     @Override
     public void close() {
         requireOwner();

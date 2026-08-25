@@ -109,7 +109,7 @@ public final class SemanticCommandStreamSelfTest {
         PipelineState pipeline = new PipelineState("opaque",
                 new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
                         Optional.of("vertex source"), Optional.of("fragment source"), orderedValues, orderedFlags,
-                        List.of(), Optional.empty()),
+                        List.of(), completeShaderInterface()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
@@ -147,7 +147,8 @@ public final class SemanticCommandStreamSelfTest {
 
         PipelineState equivalent = new PipelineState("opaque", new PipelineState.ShaderProgram(
                 "vertex", "fragment", "main", "main", Optional.of("vertex source"), Optional.of("fragment source"),
-                Map.of("FOG", "1", "LIGHT", "2"), Set.of("ALPHA_TEST", "DEPTH_TEST"), List.of(), Optional.empty()),
+                Map.of("FOG", "1", "LIGHT", "2"), Set.of("ALPHA_TEST", "DEPTH_TEST"), List.of(),
+                completeShaderInterface()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
@@ -170,7 +171,7 @@ public final class SemanticCommandStreamSelfTest {
         PipelineState reorderedEquivalent = new PipelineState("opaque",
                 new PipelineState.ShaderProgram("vertex", "fragment", "main", "main",
                         Optional.of("vertex source"), Optional.of("fragment source"), reversedValues, reversedFlags,
-                        List.of(), Optional.empty()),
+                        List.of(), completeShaderInterface()),
                 List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
@@ -228,6 +229,11 @@ public final class SemanticCommandStreamSelfTest {
         fanout.resourceRegistered(new SemanticResourceId(701L), new SemanticResourceDescriptor.Buffer(0L, 16L));
         require(first.resourceRegistrations == 2 && second.resourceRegistrations == 1,
                 "fanout kept forwarding into a closed second sink");
+    }
+
+    private static Optional<PipelineState.ShaderInterface> completeShaderInterface() {
+        return Optional.of(new PipelineState.ShaderInterface(List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), Optional.empty()));
     }
 
     private static void expectFailure(Runnable action, String message) {

@@ -32,7 +32,11 @@ public record RenderPassState(String label, List<ColorAttachment> colorAttachmen
         }
 
         public boolean clear() {
-            return lifecycle.map(value -> value.loadOperation() == LoadOperation.CLEAR).orElse(false);
+            // This predicate runs for every attachment at every pass begin. Read the
+            // already-captured optional directly; Optional.map creates a lambda/holder
+            // shape in some JDK profiles and showed up as a material allocation source
+            // in ordinary smoke.
+            return lifecycle.isPresent() && lifecycle.get().loadOperation() == LoadOperation.CLEAR;
         }
 
         public static ColorAttachment unused() {

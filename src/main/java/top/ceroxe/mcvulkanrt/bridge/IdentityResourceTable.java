@@ -87,6 +87,23 @@ final class IdentityResourceTable {
         return logicalOffset;
     }
 
+    /**
+     * Resolves a resource-relative range back to the backing allocation's
+     * physical coordinate. Semantic events intentionally use logical offsets,
+     * while a borrowed mapped view exposes the complete backing buffer. Keeping
+     * this conversion in the identity table prevents adapters from accidentally
+     * reading the beginning of a backing buffer for a non-zero transient slice.
+     */
+    long bufferPhysicalOffset(Object handle, long logicalOffset, long byteLength) {
+        Entry entry = requireEntry(handle);
+        if (entry.bufferByteSize < 0L) throw new IllegalStateException("Resource handle is not a buffer");
+        if (logicalOffset < 0L || byteLength < 0L
+                || logicalOffset > entry.bufferByteSize - byteLength) {
+            throw new IllegalArgumentException("Buffer range exceeds its logical allocation");
+        }
+        return Math.addExact(entry.bufferBaseOffset, logicalOffset);
+    }
+
     long bufferSize(Object handle) {
         Entry entry = requireEntry(handle);
         if (entry.bufferByteSize < 0L) throw new IllegalStateException("Resource handle is not a buffer");

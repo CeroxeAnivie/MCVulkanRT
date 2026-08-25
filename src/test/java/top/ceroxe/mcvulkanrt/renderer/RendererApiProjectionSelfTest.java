@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.BorrowedByteWindow;
 import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
@@ -18,8 +20,10 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension;
 import top.ceroxe.mcvulkanrt.semantic.VertexLayout;
 import top.ceroxe.mcvulkanrt.semantic.SemanticDrawState;
+import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
 import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
+import top.ceroxe.mcvulkanrt.pipeline.SemanticPackageIngress;
 import top.ceroxe.rt.renderer.api.RenderingSemanticCapabilities;
 import top.ceroxe.rt.renderer.api.TextureFormat;
 import top.ceroxe.rt.renderer.api.AccelerationStructureInstance;
@@ -55,7 +59,9 @@ public final class RendererApiProjectionSelfTest {
         verifyBoundedTlasUpdates();
         verifyCapturedViewOwnership();
         verifyWorldCaptureCoordinator();
+        verifyDelayedSemanticSealDoesNotMixFrames();
         verifyCaptureRetainsClosedDrawResource();
+        verifyCaptureRetainsClosedAttachmentAcrossTerminalBoundary();
         System.out.println("RENDERER_API_PROJECTION_OK");
     }
 
@@ -370,7 +376,13 @@ public final class RendererApiProjectionSelfTest {
         SemanticResourceId vertex = new SemanticResourceId(501L);
         coordinator.resourceRegistered(vertex, new SemanticResourceDescriptor.Buffer(32L, 36L));
         SemanticViewState view = new SemanticViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
-                "AIR", false, identityMatrix(), identityMatrix());
+                "AIR", false, identityMatrix(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identityMatrix(), identityMatrix(), identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
         coordinator.beginWorldFrame(view);
         coordinator.resourceContentBorrowed(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(
                 vertex, 0, 0L, 36L), null, 1L);
@@ -390,6 +402,8 @@ public final class RendererApiProjectionSelfTest {
         SemanticWorldFrame rejected = coordinator.pollLatestWorldFrame().orElseThrow();
         require(!rejected.complete() && rejected.rejection().contains("indirect"),
                 "unsupported indirect draw was silently accepted");
+        require(frame.draws().size() == 1 && frame.draws().get(0).elementCount() == 3,
+                "published world draw arena was mutated by the following frame");
         coordinator.close();
 
         OwnedSemanticAssets owned = new OwnedSemanticAssets(4, 4096);
@@ -419,6 +433,89 @@ public final class RendererApiProjectionSelfTest {
     }
 
     /**
+     * A terminal submit may reach the ingress worker after the next host frame has already
+     * started. The coordinator must reject that next admission without waiting, preserve the
+     * pending immutable world, and reopen only after the worker seals it.
+     */
+    private static void verifyDelayedSemanticSealDoesNotMixFrames() {
+        RtCaptureCoordinator coordinator = new RtCaptureCoordinator(4);
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(4, 4096);
+        coordinator.attachAssets(assets);
+        SemanticFramePackage.Builder builder = new SemanticFramePackage.Builder();
+        builder.attachSourceAssets(assets);
+        CountDownLatch submitEntered = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        CountDownLatch packageReady = new CountDownLatch(1);
+        SemanticPackageIngress ingress = new SemanticPackageIngress(builder, 4, 32,
+                coordinator::semanticIngressOverflow, coordinator::semanticIngressFrameBegan, () -> {
+                    submitEntered.countDown();
+                    try {
+                        if (!releaseWorker.await(5L, TimeUnit.SECONDS)) {
+                            throw new AssertionError("semantic worker delay gate timed out");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError("semantic worker delay gate interrupted", interrupted);
+                    }
+                    coordinator.semanticIngressSubmitted();
+                });
+        coordinator.attachPackageBuilder(builder);
+        coordinator.attachPackageIngress(ingress);
+        coordinator.attachPackageReadyConsumer(frame -> {
+            frame.close();
+            packageReady.countDown();
+        });
+        try {
+            SemanticViewState view = testView();
+            coordinator.beginWorldFrame(view);
+            coordinator.endWorldFrame(64, 64);
+            coordinator.submitted(1L, 1L);
+            ingress.submitted(1L, 1L);
+            ingress.submissionTail();
+            try {
+                require(submitEntered.await(5L, TimeUnit.SECONDS),
+                        "semantic worker did not reach the delayed terminal submit");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("semantic worker delay test interrupted", interrupted);
+            }
+
+            long beginNanos = System.nanoTime();
+            coordinator.beginWorldFrame(view);
+            long admissionNanos = System.nanoTime() - beginNanos;
+            require(admissionNanos < TimeUnit.MILLISECONDS.toNanos(100L),
+                    "Render thread waited for semantic worker during frame admission");
+            coordinator.endWorldFrame(64, 64);
+
+            releaseWorker.countDown();
+            try {
+                require(packageReady.await(5L, TimeUnit.SECONDS),
+                        "pending semantic package was not sealed after worker release");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("semantic package seal test interrupted", interrupted);
+            }
+            coordinator.beginWorldFrame(view);
+            coordinator.endWorldFrame(64, 64);
+        } finally {
+            releaseWorker.countDown();
+            ingress.close();
+            coordinator.close();
+        }
+    }
+
+    private static SemanticViewState testView() {
+        return new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1024.0f,
+                "AIR", false, identityMatrix(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identityMatrix(), identityMatrix(), identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
+    }
+
+    /**
      * The source handle may disappear during a vanilla world interval (for example when a
      * dynamic UBO grows).  G2 must retain its already-owned bytes until provider preparation has
      * consumed the captured frame, then release the hold instead of leaking the resource.
@@ -436,7 +533,13 @@ public final class RendererApiProjectionSelfTest {
             assets.promote(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(vertex, 0, 0L, 36L), borrowed);
         }
         SemanticViewState view = new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f,
-                1024.0f, "AIR", false, identityMatrix(), identityMatrix());
+                1024.0f, "AIR", false, identityMatrix(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identityMatrix(), identityMatrix(), identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
         coordinator.beginWorldFrame(view);
         coordinator.resourceContentBorrowed(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(
                 vertex, 0, 0L, 36L), null, 1L);
@@ -459,11 +562,66 @@ public final class RendererApiProjectionSelfTest {
         coordinator.close();
     }
 
+    /**
+     * CFR retires transient framebuffer storage after LevelRenderer returns, while the encoder
+     * can still present and submit that same world transaction. The coordinator must retain the
+     * view and its parent through that terminal window instead of removing the parent descriptor
+     * between the world snapshot and the present checkpoint.
+     */
+    private static void verifyCaptureRetainsClosedAttachmentAcrossTerminalBoundary() {
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(8, 4096);
+        RtCaptureCoordinator coordinator = new RtCaptureCoordinator(4);
+        coordinator.attachAssets(assets);
+        SemanticResourceId texture = new SemanticResourceId(602L);
+        SemanticResourceId view = new SemanticResourceId(603L);
+        SemanticResourceDescriptor.Texture textureDescriptor = new SemanticResourceDescriptor.Texture(
+                15L, SemanticFormat.RGBA8_UNORM, 1, 1, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
+        SemanticResourceDescriptor.TextureView viewDescriptor = new SemanticResourceDescriptor.TextureView(
+                texture, 0, 1, 0, 1, SemanticTextureViewDimension.TEXTURE_2D,
+                SemanticTextureAspect.COLOR);
+        assets.register(texture, textureDescriptor);
+        assets.register(view, viewDescriptor);
+        coordinator.resourceRegistered(texture, textureDescriptor);
+        coordinator.resourceRegistered(view, viewDescriptor);
+        ByteBuffer bytes = ByteBuffer.allocate(4);
+        try (BorrowedByteWindow borrowed = BorrowedByteWindow.open(bytes)) {
+            assets.promote(new top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice(texture, 0, 0L, 4L), borrowed);
+        }
+
+        coordinator.beginWorldFrame(testView());
+        coordinator.renderTargetWritten(view, top.ceroxe.mcvulkanrt.semantic.SemanticCommandSink.RenderTargetAspect.COLOR,
+                0, top.ceroxe.mcvulkanrt.semantic.SemanticCommandSink.RenderTargetWriteOrigin.DRAW, 1L);
+        coordinator.endWorldFrame(1, 1);
+
+        // The native close order is parent storage first, then the view, before present/submit.
+        assets.close(texture);
+        coordinator.resourceClosed(texture);
+        assets.close(view);
+        coordinator.resourceClosed(view);
+        coordinator.presented(view, 1, 1);
+
+        SemanticWorldFrame frame = coordinator.pollLatestWorldFrame().orElseThrow();
+        require(frame.complete() && frame.resources().containsKey(texture)
+                        && frame.resources().containsKey(view),
+                "terminal attachment close removed a resource fact from the captured world");
+        coordinator.releaseCapturedFrame(frame);
+        require(assets.state().resources() == 0 && assets.state().ownedBytes() == 0L,
+                "terminal attachment capture hold was not released after frame consumption");
+        coordinator.close();
+    }
+
     private static void verifyCapturedViewOwnership() {
         float[] view = identityMatrix();
         float[] viewProjection = identityMatrix();
         SemanticViewState captured = new SemanticViewState(10.0, 20.0, 30.0, 1.0f, 2.0f, 70.0f,
-                2048.0f, "WATER", true, view, viewProjection);
+                2048.0f, "WATER", true, view, SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                view, viewProjection, identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
         view[0] = 99.0f;
         viewProjection[15] = 99.0f;
         require(captured.viewRotation()[0] == 1.0f && captured.viewRotationProjection()[15] == 1.0f,
@@ -473,7 +631,13 @@ public final class RendererApiProjectionSelfTest {
         require(captured.viewRotation()[1] == 0.0f,
                 "captured camera exposed mutable matrix storage");
         expectFailure(() -> new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1.0f,
-                "AIR", false, new float[15], identityMatrix()),
+                "AIR", false, new float[15], SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identityMatrix(), identityMatrix(), identityMatrix(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f)),
                 "invalid camera matrix length was accepted");
 
         RtCaptureCoordinator missing = new RtCaptureCoordinator(1);
@@ -585,7 +749,8 @@ public final class RendererApiProjectionSelfTest {
                         List.of("Sampler0"),
                         List.of(new PipelineState.UniformBinding(
                                 "ModelViewMat", PipelineState.UniformKind.UNIFORM_BUFFER, Optional.empty())))),
-                Optional.empty()),
+                Optional.of(new PipelineState.ShaderInterface(List.of(), List.of(), List.of(), List.of(), List.of(),
+                        List.of(), Optional.empty()))),
                 List.of(new PipelineState.VertexBinding(0, layout)), PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
                         PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),

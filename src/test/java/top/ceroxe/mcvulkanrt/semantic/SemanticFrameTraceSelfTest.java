@@ -179,7 +179,9 @@ public final class SemanticFrameTraceSelfTest {
                 List.of(new VertexLayout.Attribute("Position", 0, 0, SemanticFormat.RGBA32_FLOAT)));
         PipelineState pipeline = new PipelineState("trace-test", new PipelineState.ShaderProgram(
                 "vertex", "fragment", "main", "main", Optional.of("vertex"), Optional.of("fragment"),
-                Map.of(), Set.of(), List.of(), Optional.empty()), List.of(new PipelineState.VertexBinding(0, layout)),
+                Map.of(), Set.of(), List.of(), Optional.of(new PipelineState.ShaderInterface(List.of(), List.of(),
+                        List.of(), List.of(), List.of(), List.of(), Optional.empty()))),
+                List.of(new PipelineState.VertexBinding(0, layout)),
                 PipelineState.PrimitiveTopology.TRIANGLES,
                 new PipelineState.RasterState(PipelineState.PolygonMode.FILL, true,
                         PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),

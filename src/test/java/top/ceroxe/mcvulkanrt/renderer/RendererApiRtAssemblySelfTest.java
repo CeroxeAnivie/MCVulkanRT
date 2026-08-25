@@ -64,7 +64,13 @@ public final class RendererApiRtAssemblySelfTest {
                 (draw, shader, table, assets, index) -> Optional.empty(),
                 (context, table, assets) -> Optional.empty(), 8, 99L);
         SemanticViewState view = new SemanticViewState(0, 0, 0, 0, 0, 70, 1024,
-                "AIR", false, identity(), identity());
+                "AIR", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identity(), identity(), identity(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f,
+                        0f, 1f, 0f, 1f, 1f, 1f));
         SemanticWorldFrame empty = new SemanticWorldFrame(
                 1L, 1, 1, view, true, null, List.of(), Map.of(), 0L);
         top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets emptyAssets =

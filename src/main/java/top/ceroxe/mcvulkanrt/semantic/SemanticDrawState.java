@@ -2,6 +2,15 @@ package top.ceroxe.mcvulkanrt.semantic;
 
 /** Stack-scoped complete state associated with one physical draw callback. */
 public interface SemanticDrawState {
+    /**
+     * Monotonic token for the complete binding state visible to this draw callback. Reducers can
+     * use it to reuse an already frozen binding tuple; external implementations retain the
+     * defensive field comparison by returning the sentinel.
+     */
+    default long bindingStateToken() {
+        return Long.MIN_VALUE;
+    }
+
     PipelineState pipeline();
 
     int vertexBufferCount();

@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.nio.ByteOrder;
 import java.nio.ByteBuffer;
 import java.util.BitSet;
 import java.util.Arrays;
@@ -49,9 +50,10 @@ final class PagedByteStore {
         reserve(additional);
         content = requireContent(key);
         ensurePages(content, capacity, destination.offset(), destination.length());
-        // Read each borrowed range once. The scratch page lets us compare the
-        // previous owned bytes and publish changed bytes without the old
-        // compare-then-copy double scan that ran on every upload.
+        // Unknown pages are written directly from the synchronous borrowed source.  The old
+        // path copied every range through transferScratch before publishing it, which doubled
+        // render-thread memory traffic for the overwhelmingly common first-write case.  Known
+        // pages still use the scratch comparison so equal content keeps its version unchanged.
         if (!copyBorrowedBytesIfChanged(content, destination.offset(), source, 0, length)) {
             return WriteResult.UNCHANGED;
         }
@@ -186,6 +188,31 @@ final class PagedByteStore {
         }
     }
 
+    int readInt(SemanticContentSlice source, long relativeOffset, ByteOrder order) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(order, "order");
+        if (relativeOffset < 0L || relativeOffset > source.length() - 4L) {
+            throw new IllegalArgumentException("Integer read exceeds owned source range");
+        }
+        requireKnown(source);
+        long absolute = Math.addExact(source.offset(), relativeOffset);
+        int first = Byte.toUnsignedInt(byteAt(source.resource(), source.plane(), absolute));
+        int second = Byte.toUnsignedInt(byteAt(source.resource(), source.plane(), absolute + 1L));
+        int third = Byte.toUnsignedInt(byteAt(source.resource(), source.plane(), absolute + 2L));
+        int fourth = Byte.toUnsignedInt(byteAt(source.resource(), source.plane(), absolute + 3L));
+        return order == ByteOrder.BIG_ENDIAN
+                ? (first << 24) | (second << 16) | (third << 8) | fourth
+                : first | (second << 8) | (third << 16) | (fourth << 24);
+    }
+
+    private byte byteAt(SemanticResourceId resource, int plane, long absoluteOffset) {
+        PagedContent content = contentByPlane.get(new ContentKey(resource, plane));
+        if (content == null) throw new IllegalStateException("Content plane is not owned");
+        OwnedPage page = content.pages.get(absoluteOffset / pageSize);
+        if (page == null) throw new IllegalStateException("Content page is not owned");
+        return page.data[(int)(absoluteOffset % pageSize)];
+    }
+
     /**
      * Creates a zero-copy immutable view of the requested ranges.
      *
@@ -258,10 +285,12 @@ final class PagedByteStore {
         }
 
         boolean hasKnown(SemanticContentSlice source) {
+            requireOpen();
             return find(source) != null;
         }
 
         void read(SemanticContentSlice source, ByteBuffer destination) {
+            requireOpen();
             Objects.requireNonNull(source, "source");
             Objects.requireNonNull(destination, "destination");
             FrameSlice value = find(source);
@@ -283,7 +312,26 @@ final class PagedByteStore {
             }
         }
 
+        int readInt(SemanticContentSlice source, long relativeOffset, ByteOrder order) {
+            requireOpen();
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(order, "order");
+            if (relativeOffset < 0L || relativeOffset > source.length() - 4L) {
+                throw new IllegalArgumentException("Integer read exceeds owned frame range");
+            }
+            if (find(source) == null) throw new IllegalStateException("frame view does not contain bytes: " + source);
+            long absolute = Math.addExact(source.offset(), relativeOffset);
+            int first = Byte.toUnsignedInt(byteAt(source, absolute));
+            int second = Byte.toUnsignedInt(byteAt(source, absolute + 1L));
+            int third = Byte.toUnsignedInt(byteAt(source, absolute + 2L));
+            int fourth = Byte.toUnsignedInt(byteAt(source, absolute + 3L));
+            return order == ByteOrder.BIG_ENDIAN
+                    ? (first << 24) | (second << 16) | (third << 8) | fourth
+                    : first | (second << 8) | (third << 16) | (fourth << 24);
+        }
+
         long ownedBytes() {
+            requireOpen();
             long total = 0L;
             for (OwnedPage page : pinnedPages) total = Math.addExact(total, page.data.length);
             return total;
@@ -296,6 +344,18 @@ final class PagedByteStore {
                 if (source.offset() >= value.offset && end <= Math.addExact(value.offset, value.length)) return value;
             }
             return null;
+        }
+
+        private byte byteAt(SemanticContentSlice source, long absolute) {
+            FrameSlice value = find(new SemanticContentSlice(source.resource(), source.plane(), absolute, 1L));
+            if (value == null) throw new IllegalStateException("frame view does not contain byte: " + source);
+            int pageIndex = Math.toIntExact(absolute / owner.pageSize - value.firstPage);
+            OwnedPage page = value.pages.get(pageIndex);
+            return page.data[(int)(absolute % owner.pageSize)];
+        }
+
+        private void requireOpen() {
+            if (closed) throw new IllegalStateException("semantic frame view is closed");
         }
 
         @Override
@@ -469,13 +529,24 @@ final class PagedByteStore {
             OwnedPage page = content.pages.get(absoluteOffset / pageSize);
             int pageOffset = (int)(absoluteOffset % pageSize);
             int chunk = Math.min(length - copied, page.data.length - pageOffset);
-            source.copyTo(sourceOffset + copied, transferScratch, 0, chunk);
             boolean known = page.hasKnownRange(pageOffset, chunk);
-            if (!known || !bytesEqual(page.data, pageOffset, transferScratch, 0, chunk)) {
+            if (!known) {
                 changed = true;
                 page = writablePage(content, absoluteOffset / pageSize);
-                System.arraycopy(transferScratch, 0, page.data, pageOffset, chunk);
+                source.copyTo(sourceOffset + copied, page.data, pageOffset, chunk);
                 page.markKnown(pageOffset, chunk);
+            } else {
+                // Compare while the callback window is still live. The previous path copied
+                // every already-known range into transferScratch before comparing, doubling
+                // render-thread bandwidth and retaining a second transient byte image. A direct
+                // bounded comparison preserves the same fail-closed change proof and only copies
+                // when the source bytes actually differ.
+                if (!source.contentEquals(sourceOffset + copied, page.data, pageOffset, chunk)) {
+                    changed = true;
+                    page = writablePage(content, absoluteOffset / pageSize);
+                    source.copyTo(sourceOffset + copied, page.data, pageOffset, chunk);
+                    page.markKnown(pageOffset, chunk);
+                }
             }
             absoluteOffset += chunk;
             copied += chunk;
@@ -628,6 +699,16 @@ final class PagedByteStore {
         OwnedPage page = content.pages.get(pageIndex);
         if (page == null) throw new IllegalStateException("content page is missing: " + pageIndex);
         if (page.snapshotRefs == 0) return page;
+        /*
+         * A pinned frame view makes the old page live after the current store switches to the
+         * replacement.  The replacement is therefore a real additional ownership charge, even
+         * when the logical destination page already exists.  The old implementation only
+         * reserved pages created by ensurePages(); a write to a pinned page could consequently
+         * push ownedBytes past maximumOwnedBytes and make the later diagnostic state() call throw
+         * on the Render thread.  Reserve before publishing the replacement so the invariant is
+         * maintained at every mutation boundary and the worker can reject the operation cleanly.
+         */
+        reserve(page.charge);
         OwnedPage copy = page.copy();
         content.pages.put(pageIndex, copy);
         detachedPages.add(page);

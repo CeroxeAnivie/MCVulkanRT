@@ -15,7 +15,6 @@ import top.ceroxe.rt.renderer.api.CommandExecutionEvidence;
 import top.ceroxe.rt.renderer.api.FrameCompositionEvidence;
 import top.ceroxe.rt.renderer.api.FramePresentationEvidence;
 import top.ceroxe.rt.renderer.api.FrameCompositionRequest;
-import top.ceroxe.rt.renderer.api.ResourceTransactionEvidence;
 
 /**
  * Render-thread owner for the executable RendererAPI path.
@@ -39,10 +38,6 @@ public final class RendererApiRuntime implements AutoCloseable {
     private final RtCaptureCoordinator coordinator;
     /** Shared latest-only renderer execution path. */
     private final RendererApiExecutionPath executionPath;
-    /** Retained only for compatibility with old diagnostic helpers; never used by terminal path. */
-    private RendererApiFrameProvider.PreparedFrame deferredPrepared;
-    private String lastDeferredReason;
-    private long deferredReadinessChecks;
     private PendingTrace pendingTrace;
     private PendingComposition pendingConsumerComposition;
     /** Final composition identity awaiting the host's real present callback. */
@@ -153,6 +148,25 @@ public final class RendererApiRuntime implements AutoCloseable {
         return current;
     }
 
+    /**
+     * Receives a package after the ingress worker has reduced its terminal submit event. This is
+     * deliberately callable from the semantic worker: the isolated runtime closes the package,
+     * while an active backend forwards it to the bounded renderer worker without touching OpenGL.
+     */
+    public void acceptSemanticFramePackage(SemanticFramePackage frame) {
+        Objects.requireNonNull(frame, "frame");
+        if (!active() || executionPath == null) {
+            frame.close();
+            return;
+        }
+        try {
+            executionPath.offer(frame);
+        } catch (RuntimeException failure) {
+            frame.close();
+            fail("renderer frame admission failed: " + failure);
+        }
+    }
+
     /** Returns whether the RT integration is intentionally unavailable in this build. */
     public static boolean g3Isolated() {
         return G3_ISOLATED;
@@ -255,172 +269,6 @@ public final class RendererApiRuntime implements AutoCloseable {
         }
     }
 
-    /** Consumes exactly one completed world capture after its source transaction has closed. */
-    private void consumeCompletedWorldCapture(RendererApiFrameConsumer.HostFrameTarget target) {
-        if (!Boolean.getBoolean("mcvulkanrt.allowLegacySynchronousRenderer")) {
-            throw new IllegalStateException("synchronous renderer execution path is disabled; use the bounded worker");
-        }
-        if (target == null) {
-            fail("Minecraft main render target has no OpenGL color view after terminal submit");
-            return;
-        }
-        RendererApiFrameProvider.PreparedFrame prepared = null;
-        boolean reservationFinalized = false;
-        boolean traceAccepted = false;
-        try {
-            session.projector().reapCompletedRetirements();
-        } catch (RuntimeException failure) {
-            fail("resource retirement failed: " + failure);
-            close();
-            return;
-        }
-        SemanticFramePackage frame = coordinator.pollLatestSemanticFramePackage().orElse(null);
-        if (frame == null) return;
-        if (!frame.complete()) {
-            frame.close();
-            fail("capture rejected: " + frame.world().rejection());
-            return;
-        }
-        try {
-            // The world coordinator only proves that its own flat snapshot is complete.  The
-            // resource projector has an independent exactness ledger for API formats, uploads,
-            // copies, and lifetime evidence; both must pass before a provider can trace.
-            session.projector().projectionFrameSnapshot().requireComplete();
-            frames.beforePrepare(session.renderer());
-            prepared = frames.prepare(frame).orElse(null);
-            if (prepared == null) {
-                String providerFailure = frames.lastFailure();
-                fail(providerFailure == null || providerFailure.isBlank()
-                        ? "provider did not produce an exact RT frame"
-                        : "provider did not produce an exact RT frame: " + providerFailure);
-                return;
-            }
-            if (prepared.submission().sequence() != frame.sequence()
-                    || prepared.submission().width() != frame.width()
-                    || prepared.submission().height() != frame.height()
-                    || prepared.composition().frameSequence() != frame.sequence()
-                    || prepared.composition().width() != frame.width()
-                    || prepared.composition().height() != frame.height()) {
-                fail("provider returned an RT frame for a different capture sequence or extent");
-                return;
-            }
-            if (prepared.resources().isPresent()) {
-                ResourceTransactionEvidence resources = session.submitProviderResources(
-                        prepared.resources().orElseThrow());
-                if (resources.outcome() != ResourceTransactionEvidence.Outcome.ACCEPTED) {
-                    reservationFinalized = true;
-                    frames.onFrameRejected(prepared, "provider resource transaction rejected: " + resources.detail());
-                    fail("provider resource transaction rejected: " + resources.detail());
-                    return;
-                }
-                frames.onResourcesAccepted(prepared, resources);
-            }
-            Optional<String> unreadable = session.firstUnreadableGeneration(prepared.submission());
-            if (unreadable.isPresent()) {
-                deferredPrepared = prepared;
-                reservationFinalized = true;
-                recordDeferred(unreadable.orElseThrow());
-                return;
-            }
-            CommandExecutionEvidence trace = session.submitRayTracing(prepared.submission());
-            if (!trace.outcome().accepted()) {
-                frames.onFrameRejected(prepared, "RT command rejected: " + trace.detail());
-                reservationFinalized = true;
-                fail("RT command rejected: " + trace.detail());
-                return;
-            }
-            // The RT transaction has escaped to the renderer.  Even if composition or the host
-            // consumer fails below, its AS/output reservations are now real and must not be
-            // rolled back as if the command had never been admitted.
-            traceAccepted = true;
-            reservationFinalized = true;
-            frames.onTraceAccepted(prepared, trace);
-            if (!trace.outcome().outputProduced()) {
-                pendingTrace = new PendingTrace(prepared, trace);
-                lastFailure = "RT trace accepted; waiting for exact OUTPUT_PRODUCED evidence transaction="
-                        + trace.transactionSequence();
-                LOGGER.info("RendererAPI RT trace accepted; composition deferred until OUTPUT_PRODUCED "
-                                + "frameSequence={} transactionSequence={} outcome={}",
-                        frame.sequence(), trace.transactionSequence(), trace.outcome());
-                return;
-            }
-            finishAcceptedTrace(prepared, trace, target);
-        } catch (RuntimeException failure) {
-            if (prepared != null && !traceAccepted && !reservationFinalized) {
-                try {
-                    frames.onFrameRejected(prepared, "RT frame failed before command acceptance: "
-                            + failure.getMessage());
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            fail("RT frame failed: " + failure);
-        } finally {
-            // The capture layer owns promoted bytes only through provider preparation. Once the provider has
-            // materialized its API transaction, source-close notifications may release those
-            // bounded assets without invalidating an in-flight API generation.
-            frame.close();
-        }
-    }
-
-    /**
-     * Rechecks exactly one previously prepared provider frame after a later terminal submission.
-     * The generic command API only permits cross-transaction reads after GPU_READY; dropping the
-     * frame at ACCEPTED would make that contract impossible to satisfy without fabricating
-     * readiness or re-reading expired source input.
-     */
-    private void resumeDeferredFrame(RendererApiFrameConsumer.HostFrameTarget target) {
-        RendererApiFrameProvider.PreparedFrame prepared = deferredPrepared;
-        if (prepared == null) return;
-        if (target == null) {
-            recordDeferred("Minecraft main render target has no OpenGL color view after terminal submit");
-            return;
-        }
-        if (prepared.submission().width() != target.width() || prepared.submission().height() != target.height()) {
-            rejectDeferred("host render target extent changed while RT frame awaited GPU readiness");
-            return;
-        }
-        boolean traceAccepted = false;
-        try {
-            session.projector().reapCompletedRetirements();
-            frames.beforePrepare(session.renderer());
-            Optional<String> unreadable = session.firstUnreadableGeneration(prepared.submission());
-            if (unreadable.isPresent()) {
-                recordDeferred(unreadable.orElseThrow());
-                return;
-            }
-            CommandExecutionEvidence trace = session.submitRayTracing(prepared.submission());
-            if (!trace.outcome().accepted()) {
-                rejectDeferred("RT command rejected: " + trace.detail());
-                return;
-            }
-            traceAccepted = true;
-            deferredPrepared = null;
-            lastDeferredReason = null;
-            deferredReadinessChecks = 0L;
-            frames.onTraceAccepted(prepared, trace);
-            if (!trace.outcome().outputProduced()) {
-                pendingTrace = new PendingTrace(prepared, trace);
-                lastFailure = "RT trace accepted after readiness; waiting for exact OUTPUT_PRODUCED evidence transaction="
-                        + trace.transactionSequence();
-                LOGGER.info("RendererAPI RT trace accepted after readiness; composition deferred until "
-                                + "OUTPUT_PRODUCED frameSequence={} transactionSequence={} outcome={}",
-                        prepared.submission().sequence(), trace.transactionSequence(), trace.outcome());
-                return;
-            }
-            finishAcceptedTrace(prepared, trace, target);
-        } catch (RuntimeException failure) {
-            if (!traceAccepted && deferredPrepared != null) {
-                try {
-                    rejectDeferred("deferred RT frame failed before command acceptance: " + failure.getMessage());
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            fail("deferred RT frame failed: " + failure);
-        }
-    }
-
     /**
      * Polls the one accepted RT transaction without consuming a newer capture. RendererAPI
      * identifies completion by its authoritative transaction sequence, not Minecraft's capture
@@ -518,34 +366,6 @@ public final class RendererApiRuntime implements AutoCloseable {
         LOGGER.info("RendererAPI RT frame accepted sequence={} trace=OUTPUT_PRODUCED composition={} consumer={}",
                 compositionRequest.frameSequence(), composition.outcome(),
                 accepted.consumerSequence().orElse(-1L));
-    }
-
-    /**
-     * Retains every readiness rejection in runtime state while keeping the hot failure path
-     * bounded.  The first distinct cause and each 256th repeated check are WARN records, so the
-     * signal is observable without converting a legitimate fence wait into per-frame log I/O.
-     */
-    private void recordDeferred(String reason) {
-        String checked = Objects.requireNonNull(reason, "deferred reason");
-        deferredReadinessChecks = Math.addExact(deferredReadinessChecks, 1L);
-        boolean changed = !checked.equals(lastDeferredReason);
-        lastDeferredReason = checked;
-        lastFailure = "RT frame deferred until captured resources are GPU-ready: " + checked;
-        if (changed || (deferredReadinessChecks & 255L) == 0L) {
-            LOGGER.warn("RendererAPI RT frame deferred until captured resources are GPU-ready: reason={} checks={}",
-                    checked, deferredReadinessChecks);
-        }
-    }
-
-    /** Releases a provider reservation that can no longer become an exact visible frame. */
-    private void rejectDeferred(String reason) {
-        RendererApiFrameProvider.PreparedFrame prepared = deferredPrepared;
-        deferredPrepared = null;
-        lastDeferredReason = null;
-        deferredReadinessChecks = 0L;
-        if (prepared == null) return;
-        frames.onFrameRejected(prepared, reason);
-        fail(reason);
     }
 
     /**
@@ -777,7 +597,6 @@ public final class RendererApiRuntime implements AutoCloseable {
         closed = true;
         if (current == this) current = DORMANT;
         coordinator.disable();
-        rejectDeferred("RendererAPI runtime closed before deferred frame became GPU-ready");
         executionPath.close();
         pendingComposition = null;
         pendingCompositionEvidence = null;

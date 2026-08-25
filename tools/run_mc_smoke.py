@@ -36,7 +36,9 @@ from typing import Iterable, Sequence
 
 
 GATES = ("g1", "g2", "g3")
-DEFAULT_GATE_STAGE = "g3"
+# G3 remains an explicit takeover gate while its runtime is isolated.  A
+# zero-argument smoke therefore validates the active G2 contract by default.
+DEFAULT_GATE_STAGE = "g2"
 DEFAULT_TIMEOUT_SECONDS = 40.0
 DEFAULT_MAX_HEAP = "5G"
 MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
@@ -46,6 +48,15 @@ WORLD_STARTUP_TIMEOUT_SECONDS = 90.0
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 DEFAULT_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_CANDIDATE_NAME = "MCVulkanRT-0.1.0.jar"
+
+
+def default_version_directory() -> Path:
+    """Return the canonical local test version without requiring CLI state."""
+    override = os.environ.get("MCVULKANRT_VERSION_DIR", "").strip()
+    if override:
+        return Path(override)
+    user_segment = "".join(chr(code_point) for code_point in (0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
+    return Path("D:/") / user_segment / "soft/games/mc/HMCL/.minecraft/versions/26.2-RT-TEST"
 
 TERMINAL_RELAY_MARKER = "terminal submission relay active from first mixin hit"
 TERMINAL_CAPTURE_MARKER = "terminal capture:"
@@ -157,7 +168,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     force_utf8_stdio()
     args = parse_args(arguments)
     validate_arguments(args)
-    version_dir = args.version_dir.expanduser().resolve()
+    version_dir = (args.version_dir or default_version_directory()).expanduser().resolve()
     metadata_path = version_dir / f"{version_dir.name}.json"
     if not metadata_path.is_file():
         fail(f"version json not found: {metadata_path}")
@@ -207,6 +218,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "-XX:NativeMemoryTracking=summary",
         "-Dmcvulkanrt.capture.verifyBindingState=" + str(semantic_verification).lower(),
         "-Dmcvulkanrt.semantic.capture=true",
+        # World-load registration is part of the ordinary producer. Keep both modes on the
+        # same bounded ingress so high observation cannot hide ordinary-mode overflow.
+        "-Dmcvulkanrt.semantic.ingress.chunks=256",
+        "-Dmcvulkanrt.semantic.ingress.slots=8192",
         *(["-Dmcvulkanrt.semantic.replay=true"] if semantic_verification else []),
         *(["-Dmcvulkanrt.rt.builtin=true", "-Dmcvulkanrt.rt.enabled=true"] if runtime_requested else []),
         *( ["-Dmcvulkanrt.semantic.tracePath=" + str(trace_path),
@@ -241,7 +256,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a 40-second Minecraft G1/G2/G3 smoke test.")
-    parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
+    parser.add_argument("--version-dir", type=Path,
+                        help="HMCL/Fabric version directory; defaults to the canonical local 26.2 test install.")
     parser.add_argument("--gate-stage", choices=GATES, default=DEFAULT_GATE_STAGE,
                         help="g1 relay, g2 generic semantic convergence, or g3 RT takeover.")
     parser.add_argument("--high-observation", action="store_true",
@@ -710,10 +726,19 @@ def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,
     reason = relay_reason(log, require_terminal=(stage == "g1" or high_observation))
     if reason or stage == "g1":
         return reason
+    # Ordinary G2 is the production semantic path. It must still publish a
+    # healthy aggregate (draw work, resources, ownership pages and no retained
+    # history), but package seals, ordered replay and coverage are deliberately
+    # reserved for the paired high-observation run. Requiring a seal here would
+    # turn the performance run into a diagnostic run and falsely report a
+    # normal package as missing proof.
+    if stage == "g2" and not high_observation:
+        return semantic_reason(log, require_package=False, require_aggregate=True)
     # G2 isolation emits one durable package-seal line per captured world.  G3
     # consumes that same package directly, so its runtime gate has independent
     # accepted/visible evidence instead of the isolation-only summary line.
-    reason = semantic_reason(log, require_package=(stage == "g2"))
+    reason = semantic_reason(log, require_package=(stage == "g2"),
+                             require_aggregate=(high_observation or stage == "g3"))
     if reason or stage == "g2":
         if not reason and high_observation:
             return high_observation_reason(log, trace_path, java, candidate)
@@ -740,24 +765,35 @@ def relay_reason(log: str, require_terminal: bool = True) -> str:
     return ""
 
 
-def semantic_reason(log: str, require_package: bool = True) -> str:
+def semantic_reason(log: str, require_package: bool = True, require_aggregate: bool = True) -> str:
     if require_package:
         package_reason = semantic_package_reason(log)
         if package_reason:
             return package_reason
+    if not require_aggregate:
+        return ""
     line = latest_log_line(log, SEMANTIC_STREAM_MARKER)
     if line is None:
         return "semanticStreamAggregateMissing"
     fields = numeric_fields(line, (
         "submissions", "directDraws", "indirectDraws", "resourcesLive", "resourcesRegistered",
-        "sourceBytesCopied", "ownedBytes", "history", "deferred", "replayCommands", "replayDynamicPending",
+        "resourcesClosed", "sourceBytesCopied", "ownedBytes", "history", "deferred", "replayCommands",
+        "replayDynamicPending",
     ))
     if fields is None:
         return "semanticStreamAggregateMalformed"
     if fields["submissions"] <= 0 or fields["directDraws"] + fields["indirectDraws"] <= 0:
         return "semanticStreamHasNoDrawWork"
-    if fields["resourcesRegistered"] <= 0 or fields["resourcesLive"] <= 0:
+    if fields["resourcesRegistered"] <= 0:
         return "semanticStreamHasNoResources"
+    terminal = re.search(r"\bterminal=(true|false)\b", line, re.IGNORECASE)
+    terminal_summary = terminal is not None and terminal.group(1).lower() == "true"
+    if fields["resourcesLive"] <= 0 and not terminal_summary:
+        return "semanticStreamHasNoResources"
+    if terminal_summary and fields["resourcesLive"] != 0:
+        return "semanticTerminalResourceCountNotClosed"
+    if terminal_summary and fields["resourcesClosed"] < fields["resourcesRegistered"]:
+        return "semanticTerminalResourcesRemainOpen"
     if fields["history"] != 0 or fields["deferred"] != 0 or fields["replayDynamicPending"] != 0:
         return "semanticStreamRetainsUnconsumedHistory"
     pages = latest_log_line(log, SEMANTIC_PAGES_MARKER)

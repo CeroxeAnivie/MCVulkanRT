@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,6 +21,7 @@ import top.ceroxe.rt.renderer.api.ShaderProgram;
 import top.ceroxe.rt.renderer.api.ShaderReflection;
 import top.ceroxe.rt.renderer.api.ShaderStage;
 import top.ceroxe.mcvulkanrt.semantic.BorrowedByteWindow;
+import top.ceroxe.mcvulkanrt.semantic.SemanticEnvironmentState;
 import top.ceroxe.mcvulkanrt.semantic.OwnedSemanticAssets;
 import top.ceroxe.mcvulkanrt.semantic.PipelineState;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
@@ -67,11 +69,38 @@ public final class RendererApiRtCapturedResolversSelfTest {
                 "Transform", 0L, RendererApiRtCapturedResolvers.MatrixEncoding.ROW_MAJOR_4X4,
                 RendererApiRtCapturedResolvers.ByteOrderMode.LITTLE_ENDIAN, 0x100, 0, false, false));
         new RendererApiRtCapturedResolvers.FrameSpec(900L, 3, FrameOutputFormat.SDR_RGBA8, Map.of(), () -> true);
+        float[] viewMatrix = identity();
+        viewMatrix[0] = 2.0f;
+        viewMatrix[5] = 3.0f;
+        viewMatrix[10] = 4.0f;
+        SemanticEnvironmentState environment = new SemanticEnvironmentState("WATER", 0.1f, 0.2f, 0.3f, 0.4f,
+                1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f);
         SemanticViewState view = new SemanticViewState(1.0, 2.0, 3.0, 4.0f, 5.0f, 70.0f, 1024.0f,
-                "AIR", false, identity(), identity());
-        ByteBuffer framePayload = RendererApiRtFramePayloads.cameraStateV1(view);
-        require(framePayload.remaining() == RendererApiRtFramePayloads.CAMERA_STATE_V1_BYTES,
+                "AIR", false, viewMatrix, SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identity(), identity(), identity(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                environment);
+        ByteBuffer framePayload = RendererApiRtFramePayloads.cameraStateV3(view);
+        require(framePayload.remaining() == RendererApiRtFramePayloads.CAMERA_STATE_V3_BYTES,
                 "frame payload size is not stable");
+        require(framePayload.order() == ByteOrder.LITTLE_ENDIAN && framePayload.getFloat(40) == 2.0f
+                        && framePayload.getFloat(60) == 3.0f && framePayload.getFloat(80) == 4.0f,
+                "complete view matrix was not encoded at the canonical payload offset");
+        require(framePayload.getInt(296) == SemanticViewState.MatrixLayout.COLUMN_MAJOR.ordinal(),
+                "matrix layout was not encoded");
+        int fogTypeLengthOffset = 384;
+        require(framePayload.getInt(fogTypeLengthOffset) == "WATER".getBytes(StandardCharsets.UTF_8).length,
+                "fog type length was not encoded");
+        int fogValuesOffset = fogTypeLengthOffset + 4 + "WATER".getBytes(StandardCharsets.UTF_8).length;
+        require(framePayload.getFloat(fogValuesOffset) == 0.1f
+                        && framePayload.getFloat(fogValuesOffset + 16) == 1.0f
+                        && framePayload.getFloat(fogValuesOffset + 20) == 2.0f
+                        && framePayload.getFloat(fogValuesOffset + 28) == 4.0f
+                        && framePayload.getFloat(fogValuesOffset + 32) == 5.0f
+                        && framePayload.getFloat(fogValuesOffset + 36) == 6.0f,
+                "fog/environment facts were not encoded in the frame payload");
         var metadataGeneration = ResourceGenerationKey.of(
                 RendererApiRtFrameDataResource.create(0x7ffe_0000L, ResourceVersion.initial(), 64).buffer());
         var replacementGeneration = ResourceGenerationKey.of(

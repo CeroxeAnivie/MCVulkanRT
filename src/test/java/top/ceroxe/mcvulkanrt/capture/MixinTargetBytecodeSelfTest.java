@@ -67,6 +67,7 @@ public final class MixinTargetBytecodeSelfTest {
                 {"copyTextureToTexture", "(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/textures/GpuTexture;IIIIIII)V"},
                 {"presentTexture", "(Lcom/mojang/blaze3d/textures/GpuTextureView;II)V"},
                 {"drawFromBuffers", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;IIILcom/mojang/blaze3d/IndexType;Lcom/mojang/blaze3d/opengl/GlRenderPipeline;II)V"},
+                {"executeDraw", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;IIILcom/mojang/blaze3d/IndexType;II)V"},
                 {"executeDraws", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;Lorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;I)V"},
                 {"executeDrawIndirect", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;Lcom/mojang/blaze3d/opengl/GlBuffer;JI)V"},
                 {"lambda$executeDrawMultiple$0", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Ljava/lang/String;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;)V"},
@@ -77,8 +78,9 @@ public final class MixinTargetBytecodeSelfTest {
         requireMethods(shape, methods);
 
         String validateDraw = ENCODER + ".validateDraw(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;)V";
-        requireInvocation(shape, "executeDraws", methods[15][1], validateDraw);
-        requireInvocation(shape, "executeDrawIndirect", methods[16][1], validateDraw);
+        requireInvocation(shape, "executeDraw", methods[15][1], validateDraw);
+        requireInvocation(shape, "executeDraws", methods[16][1], validateDraw);
+        requireInvocation(shape, "executeDrawIndirect", methods[17][1], validateDraw);
         return methods.length;
     }
 

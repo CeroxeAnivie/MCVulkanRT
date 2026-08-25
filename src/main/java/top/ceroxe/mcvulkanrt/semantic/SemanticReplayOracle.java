@@ -1,6 +1,9 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -56,7 +59,15 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private long submissions;
     private long lastSubmitIndex = -1L;
     private long currentFingerprint = SemanticFingerprint.begin();
+    /**
+     * PipelineState is immutable and reused by the draw stream.  Expanding its linked shader
+     * maps for every draw made high-observation replay allocate a temporary Map entry array per
+     * draw.  Keep one digest per identity; the cache is bounded by the pipeline catalog limit and
+     * is cleared with the oracle state, so it cannot become a second command history.
+     */
+    private final Map<PipelineState, Long> pipelineFingerprints = new IdentityHashMap<>();
     private long lastSubmissionFingerprint;
+    private long lastFrameViewFingerprint;
     private long lastSubmissionCommandCount;
     private boolean traceAwaitingSeal;
     private boolean clearWriteWindow;
@@ -70,6 +81,12 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     private int pendingPresentedWidth;
     private int pendingPresentedHeight;
     private long currentCommandKinds;
+
+    @Override
+    public void frameView(SemanticViewState view) {
+        lastFrameViewFingerprint = SemanticFingerprint.addView(SemanticFingerprint.begin(),
+                Objects.requireNonNull(view, "view"));
+    }
 
     public SemanticReplayOracle(int maximumResources, boolean includeContentBytes) {
         this(maximumResources, 256, includeContentBytes);
@@ -111,7 +128,19 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
     @Override
     public void resourceContentPromoted(SemanticContentSlice slice, ContentPromotion promotion,
             BorrowedByteWindow source) {
-        command(RESOURCE_WRITE);
+        resourceContentPromoted(slice, promotion, source, true);
+    }
+
+    @Override
+    public void resourceContentPromotedForCopy(SemanticContentSlice slice, ContentPromotion promotion,
+            BorrowedByteWindow source) {
+        resourceContentPromoted(slice, promotion, source, false);
+    }
+
+    private void resourceContentPromoted(SemanticContentSlice slice, ContentPromotion promotion,
+            BorrowedByteWindow source, boolean physicalCommand) {
+        if (physicalCommand) command(RESOURCE_WRITE);
+        else requireSourceOpen();
         Objects.requireNonNull(source, "source");
         resources.requireContentLength(slice, source.length());
         resources.observePromotion(slice, promotion);
@@ -343,9 +372,9 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         command(PIPELINE);
         requirePass();
         Objects.requireNonNull(pipeline, "pipeline");
-        if (!pipeline.shaders().sourceAvailable()) throw new IllegalStateException("Pipeline source is incomplete");
+        if (!pipeline.shaders().executable()) throw new IllegalStateException("Pipeline linked ABI is incomplete");
         bindings.bindPipeline(pipeline);
-        currentFingerprint = SemanticFingerprint.addObject(currentFingerprint, pipeline);
+        currentFingerprint = SemanticFingerprint.add(currentFingerprint, pipelineFingerprint(pipeline));
     }
 
     @Override
@@ -454,7 +483,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         command(DRAW);
         requirePass();
         validateDraw(state, firstElement, elementCount, instanceCount, firstInstance, indexed, indexEncoding);
-        currentFingerprint = SemanticFingerprint.addDrawState(currentFingerprint, state);
+        currentFingerprint = addDrawStateFingerprint(currentFingerprint, state);
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, baseVertex);
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, firstElement);
         currentFingerprint = SemanticFingerprint.add(currentFingerprint, elementCount);
@@ -468,6 +497,46 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         drawWriteWindow = elementCount > 0;
     }
 
+    private long pipelineFingerprint(PipelineState pipeline) {
+        Long cached = pipelineFingerprints.get(pipeline);
+        if (cached != null) return cached;
+        long digest = SemanticFingerprint.addObject(SemanticFingerprint.begin(), pipeline);
+        pipelineFingerprints.put(pipeline, digest);
+        return digest;
+    }
+
+    /** Adds a draw fact without re-expanding the immutable linked pipeline metadata. */
+    private long addDrawStateFingerprint(long current, SemanticDrawState state) {
+        long result = SemanticFingerprint.add(current, pipelineFingerprint(state.pipeline()));
+        result = SemanticFingerprint.add(result, state.vertexBufferCount());
+        for (int index = 0; index < state.vertexBufferCount(); ++index) {
+            result = SemanticFingerprint.add(result, state.vertexBufferSlot(index));
+            result = SemanticFingerprint.addResource(result, state.vertexBufferResource(index));
+            result = SemanticFingerprint.add(result, state.vertexBufferOffset(index));
+            result = SemanticFingerprint.add(result, state.vertexBufferLength(index));
+        }
+        result = SemanticFingerprint.addResource(result, state.indexBuffer());
+        result = SemanticFingerprint.addObject(result, state.indexEncoding());
+        result = SemanticFingerprint.add(result, state.uniformCount());
+        for (int index = 0; index < state.uniformCount(); ++index) {
+            result = SemanticFingerprint.addText(result, state.uniformName(index));
+            result = SemanticFingerprint.addResource(result, state.uniformResource(index));
+            result = SemanticFingerprint.add(result, state.uniformOffset(index));
+            result = SemanticFingerprint.add(result, state.uniformLength(index));
+        }
+        result = SemanticFingerprint.add(result, state.textureCount());
+        for (int index = 0; index < state.textureCount(); ++index) {
+            result = SemanticFingerprint.addText(result, state.textureName(index));
+            result = SemanticFingerprint.addResource(result, state.textureView(index));
+            result = SemanticFingerprint.addResource(result, state.sampler(index));
+        }
+        result = SemanticFingerprint.addBoolean(result, state.scissorEnabled());
+        result = SemanticFingerprint.add(result, state.scissorX());
+        result = SemanticFingerprint.add(result, state.scissorY());
+        result = SemanticFingerprint.add(result, state.scissorWidth());
+        return SemanticFingerprint.add(result, state.scissorHeight());
+    }
+
     @Override
     public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
             boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
@@ -477,7 +546,7 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         resources.requireBufferRange(commandBuffer, offset, Math.multiplyExact((long)drawCount,
                 indexed ? 20L : 16L));
         validateDraw(state, 0, 0, 1, 0, indexed, indexEncoding);
-        long result = SemanticFingerprint.addDrawState(currentFingerprint, state);
+        long result = addDrawStateFingerprint(currentFingerprint, state);
         result = SemanticFingerprint.addResource(result, commandBuffer);
         result = SemanticFingerprint.add(result, offset);
         result = SemanticFingerprint.add(result, drawCount);
@@ -487,6 +556,35 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         bindings.clearDynamicUniforms();
         dynamicUniformPending = false;
         drawWriteWindow = drawCount > 0;
+    }
+
+    @Override
+    public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, List<SemanticDrawPacket> decodedDraws) {
+        indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding, decodedDraws, false);
+    }
+
+    @Override
+    public void indirectDraw(SemanticDrawState state, SemanticResourceId commandBuffer, long offset, int drawCount,
+            boolean indexed, SemanticDrawState.IndexEncoding indexEncoding, List<SemanticDrawPacket> decodedDraws,
+            boolean decodeComplete) {
+        Objects.requireNonNull(decodedDraws, "decodedDraws");
+        indirectDraw(state, commandBuffer, offset, drawCount, indexed, indexEncoding);
+        if (!decodeComplete) throw new IllegalStateException("Replay indirect command bytes were not decoded");
+        if (decodedDraws.size() > drawCount) {
+            throw new IllegalStateException("Replay indirect child count exceeds packet draw count");
+        }
+        for (SemanticDrawPacket child : decodedDraws) {
+            if (child.indexed() != indexed || child.indexEncoding() != indexEncoding
+                    || !child.pipeline().equals(state.pipeline())) {
+                throw new IllegalStateException("Replay indirect child state diverged from packet state");
+            }
+            if (!bindings.matches(child.stateView())) {
+                throw new IllegalStateException("Replay indirect child bindings diverged from packet state");
+            }
+            validateDraw(child.stateView(), child.firstElement(), child.elementCount(), child.instanceCount(),
+                    child.firstInstance(), child.indexed(), child.indexEncoding());
+        }
     }
 
     @Override
@@ -611,12 +709,16 @@ public final class SemanticReplayOracle implements SemanticCommandSink {
         return lastSubmissionFingerprint;
     }
 
+    public long lastFrameViewFingerprint() {
+        return lastFrameViewFingerprint;
+    }
+
     private void validateDraw(SemanticDrawState state, int firstElement, int elementCount, int instanceCount,
             int firstInstance, boolean indexed, SemanticDrawState.IndexEncoding indexEncoding) {
         Objects.requireNonNull(state, "state");
         if (firstElement < 0 || elementCount < 0 || instanceCount <= 0 || firstInstance < 0
                 || indexed != (indexEncoding != null) || state.pipeline() == null
-                || !state.pipeline().shaders().sourceAvailable()) {
+                || !state.pipeline().shaders().executable()) {
             throw new IllegalStateException("Replay draw range or executable state is invalid");
         }
         if (indexed && (state.indexBuffer() == null || state.indexEncoding() != indexEncoding)) {

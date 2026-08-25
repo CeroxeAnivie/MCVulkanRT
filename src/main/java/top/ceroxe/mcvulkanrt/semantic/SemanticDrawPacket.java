@@ -61,6 +61,36 @@ public record SemanticDrawPacket(PipelineState pipeline, List<VertexBinding> ver
     }
 
     /**
+     * Converts the coordinator's compact immutable world fact only when a consumer actually
+     * replays an ordinary package.  The render-thread recorder can therefore retain ordering
+     * without allocating the nested packet graph for every draw.
+     */
+    public static SemanticDrawPacket fromWorldDraw(SemanticWorldFrame.Draw source) {
+        Objects.requireNonNull(source, "source");
+        ArrayList<VertexBinding> vertices = new ArrayList<>(source.vertexBuffers().size());
+        for (SemanticWorldFrame.BufferBinding binding : source.vertexBuffers()) {
+            vertices.add(new VertexBinding(binding.slot(), binding.resource(), binding.offset(), binding.length()));
+        }
+        ArrayList<UniformBinding> uniforms = new ArrayList<>(source.uniforms().size());
+        for (SemanticWorldFrame.UniformBinding binding : source.uniforms()) {
+            uniforms.add(new UniformBinding(binding.name(), binding.resource(), binding.offset(), binding.length(),
+                    binding.dynamic(), binding.arrayElement()));
+        }
+        ArrayList<TextureBinding> textures = new ArrayList<>(source.textures().size());
+        for (SemanticWorldFrame.TextureBinding binding : source.textures()) {
+            textures.add(new TextureBinding(binding.name(), binding.textureView(), binding.sampler(),
+                    binding.arrayElement()));
+        }
+        IndexBinding index = source.indexBuffer() == null ? null
+                : new IndexBinding(source.indexBuffer(), Objects.requireNonNull(source.indexEncoding(), "indexEncoding"));
+        return new SemanticDrawPacket(source.pipeline(), vertices, index, uniforms, textures,
+                new ScissorState(source.scissorEnabled(), source.scissorX(), source.scissorY(),
+                        source.scissorWidth(), source.scissorHeight()), source.baseVertex(), source.firstElement(),
+                source.elementCount(), source.instanceCount(), source.firstInstance(), source.indexed(),
+                source.indexEncoding());
+    }
+
+    /**
      * Rehydrates the callback-facing state contract without exposing any source callback object.
      * This is used only when a sealed package is deliberately replayed into a backend projector;
      * all values come from this immutable packet and therefore cannot observe a later draw.

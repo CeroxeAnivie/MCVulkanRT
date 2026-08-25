@@ -12,6 +12,10 @@ public final class SemanticFramePackageSelfTest {
     private SemanticFramePackageSelfTest() {
     }
 
+    private static SemanticEnvironmentState environment() {
+        return new SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, 1f, 1f);
+    }
+
     public static void main(String[] args) {
         SemanticResourceId buffer = new SemanticResourceId(11L);
         SemanticResourceDescriptor.Buffer descriptor = new SemanticResourceDescriptor.Buffer(0L, 64L);
@@ -30,7 +34,12 @@ public final class SemanticFramePackageSelfTest {
         independent.submitted(3L, 1L);
         List<SemanticFramePackage.Kind> independentlyObserved = independent.currentFrameEvents();
         SemanticViewState view = new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                70.0f, 1024.0f, "test", false, identity(), identity());
+                70.0f, 1024.0f, "test", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identity(), identity(), identity(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0),
+                new SemanticEnvironmentState("NONE", 0f, 0f, 0f, 1f, 0f, 1f, 0f, 1f, 1f, 1f));
         SemanticWorldFrame world = new SemanticWorldFrame(
                 7L, 1, 1, view, true, null, List.of(),
                 Map.of(buffer, new SemanticWorldFrame.ResourceFact(buffer, descriptor, -1L)), 1L);
@@ -47,6 +56,7 @@ public final class SemanticFramePackageSelfTest {
         require(replay.events().equals(List.of(SemanticFramePackage.Kind.RESOURCE_REGISTERED,
                         SemanticFramePackage.Kind.SUBMITTED)),
                 "sealed package replay did not preserve baseline/current order");
+        verifyFrameFactsReachReplayAndFingerprint(frame, world, assets, buffer, descriptor, view);
         frame.close();
         frame.close();
         try {
@@ -63,7 +73,48 @@ public final class SemanticFramePackageSelfTest {
         verifyRenderTargetCoverageAcrossPackages();
         verifyDrawReadsOnlyReferencedVertexRange();
         verifyCommandIntervalClosureIsRequired();
+        verifyGenerationProvenanceSurvivesSourceClose();
         System.out.println("SEMANTIC_FRAME_PACKAGE_OK");
+    }
+
+    private static void verifyFrameFactsReachReplayAndFingerprint(SemanticFramePackage frame,
+            SemanticWorldFrame world, OwnedSemanticAssets assets, SemanticResourceId buffer,
+            SemanticResourceDescriptor.Buffer descriptor, SemanticViewState view) {
+        final SemanticViewState[] replayed = new SemanticViewState[1];
+        frame.replayTo(new SemanticCommandSink() {
+            @Override public void frameView(SemanticViewState value) { replayed[0] = value; }
+        });
+        require(replayed[0] != null && replayed[0].matrixLayout() == SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                "replay omitted the captured matrix layout");
+        require(replayed[0].viewMatrix()[0] == view.viewMatrix()[0],
+                "replay omitted the complete view matrix");
+        require("NONE".equals(replayed[0].environment().fogType())
+                        && replayed[0].environment().cloudEnd() == view.environment().cloudEnd(),
+                "replay omitted fog/environment facts");
+
+        float[] alteredMatrix = identity();
+        alteredMatrix[0] = 2.0f;
+        SemanticEnvironmentState alteredEnvironment = new SemanticEnvironmentState(
+                "WATER", 0.25f, 0.5f, 0.75f, 0.9f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+        SemanticViewState alteredView = new SemanticViewState(view.x(), view.y(), view.z(), view.xRotation(),
+                view.yRotation(), view.fieldOfView(), view.depthFar(), view.medium(), view.detached(), alteredMatrix,
+                view.matrixLayout(), view.viewRotation(), view.viewRotationProjection(), view.projectionMatrix(),
+                view.depthConvention(), view.framebufferOrigin(), view.viewport(), alteredEnvironment);
+        SemanticWorldFrame alteredWorld = new SemanticWorldFrame(world.sequence(), world.width(), world.height(),
+                alteredView, true, null, List.of(),
+                Map.of(buffer, new SemanticWorldFrame.ResourceFact(buffer, descriptor, -1L)), 1L);
+        SemanticFramePackage.Builder alteredBuilder = new SemanticFramePackage.Builder();
+        alteredBuilder.resourceRegistered(buffer, descriptor);
+        alteredBuilder.begin(world.sequence());
+        alteredBuilder.closeCommandInterval();
+        alteredBuilder.submitted(3L, 1L);
+        SemanticFramePackage altered = alteredBuilder.seal(alteredWorld, assets);
+        try {
+            require(frame.frameFingerprint() != altered.frameFingerprint(),
+                    "frame fingerprint ignored matrix/environment facts");
+        } finally {
+            altered.close();
+        }
     }
 
     /** A large persistent backing allocation must not make a one-vertex draw incomplete. */
@@ -121,7 +172,11 @@ public final class SemanticFramePackageSelfTest {
         builder.presented(buffer, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(71L, 1, 1,
                 new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 1.0f,
-                        "large-backing", false, identity(), identity()), true, null, List.of(worldDraw),
+                        "large-backing", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()), true, null, List.of(worldDraw),
                 Map.of(buffer, new SemanticWorldFrame.ResourceFact(buffer, descriptor, 1L)), 1L), assets);
         require(frame.complete(), "draw coverage incorrectly required the entire backing allocation");
         frame.close();
@@ -134,12 +189,58 @@ public final class SemanticFramePackageSelfTest {
         builder.presented(new SemanticResourceId(720L), 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
                 72L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "missing-close", false, identity(), identity()),
+                        70.0f, 1.0f, "missing-close", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(), 1L), new OwnedSemanticAssets(2, 64L));
         require(!frame.complete(), "unclosed command interval was accepted as complete");
         require(frame.rejections().stream().anyMatch(rejection ->
                         rejection.reason().equals("COMMAND_INTERVAL_NOT_CLOSED")),
                 "unclosed command interval did not produce a rejection");
+        frame.close();
+    }
+
+    /** A detached package must resolve attachment provenance after both source handles are closed. */
+    private static void verifyGenerationProvenanceSurvivesSourceClose() {
+        SemanticResourceId texture = new SemanticResourceId(81L);
+        SemanticResourceId view = new SemanticResourceId(82L);
+        SemanticResourceDescriptor.Texture textureDescriptor = new SemanticResourceDescriptor.Texture(
+                0L, SemanticFormat.RGBA8_UNORM, 2, 2, 1, 1, false,
+                SemanticTextureDimension.TEXTURE_2D, 1, 1);
+        SemanticResourceDescriptor.TextureView viewDescriptor = new SemanticResourceDescriptor.TextureView(
+                texture, 0, 1, 0, 1, SemanticTextureViewDimension.TEXTURE_2D,
+                SemanticTextureAspect.COLOR);
+        OwnedSemanticAssets assets = new OwnedSemanticAssets(4, 128L);
+        assets.register(texture, textureDescriptor);
+        assets.register(view, viewDescriptor);
+        SemanticFramePackage.Builder builder = new SemanticFramePackage.Builder();
+        builder.resourceRegistered(texture, textureDescriptor);
+        builder.resourceRegistered(view, viewDescriptor);
+        builder.begin(81L);
+        SemanticTextureRegion region = new SemanticTextureRegion(texture, 0, 0, 1, 0, 0, 2, 2);
+        builder.colorCleared(region, 0.0f, 0.0f, 0.0f, 1.0f, 1L);
+        builder.renderTargetWritten(view, SemanticCommandSink.RenderTargetAspect.COLOR, 0,
+                SemanticCommandSink.RenderTargetWriteOrigin.PASS_CLEAR, 1L);
+        builder.closeCommandInterval();
+        builder.submitted(1L, 1L);
+        builder.presented(view, 2, 2);
+        assets.close(view);
+        assets.close(texture);
+        SemanticWorldFrame world = new SemanticWorldFrame(81L, 2, 2,
+                new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f, 70.0f, 2.0f,
+                        "closed-provenance", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(), SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 2, 2, 0.0, 1.0), environment()),
+                true, null, List.of(), Map.of(
+                        texture, new SemanticWorldFrame.ResourceFact(texture, textureDescriptor, 1L),
+                        view, new SemanticWorldFrame.ResourceFact(view, viewDescriptor, 1L)), 1L);
+        SemanticFramePackage frame = builder.seal(world, assets);
+        require(frame.complete(), "closed source handles invalidated generation-owned texture provenance");
+        require(frame.generation().descriptor(view).equals(viewDescriptor),
+                "package generation did not retain typed texture-view provenance");
         frame.close();
     }
 
@@ -186,7 +287,11 @@ public final class SemanticFramePackageSelfTest {
                 view, new SemanticWorldFrame.ResourceFact(view, viewDescriptor, 2L));
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
                 15L, 2, 2, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 2.0f, "clear-coverage", false, identity(), identity()),
+                        70.0f, 2.0f, "clear-coverage", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 2, 2, 0.0, 1.0), environment()),
                 true, null, List.of(), resources, 1L), assets);
         require(frame.complete(), "ordered clear and draw coverage did not satisfy later LOAD reads");
         frame.close();
@@ -216,7 +321,11 @@ public final class SemanticFramePackageSelfTest {
                 new RenderPassState.RenderArea(0, 0, 2, 2),
                 new RenderPassState.Viewport(0, 0, 2, 2, 0.0, 1.0));
         SemanticViewState viewState = new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                70.0f, 2.0f, "cross-frame", false, identity(), identity());
+                70.0f, 2.0f, "cross-frame", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                identity(), identity(), identity(),
+                SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment());
         Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> resources = Map.of(
                 texture, new SemanticWorldFrame.ResourceFact(texture, textureDescriptor, 1L),
                 view, new SemanticWorldFrame.ResourceFact(view, viewDescriptor, 1L));
@@ -276,7 +385,11 @@ public final class SemanticFramePackageSelfTest {
         builder.presented(destination, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
                 13L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "tiled-payload", false, identity(), identity()),
+                        70.0f, 1.0f, "tiled-payload", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(
                         source, new SemanticWorldFrame.ResourceFact(source, descriptor, 2L),
                         destination, new SemanticWorldFrame.ResourceFact(destination, descriptor, 3L)), 1L), assets);
@@ -316,7 +429,11 @@ public final class SemanticFramePackageSelfTest {
         List<SemanticFramePackage.Kind> independentlyObserved = independent.currentFrameEvents();
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
                 12L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "checkpoint", false, identity(), identity()),
+                        70.0f, 1.0f, "checkpoint", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(buffer,
                         new SemanticWorldFrame.ResourceFact(buffer, descriptor, -1L)), 1L), assets);
         require(frame.complete(), "checkpointed baseline made a valid frame incomplete");
@@ -351,7 +468,11 @@ public final class SemanticFramePackageSelfTest {
         builder.presented(destination, 1, 1);
         SemanticFramePackage frame = builder.seal(new SemanticWorldFrame(
                 11L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "copy-destination", false, identity(), identity()),
+                        70.0f, 1.0f, "copy-destination", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(), 1L), assets);
         require(frame.complete(), "copy destination was incorrectly treated as a required input");
         frame.close();
@@ -376,7 +497,11 @@ public final class SemanticFramePackageSelfTest {
         }
         SemanticWorldFrame world = new SemanticWorldFrame(
                 9L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "payload", false, identity(), identity()),
+                        70.0f, 1.0f, "payload", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(buffer,
                         new SemanticWorldFrame.ResourceFact(buffer,
                                 new SemanticResourceDescriptor.Buffer(0L, 4L), 2L)), 0L);
@@ -421,7 +546,11 @@ public final class SemanticFramePackageSelfTest {
         }
         SemanticWorldFrame mismatchWorld = new SemanticWorldFrame(
                 10L, 1, 1, new SemanticViewState(0.0, 0.0, 0.0, 0.0f, 0.0f,
-                        70.0f, 1.0f, "payload-mismatch", false, identity(), identity()),
+                        70.0f, 1.0f, "payload-mismatch", false, identity(), SemanticViewState.MatrixLayout.COLUMN_MAJOR,
+                        identity(), identity(), identity(),
+                        SemanticViewState.DepthConvention.NEGATIVE_ONE_TO_ONE,
+                        SemanticViewState.FramebufferOrigin.LOWER_LEFT,
+                        new SemanticViewState.Viewport(0, 0, 1, 1, 0.0, 1.0), environment()),
                 true, null, List.of(), Map.of(buffer,
                         new SemanticWorldFrame.ResourceFact(buffer,
                                 new SemanticResourceDescriptor.Buffer(0L, 4L), 4L)), 0L);

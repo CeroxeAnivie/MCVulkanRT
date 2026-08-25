@@ -43,6 +43,41 @@ public record SemanticWorldFrame(long sequence, int width, int height, SemanticV
 
     /** Marker for a list whose owner has already frozen all backing arrays. */
     public interface ImmutableDrawList extends List<Draw> {
+        /**
+         * Primitive ownership facts captured alongside the flat draw arrays.  Ordinary sealing
+         * consumes these facts directly instead of materializing every lazy Draw record just to
+         * rediscover the same input ranges.
+         */
+        default InputCoverage inputCoverage() {
+            return InputCoverage.empty();
+        }
+
+        default boolean hasInputCoverage() {
+            return false;
+        }
+    }
+
+    /**
+     * Backend-neutral CPU input ranges captured for the frame's draw transaction.  Buffer ranges
+     * are already deduplicated by identity and exact byte interval; texture views remain views so
+     * the package seal can expand them against the frame's immutable resource descriptors.
+     */
+    public record InputCoverage(List<SemanticContentSlice> bufferRanges,
+            List<SemanticResourceId> textureViews) {
+        public InputCoverage {
+            bufferRanges = List.copyOf(Objects.requireNonNull(bufferRanges, "bufferRanges"));
+            textureViews = List.copyOf(Objects.requireNonNull(textureViews, "textureViews"));
+            bufferRanges.forEach(Objects::requireNonNull);
+            textureViews.forEach(Objects::requireNonNull);
+        }
+
+        public static InputCoverage empty() {
+            return new InputCoverage(List.of(), List.of());
+        }
+
+        public boolean isEmpty() {
+            return bufferRanges.isEmpty() && textureViews.isEmpty();
+        }
     }
 
     public record ResourceFact(SemanticResourceId id, SemanticResourceDescriptor descriptor,

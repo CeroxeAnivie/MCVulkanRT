@@ -28,6 +28,10 @@ public final class IdentityResourceTableSelfTest {
                 "transient allocation base was not normalized");
         require(table.bufferOffset(transientBuffer, 4224L, 64L) == 128L,
                 "transient subrange was not normalized exactly");
+        require(table.bufferPhysicalOffset(transientBuffer, 128L, 64L) == 4224L,
+                "transient logical range did not resolve to its backing coordinate");
+        require(table.bufferPhysicalOffset(persistent, 96L, 32L) == 96L,
+                "persistent physical coordinate was unexpectedly rebased");
         expectFailure(() -> table.bufferOffset(transientBuffer, 4095L, 1L),
                 "range before a transient allocation was accepted");
         expectFailure(() -> table.bufferOffset(transientBuffer, 4288L, 65L),

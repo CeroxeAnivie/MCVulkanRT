@@ -52,8 +52,8 @@ public final class SpirvProgramKey {
     public static SpirvProgramKey from(PipelineState pipeline) {
         Objects.requireNonNull(pipeline, "pipeline");
         PipelineState.ShaderProgram shaders = pipeline.shaders();
-        if (!shaders.sourceAvailable()) {
-            throw new IllegalStateException("Cannot compile a pipeline without both captured GLSL stages");
+        if (!shaders.executable()) {
+            throw new IllegalStateException("Cannot compile a pipeline without a complete linked shader ABI");
         }
         CanonicalDigest digest = new CanonicalDigest();
         digest.bytes(DOMAIN);

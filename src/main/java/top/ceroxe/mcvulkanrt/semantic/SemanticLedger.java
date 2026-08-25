@@ -22,6 +22,11 @@ public final class SemanticLedger implements SemanticCommandSink {
     private long submissions;
     private long timestampWrites;
     private long fenceWaits;
+    // The synchronous stream has no retained command history or deferred borrower. Keep these
+    // counters in the observed ledger so the terminal report reads runtime state rather than
+    // embedding diagnostic literals in the adapter.
+    private long retainedHistory;
+    private long deferredBorrowers;
 
     @Override
     public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor descriptor) {
@@ -179,7 +184,7 @@ public final class SemanticLedger implements SemanticCommandSink {
         return new State(resourcesRegistered, resourcesClosed, borrowedWrites, borrowedBytes, promotedWrites,
                 copiedCommands, passCommands, renderTargetWrites, bindingCommands, directDraws, indirectPackets,
                 indirectDraws,
-                presents, submissions, timestampWrites, fenceWaits);
+                presents, submissions, timestampWrites, fenceWaits, retainedHistory, deferredBorrowers);
     }
 
     /** Returns the scalar submission total without materializing a diagnostic state record. */
@@ -190,14 +195,16 @@ public final class SemanticLedger implements SemanticCommandSink {
     public record State(long resourcesRegistered, long resourcesClosed, long borrowedWrites,
             long borrowedBytes, long promotedWrites, long copiedCommands, long passCommands,
             long renderTargetWrites, long bindingCommands, long directDraws, long indirectPackets, long indirectDraws,
-            long presents, long submissions, long timestampWrites, long fenceWaits) {
+            long presents, long submissions, long timestampWrites, long fenceWaits,
+            long retainedHistory, long deferredBorrowers) {
         public State {
             if (resourcesRegistered < 0L || resourcesClosed < 0L || resourcesClosed > resourcesRegistered
                     || borrowedWrites < 0L || borrowedBytes < 0L || promotedWrites < 0L || copiedCommands < 0L
                     || passCommands < 0L || renderTargetWrites < 0L || bindingCommands < 0L
                     || directDraws < 0L || indirectPackets < 0L
                     || indirectDraws < indirectPackets || presents < 0L || submissions < 0L
-                    || timestampWrites < 0L || fenceWaits < 0L) {
+                    || timestampWrites < 0L || fenceWaits < 0L || retainedHistory < 0L
+                    || deferredBorrowers < 0L) {
                 throw new IllegalArgumentException("Invalid semantic ledger accounting");
             }
         }

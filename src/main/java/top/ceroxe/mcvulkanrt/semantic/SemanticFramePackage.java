@@ -3,7 +3,9 @@ package top.ceroxe.mcvulkanrt.semantic;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -11,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,6 +37,9 @@ public final class SemanticFramePackage implements AutoCloseable {
     private final SemanticAssetView assets;
     private final List<CapturedBytes> capturedBytes;
     private final OwnershipProof ownership;
+    private final SemanticGeneration.Snapshot generation;
+    /** A backend and the asynchronous high-observation verifier may own the same immutable package. */
+    private final AtomicInteger references = new AtomicInteger(1);
     private boolean closed;
 
     private SemanticFramePackage(SemanticWorldFrame world, List<Event> baselineEvents,
@@ -41,10 +47,11 @@ public final class SemanticFramePackage implements AutoCloseable {
             List<Submission> submissions, List<Rejection> rejections, List<ExcludedEvent> excludedEvents,
             long excludedEventCount,
             SemanticAssetView assets,
-            List<CapturedBytes> capturedBytes, OwnershipProof ownership) {
+            List<CapturedBytes> capturedBytes, OwnershipProof ownership,
+            SemanticGeneration.Snapshot generation) {
         this.world = Objects.requireNonNull(world, "world");
-        this.baselineEvents = List.copyOf(Objects.requireNonNull(baselineEvents, "baselineEvents"));
-        this.events = List.copyOf(Objects.requireNonNull(events, "events"));
+        this.baselineEvents = freezeEvents(Objects.requireNonNull(baselineEvents, "baselineEvents"));
+        this.events = freezeEvents(Objects.requireNonNull(events, "events"));
         this.submissions = List.copyOf(Objects.requireNonNull(submissions, "submissions"));
         this.rejections = List.copyOf(Objects.requireNonNull(rejections, "rejections"));
         this.excludedEvents = List.copyOf(Objects.requireNonNull(excludedEvents, "excludedEvents"));
@@ -55,7 +62,15 @@ public final class SemanticFramePackage implements AutoCloseable {
         this.assets = Objects.requireNonNull(assets, "assets");
         this.capturedBytes = List.copyOf(Objects.requireNonNull(capturedBytes, "capturedBytes"));
         this.ownership = Objects.requireNonNull(ownership, "ownership");
+        this.generation = Objects.requireNonNull(generation, "generation");
         validate();
+    }
+
+    private static List<Event> freezeEvents(List<Event> source) {
+        // MergedEventList owns detached primitive arrays and is immutable after construction. Keep
+        // it lazy so ordinary capture can seal and release a package without allocating one Event
+        // object for every draw. All other callers retain the defensive immutable list boundary.
+        return source instanceof MergedEventList ? source : List.copyOf(source);
     }
 
     public SemanticWorldFrame world() {
@@ -77,6 +92,28 @@ public final class SemanticFramePackage implements AutoCloseable {
     public List<Event> baselineEvents() {
         requireOpen();
         return baselineEvents;
+    }
+
+    /** Returns the number of current-interval events without materializing deferred draw markers. */
+    public long eventCount() {
+        requireOpen();
+        return events.size();
+    }
+
+    /** Returns a scalar event count without allocating an iterator or Event envelope per draw. */
+    public long eventCount(Kind kind) {
+        requireOpen();
+        Objects.requireNonNull(kind, "kind");
+        if (events instanceof MergedEventList merged) return merged.countKind(kind);
+        long count = 0L;
+        for (Event event : events) if (event.kind() == kind) count++;
+        return count;
+    }
+
+    /** Returns the bounded baseline size used by high-observation summaries. */
+    public long baselineEventCount() {
+        requireOpen();
+        return baselineEvents.size();
     }
 
     public List<Submission> submissions() {
@@ -114,6 +151,19 @@ public final class SemanticFramePackage implements AutoCloseable {
         return ownership;
     }
 
+    /** Immutable provenance snapshot for this exact package generation. */
+    public SemanticGeneration.Snapshot generation() {
+        requireOpen();
+        return generation;
+    }
+
+    /** Retains the immutable package for a second consumer without copying its semantic bytes. */
+    public synchronized SemanticFramePackage retain() {
+        if (closed) throw new IllegalStateException("semantic frame package is closed");
+        references.incrementAndGet();
+        return this;
+    }
+
     /**
      * Replays the immutable semantic history into a consumer after the package has been sealed.
      *
@@ -126,8 +176,26 @@ public final class SemanticFramePackage implements AutoCloseable {
     public void replayTo(SemanticCommandSink target) {
         requireOpen();
         Objects.requireNonNull(target, "target");
+        target.frameView(world.view());
         replayEvents(baselineEvents, target);
         replayEvents(events, target);
+    }
+
+    /** Deterministic digest includes frame-global camera/environment facts as well as events. */
+    public long frameFingerprint() {
+        requireOpen();
+        long result = SemanticFingerprint.begin();
+        result = SemanticFingerprint.add(result, world.sequence());
+        result = SemanticFingerprint.add(result, world.width());
+        result = SemanticFingerprint.add(result, world.height());
+        result = SemanticFingerprint.addView(result, world.view());
+        for (Event event : baselineEvents) {
+            result = SemanticFingerprint.add(result, SemanticEventFacts.fingerprint(event));
+        }
+        for (Event event : events) {
+            result = SemanticFingerprint.add(result, SemanticEventFacts.fingerprint(event));
+        }
+        return result;
     }
 
     private void replayEvents(List<Event> source, SemanticCommandSink target) {
@@ -216,7 +284,9 @@ public final class SemanticFramePackage implements AutoCloseable {
             case SCISSOR_CHANGED -> target.scissorChanged(event.value(0, Boolean.class), event.value(1, Integer.class),
                     event.value(2, Integer.class), event.value(3, Integer.class), event.value(4, Integer.class));
             case DRAW -> {
-                SemanticDrawPacket packet = event.value(0, SemanticDrawPacket.class);
+                SemanticDrawPacket packet = event.hasDeferredDraw()
+                        ? SemanticDrawPacket.fromWorldDraw(world.draws().get(event.deferredDrawIndex()))
+                        : event.value(0, SemanticDrawPacket.class);
                 target.draw(packet.stateView(), packet.baseVertex(), packet.firstElement(), packet.elementCount(),
                         packet.instanceCount(), packet.firstInstance(), packet.indexed(), packet.indexEncoding());
             }
@@ -225,7 +295,7 @@ public final class SemanticFramePackage implements AutoCloseable {
                 SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
                 SemanticDrawPacket state = packet.state();
                 target.indirectDraw(state.stateView(), packet.commandBuffer(), packet.offset(), packet.drawCount(),
-                        state.indexed(), state.indexEncoding());
+                        state.indexed(), state.indexEncoding(), packet.decodedDraws(), packet.decodeComplete());
             }
             case RENDER_PASS_ENDED -> target.renderPassEnded();
             case PRESENTED -> target.presented(event.value(0, SemanticResourceId.class), event.value(1, Integer.class),
@@ -269,10 +339,34 @@ public final class SemanticFramePackage implements AutoCloseable {
 
     public boolean complete() {
         return world.complete() && rejections.isEmpty() && hasCurrentEvent(Kind.SUBMITTED)
-                && hasCurrentEvent(Kind.PRESENTED);
+                && hasCurrentEvent(Kind.PRESENTED) && drawSemanticsComplete()
+                && generation.sequence() == world.sequence()
+                && generation.commandIntervalClosed() && generation.submitted() && generation.presented();
+    }
+
+    /** The package cannot be complete while any indirect command range lacks a decode proof. */
+    private boolean drawSemanticsComplete() {
+        if (events instanceof MergedEventList merged) {
+            return merged.drawCount() == world.draws().size();
+        }
+        int drawCount = 0;
+        for (Event event : events) {
+            switch (event.kind()) {
+                case DRAW -> ++drawCount;
+                case MULTI_DRAW -> drawCount += event.value(0, SemanticMultiDrawPacket.class).draws().size();
+                case INDIRECT_DRAW -> {
+                    SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
+                    if (!packet.decodeComplete()) return false;
+                    drawCount += packet.decodedDraws().size();
+                }
+                default -> { }
+            }
+        }
+        return drawCount == world.draws().size();
     }
 
     private boolean hasCurrentEvent(Kind kind) {
+        if (events instanceof MergedEventList merged) return merged.containsKind(kind);
         return events.stream().anyMatch(event -> event.kind() == kind);
     }
 
@@ -287,12 +381,18 @@ public final class SemanticFramePackage implements AutoCloseable {
                 throw new IllegalArgumentException("semantic baseline event ordinals are not contiguous");
             }
         }
-        long submitEvents = 0L;
-        for (Event event : events) {
-            if (event.ordinal() != expectedOrdinal++) {
-                throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+        long submitEvents;
+        if (events instanceof MergedEventList merged) {
+            expectedOrdinal = merged.validateOrdinals(expectedOrdinal);
+            submitEvents = merged.countKind(Kind.SUBMITTED);
+        } else {
+            submitEvents = 0L;
+            for (Event event : events) {
+                if (event.ordinal() != expectedOrdinal++) {
+                    throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+                }
+                if (event.kind() == Kind.SUBMITTED) ++submitEvents;
             }
-            if (event.kind() == Kind.SUBMITTED) ++submitEvents;
         }
         if (submitEvents != submissions.size()) {
             throw new IllegalArgumentException("submission event list and transaction list differ");
@@ -319,8 +419,18 @@ public final class SemanticFramePackage implements AutoCloseable {
     @Override
     public synchronized void close() {
         if (closed) return;
+        int remaining = references.decrementAndGet();
+        if (remaining < 0) {
+            references.incrementAndGet();
+            throw new IllegalStateException("semantic frame package closed too many times");
+        }
+        if (remaining != 0 || closed) return;
         closed = true;
-        for (CapturedBytes bytes : capturedBytes) bytes.close();
+        Set<CapturedBytes.PayloadStorage> storages = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (CapturedBytes bytes : capturedBytes) {
+            bytes.close();
+            if (storages.add(bytes.storageRef())) bytes.storageRef().close();
+        }
         if (assets instanceof AutoCloseable closeable) {
             try {
                 closeable.close();
@@ -338,16 +448,16 @@ public final class SemanticFramePackage implements AutoCloseable {
      * an earlier write, and a closed package cannot leak the captured payload back to a backend.</p>
      */
     public static final class CapturedBytes implements AutoCloseable {
-        private final byte[] bytes;
+        private final PayloadStorage storage;
         private final SemanticContentSlice slice;
         private final SemanticTextureRegion textureRegion;
         private final long eventOrdinal;
         private final Object key;
         private boolean closed;
 
-        private CapturedBytes(byte[] bytes, SemanticContentSlice slice, SemanticTextureRegion textureRegion,
+        private CapturedBytes(PayloadStorage storage, SemanticContentSlice slice, SemanticTextureRegion textureRegion,
                 long eventOrdinal, Object key) {
-            this.bytes = Objects.requireNonNull(bytes, "bytes");
+            this.storage = Objects.requireNonNull(storage, "storage");
             this.slice = slice;
             this.textureRegion = textureRegion;
             this.eventOrdinal = eventOrdinal;
@@ -356,12 +466,17 @@ public final class SemanticFramePackage implements AutoCloseable {
 
         static CapturedBytes buffer(SemanticContentSlice slice, byte[] bytes, long eventOrdinal, Object key) {
             Objects.requireNonNull(slice, "slice");
-            return new CapturedBytes(bytes, slice, null, eventOrdinal, key);
+            return new CapturedBytes(PayloadStorage.heap(bytes), slice, null, eventOrdinal, key);
+        }
+
+        static CapturedBytes buffer(SemanticContentSlice slice, PayloadStorage storage, long eventOrdinal, Object key) {
+            Objects.requireNonNull(slice, "slice");
+            return new CapturedBytes(storage, slice, null, eventOrdinal, key);
         }
 
         static CapturedBytes texture(SemanticTextureRegion region, byte[] bytes, long eventOrdinal, Object key) {
             Objects.requireNonNull(region, "region");
-            return new CapturedBytes(bytes, null, region, eventOrdinal, key);
+            return new CapturedBytes(PayloadStorage.heap(bytes), null, region, eventOrdinal, key);
         }
 
         private static byte[] copy(BorrowedByteWindow source) {
@@ -378,18 +493,19 @@ public final class SemanticFramePackage implements AutoCloseable {
 
         public int length() {
             requireOpen();
-            return bytes.length;
+            return storage.length();
         }
 
         public BorrowedByteWindow openWindow() {
             requireOpen();
-            return BorrowedByteWindow.open(ByteBuffer.wrap(bytes).asReadOnlyBuffer());
+            return BorrowedByteWindow.open(ByteBuffer.wrap(storage.materialize()).asReadOnlyBuffer());
         }
 
         SemanticContentSlice slice() { return slice; }
         SemanticTextureRegion textureRegion() { return textureRegion; }
         long eventOrdinal() { return eventOrdinal; }
-        byte[] storage() { return bytes; }
+        Object storage() { return storage.identity(); }
+        PayloadStorage storageRef() { return storage; }
         Object key() { return key; }
 
         @Override
@@ -400,21 +516,107 @@ public final class SemanticFramePackage implements AutoCloseable {
         private void requireOpen() {
             if (closed) throw new IllegalStateException("captured semantic bytes are closed");
         }
+
+        /** Shared immutable payload backing. Heap payloads are eager; owned payloads materialize on replay. */
+        static final class PayloadStorage implements AutoCloseable {
+            private final byte[] bytes;
+            private final OwnedSemanticAssets.OwnedView ownedView;
+            private final SemanticContentSlice ownedSlice;
+            private final List<SemanticContentSlice> ownedRows;
+            private final int length;
+            private boolean closed;
+
+            private PayloadStorage(byte[] bytes, OwnedSemanticAssets.OwnedView ownedView,
+                    SemanticContentSlice ownedSlice, List<SemanticContentSlice> ownedRows, int length) {
+                this.bytes = bytes;
+                this.ownedView = ownedView;
+                this.ownedSlice = ownedSlice;
+                this.ownedRows = ownedRows;
+                this.length = length;
+            }
+
+            static PayloadStorage heap(byte[] bytes) {
+                return new PayloadStorage(Objects.requireNonNull(bytes, "bytes"), null, null, null, bytes.length);
+            }
+
+            static PayloadStorage owned(OwnedSemanticAssets.OwnedView view, SemanticContentSlice slice) {
+                Objects.requireNonNull(view, "view");
+                Objects.requireNonNull(slice, "slice");
+                return new PayloadStorage(null, view, slice, null, Math.toIntExact(slice.length()));
+            }
+
+            static PayloadStorage ownedRows(OwnedSemanticAssets.OwnedView view,
+                    List<SemanticContentSlice> rows, int length) {
+                Objects.requireNonNull(view, "view");
+                rows = List.copyOf(Objects.requireNonNull(rows, "rows"));
+                if (length < 0) throw new IllegalArgumentException("negative owned texture payload length");
+                long total = 0L;
+                for (SemanticContentSlice row : rows) total = Math.addExact(total, row.length());
+                if (total != length) throw new IllegalArgumentException("owned texture rows do not cover payload");
+                return new PayloadStorage(null, view, null, rows, length);
+            }
+
+            int length() { return length; }
+
+            Object identity() { return bytes != null ? bytes : ownedView; }
+
+            byte[] materialize() {
+                if (closed) throw new IllegalStateException("semantic payload storage is closed");
+                if (bytes != null) return bytes;
+                byte[] result = new byte[length];
+                if (ownedSlice != null) {
+                    ownedView.readKnown(ownedSlice, ByteBuffer.wrap(result));
+                } else {
+                    int offset = 0;
+                    for (SemanticContentSlice row : ownedRows) {
+                        ByteBuffer target = ByteBuffer.wrap(result, offset, Math.toIntExact(row.length()));
+                        ownedView.readKnown(row, target);
+                        offset = Math.addExact(offset, Math.toIntExact(row.length()));
+                    }
+                }
+                return result;
+            }
+
+            @Override
+            public synchronized void close() {
+                if (closed) return;
+                closed = true;
+                if (ownedView != null) ownedView.close();
+            }
+        }
     }
 
     /** Final-state view over base ownership plus immutable callback payloads. */
     private static final class CapturedAssetView implements SemanticAssetView, AutoCloseable {
         private final SemanticAssetView base;
         private final List<PayloadRange> ranges;
+        private final boolean closeBase;
         private boolean closed;
 
         private CapturedAssetView(SemanticAssetView base, List<CapturedBytes> payloads,
                 SemanticWorldFrame world, List<Event> baselineEvents, List<Event> events,
                 boolean validateLifetimes) {
+            this(base, payloads, world, baselineEvents, events, validateLifetimes, true);
+        }
+
+        private CapturedAssetView(SemanticAssetView base, List<CapturedBytes> payloads,
+                SemanticWorldFrame world, List<Event> baselineEvents, List<Event> events,
+                boolean validateLifetimes, boolean closeBase) {
             this.base = Objects.requireNonNull(base, "base");
-            ArrayList<Event> history = new ArrayList<>(baselineEvents.size() + events.size());
-            history.addAll(baselineEvents);
-            history.addAll(events);
+            this.closeBase = closeBase;
+            // Ordinary mode already consumed the same ownership facts synchronously and does not
+            // perform lifetime invalidation against historical payloads. Do not materialize the
+            // packed event arena merely to build an unused history list; high observation keeps
+            // this exact history for its independent payload-lifetime proof.
+            List<Event> history;
+            if (validateLifetimes) {
+                ArrayList<Event> materialized = new ArrayList<>(baselineEvents.size() + events.size());
+                materialized.addAll(baselineEvents);
+                materialized.addAll(events);
+                history = materialized;
+            } else {
+                history = List.of();
+            }
             ArrayList<PayloadRange> expanded = new ArrayList<>();
             for (CapturedBytes payload : payloads) {
                 if (validateLifetimes && invalidatedAfter(payload, history)) continue;
@@ -486,10 +688,38 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         @Override
+        public int readIntKnown(SemanticContentSlice source, long relativeOffset, ByteOrder order) {
+            requireOpen();
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(order, "order");
+            if (relativeOffset < 0L || relativeOffset > source.length() - 4L) {
+                throw new IllegalArgumentException("Integer read exceeds captured source range");
+            }
+            if (base.hasKnownContent(source)) return base.readIntKnown(source, relativeOffset, order);
+            long absolute = Math.addExact(source.offset(), relativeOffset);
+            int first = Byte.toUnsignedInt(payloadByte(source.resource(), source.plane(), absolute));
+            int second = Byte.toUnsignedInt(payloadByte(source.resource(), source.plane(), absolute + 1L));
+            int third = Byte.toUnsignedInt(payloadByte(source.resource(), source.plane(), absolute + 2L));
+            int fourth = Byte.toUnsignedInt(payloadByte(source.resource(), source.plane(), absolute + 3L));
+            return order == ByteOrder.BIG_ENDIAN
+                    ? (first << 24) | (second << 16) | (third << 8) | fourth
+                    : first | (second << 8) | (third << 16) | (fourth << 24);
+        }
+
+        private byte payloadByte(SemanticResourceId resource, int plane, long offset) {
+            PayloadRange range = findRangeAt(resource, plane, offset);
+            if (range == null) throw new IllegalStateException("captured content has a coverage gap");
+            long delta = Math.subtractExact(offset, range.slice.offset());
+            try (BorrowedByteWindow window = range.payload.openWindow()) {
+                return window.get(Math.toIntExact(Math.addExact(range.payloadOffset, delta)));
+            }
+        }
+
+        @Override
         public long ownedBytes() {
             requireOpen();
             long total = base.ownedBytes();
-            Set<byte[]> uniquePayloads = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Object> uniquePayloads = Collections.newSetFromMap(new IdentityHashMap<>());
             for (PayloadRange range : ranges) {
                 if (uniquePayloads.add(range.payload().storage())) {
                     total = Math.addExact(total, range.payload().length());
@@ -502,7 +732,7 @@ public final class SemanticFramePackage implements AutoCloseable {
         public void close() {
             if (closed) return;
             closed = true;
-            if (base instanceof AutoCloseable closeable) {
+            if (closeBase && base instanceof AutoCloseable closeable) {
                 try { closeable.close(); }
                 catch (Exception failure) { throw new IllegalStateException("base semantic view close failed", failure); }
             }
@@ -612,16 +842,552 @@ public final class SemanticFramePackage implements AutoCloseable {
     }
 
     /** Immutable event envelope; values are semantic records only and never borrowed windows. */
-    public record Event(long ordinal, Kind kind, List<Object> values) {
-        public Event {
-            if (ordinal < 0L) throw new IllegalArgumentException("event ordinal must be non-negative");
-            kind = Objects.requireNonNull(kind, "kind");
-            values = List.copyOf(Objects.requireNonNull(values, "values"));
+    public static final class Event {
+        private static final int NO_DEFERRED_DRAW = -1;
+        private static final Object[] EMPTY_VALUES = new Object[0];
+        private final long ordinal;
+        private final Kind kind;
+        /**
+         * The hot event shapes contain at most five values. Keep those values in fields so every
+         * binding callback does not allocate a short-lived Object[] before the immutable event is
+         * published. Larger command facts retain one private array, which is the bounded fallback
+         * for clear/copy records with many scalar fields.
+         */
+        private final int valueCount;
+        private final Object value0;
+        private final Object value1;
+        private final Object value2;
+        private final Object value3;
+        private final Object value4;
+        private final Object[] overflowValues;
+        private volatile List<Object> valuesView;
+        private final int deferredDrawIndex;
+
+        public Event(long ordinal, Kind kind, List<Object> values) {
+            this(ordinal, kind, Objects.requireNonNull(values, "values").toArray(),
+                    NO_DEFERRED_DRAW, false);
         }
+
+        private Event(long ordinal, Kind kind, List<Object> values, int deferredDrawIndex) {
+            this(ordinal, kind, Objects.requireNonNull(values, "values").toArray(),
+                    deferredDrawIndex, false);
+        }
+
+        private Event(long ordinal, Kind kind, Object[] values, int deferredDrawIndex, boolean trusted) {
+            if (ordinal < 0L) throw new IllegalArgumentException("event ordinal must be non-negative");
+            this.ordinal = ordinal;
+            this.kind = Objects.requireNonNull(kind, "kind");
+            Object[] checked = Objects.requireNonNull(values, "values");
+            this.valueCount = checked.length;
+            this.value0 = checked.length > 0 ? checked[0] : null;
+            this.value1 = checked.length > 1 ? checked[1] : null;
+            this.value2 = checked.length > 2 ? checked[2] : null;
+            this.value3 = checked.length > 3 ? checked[3] : null;
+            this.value4 = checked.length > 4 ? checked[4] : null;
+            this.overflowValues = checked.length > 5 ? (trusted ? checked : checked.clone()) : null;
+            if (deferredDrawIndex < NO_DEFERRED_DRAW) {
+                throw new IllegalArgumentException("deferred draw index must be non-negative");
+            }
+            if (deferredDrawIndex != NO_DEFERRED_DRAW && kind != Kind.DRAW) {
+                throw new IllegalArgumentException("only draw events may be deferred");
+            }
+            this.deferredDrawIndex = deferredDrawIndex;
+        }
+
+        private Event(long ordinal, Kind kind, int valueCount, Object value0, Object value1,
+                Object value2, Object value3, Object value4, int deferredDrawIndex) {
+            if (ordinal < 0L) throw new IllegalArgumentException("event ordinal must be non-negative");
+            if (valueCount < 0 || valueCount > 5) throw new IllegalArgumentException("invalid inline event arity");
+            this.ordinal = ordinal;
+            this.kind = Objects.requireNonNull(kind, "kind");
+            this.valueCount = valueCount;
+            this.value0 = value0;
+            this.value1 = value1;
+            this.value2 = value2;
+            this.value3 = value3;
+            this.value4 = value4;
+            this.overflowValues = null;
+            if (deferredDrawIndex < NO_DEFERRED_DRAW) {
+                throw new IllegalArgumentException("deferred draw index must be non-negative");
+            }
+            if (deferredDrawIndex != NO_DEFERRED_DRAW && kind != Kind.DRAW) {
+                throw new IllegalArgumentException("only draw events may be deferred");
+            }
+            this.deferredDrawIndex = deferredDrawIndex;
+        }
+
+        private static Event deferredDraw(long ordinal, int drawIndex) {
+            if (drawIndex < 0) throw new IllegalArgumentException("draw index must be non-negative");
+            return new Event(ordinal, Kind.DRAW, 0, null, null, null, null, null, drawIndex);
+        }
+
+        public long ordinal() { return ordinal; }
+        public Kind kind() { return kind; }
+        private int valueCount() { return valueCount; }
+        private Object valueAtOrNull(int index) { return index < valueCount ? valueAt(index) : null; }
+        public List<Object> values() {
+            List<Object> view = valuesView;
+            if (view == null) {
+                view = switch (valueCount) {
+                    case 0 -> List.of();
+                    case 1 -> List.of(value0);
+                    case 2 -> List.of(value0, value1);
+                    case 3 -> List.of(value0, value1, value2);
+                    case 4 -> List.of(value0, value1, value2, value3);
+                    case 5 -> List.of(value0, value1, value2, value3, value4);
+                    default -> Collections.unmodifiableList(Arrays.asList(overflowValues));
+                };
+                valuesView = view;
+            }
+            return view;
+        }
+        boolean hasDeferredDraw() { return deferredDrawIndex != NO_DEFERRED_DRAW; }
+        int deferredDrawIndex() { return deferredDrawIndex; }
+        /** Package-local audit accessors; no backend or mutable builder state is exposed. */
+        boolean hasDeferredDrawMarker() { return hasDeferredDraw(); }
+        int deferredDrawMarkerIndex() { return deferredDrawIndex(); }
 
         public <T> T value(int index, Class<T> type) {
             Objects.requireNonNull(type, "type");
-            return type.cast(values.get(index));
+            if (hasDeferredDraw() && index == 0 && type == SemanticDrawPacket.class) {
+                throw new IllegalStateException("deferred draw must be resolved against its package world");
+            }
+            return type.cast(valueAt(index));
+        }
+
+        private Object valueAt(int index) {
+            if (index < 0 || index >= valueCount) throw new IndexOutOfBoundsException(index);
+            return switch (index) {
+                case 0 -> value0;
+                case 1 -> value1;
+                case 2 -> value2;
+                case 3 -> value3;
+                case 4 -> value4;
+                default -> overflowValues[index];
+            };
+        }
+
+        private static Event packed(long ordinal, Kind kind, int valueCount, Object value0, Object value1,
+                Object value2, Object value3, Object value4) {
+            return new Event(ordinal, kind, valueCount, value0, value1, value2, value3, value4,
+                    NO_DEFERRED_DRAW);
+        }
+    }
+
+    /**
+     * Immutable merge of ordinary non-draw events and primitive deferred-draw markers.  The
+     * marker arrays are detached at seal time; iteration materializes an Event only for a caller
+     * that actually replays or inspects the package.
+     */
+    private static final class MergedEventList extends java.util.AbstractList<Event> {
+        private final List<Event> base;
+        private final DrawRunArena drawRuns;
+        private final int drawCount;
+
+        private MergedEventList(List<Event> base, DrawRunArena drawRuns, int drawCount) {
+            // PackedEventList is detached from the render-thread builder before this object is
+            // published. Retaining its primitive storage avoids materializing one Event object
+            // for every non-draw callback during ordinary sealing. Other callers still receive
+            // the defensive immutable copy expected by the public package boundary.
+            this.base = base instanceof PackedEventList packed
+                    ? packed.sealReadOnly()
+                    : List.copyOf(base);
+            if (drawRuns == null || drawRuns.size() < 0 || drawCount < 0) {
+                throw new IllegalArgumentException("invalid deferred draw run count");
+            }
+            this.drawRuns = drawRuns;
+            this.drawCount = drawCount;
+        }
+
+        @Override public int size() { return base.size() + drawCount; }
+
+        @Override public Event get(int index) {
+            if (index < 0 || index >= size()) throw new IndexOutOfBoundsException(index);
+            java.util.Iterator<Event> iterator = iterator();
+            for (int current = 0; current < index; ++current) iterator.next();
+            return iterator.next();
+        }
+
+        @Override public java.util.Iterator<Event> iterator() {
+            return new java.util.Iterator<>() {
+                private int baseIndex;
+                private int drawRunIndex;
+                private int drawRunOffset;
+                private int drawIndex;
+
+                @Override public boolean hasNext() {
+                    return baseIndex < base.size() || drawIndex < drawCount;
+                }
+
+                @Override public Event next() {
+                    if (!hasNext()) throw new java.util.NoSuchElementException();
+                    boolean emitDraw = drawIndex < drawCount
+                            && (baseIndex >= base.size()
+                            || currentDrawOrdinal() < base.get(baseIndex).ordinal());
+                    if (emitDraw) {
+                        Event result = Event.deferredDraw(currentDrawOrdinal(), drawIndex++);
+                        if (++drawRunOffset == drawRuns.countAt(drawRunIndex)) {
+                            ++drawRunIndex;
+                            drawRunOffset = 0;
+                        }
+                        return result;
+                    }
+                    return base.get(baseIndex++);
+                }
+
+                private long currentDrawOrdinal() {
+            return Math.addExact(drawRuns.ordinalAt(drawRunIndex), drawRunOffset);
+                }
+            };
+        }
+
+        private int drawCount() { return drawCount; }
+
+        private boolean containsKind(Kind kind) {
+            if (kind == Kind.DRAW) return drawCount != 0;
+            if (base instanceof PackedEventList packed) return packed.containsKind(kind);
+            for (Event event : base) if (event.kind() == kind) return true;
+            return false;
+        }
+
+        private long countKind(Kind kind) {
+            if (base instanceof PackedEventList packed) return (kind == Kind.DRAW ? drawCount : 0L)
+                    + packed.countKind(kind);
+            long count = 0L;
+            if (kind == Kind.DRAW) count += drawCount;
+            for (Event event : base) if (event.kind() == kind) ++count;
+            return count;
+        }
+
+        private long validateOrdinals(long expectedOrdinal) {
+            if (base instanceof PackedEventList packed) {
+                return validatePackedOrdinals(packed, expectedOrdinal);
+            }
+            int baseIndex = 0;
+            int drawIndex = 0;
+            int drawRunIndex = 0;
+            int drawRunOffset = 0;
+            while (baseIndex < base.size() || drawIndex < drawCount) {
+                long baseOrdinal = baseIndex < base.size() ? base.get(baseIndex).ordinal() : Long.MAX_VALUE;
+                long drawOrdinal = drawIndex < drawCount
+                        ? Math.addExact(drawRuns.ordinalAt(drawRunIndex), drawRunOffset) : Long.MAX_VALUE;
+                if (drawOrdinal < baseOrdinal) {
+                    if (drawOrdinal != expectedOrdinal++) {
+                        throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+                    }
+                    ++drawIndex;
+                    if (++drawRunOffset == drawRuns.countAt(drawRunIndex)) {
+                        ++drawRunIndex;
+                        drawRunOffset = 0;
+                    }
+                } else {
+                    if (baseOrdinal != expectedOrdinal++) {
+                        throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+                    }
+                    ++baseIndex;
+                }
+            }
+            return expectedOrdinal;
+        }
+
+        private long validatePackedOrdinals(PackedEventList packed, long expectedOrdinal) {
+            int baseIndex = 0;
+            int drawIndex = 0;
+            int drawRunIndex = 0;
+            int drawRunOffset = 0;
+            while (baseIndex < packed.size() || drawIndex < drawCount) {
+                long baseOrdinal = baseIndex < packed.size() ? packed.ordinalAt(baseIndex) : Long.MAX_VALUE;
+                long drawOrdinal = drawIndex < drawCount
+                        ? Math.addExact(drawRuns.ordinalAt(drawRunIndex), drawRunOffset) : Long.MAX_VALUE;
+                if (drawOrdinal < baseOrdinal) {
+                    if (drawOrdinal != expectedOrdinal++) {
+                        throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+                    }
+                    ++drawIndex;
+                    if (++drawRunOffset == drawRuns.countAt(drawRunIndex)) {
+                        ++drawRunIndex;
+                        drawRunOffset = 0;
+                    }
+                } else {
+                    if (baseOrdinal != expectedOrdinal++) {
+                        throw new IllegalArgumentException("semantic event ordinals are not contiguous");
+                    }
+                    ++baseIndex;
+                }
+            }
+            return expectedOrdinal;
+        }
+    }
+
+    /** Chunked primitive draw-run storage; growing it never copies an earlier run. */
+    private static final class DrawRunArena {
+        private static final int CHUNK_SHIFT = 10;
+        private static final int CHUNK_SIZE = 1 << CHUNK_SHIFT;
+        private static final int CHUNK_MASK = CHUNK_SIZE - 1;
+        private final ArrayList<long[]> ordinalChunks = new ArrayList<>();
+        private final ArrayList<int[]> countChunks = new ArrayList<>();
+        private int size;
+
+        private int size() { return size; }
+
+        private long ordinalAt(int index) {
+            checkIndex(index);
+            return ordinalChunks.get(index >>> CHUNK_SHIFT)[index & CHUNK_MASK];
+        }
+
+        private int countAt(int index) {
+            checkIndex(index);
+            return countChunks.get(index >>> CHUNK_SHIFT)[index & CHUNK_MASK];
+        }
+
+        private void incrementLastCount(int delta) {
+            if (size == 0) throw new IllegalStateException("draw-run arena has no last run");
+            int index = size - 1;
+            int[] chunk = countChunks.get(index >>> CHUNK_SHIFT);
+            chunk[index & CHUNK_MASK] = Math.addExact(chunk[index & CHUNK_MASK], delta);
+        }
+
+        private void append(long ordinal, int count) {
+            if (ordinal < 0L || count <= 0) throw new IllegalArgumentException("invalid draw run");
+            int chunkIndex = size >>> CHUNK_SHIFT;
+            if (chunkIndex == ordinalChunks.size()) {
+                ordinalChunks.add(new long[CHUNK_SIZE]);
+                countChunks.add(new int[CHUNK_SIZE]);
+            }
+            int offset = size & CHUNK_MASK;
+            ordinalChunks.get(chunkIndex)[offset] = ordinal;
+            countChunks.get(chunkIndex)[offset] = count;
+            ++size;
+        }
+
+        private void checkIndex(int index) {
+            if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
+        }
+    }
+
+    /**
+     * Render-thread event arena. It stores command facts in primitive ordinal/kind/arity arrays
+     * and five object slots instead of allocating an immutable Event envelope for every callback.
+     * The arena becomes read-only before publication; callers that need the legacy Event API get
+     * a short-lived materialized view from get()/iterator(), while replay and audit remain exact.
+     */
+    private static final class PackedEventList extends java.util.AbstractList<Event> {
+        private static final int INITIAL_CAPACITY = 1024;
+        private long[] ordinals = new long[INITIAL_CAPACITY];
+        private Kind[] kinds = new Kind[INITIAL_CAPACITY];
+        private byte[] arities = new byte[INITIAL_CAPACITY];
+        private Object[] value0 = new Object[INITIAL_CAPACITY];
+        private Object[] value1 = new Object[INITIAL_CAPACITY];
+        private Object[] value2 = new Object[INITIAL_CAPACITY];
+        private Object[] value3 = new Object[INITIAL_CAPACITY];
+        private Object[] value4 = new Object[INITIAL_CAPACITY];
+        private Object[][] overflow;
+        private int size;
+        private boolean readOnly;
+
+        private PackedEventList sealReadOnly() {
+            readOnly = true;
+            return this;
+        }
+
+        private void append(long ordinal, Kind kind, int valueCount, Object first, Object second,
+                Object third, Object fourth, Object fifth, Object[] extra) {
+            checkMutable();
+            if (ordinal < 0L || valueCount < 0 || valueCount > 255) {
+                throw new IllegalArgumentException("invalid packed semantic event");
+            }
+            ensureCapacity(size + 1);
+            int index = size++;
+            ordinals[index] = ordinal;
+            kinds[index] = Objects.requireNonNull(kind, "kind");
+            arities[index] = (byte)valueCount;
+            value0[index] = valueCount > 0 ? first : null;
+            value1[index] = valueCount > 1 ? second : null;
+            value2[index] = valueCount > 2 ? third : null;
+            value3[index] = valueCount > 3 ? fourth : null;
+            value4[index] = valueCount > 4 ? fifth : null;
+            if (valueCount > 5) {
+                if (extra == null || extra.length != valueCount - 5) {
+                    throw new IllegalArgumentException("packed event overflow arity mismatch");
+                }
+                if (overflow == null) overflow = new Object[ordinals.length][];
+                overflow[index] = extra.clone();
+            } else if (overflow != null) {
+                overflow[index] = null;
+            }
+        }
+
+        private void append(Event event) {
+            Objects.requireNonNull(event, "event");
+            int count = event.valueCount();
+            Object[] extra = null;
+            if (count > 5) {
+                extra = new Object[count - 5];
+                for (int index = 5; index < count; ++index) extra[index - 5] = event.valueAt(index);
+            }
+            append(event.ordinal(), event.kind(), count, event.valueAtOrNull(0), event.valueAtOrNull(1),
+                    event.valueAtOrNull(2), event.valueAtOrNull(3), event.valueAtOrNull(4), extra);
+        }
+
+        @Override
+        public Event get(int index) {
+            checkIndex(index);
+            int count = Byte.toUnsignedInt(arities[index]);
+            if (count <= 5) {
+                return Event.packed(ordinals[index], kinds[index], count, value0[index], value1[index],
+                        value2[index], value3[index], value4[index]);
+            }
+            Object[] values = new Object[count];
+            values[0] = value0[index];
+            values[1] = value1[index];
+            values[2] = value2[index];
+            values[3] = value3[index];
+            values[4] = value4[index];
+            for (int value = 5; value < count; ++value) values[value] = overflow[index][value - 5];
+            return new Event(ordinals[index], kinds[index], values, Event.NO_DEFERRED_DRAW, true);
+        }
+
+        @Override
+        public Event set(int index, Event event) {
+            checkMutable();
+            checkIndex(index);
+            Event previous = get(index);
+            int count = event.valueCount();
+            Object[] extra = null;
+            if (count > 5) {
+                extra = new Object[count - 5];
+                for (int value = 5; value < count; ++value) extra[value - 5] = event.valueAt(value);
+            }
+            ordinals[index] = event.ordinal();
+            kinds[index] = event.kind();
+            arities[index] = (byte)count;
+            value0[index] = event.valueAtOrNull(0);
+            value1[index] = event.valueAtOrNull(1);
+            value2[index] = event.valueAtOrNull(2);
+            value3[index] = event.valueAtOrNull(3);
+            value4[index] = event.valueAtOrNull(4);
+            if (overflow != null) overflow[index] = extra;
+            else if (extra != null) {
+                overflow = new Object[ordinals.length][];
+                overflow[index] = extra;
+            }
+            return previous;
+        }
+
+        @Override
+        public int size() { return size; }
+
+        @Override
+        public void clear() {
+            checkMutable();
+            Arrays.fill(kinds, 0, size, null);
+            Arrays.fill(value0, 0, size, null);
+            Arrays.fill(value1, 0, size, null);
+            Arrays.fill(value2, 0, size, null);
+            Arrays.fill(value3, 0, size, null);
+            Arrays.fill(value4, 0, size, null);
+            if (overflow != null) Arrays.fill(overflow, 0, size, null);
+            size = 0;
+        }
+
+        private boolean containsKind(Kind kind) {
+            for (int index = 0; index < size; ++index) if (kinds[index] == kind) return true;
+            return false;
+        }
+
+        private long countKind(Kind kind) {
+            long count = 0L;
+            for (int index = 0; index < size; ++index) if (kinds[index] == kind) ++count;
+            return count;
+        }
+
+        private long ordinalAt(int index) { checkIndex(index); return ordinals[index]; }
+
+        private void forEachPacked(PackedConsumer consumer) {
+            Objects.requireNonNull(consumer, "consumer");
+            PackedEventView view = new PackedEventView(this);
+            for (int index = 0; index < size; ++index) consumer.accept(view.at(index));
+        }
+
+        private void ensureCapacity(int required) {
+            if (required <= ordinals.length) return;
+            int capacity = ordinals.length;
+            while (capacity < required) {
+                int next = capacity << 1;
+                if (next <= capacity) { capacity = required; break; }
+                capacity = next;
+            }
+            ordinals = grow(ordinals, capacity);
+            kinds = grow(kinds, capacity);
+            arities = grow(arities, capacity);
+            value0 = grow(value0, capacity);
+            value1 = grow(value1, capacity);
+            value2 = grow(value2, capacity);
+            value3 = grow(value3, capacity);
+            value4 = grow(value4, capacity);
+            if (overflow != null) overflow = grow(overflow, capacity);
+        }
+
+        private static long[] grow(long[] source, int capacity) {
+            long[] result = new long[capacity];
+            for (int index = 0; index < source.length; ++index) result[index] = source[index];
+            return result;
+        }
+
+        private static byte[] grow(byte[] source, int capacity) {
+            byte[] result = new byte[capacity];
+            for (int index = 0; index < source.length; ++index) result[index] = source[index];
+            return result;
+        }
+
+        private static Kind[] grow(Kind[] source, int capacity) {
+            Kind[] result = new Kind[capacity];
+            for (int index = 0; index < source.length; ++index) result[index] = source[index];
+            return result;
+        }
+
+        private static Object[] grow(Object[] source, int capacity) {
+            Object[] result = new Object[capacity];
+            for (int index = 0; index < source.length; ++index) result[index] = source[index];
+            return result;
+        }
+
+        private static Object[][] grow(Object[][] source, int capacity) {
+            Object[][] result = new Object[capacity][];
+            for (int index = 0; index < source.length; ++index) result[index] = source[index];
+            return result;
+        }
+
+        private void checkMutable() {
+            if (readOnly) throw new IllegalStateException("packed event list is sealed");
+        }
+
+        private void checkIndex(int index) {
+            if (index < 0 || index >= size) throw new IndexOutOfBoundsException(index);
+        }
+    }
+
+    @FunctionalInterface
+    private interface PackedConsumer { void accept(PackedEventView event); }
+
+    private static final class PackedEventView {
+        private final PackedEventList owner;
+        private int index;
+        private PackedEventView(PackedEventList owner) { this.owner = owner; }
+        private PackedEventView at(int index) { this.index = index; return this; }
+        private Kind kind() { return owner.kinds[index]; }
+        private long ordinal() { return owner.ordinals[index]; }
+        private int valueCount() { return Byte.toUnsignedInt(owner.arities[index]); }
+        private Object value(int value) {
+            if (value < 0 || value >= valueCount()) throw new IndexOutOfBoundsException(value);
+            return switch (value) {
+                case 0 -> owner.value0[index];
+                case 1 -> owner.value1[index];
+                case 2 -> owner.value2[index];
+                case 3 -> owner.value3[index];
+                case 4 -> owner.value4[index];
+                default -> owner.overflow[index][value - 5];
+            };
         }
     }
 
@@ -729,31 +1495,31 @@ public final class SemanticFramePackage implements AutoCloseable {
         private static final boolean HIGH_OBSERVATION =
                 Boolean.getBoolean("mcvulkanrt.semantic.audit");
         /** Exact replay coverage is reserved for the explicit high-observation integrity run. */
-        private static final boolean FULL_SEMANTIC_VALIDATION = HIGH_OBSERVATION
-                || Boolean.getBoolean("mcvulkanrt.semantic.replay");
+        /* Strict proof is an asynchronous consumer of the already-published package.  Keeping
+         * it out of seal() is what makes high observation a verifier of production mode instead
+         * of a second, slower production pipeline. */
+        private static final boolean FULL_SEMANTIC_VALIDATION = false;
         private static final Logger OBSERVATION_LOGGER =
                 LoggerFactory.getLogger("MCVulkanRT/G2Trace");
         private static final int MAXIMUM_RENDER_TARGET_CHECKPOINTS = 4096;
-        private static final Set<Kind> ALWAYS_LOGGED_KINDS = Set.of(
-                Kind.RESOURCE_CLOSED,
-                Kind.RESOURCE_RELEASED_AFTER_SUBMISSION,
-                Kind.RENDER_PASS_STARTED,
-                Kind.RENDER_PASS_ENDED,
-                Kind.PRESENTED,
-                Kind.SUBMITTED,
-                Kind.FENCE_AWAITED,
-                Kind.COMMAND_SOURCE_CLOSED);
-        private final List<Event> pendingEvents = new ArrayList<>();
+        private PackedEventList pendingEvents = new PackedEventList();
         private final List<CapturedBytes> pendingCapturedBytes = new ArrayList<>();
         private List<Event> baselineEvents = List.of();
-        private final List<Event> events = new ArrayList<>();
+        private PackedEventList events = new PackedEventList();
+        /** Ordinary draw markers are stored as contiguous primitive runs, not one row per draw. */
+        private DrawRunArena deferredDrawRuns = new DrawRunArena();
         private final List<Submission> submissions = new ArrayList<>();
         private final List<Rejection> rejections = new ArrayList<>();
         private static final int MAXIMUM_EXCLUDED_EVENT_SAMPLES = 256;
         private final List<ExcludedEvent> excludedEvents = new ArrayList<>();
         private final List<CapturedBytes> capturedBytes = new ArrayList<>();
         /** One heap copy per exact semantic range/version; event references remain independent. */
-        private final Map<Object, byte[]> payloadCache = new java.util.HashMap<>();
+        private final Map<Object, CapturedBytes.PayloadStorage> payloadCache = new java.util.HashMap<>();
+        /** Source ownership used to pin ordinary-mode payloads without a second heap copy. */
+        private OwnedSemanticAssets sourceAssets;
+        /** Generation-owned provenance; it survives source close and seal detachment. */
+        private SemanticGeneration generation = new SemanticGeneration();
+        private String generationFailure;
         /**
          * Content proofs which survive a sealed package boundary.  These are semantic range
          * facts only; they never smuggle a backend handle, event, or borrowed byte window into
@@ -768,9 +1534,21 @@ public final class SemanticFramePackage implements AutoCloseable {
         private long ordinal;
         private long observedOrdinal;
         private long excludedEventCount;
+        /** Number of ordinary-mode draw markers resolved against the sealed world draw list. */
+        private int deferredDrawCount;
         private long sequence = -1L;
         private boolean active;
         private boolean sealed;
+        /** Seal owns the current event arena; concurrent post-submit facts roll to next baseline. */
+        private volatile boolean sealing;
+        /**
+         * The package is sealed, but the ordered FRAME_SEALED control slot has not reached the
+         * ingress worker yet. Terminal callbacks in this short interval must still use the
+         * closed-world filter and never become the next frame's baseline.
+         */
+        private boolean awaitingSealBoundary;
+        /** True only when an ingress FRAME_SEALING control slot established the barrier. */
+        private boolean orderedSealPending;
         /**
          * World rendering ends before the native encoder submits.  Once this flag is set,
          * render-pass and draw events from hand/UI work are outside this package; terminal
@@ -778,13 +1556,30 @@ public final class SemanticFramePackage implements AutoCloseable {
          */
         private boolean commandIntervalClosed;
 
+        /** Attaches the sole capture ownership store before any frame is begun. */
+        public void attachSourceAssets(OwnedSemanticAssets assets) {
+            if (active) throw new IllegalStateException("cannot replace source assets during capture");
+            this.sourceAssets = Objects.requireNonNull(assets, "assets");
+        }
+
         public void begin(long frameSequence) {
             if (frameSequence < 0L) throw new IllegalArgumentException("frame sequence must be non-negative");
             if (active) throw new IllegalStateException("semantic package builder is already active");
+            if (awaitingSealBoundary) {
+                throw new IllegalStateException("semantic package seal boundary has not been consumed");
+            }
             sequence = frameSequence;
+            generation.begin(frameSequence);
+            if (generationFailure != null) reject(generationFailure);
             List<Event> pendingHistory = List.copyOf(pendingEvents);
             baselineEvents = checkpointBaseline(pendingHistory);
-            pendingEvents.clear();
+            pendingEvents = new PackedEventList();
+            if (HIGH_OBSERVATION) {
+                OBSERVATION_LOGGER.info("semantic audit builder baseline sequence={} pendingEvents={} baselineEvents={} kinds={}",
+                        frameSequence, pendingHistory.size(), baselineEvents.size(), kindSummary(baselineEvents));
+                OBSERVATION_LOGGER.info("semantic audit builder pending projection sequence={} kinds={}",
+                        frameSequence, kindSummary(pendingHistory));
+            }
             // The independent recorder retains the physical callback sequence, but applies the
             // same checkpoint projection when it is compared at seal.  This keeps the audit
             // independent without asking it to retain backend objects or payload bytes.
@@ -794,7 +1589,8 @@ public final class SemanticFramePackage implements AutoCloseable {
             if (independentAudit != null) independentAudit.beginFrame(baselineEvents.size());
             ordinal = baselineEvents.size();
             observedOrdinal = ordinal;
-            events.clear();
+            events = new PackedEventList();
+            deferredDrawRuns = new DrawRunArena();
             submissions.clear();
             rejections.clear();
             excludedEvents.clear();
@@ -805,12 +1601,14 @@ public final class SemanticFramePackage implements AutoCloseable {
             payloadCache.clear();
             coverageSummary = CoverageSummary.disabled();
             for (CapturedBytes payload : capturedBytes) {
-                payloadCache.putIfAbsent(payload.key(), payload.storage());
+                payloadCache.putIfAbsent(payload.key(), payload.storageRef());
             }
             commandIntervalClosed = false;
+            deferredDrawCount = 0;
             if (HIGH_OBSERVATION) java.util.Arrays.fill(eventCounts, 0L);
             active = true;
             sealed = false;
+            sealing = false;
             if (HIGH_OBSERVATION) {
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN frame begin sequence={} baselineEvents={} pendingHistory={}",
                         sequence, baselineEvents.size(), pendingHistory.size());
@@ -839,32 +1637,35 @@ public final class SemanticFramePackage implements AutoCloseable {
             if (!active || sequence != world.sequence()) {
                 throw new IllegalStateException("semantic package builder is not active for this frame");
             }
+            sealing = true;
             List<SemanticContentSlice> requested;
-            if (!FULL_SEMANTIC_VALIDATION) {
-                // The performance capture path records immutable facts and terminal ownership only.  Ordered
-                // replay coverage is an explicit integrity probe and must not execute on the
-                // render thread during the performance run.
+            // Both modes use the same ordered ownership proof at the immutable package boundary.
+            // This is off the Render thread and therefore does not turn high-frequency callbacks
+            // into a replay reducer, while it still recognizes clear/copy/render-target facts as
+            // produced content. High observation adds an independent replay after publication;
+            // it must not receive a different requested-slice set from ordinary production.
+            CapturedAssetView coverageAssets = new CapturedAssetView(sourceAssets, capturedBytes, world,
+                    baselineEvents, events, false, false);
+            try {
+                requested = requestedSlices(world, sourceAssets, coverageAssets);
+            } catch (RuntimeException failure) {
+                // A stale baseline or terminal attachment must reject this immutable package,
+                // never escape through the render thread and crash the host. The event history is
+                // retained for diagnosis, while the explicit rejection keeps complete() false.
+                reject("PACKAGE_SEAL_FAILED: " + failure.getMessage());
                 requested = List.of();
-            } else {
-                try {
-                    requested = requestedSlices(world, sourceAssets);
-                } catch (RuntimeException failure) {
-                    // A stale baseline or terminal attachment must reject this immutable package,
-                    // never escape through the render thread and crash the host. The event history is
-                    // retained for diagnosis, while the explicit rejection keeps complete() false.
-                    reject("PACKAGE_SEAL_FAILED: " + failure.getMessage());
-                    requested = List.of();
-                }
+            } finally {
+                coverageAssets.close();
             }
             ArrayList<SemanticContentSlice> baseRequested = new ArrayList<>(requested.size());
             for (SemanticContentSlice slice : requested) {
-                boolean known = false;
-                try {
-                    known = sourceAssets.hasKnownContent(slice);
-                } catch (IllegalStateException unavailable) {
-                    // A closed source handle may still be fully represented by
-                    // an immutable historical payload. Treat the live store as
-                    // unknown and let the exact payload proof decide below.
+                // Closed handles are expected after submit. Probe the ownership
+                // table directly so this ordinary path never allocates an
+                // exception or formats a slice just to learn that fact.
+                boolean known = sourceAssets.hasKnownContentIfRetained(slice);
+                if (HIGH_OBSERVATION && slice.length() <= 64L) {
+                    OBSERVATION_LOGGER.info("SEMANTIC_CHAIN base ownership source={} offset={} length={} known={}",
+                            slice.resource().value(), slice.offset(), slice.length(), known);
                 }
                 if (known) {
                     baseRequested.add(slice);
@@ -876,10 +1677,14 @@ public final class SemanticFramePackage implements AutoCloseable {
             SemanticAssetView base = sourceAssets.ownedViewFor(baseRequested);
             SemanticAssetView owned = new CapturedAssetView(base, capturedBytes, world,
                     baselineEvents, events, FULL_SEMANTIC_VALIDATION);
+            Set<SemanticContentSlice> sourceOwned = new HashSet<>(baseRequested);
             ArrayList<SemanticContentSlice> ownedRequested = new ArrayList<>(requested.size());
             for (SemanticContentSlice slice : requested) {
                 try {
-                    if (owned.hasKnownContent(slice)) ownedRequested.add(slice);
+                    // The source-store check above already established these exact ranges. Avoid
+                    // reopening the bounded frame view for every repeated draw range; only payload
+                    // overlays that were not present in the source store need a second lookup.
+                    if (sourceOwned.contains(slice) || owned.hasKnownContent(slice)) ownedRequested.add(slice);
                     else reject("UNOWNED_CONTENT: " + slice);
                 } catch (RuntimeException failure) {
                     reject("PAYLOAD_COVERAGE_FAILED: " + failure.getMessage());
@@ -889,39 +1694,56 @@ public final class SemanticFramePackage implements AutoCloseable {
                 reject("COMMAND_INTERVAL_NOT_CLOSED");
             }
             if (!world.complete() && world.rejection() != null) reject(world.rejection());
-            if (!events.stream().anyMatch(event -> event.kind() == Kind.SUBMITTED)) {
+            if (!world.view().environment().available()) {
+                reject("ENVIRONMENT_FACTS_UNAVAILABLE");
+            }
+            if (!events.containsKind(Kind.SUBMITTED)) {
                 reject("MISSING_TERMINAL_SUBMIT");
             }
-            if (!events.stream().anyMatch(event -> event.kind() == Kind.PRESENTED)) {
+            if (!events.containsKind(Kind.PRESENTED)) {
                 reject("MISSING_PRESENTATION");
             }
+            // Publish the same immutable deferred-draw view in both modes. Ordinary mode uses it
+            // for low-allocation replay; high observation uses the exact same view to compare the
+            // worker-owned world facts and the independent callback recorder.
+            List<Event> packagedEvents = new MergedEventList(events, deferredDrawRuns, deferredDrawCount);
             if (independentAudit != null) {
                 try {
-                    SemanticFrameAudit.verifyEventSequence(baselineEvents, events,
+                    SemanticFrameAudit.verifyEventSequence(baselineEvents, packagedEvents,
                             independentAudit.currentFrameEvents());
-                    SemanticFrameAudit.verifyEventFacts(baselineEvents, events,
+                    SemanticFrameAudit.verifyEventFacts(baselineEvents, packagedEvents, world,
                             independentAudit.currentFrameFacts());
                 } catch (RuntimeException mismatch) {
                     reject("G1_G2_EVENT_SEQUENCE_MISMATCH: " + mismatch.getMessage());
                 }
             }
-            Set<byte[]> uniquePayloads = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Object> uniquePayloads = Collections.newSetFromMap(new IdentityHashMap<>());
             for (CapturedBytes payload : capturedBytes) uniquePayloads.add(payload.storage());
             OwnershipProof proof = new OwnershipProof(ownedRequested, owned.ownedBytes(), world.sequence(),
                     uniquePayloads.size(), capturedBytes.size());
-            if (FULL_SEMANTIC_VALIDATION) validateDrawEvents(world);
+            // Draw cardinality, indirect decode completeness, and the world/package boundary
+            // are production invariants.  They run for both modes on the seal worker; high
+            // observation only adds the expensive independent replay/oracle comparison after
+            // publication.  This keeps normal mode fast without allowing a structurally hollow
+            // package to pass as a valid semantic input.
+            validateMandatoryDrawFacts(world);
+            if (FULL_SEMANTIC_VALIDATION) validateDrawEvents(world, true);
             Map<CheckpointKey, RenderTargetCheckpoint> nextCheckpoints =
                     new java.util.HashMap<>(renderTargetCheckpoints);
             try {
-                if (FULL_SEMANTIC_VALIDATION) {
-                    DescriptorLookup checkpointDescriptors = descriptorLookup(sourceAssets);
-                    boolean retainWrites = world.complete() && rejections.isEmpty();
-                    applyCheckpointEvents(nextCheckpoints, baselineEvents, checkpointDescriptors, retainWrites);
-                    applyCheckpointEvents(nextCheckpoints, events, checkpointDescriptors, retainWrites);
-                    if (nextCheckpoints.size() > MAXIMUM_RENDER_TARGET_CHECKPOINTS) {
-                        throw new IllegalStateException("render-target checkpoint capacity exceeded: "
-                                + nextCheckpoints.size());
-                    }
+                DescriptorLookup checkpointDescriptors = descriptorLookup(sourceAssets);
+                boolean retainWrites = world.complete() && rejections.isEmpty();
+                // Startup/loader work (notably atlas sprite blits) is projected into the
+                // immutable baseline before the world interval begins.  Its checkpoint is
+                // independent of unrelated world-frame rejection; coupling both intervals
+                // made a valid baseline write disappear whenever a later draw was rejected.
+                // This publication is mandatory in normal mode too; high observation only
+                // adds the post-publication oracle and never changes the package's state.
+                applyCheckpointEvents(nextCheckpoints, baselineEvents, checkpointDescriptors, true);
+                applyCheckpointEvents(nextCheckpoints, events, checkpointDescriptors, retainWrites);
+                if (nextCheckpoints.size() > MAXIMUM_RENDER_TARGET_CHECKPOINTS) {
+                    throw new IllegalStateException("render-target checkpoint capacity exceeded: "
+                            + nextCheckpoints.size());
                 }
             } catch (RuntimeException failure) {
                 // A package that cannot establish new attachment facts must not publish them.
@@ -930,7 +1752,6 @@ public final class SemanticFramePackage implements AutoCloseable {
                 reject("RENDER_TARGET_CHECKPOINT_FAILED: " + failure.getMessage());
                 nextCheckpoints = new java.util.HashMap<>(renderTargetCheckpoints);
                 try {
-                    if (!FULL_SEMANTIC_VALIDATION) throw failure;
                     DescriptorLookup checkpointDescriptors = descriptorLookup(sourceAssets);
                     applyCheckpointEvents(nextCheckpoints, baselineEvents, checkpointDescriptors, false);
                     applyCheckpointEvents(nextCheckpoints, events, checkpointDescriptors, false);
@@ -950,8 +1771,9 @@ public final class SemanticFramePackage implements AutoCloseable {
                     reject("G1_G2_EXCLUDED_EVENT_MISMATCH: " + mismatch.getMessage());
                 }
             }
-            SemanticFramePackage result = new SemanticFramePackage(world, baselineEvents, events, submissions, rejections,
-                    excludedEvents, excludedEventCount, owned, capturedBytes, proof);
+            events.sealReadOnly();
+            SemanticFramePackage result = new SemanticFramePackage(world, baselineEvents, packagedEvents, submissions, rejections,
+                    excludedEvents, excludedEventCount, owned, capturedBytes, proof, generation.snapshot());
             renderTargetCheckpoints.clear();
             renderTargetCheckpoints.putAll(nextCheckpoints);
             if (HIGH_OBSERVATION) {
@@ -974,13 +1796,109 @@ public final class SemanticFramePackage implements AutoCloseable {
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN event counts sequence={} counts={}", sequence, eventCountsSummary());
             }
             payloadCache.clear();
-            if (independentAudit != null) independentAudit.finishFrame();
             active = false;
             sealed = true;
+            sealing = false;
+            awaitingSealBoundary = orderedSealPending;
+            orderedSealPending = false;
             ordinal = 0L;
             observedOrdinal = 0L;
             excludedEventCount = 0L;
             return result;
+        }
+
+        /** Publishes the sealing ownership before the asynchronous seal task is scheduled. */
+        public void beginSeal() {
+            if (!active || sealed) throw new IllegalStateException("semantic package builder is not active");
+            sealing = true;
+            orderedSealPending = true;
+            if (HIGH_OBSERVATION) {
+                OBSERVATION_LOGGER.info("semantic audit builder seal boundary events={} pendingEvents={} "
+                                + "commandIntervalClosed={} ordinal={}",
+                        events.size(), pendingEvents.size(), commandIntervalClosed, ordinal);
+            }
+        }
+
+        /** Opens the pending-history arena after the ordered FRAME_SEALED control slot. */
+        public void finishSealBoundary() {
+            if (!awaitingSealBoundary) return;
+            awaitingSealBoundary = false;
+            orderedSealPending = false;
+            commandIntervalClosed = false;
+            if (HIGH_OBSERVATION) {
+                OBSERVATION_LOGGER.info("semantic audit builder frame boundary opened sequence={} pendingEvents={}",
+                        sequence, pendingEvents.size());
+            }
+        }
+
+        /**
+         * Detaches the completed frame after the ordered FRAME_SEALING barrier.
+         *
+         * <p>The ingress worker must keep accepting the next world frame while the expensive
+         * immutable package seal runs.  Reusing this mutable builder for both generations used to
+         * force the coordinator to close admission until seal completed.  The detached builder
+         * owns the old event arena and payload references; this instance is reset to an empty
+         * boundary state and is the only builder the ingress will touch from now on.</p>
+         */
+        public Builder detachForSeal() {
+            if (!active || !sealing || sealed) {
+                throw new IllegalStateException("semantic package builder is not sealing an active frame");
+            }
+            Builder detached = new Builder();
+            detached.sourceAssets = sourceAssets;
+            detached.pendingEvents = pendingEvents;
+            detached.baselineEvents = baselineEvents;
+            detached.events = events;
+            detached.deferredDrawRuns = deferredDrawRuns;
+            detached.submissions.addAll(submissions);
+            detached.rejections.addAll(rejections);
+            detached.excludedEvents.addAll(excludedEvents);
+            detached.capturedBytes.addAll(capturedBytes);
+            detached.pendingCapturedBytes.addAll(pendingCapturedBytes);
+            detached.payloadCache.putAll(payloadCache);
+            detached.generation = generation.detachedCopy();
+            detached.generationFailure = generationFailure;
+            detached.renderTargetCheckpoints.putAll(renderTargetCheckpoints);
+            detached.coverageSummary = coverageSummary;
+            detached.ordinal = ordinal;
+            detached.observedOrdinal = observedOrdinal;
+            detached.excludedEventCount = excludedEventCount;
+            detached.deferredDrawCount = deferredDrawCount;
+            detached.sequence = sequence;
+            detached.active = true;
+            detached.sealed = false;
+            detached.sealing = true;
+            detached.awaitingSealBoundary = false;
+            detached.orderedSealPending = orderedSealPending;
+            detached.commandIntervalClosed = commandIntervalClosed;
+
+            // Reset only the mutable frame state.  The checkpoint map is deliberately kept
+            // as the next frame's cross-frame baseline; the detached copy above is isolated.
+            pendingEvents = new PackedEventList();
+            baselineEvents = List.of();
+            events = new PackedEventList();
+            deferredDrawRuns = new DrawRunArena();
+            submissions.clear();
+            rejections.clear();
+            excludedEvents.clear();
+            capturedBytes.clear();
+            pendingCapturedBytes.clear();
+            payloadCache.clear();
+            // Descriptor provenance belongs to the live generation ledger and must survive the
+            // detach. Clearing it here was the source of post-close checkpoint type loss.
+            coverageSummary = CoverageSummary.disabled();
+            ordinal = 0L;
+            observedOrdinal = 0L;
+            excludedEventCount = 0L;
+            deferredDrawCount = 0;
+            sequence = -1L;
+            active = false;
+            sealed = false;
+            sealing = false;
+            awaitingSealBoundary = true;
+            orderedSealPending = true;
+            commandIntervalClosed = false;
+            return detached;
         }
 
         /**
@@ -991,6 +1909,7 @@ public final class SemanticFramePackage implements AutoCloseable {
         public void closeCommandInterval() {
             if (!active) return;
             commandIntervalClosed = true;
+            generation.commandIntervalClosed();
             if (independentAudit != null) independentAudit.closeCommandInterval();
             if (HIGH_OBSERVATION) {
                 OBSERVATION_LOGGER.info("SEMANTIC_CHAIN command interval closed sequence={} events={} draws={} indirectDraws={}",
@@ -1003,6 +1922,48 @@ public final class SemanticFramePackage implements AutoCloseable {
             return active && sequence == frameSequence && !sealed;
         }
 
+        /**
+         * Aborts a failed seal without leaving the builder active for a later frame. A seal can
+         * fail after payload promotion or checkpoint validation; retaining those temporary views
+         * would pin source pages and make the next frame either mix history or fail permanently.
+         * The builder is deliberately reset to an empty, fail-closed baseline.
+         */
+        public void abort() {
+            if (!active) return;
+            java.util.Set<CapturedBytes.PayloadStorage> storages =
+                    java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (CapturedBytes payload : capturedBytes) {
+                payload.close();
+                if (storages.add(payload.storageRef())) payload.storageRef().close();
+            }
+            for (CapturedBytes payload : pendingCapturedBytes) {
+                payload.close();
+                if (storages.add(payload.storageRef())) payload.storageRef().close();
+            }
+            capturedBytes.clear();
+            pendingCapturedBytes.clear();
+            payloadCache.clear();
+            // Seal validation can fail after the current event arena has been made read-only.
+            // Reset by replacement instead of calling clear(), because clearing a sealed arena
+            // masks the original fail-closed reason with a second exception on the seal worker.
+            pendingEvents = new PackedEventList();
+            events = new PackedEventList();
+            baselineEvents = List.of();
+            submissions.clear();
+            rejections.clear();
+            excludedEvents.clear();
+            renderTargetCheckpoints.clear();
+            active = false;
+            sealed = true;
+            sealing = false;
+            awaitingSealBoundary = false;
+            orderedSealPending = false;
+            commandIntervalClosed = false;
+            deferredDrawCount = 0;
+            deferredDrawRuns = new DrawRunArena();
+            sequence = -1L;
+        }
+
         /** Enables the independent event recorder before the first command is observed. */
         public void attachIndependentAudit(SemanticEventSequenceRecorder audit) {
             Objects.requireNonNull(audit, "audit");
@@ -1013,16 +1974,19 @@ public final class SemanticFramePackage implements AutoCloseable {
             independentAudit = audit;
         }
 
-        private void validateDrawEvents(SemanticWorldFrame world) {
+        private void validateDrawEvents(SemanticWorldFrame world, boolean compareFacts) {
             int drawIndex = 0;
-            for (Event event : events) {
+            List<Event> validationEvents = new MergedEventList(events, deferredDrawRuns, deferredDrawCount);
+            for (Event event : validationEvents) {
                 if (event.kind() == Kind.DRAW) {
                     if (drawIndex >= world.draws().size()) {
                         reject("DRAW_EVENT_COUNT_EXCEEDS_WORLD_SNAPSHOT index=" + drawIndex);
                         continue;
                     }
-                    SemanticDrawPacket packet = event.value(0, SemanticDrawPacket.class);
-                    if (!packetMatches(packet, world.draws().get(drawIndex))) {
+                    SemanticDrawPacket packet = event.hasDeferredDraw()
+                            ? SemanticDrawPacket.fromWorldDraw(world.draws().get(event.deferredDrawIndex()))
+                            : event.value(0, SemanticDrawPacket.class);
+                    if (compareFacts && !packetMatches(packet, world.draws().get(drawIndex))) {
                         reject("DRAW_EVENT_SNAPSHOT_MISMATCH draw=" + drawIndex);
                     }
                     ++drawIndex;
@@ -1030,19 +1994,17 @@ public final class SemanticFramePackage implements AutoCloseable {
                     SemanticMultiDrawPacket packet = event.value(0, SemanticMultiDrawPacket.class);
                     for (SemanticDrawPacket child : packet.draws()) {
                         if (drawIndex >= world.draws().size()
-                                || !packetMatches(child, world.draws().get(drawIndex))) {
+                                || compareFacts && !packetMatches(child, world.draws().get(drawIndex))) {
                             reject("MULTI_DRAW_SNAPSHOT_MISMATCH draw=" + drawIndex);
                         }
                         ++drawIndex;
                     }
                 } else if (event.kind() == Kind.INDIRECT_DRAW) {
                     SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
-                    if (packet.decodedDraws().isEmpty() && packet.drawCount() != 0) {
-                        reject("INDIRECT_DRAW_BYTES_NOT_DECODED drawCount=" + packet.drawCount());
-                    }
+                    if (!packet.decodeComplete()) reject("INDIRECT_DRAW_BYTES_NOT_DECODED drawCount=" + packet.drawCount());
                     for (SemanticDrawPacket decoded : packet.decodedDraws()) {
                         if (drawIndex >= world.draws().size()
-                                || !packetMatches(decoded, world.draws().get(drawIndex))) {
+                                || compareFacts && !packetMatches(decoded, world.draws().get(drawIndex))) {
                             reject("INDIRECT_DRAW_SNAPSHOT_MISMATCH draw=" + drawIndex);
                         }
                         ++drawIndex;
@@ -1051,6 +2013,32 @@ public final class SemanticFramePackage implements AutoCloseable {
             }
             if (drawIndex != world.draws().size()) {
                 reject("DRAW_EVENT_COUNT_DIFFERS_FROM_WORLD_SNAPSHOT events=" + drawIndex
+                        + " world=" + world.draws().size());
+            }
+        }
+
+        private void validateMandatoryDrawFacts(SemanticWorldFrame world) {
+            long observedDraws = deferredDrawCount;
+            for (Event event : events) {
+                switch (event.kind()) {
+                    case DRAW -> observedDraws++;
+                    case MULTI_DRAW -> observedDraws += event.value(0, SemanticMultiDrawPacket.class).draws().size();
+                    case INDIRECT_DRAW -> {
+                        SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
+                        if (!packet.decodeComplete()) {
+                            reject("INDIRECT_DRAW_BYTES_NOT_DECODED drawCount=" + packet.drawCount());
+                        }
+                        if (packet.decodedDraws().size() != packet.drawCount()) {
+                            reject("INDIRECT_DRAW_DECODE_COUNT_MISMATCH decoded="
+                                    + packet.decodedDraws().size() + " drawCount=" + packet.drawCount());
+                        }
+                        observedDraws += packet.decodedDraws().size();
+                    }
+                    default -> { }
+                }
+            }
+            if (observedDraws != world.draws().size()) {
+                reject("DRAW_EVENT_COUNT_DIFFERS_FROM_WORLD_SNAPSHOT events=" + observedDraws
                         + " world=" + world.draws().size());
             }
         }
@@ -1092,10 +2080,10 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         private List<SemanticContentSlice> requestedSlices(SemanticWorldFrame world,
-                OwnedSemanticAssets sourceAssets) {
-            ArrayList<SemanticContentSlice> result = new ArrayList<>();
+                OwnedSemanticAssets sourceAssets, SemanticAssetView readableAssets) {
+            DeduplicatingSliceList result = new DeduplicatingSliceList();
             DescriptorLookup descriptors = descriptorLookup(sourceAssets);
-            ReplayCoverage coverage = new ReplayCoverage(sourceAssets, renderTargetCheckpoints.values());
+            ReplayCoverage coverage = new ReplayCoverage(readableAssets, renderTargetCheckpoints.values());
             // Replay is an ordered data-flow, not a set of final resource snapshots. A clear or
             // a known copy establishes content for later LOAD/read events; an unknown source is
             // still reported at the exact first read. This prevents a complete render-target
@@ -1380,8 +2368,21 @@ public final class SemanticFramePackage implements AutoCloseable {
                 List<SemanticContentSlice> required) {
             boolean known = slice.length() == 0 || coverage.known(slice);
             coverage.recordRequirement(slice, known);
-            if (!known) required.add(slice);
+            // Keep CPU/callback-backed inputs in the package-owned view. A range already produced
+            // by an ordered clear/copy/render-target write is represented by its semantic command,
+            // so retaining a second heap/page copy would both waste memory and blur provenance.
+            if (slice.length() > 0 && !coverage.produced(slice)) required.add(slice);
             return known;
+        }
+
+        /** Bounded de-duplication prevents one slice record per draw in large Minecraft frames. */
+        private static final class DeduplicatingSliceList extends ArrayList<SemanticContentSlice> {
+            private final Set<SemanticContentSlice> seen = new HashSet<>();
+
+            @Override
+            public boolean add(SemanticContentSlice slice) {
+                return seen.add(Objects.requireNonNull(slice, "slice")) && super.add(slice);
+            }
         }
 
         /**
@@ -1417,7 +2418,7 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         private static final class ReplayCoverage {
-            private final OwnedSemanticAssets sourceAssets;
+            private final SemanticAssetView sourceAssets;
             private final Map<RangeKey, List<Range>> produced = new java.util.HashMap<>();
             private final Map<RangeKey, List<Range>> invalidated = new java.util.HashMap<>();
             private final Set<SemanticResourceId> invalidatedResources = new HashSet<>();
@@ -1431,7 +2432,7 @@ public final class SemanticFramePackage implements AutoCloseable {
             private long indexMinimum;
             private long indexMaximum;
 
-            private ReplayCoverage(OwnedSemanticAssets sourceAssets,
+            private ReplayCoverage(SemanticAssetView sourceAssets,
                     Iterable<RenderTargetCheckpoint> checkpoints) {
                 this.sourceAssets = Objects.requireNonNull(sourceAssets, "sourceAssets");
                 Objects.requireNonNull(checkpoints, "checkpoints");
@@ -1463,6 +2464,16 @@ public final class SemanticFramePackage implements AutoCloseable {
                     long indexLength = Math.multiplyExact((long) elementCount, indexEncoding.bytes());
                     SemanticContentSlice indexSlice = new SemanticContentSlice(indexBuffer, 0, indexOffset,
                             indexLength);
+                    if (HIGH_OBSERVATION && indexLength <= 64L) {
+                        boolean sourceKnown;
+                        try {
+                            sourceKnown = sourceAssets.hasKnownContent(indexSlice);
+                        } catch (RuntimeException unavailable) {
+                            sourceKnown = false;
+                        }
+                        OBSERVATION_LOGGER.info("SEMANTIC_CHAIN indexed coverage source={} offset={} length={} sourceKnown={} ",
+                                indexSlice.resource().value(), indexSlice.offset(), indexSlice.length(), sourceKnown);
+                    }
                     if (!require(indexSlice, coverage, required)) return;
                     if (indexLength > Integer.MAX_VALUE || !readableFromSource(indexSlice)) {
                         throw new IllegalStateException(
@@ -1573,6 +2584,10 @@ public final class SemanticFramePackage implements AutoCloseable {
                 } catch (RuntimeException unavailable) {
                     return covers(produced, slice);
                 }
+            }
+
+            private boolean produced(SemanticContentSlice slice) {
+                return slice.length() > 0 && covers(produced, slice);
             }
 
             private void add(SemanticContentSlice slice) {
@@ -1835,21 +2850,10 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         private DescriptorLookup descriptorLookup(OwnedSemanticAssets sourceAssets) {
-            Map<SemanticResourceId, SemanticResourceDescriptor> historical = new java.util.HashMap<>();
-            for (Event event : baselineEvents) recordDescriptor(historical, event);
-            for (Event event : events) recordDescriptor(historical, event);
-            return id -> {
-                SemanticResourceDescriptor live = sourceAssets.descriptorForCaptureIfRetained(id);
-                return live != null ? live : historical.get(id);
-            };
-        }
-
-        private static void recordDescriptor(Map<SemanticResourceId, SemanticResourceDescriptor> descriptors,
-                Event event) {
-            if (event.kind() == Kind.RESOURCE_REGISTERED) {
-                descriptors.put(event.value(0, SemanticResourceId.class),
-                        event.value(1, SemanticResourceDescriptor.class));
-            }
+            // The argument is retained for source compatibility with old callers, but it is
+            // deliberately not consulted.  A detached generation must never reinterpret history
+            // through a mutable/closed asset table.
+            return generation::descriptor;
         }
 
         @FunctionalInterface
@@ -1863,28 +2867,160 @@ public final class SemanticFramePackage implements AutoCloseable {
             }
         }
 
+        private void add(Kind kind) {
+            appendInline(kind, 0, null, null, null, null, null);
+        }
+
+        private void add(Kind kind, Object value) {
+            appendInline(kind, 1, value, null, null, null, null);
+        }
+
+        private void add(Kind kind, Object first, Object second) {
+            appendInline(kind, 2, first, second, null, null, null);
+        }
+
+        private void add(Kind kind, Object first, Object second, Object third) {
+            appendInline(kind, 3, first, second, third, null, null);
+        }
+
+        private void add(Kind kind, Object first, Object second, Object third, Object fourth) {
+            appendInline(kind, 4, first, second, third, fourth, null);
+        }
+
+        private void add(Kind kind, Object first, Object second, Object third, Object fourth, Object fifth) {
+            appendInline(kind, 5, first, second, third, fourth, fifth);
+        }
+
         private void add(Kind kind, Object... values) {
+            addValues(kind, values);
+        }
+
+        private void addValues(Kind kind, Object[] values) {
             long observed = observedOrdinal++;
-            if (active && commandIntervalClosed && !allowedAfterCommandInterval(kind)) {
+            if ((active || awaitingSealBoundary) && commandIntervalClosed && !allowedAfterCommandInterval(kind)) {
                 // The host legitimately emits hand/UI work after LevelRenderer returns.  It is
                 // not part of this world package and must be excluded rather than turning a
                 // valid world capture into a false rejection.  Terminal resource and submit
                 // evidence remains recorded below until the encoder closes.
-                recordExcluded(kind, observed, values);
+                if (!sealing && active) recordExcluded(kind, observed, values);
                 return;
             }
-            Event event = new Event(ordinal++, kind, List.of(values));
-            List<Event> target = active ? events : pendingEvents;
+            if (sealing) {
+                appendPacked(kind, values.length, values.length > 0 ? values[0] : null,
+                        values.length > 1 ? values[1] : null, values.length > 2 ? values[2] : null,
+                        values.length > 3 ? values[3] : null, values.length > 4 ? values[4] : null,
+                        values.length > 5 ? tail(values) : null);
+                return;
+            }
+            appendPacked(kind, values.length, values.length > 0 ? values[0] : null,
+                    values.length > 1 ? values[1] : null, values.length > 2 ? values[2] : null,
+                    values.length > 3 ? values[3] : null, values.length > 4 ? values[4] : null,
+                    values.length > 5 ? tail(values) : null);
+        }
+
+        private void appendInline(Kind kind, int valueCount, Object value0, Object value1,
+                Object value2, Object value3, Object value4) {
+            long observed = observedOrdinal++;
+            if ((active || awaitingSealBoundary) && commandIntervalClosed && !allowedAfterCommandInterval(kind)) {
+                // This branch is cold after the world interval.  Materialize values only when
+                // recording an excluded command; ordinary in-interval callbacks remain array-free.
+                Object[] values = switch (valueCount) {
+                    case 0 -> Event.EMPTY_VALUES;
+                    case 1 -> new Object[] { value0 };
+                    case 2 -> new Object[] { value0, value1 };
+                    case 3 -> new Object[] { value0, value1, value2 };
+                    case 4 -> new Object[] { value0, value1, value2, value3 };
+                    case 5 -> new Object[] { value0, value1, value2, value3, value4 };
+                    default -> throw new IllegalArgumentException("invalid inline event arity");
+                };
+                if (!sealing && active) recordExcluded(kind, observed, values);
+                return;
+            }
+            if (sealing) {
+                appendPacked(kind, valueCount, value0, value1, value2, value3, value4, null);
+                return;
+            }
+            appendPacked(kind, valueCount, value0, value1, value2, value3, value4, null);
+        }
+
+        private void appendPacked(Kind kind, int valueCount, Object value0, Object value1,
+                Object value2, Object value3, Object value4, Object[] overflow) {
+            PackedEventList target = active && !sealing ? events : pendingEvents;
             if (target.size() >= MAXIMUM_PENDING_EVENTS) {
                 throw new IllegalStateException("semantic package event history exceeded bounded capacity: "
                         + MAXIMUM_PENDING_EVENTS);
             }
-            target.add(event);
+            target.append(ordinal++, kind, valueCount, value0, value1, value2, value3, value4, overflow);
+            generation.commandObserved(kind, 1L);
             if (HIGH_OBSERVATION) {
-                eventCounts[kind.ordinal()] = Math.addExact(eventCounts[kind.ordinal()], 1L);
-                if (shouldLog(kind, eventCounts[kind.ordinal()])) {
+                long count = eventCounts[kind.ordinal()] = Math.addExact(eventCounts[kind.ordinal()], 1L);
+                // Do not materialize an Event for every callback merely to decide whether it is
+                // sampled. The packed arena already owns the values; object materialization is a
+                // diagnostic operation and must remain limited to the bounded samples below.
+                if (shouldLog(kind, count)) {
+                    Event event = target.get(target.size() - 1);
                     logEvent(event, eventCounts[kind.ordinal()]);
                 }
+            }
+        }
+
+        private static Object[] tail(Object[] values) {
+            Object[] result = new Object[values.length - 5];
+            for (int index = 5; index < values.length; ++index) result[index - 5] = values[index];
+            return result;
+        }
+
+        /** Collects only the addressable vertex interval for non-indexed draws. */
+        private static void appendReferencedDrawSlices(List<SemanticContentSlice> result,
+                SemanticDrawPacket packet, DescriptorLookup descriptors) {
+            if (packet.indexed()) {
+                // Indexed vertex bounds require reading the owned index bytes.  Retain the exact
+                // index range here; the integrity path derives the narrower vertex interval.
+                appendDrawPacketSlices(result, packet, descriptors);
+            } else if (packet.elementCount() > 0) {
+                long minimum = Math.addExact((long) packet.baseVertex(), packet.firstElement());
+                long maximum = Math.addExact(minimum, packet.elementCount() - 1L);
+                for (SemanticDrawPacket.VertexBinding vertex : packet.vertexBindings()) {
+                    VertexLayout layout = packet.pipeline().vertexBindings().stream()
+                            .filter(binding -> binding.slot() == vertex.slot())
+                            .map(PipelineState.VertexBinding::layout)
+                            .findFirst()
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "draw vertex slot is absent from pipeline: " + vertex.slot()));
+                    long elementStart;
+                    long elementEnd;
+                    if (layout.stepRate() == 0) {
+                        elementStart = minimum;
+                        elementEnd = maximum;
+                    } else {
+                        elementStart = Math.floorDiv((long) packet.firstInstance(), layout.stepRate());
+                        elementEnd = Math.floorDiv(Math.addExact((long) packet.firstInstance(),
+                                packet.instanceCount() - 1L), layout.stepRate());
+                    }
+                    long attributeEnd = 0L;
+                    for (VertexLayout.Attribute attribute : layout.attributes()) {
+                        attributeEnd = Math.max(attributeEnd,
+                                Math.addExact((long) attribute.offset(), attribute.format().byteSize()));
+                    }
+                    long start = Math.addExact(vertex.offset(), Math.multiplyExact(elementStart, layout.stride()));
+                    long end = Math.addExact(vertex.offset(), Math.addExact(
+                            Math.multiplyExact(elementEnd, layout.stride()), attributeEnd));
+                    long bindingEnd = Math.addExact(vertex.offset(), vertex.length());
+                    if (start < vertex.offset() || end > bindingEnd) {
+                        throw new IllegalStateException("draw reads beyond vertex binding: slot=" + vertex.slot());
+                    }
+                    result.add(new SemanticContentSlice(vertex.resource(), 0, start,
+                            Math.subtractExact(end, start)));
+                }
+                for (SemanticDrawPacket.UniformBinding uniform : packet.uniforms()) {
+                    result.add(new SemanticContentSlice(uniform.resource(), 0, uniform.offset(), uniform.length()));
+                }
+                appendTextureBindings(result, packet.textures(), descriptors);
+            } else {
+                for (SemanticDrawPacket.UniformBinding uniform : packet.uniforms()) {
+                    result.add(new SemanticContentSlice(uniform.resource(), 0, uniform.offset(), uniform.length()));
+                }
+                appendTextureBindings(result, packet.textures(), descriptors);
             }
         }
 
@@ -1904,11 +3040,15 @@ public final class SemanticFramePackage implements AutoCloseable {
         }
 
         private static boolean shouldSample(long count) {
-            return count <= 4L || (count & (count - 1L)) == 0L;
+            return count <= 2L || (count & (count - 1L)) == 0L;
         }
 
         private static boolean shouldLog(Kind kind, long count) {
-            return ALWAYS_LOGGED_KINDS.contains(kind) || shouldSample(count);
+            // Every physical callback is already represented in the package arena. Logging all
+            // terminal callbacks (especially fences and resource closes) creates an unbounded
+            // Log4j allocation queue and changes high observation into a second workload. Keep
+            // the evidence logarithmic per event kind; the frame summary below carries totals.
+            return shouldSample(count);
         }
 
         private void logEvent(Event event, long count) {
@@ -1978,7 +3118,22 @@ public final class SemanticFramePackage implements AutoCloseable {
             return List.copyOf(result);
         }
 
+        private static String kindSummary(List<Event> source) {
+            long[] counts = new long[Kind.values().length];
+            for (Event event : source) counts[event.kind().ordinal()]++;
+            StringBuilder result = new StringBuilder();
+            for (Kind kind : Kind.values()) {
+                long count = counts[kind.ordinal()];
+                if (count != 0L) {
+                    if (result.length() != 0) result.append(',');
+                    result.append(kind).append('=').append(count);
+                }
+            }
+            return result.toString();
+        }
+
         private static Event rebaseEvent(Event source, long ordinal) {
+            if (source.hasDeferredDraw()) return Event.deferredDraw(ordinal, source.deferredDrawIndex());
             ArrayList<Object> values = new ArrayList<>(source.values().size());
             for (Object value : source.values()) {
                 if (value instanceof CapturedBytes payload) {
@@ -1992,9 +3147,9 @@ public final class SemanticFramePackage implements AutoCloseable {
 
         private static CapturedBytes rebasePayload(CapturedBytes payload, long ordinal) {
             if (payload.slice() != null) {
-                return CapturedBytes.buffer(payload.slice(), payload.storage(), ordinal, payload.key());
+                return CapturedBytes.buffer(payload.slice(), payload.storageRef(), ordinal, payload.key());
             }
-            return CapturedBytes.texture(payload.textureRegion(), payload.storage(), ordinal, payload.key());
+            return new CapturedBytes(payload.storageRef(), null, payload.textureRegion(), ordinal, payload.key());
         }
 
         private static List<CapturedBytes> payloadsOf(List<Event> source) {
@@ -2029,39 +3184,122 @@ public final class SemanticFramePackage implements AutoCloseable {
             };
         }
 
-        /** Adds the exact decoded indirect children to the just-emitted source packet. */
-        public void enrichLastIndirectDraw(List<SemanticDrawPacket> decoded) {
+        /**
+         * Verifies the coordinator's independent indirect decode against the already recorded
+         * packet.  A second decoder is evidence only when it agrees; it may never overwrite a
+         * first observation and hide a divergence.
+         */
+        public void enrichLastIndirectDraw(List<SemanticDrawPacket> decoded, boolean decodeComplete) {
             Objects.requireNonNull(decoded, "decoded");
             if (!active || events.isEmpty()) throw new IllegalStateException("no active indirect draw event");
             Event last = events.get(events.size() - 1);
             if (last.kind() != Kind.INDIRECT_DRAW) throw new IllegalStateException("last semantic event is not indirect draw");
-            SemanticIndirectDrawPacket packet = last.value(0, SemanticIndirectDrawPacket.class)
-                    .withDecodedDraws(decoded);
+            SemanticIndirectDrawPacket packet = last.value(0, SemanticIndirectDrawPacket.class);
+            if (packet.decodeComplete() && (packet.decodeComplete() != decodeComplete
+                    || !packet.decodedDraws().equals(List.copyOf(decoded)))) {
+                reject("INDIRECT_DRAW_DECODER_MISMATCH");
+                return;
+            }
+            if (packet.decodeComplete() == decodeComplete && packet.decodedDraws().equals(List.copyOf(decoded))) return;
+            packet = packet.withDecodedDraws(decoded, decodeComplete);
             events.set(events.size() - 1, new Event(last.ordinal(), last.kind(), List.of(packet)));
         }
 
-        @Override public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor d) { add(Kind.RESOURCE_REGISTERED, id, d); }
+        @Override public void resourceRegistered(SemanticResourceId id, SemanticResourceDescriptor d) {
+            try {
+                generation.register(id, d);
+            } catch (RuntimeException conflict) {
+                generationFailure = "GENERATION_DESCRIPTOR_CONFLICT: " + conflict.getMessage();
+                if (active) reject(generationFailure);
+            }
+            add(Kind.RESOURCE_REGISTERED, id, d);
+        }
         @Override public void resourceContentObserved(SemanticContentSlice s, ContentPromotion p) { add(Kind.RESOURCE_CONTENT_OBSERVED, s, p); }
         @Override public void resourceContentPromoted(SemanticContentSlice s, ContentPromotion p, BorrowedByteWindow b) {
             if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_PROMOTED, s, p, b)) return;
+            if (p.changed()) generation.contentObserved(s, p.resourceVersion());
             if (p.changed()) add(Kind.RESOURCE_CONTENT_PROMOTED, s, p,
                     captureBuffer(s, b, ordinal, p.resourceVersion()));
             else add(Kind.RESOURCE_CONTENT_PROMOTED, s, p);
         }
+        /**
+         * Worker-ingress form of a promoted buffer payload. The source callback has already
+         * ended, so the ingress owns the detached bytes and this method never touches a borrowed
+         * window from the worker thread.
+         */
+        /** Accepts an already detached payload from the capture worker ingress. */
+        public void resourceContentPromotedBytes(SemanticContentSlice s, ContentPromotion p, byte[] bytes) {
+            if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_PROMOTED, s, p, bytes)) return;
+            if (p.changed()) generation.contentObserved(s, p.resourceVersion());
+            if (p.changed()) add(Kind.RESOURCE_CONTENT_PROMOTED, s, p,
+                    captureBufferBytes(s, bytes, ordinal, p.resourceVersion()));
+            else add(Kind.RESOURCE_CONTENT_PROMOTED, s, p);
+        }
         @Override public void resourceContentBorrowed(SemanticContentSlice s, BorrowedByteWindow b, long v) {
             if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_BORROWED, s, v, b)) return;
+            generation.contentObserved(s, v);
             add(Kind.RESOURCE_CONTENT_BORROWED, s, v, captureBuffer(s, b, ordinal, v));
+        }
+        /** Accepts an already detached borrowed payload from the capture worker ingress. */
+        public void resourceContentBorrowedBytes(SemanticContentSlice s, long v, byte[] bytes) {
+            if (recordExcludedIfNeeded(Kind.RESOURCE_CONTENT_BORROWED, s, v, bytes)) return;
+            generation.contentObserved(s, v);
+            add(Kind.RESOURCE_CONTENT_BORROWED, s, v, captureBufferBytes(s, bytes, ordinal, v));
         }
         @Override public void textureContentObserved(SemanticTextureRegion r, ContentPromotion p) { add(Kind.TEXTURE_CONTENT_OBSERVED, r, p); }
         @Override public void textureContentPromoted(SemanticTextureRegion r, ContentPromotion p, BorrowedByteWindow b) {
             if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_PROMOTED, r, p, b)) return;
+            if (p.changed()) observeTextureContent(r, p.resourceVersion());
             if (p.changed()) add(Kind.TEXTURE_CONTENT_PROMOTED, r, p,
                     captureTexture(r, b, ordinal, p.resourceVersion()));
             else add(Kind.TEXTURE_CONTENT_PROMOTED, r, p);
         }
+        /** Accepts an already detached texture payload from the capture worker ingress. */
+        public void textureContentPromotedBytes(SemanticTextureRegion r, ContentPromotion p, byte[] bytes) {
+            if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_PROMOTED, r, p, bytes)) return;
+            if (p.changed()) observeTextureContent(r, p.resourceVersion());
+            if (p.changed()) add(Kind.TEXTURE_CONTENT_PROMOTED, r, p,
+                    captureTextureBytes(r, bytes, ordinal, p.resourceVersion()));
+            else add(Kind.TEXTURE_CONTENT_PROMOTED, r, p);
+        }
         @Override public void textureContentBorrowed(SemanticTextureRegion r, BorrowedByteWindow b, long v) {
             if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_BORROWED, r, v, b)) return;
+            observeTextureContent(r, v);
             add(Kind.TEXTURE_CONTENT_BORROWED, r, v, captureTexture(r, b, ordinal, v));
+        }
+        /** Accepts an already detached borrowed texture payload from the capture worker ingress. */
+        public void textureContentBorrowedBytes(SemanticTextureRegion r, long v, byte[] bytes) {
+            if (recordExcludedIfNeeded(Kind.TEXTURE_CONTENT_BORROWED, r, v, bytes)) return;
+            observeTextureContent(r, v);
+            add(Kind.TEXTURE_CONTENT_BORROWED, r, v, captureTextureBytes(r, bytes, ordinal, v));
+        }
+
+        private void observeTextureContent(SemanticTextureRegion region, long version) {
+            SemanticResourceDescriptor descriptor = generation.descriptor(region.texture());
+            if (descriptor instanceof SemanticResourceDescriptor.Texture texture) {
+                generation.contentObserved(region, texture, version);
+            } else {
+                generationFailure = "GENERATION_TEXTURE_DESCRIPTOR_UNAVAILABLE: " + region.texture();
+                if (active) reject(generationFailure);
+            }
+        }
+
+        /** Adds a run of ordinary draw markers without creating one queue item per draw. */
+        /** Records a normal-mode primitive draw run produced by the capture ingress. */
+        public void drawDeferredCount(int count) {
+            if (count < 0) throw new IllegalArgumentException("negative deferred draw count");
+            addDeferredDrawRun(count);
+        }
+
+        /** Adds a draw packet captured at the callback boundary for full observation mode. */
+        /** Records a high-observation draw packet produced by the capture ingress. */
+        public void drawCaptured(SemanticDrawPacket packet) {
+            add(Kind.DRAW, Objects.requireNonNull(packet, "packet"));
+        }
+
+        /** Records an indirect draw packet produced by the capture ingress. */
+        public void indirectCaptured(SemanticIndirectDrawPacket packet) {
+            add(Kind.INDIRECT_DRAW, Objects.requireNonNull(packet, "packet"));
         }
         @Override public void resourceCopied(SemanticContentSlice s, SemanticContentSlice d, long v) { add(Kind.RESOURCE_COPIED, s, d, v); }
         @Override public void resourceContentCopied(SemanticContentSlice s, SemanticContentSlice d, ContentPromotion p) { add(Kind.RESOURCE_CONTENT_COPIED, s, d, p); }
@@ -2088,16 +3326,73 @@ public final class SemanticFramePackage implements AutoCloseable {
         @Override public void textureUnbound(String n) { add(Kind.TEXTURE_UNBOUND, n); }
         @Override public void scissorChanged(boolean e, int x, int y, int w, int h) { add(Kind.SCISSOR_CHANGED, e, x, y, w, h); }
         @Override public void draw(SemanticDrawState s, int b, int f, int e, int i, int fi, boolean ix, SemanticDrawState.IndexEncoding ie) {
-            add(Kind.DRAW, SemanticDrawPacket.capture(s, b, f, e, i, fi, ix, ie));
+            // The package always stores a compact marker. The immutable world draw list owns the
+            // exact immutable draw fact; high observation resolves and compares it at seal time.
+            // Keeping one representation prevents diagnostic mode from changing producer load.
+            addDeferredDraw();
+        }
+
+        /**
+         * Ordinary capture keeps the exact draw position but defers the nested binding graph to
+         * the immutable world list.  The coordinator already records that compact source while
+         * this callback is open; replay materializes one packet only when a consumer asks for it.
+         */
+        private void addDeferredDraw() {
+            addDeferredDrawRun(1);
+        }
+
+        /** Appends one contiguous draw run while retaining one ordinal range for the whole run. */
+        private void addDeferredDrawRun(int count) {
+            if (count < 0) throw new IllegalArgumentException("negative deferred draw count");
+            if (count == 0) return;
+            long observed = observedOrdinal;
+            observedOrdinal = Math.addExact(observedOrdinal, count);
+            if (sealing) return;
+            if ((active || awaitingSealBoundary) && commandIntervalClosed
+                    && !allowedAfterCommandInterval(Kind.DRAW)) {
+                recordExcluded(Kind.DRAW, observed);
+                return;
+            }
+            if (!active) return;
+            if (events.size() > MAXIMUM_PENDING_EVENTS - deferredDrawCount - count) {
+                throw new IllegalStateException("semantic package event history exceeded bounded capacity: "
+                        + MAXIMUM_PENDING_EVENTS);
+            }
+            if (deferredDrawRuns.size() > 0
+                    && Math.addExact(deferredDrawRuns.ordinalAt(deferredDrawRuns.size() - 1),
+                            deferredDrawRuns.countAt(deferredDrawRuns.size() - 1)) == ordinal) {
+                deferredDrawRuns.incrementLastCount(count);
+            } else {
+                deferredDrawRuns.append(ordinal, count);
+            }
+            ordinal = Math.addExact(ordinal, count);
+            deferredDrawCount = Math.addExact(deferredDrawCount, count);
+            generation.commandObserved(Kind.DRAW, count);
         }
         @Override public void multiDraw(SemanticMultiDrawPacket packet) { add(Kind.MULTI_DRAW, packet); }
         @Override public void indirectDraw(SemanticDrawState s, SemanticResourceId c, long o, int n, boolean ix, SemanticDrawState.IndexEncoding ie) {
             add(Kind.INDIRECT_DRAW, new SemanticIndirectDrawPacket(
                     SemanticDrawPacket.capture(s, 0, 0, 0, 1, 0, ix, ie), c, o, n));
         }
+        @Override public void indirectDraw(SemanticDrawState s, SemanticResourceId c, long o, int n, boolean ix, SemanticDrawState.IndexEncoding ie, List<SemanticDrawPacket> decoded) {
+            add(Kind.INDIRECT_DRAW, new SemanticIndirectDrawPacket(
+                    SemanticDrawPacket.capture(s, 0, 0, 0, 1, 0, ix, ie), c, o, n, decoded));
+        }
+        @Override public void indirectDraw(SemanticDrawState s, SemanticResourceId c, long o, int n, boolean ix,
+                SemanticDrawState.IndexEncoding ie, List<SemanticDrawPacket> decoded, boolean complete) {
+            add(Kind.INDIRECT_DRAW, new SemanticIndirectDrawPacket(
+                    SemanticDrawPacket.capture(s, 0, 0, 0, 1, 0, ix, ie), c, o, n, decoded, complete));
+        }
         @Override public void renderPassEnded() { add(Kind.RENDER_PASS_ENDED); }
-        @Override public void presented(SemanticResourceId id, int w, int h) { add(Kind.PRESENTED, id, w, h); }
-        @Override public void submitted(long i, long c) { add(Kind.SUBMITTED, i, c); submissions.add(new Submission(i, c, ordinal - 1)); }
+        @Override public void presented(SemanticResourceId id, int w, int h) {
+            generation.presented();
+            add(Kind.PRESENTED, id, w, h);
+        }
+        @Override public void submitted(long i, long c) {
+            generation.submitted();
+            add(Kind.SUBMITTED, i, c);
+            submissions.add(new Submission(i, c, ordinal - 1));
+        }
         @Override public void timestampWritten(SemanticResourceId id, int i) { add(Kind.TIMESTAMP_WRITTEN, id, i); }
         @Override public void fenceAwaited(long i, long t, boolean c) { add(Kind.FENCE_AWAITED, i, t, c); }
         @Override public void commandSourceClosed(boolean d) { add(Kind.COMMAND_SOURCE_CLOSED, d); }
@@ -2105,35 +3400,72 @@ public final class SemanticFramePackage implements AutoCloseable {
         private CapturedBytes captureBuffer(SemanticContentSlice slice, BorrowedByteWindow source,
                 long eventOrdinal, long version) {
             PayloadKey key = new BufferPayloadKey(slice, version);
-            byte[] bytes = payloadCache.get(key);
-            if (bytes == null) {
-                bytes = CapturedBytes.copy(source);
-                payloadCache.put(key, bytes);
-            } else if (!CapturedBytes.matches(source, bytes)) {
+            CapturedBytes.PayloadStorage storage = payloadCache.get(key);
+            if (storage == null) {
+                if (sourceAssets != null) {
+                    try {
+                        // The promotion callback has already committed these bytes to the
+                        // bounded store. Pin the resulting COW pages instead of copying the
+                        // same payload a second time on the render thread.
+                        storage = CapturedBytes.PayloadStorage.owned(sourceAssets.ownedSnapshot(slice), slice);
+                    } catch (RuntimeException unavailable) {
+                        // A source-store inconsistency is exceptional. Preserve exact replay
+                        // semantics with the callback bytes and make the failure observable.
+                        reject("PAYLOAD_SNAPSHOT_UNAVAILABLE: " + unavailable.getMessage());
+                        storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                    }
+                } else {
+                    storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                }
+                payloadCache.put(key, storage);
+            } else if (storage.identity() instanceof OwnedSemanticAssets.OwnedView) {
+                // A content version is immutable by contract; repeated callbacks for this key
+                // must reuse the same pinned pages and never compare/copy them again.
+            } else if (storage.identity() instanceof byte[] bytes && !CapturedBytes.matches(source, bytes)) {
                 reject("PAYLOAD_VERSION_CONTENT_MISMATCH: " + key);
-                bytes = CapturedBytes.copy(source);
+                storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                payloadCache.put(key, storage);
             }
-            CapturedBytes payload = CapturedBytes.buffer(slice, bytes, eventOrdinal, key);
-            (active ? capturedBytes : pendingCapturedBytes).add(payload);
+            CapturedBytes payload = CapturedBytes.buffer(slice, storage, eventOrdinal, key);
+            (active && !sealing ? capturedBytes : pendingCapturedBytes).add(payload);
+            return payload;
+        }
+
+        private CapturedBytes captureBufferBytes(SemanticContentSlice slice, byte[] bytes,
+                long eventOrdinal, long version) {
+            Objects.requireNonNull(bytes, "bytes");
+            PayloadKey key = new BufferPayloadKey(slice, version);
+            CapturedBytes.PayloadStorage storage = payloadCache.get(key);
+            if (storage == null) {
+                // The ingress has already detached this exact callback payload before it reaches
+                // the worker. Re-reading sourceAssets here would bind a historical event to a
+                // later mutable page revision and make the independent audit fingerprint drift.
+                // Keep the detached array directly: this is one ownership copy, not a second one.
+                storage = CapturedBytes.PayloadStorage.heap(bytes);
+                payloadCache.put(key, storage);
+            }
+            CapturedBytes payload = CapturedBytes.buffer(slice, storage, eventOrdinal, key);
+            (active && !sealing ? capturedBytes : pendingCapturedBytes).add(payload);
             return payload;
         }
 
         private boolean recordExcludedIfNeeded(Kind kind, Object... values) {
             if (!(active && commandIntervalClosed && !allowedAfterCommandInterval(kind))) return false;
-            recordExcluded(kind, observedOrdinal++, values);
+            long observed = observedOrdinal++;
+            if (!sealing && active) recordExcluded(kind, observed, values);
             return true;
         }
 
         private void recordExcluded(Kind kind, long observed, Object... values) {
             excludedEventCount = Math.addExact(excludedEventCount, 1L);
             if (excludedEvents.size() < MAXIMUM_EXCLUDED_EVENT_SAMPLES) {
-                // An unchanged promotion is intentionally represented as the corresponding
-                // observation event.  The normal recorder does not retain the borrowed window
-                // for that semantic form, so including it here would make the independent
-                // boundary audit disagree even though both observers saw the same callback.
-                Object[] normalized = factValues(kind, values);
+                // Compare only stable callback facts. Borrowed windows and detached payloads
+                // are ownership transports and must not affect the independent boundary audit.
+                Object[] normalized = SemanticEventFacts.excludedValues(kind, values);
                 excludedEvents.add(new ExcludedEvent(observed, kind,
-                        SemanticEventFacts.fingerprint(factKind(kind, normalized), normalized)));
+                        SemanticEventFacts.fingerprint(
+                                SemanticEventFacts.excludedFactKind(kind, factKind(kind, normalized), normalized),
+                                normalized)));
             }
         }
 
@@ -2158,17 +3490,71 @@ public final class SemanticFramePackage implements AutoCloseable {
         private CapturedBytes captureTexture(SemanticTextureRegion region, BorrowedByteWindow source,
                 long eventOrdinal, long version) {
             PayloadKey key = new TexturePayloadKey(region, version);
-            byte[] bytes = payloadCache.get(key);
-            if (bytes == null) {
-                bytes = CapturedBytes.copy(source);
-                payloadCache.put(key, bytes);
-            } else if (!CapturedBytes.matches(source, bytes)) {
+            CapturedBytes.PayloadStorage storage = payloadCache.get(key);
+            if (storage == null) {
+                if (sourceAssets != null) {
+                    try {
+                        SemanticResourceDescriptor descriptor = sourceAssets.descriptorForCapture(region.texture());
+                        if (!(descriptor instanceof SemanticResourceDescriptor.Texture texture)) {
+                            throw new IllegalStateException("texture payload resource is not a texture");
+                        }
+                        List<SemanticContentSlice> rows = texturePayloadRows(region, texture);
+                        storage = CapturedBytes.PayloadStorage.ownedRows(
+                                sourceAssets.ownedViewForOwned(rows), rows, source.length());
+                    } catch (RuntimeException unavailable) {
+                        // A missing or partial row is an integrity failure. Keep the exact
+                        // callback bytes only as a diagnostic fallback and reject the package;
+                        // ordinary mode must never turn an unknown texture region into defaults.
+                        reject("TEXTURE_PAYLOAD_SNAPSHOT_UNAVAILABLE: " + unavailable.getMessage());
+                        storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                    }
+                } else {
+                    // A source store is unavailable only in isolated fixtures; retain the
+                    // already-detached callback bytes and reject the package above when needed.
+                    storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                }
+                payloadCache.put(key, storage);
+            } else if (storage.identity() instanceof byte[] bytes && !CapturedBytes.matches(source, bytes)) {
                 reject("PAYLOAD_VERSION_CONTENT_MISMATCH: " + key);
-                bytes = CapturedBytes.copy(source);
+                storage = CapturedBytes.PayloadStorage.heap(CapturedBytes.copy(source));
+                payloadCache.put(key, storage);
             }
-            CapturedBytes payload = CapturedBytes.texture(region, bytes, eventOrdinal, key);
-            (active ? capturedBytes : pendingCapturedBytes).add(payload);
+            CapturedBytes payload = new CapturedBytes(storage, null, region, eventOrdinal, key);
+            (active && !sealing ? capturedBytes : pendingCapturedBytes).add(payload);
             return payload;
+        }
+
+        private CapturedBytes captureTextureBytes(SemanticTextureRegion region, byte[] bytes,
+                long eventOrdinal, long version) {
+            Objects.requireNonNull(bytes, "bytes");
+            PayloadKey key = new TexturePayloadKey(region, version);
+            CapturedBytes.PayloadStorage storage = payloadCache.get(key);
+            if (storage == null) {
+                storage = CapturedBytes.PayloadStorage.heap(bytes);
+                payloadCache.put(key, storage);
+            }
+            CapturedBytes payload = new CapturedBytes(storage, null, region, eventOrdinal, key);
+            (active && !sealing ? capturedBytes : pendingCapturedBytes).add(payload);
+            return payload;
+        }
+
+        private static List<SemanticContentSlice> texturePayloadRows(SemanticTextureRegion region,
+                SemanticResourceDescriptor.Texture texture) {
+            int texelBytes = texture.format().byteSize();
+            int rowBytes = Math.multiplyExact(region.width(), texelBytes);
+            int rowStride = Math.multiplyExact(texture.mipWidth(region.mipLevel()), texelBytes);
+            long firstRowOffset = Math.addExact(Math.multiplyExact((long)region.y(), rowStride),
+                    Math.multiplyExact((long)region.x(), texelBytes));
+            ArrayList<SemanticContentSlice> rows = new ArrayList<>(
+                    Math.multiplyExact(region.layerCount(), region.height()));
+            for (int layer = region.layer(); layer < region.layer() + region.layerCount(); ++layer) {
+                int plane = texture.plane(region.mipLevel(), layer);
+                for (int row = 0; row < region.height(); ++row) {
+                    long offset = Math.addExact(firstRowOffset, Math.multiplyExact((long)row, rowStride));
+                    rows.add(new SemanticContentSlice(region.texture(), plane, offset, rowBytes));
+                }
+            }
+            return List.copyOf(rows);
         }
 
         private sealed interface PayloadKey permits BufferPayloadKey, TexturePayloadKey { }

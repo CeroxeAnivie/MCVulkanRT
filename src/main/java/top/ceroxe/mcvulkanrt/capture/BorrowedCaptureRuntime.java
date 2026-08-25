@@ -665,7 +665,12 @@ public final class BorrowedCaptureRuntime {
      */
     private void physical(String kind, String detail) {
         if (!HIGH_OBSERVATION) return;
-        LOGGER.info("G2 physical-chain observation={} kind={} {}", ++physicalObservation, kind, detail);
+        long observation = ++physicalObservation;
+        // The physical hook is intentionally present on every CFR terminal entry, but writing
+        // every callback to Log4j turns observation into an unbounded allocation queue.  Keep a
+        // logarithmic chain sample and rely on the terminal aggregate for exact hit counts.
+        if (observation > 2L && (observation & (observation - 1L)) != 0L) return;
+        LOGGER.info("G2 physical-chain observation={} kind={} {}", observation, kind, detail);
     }
 
     private void physicalSlice(String kind, GpuBufferSlice slice, boolean cpuMapped) {
@@ -676,6 +681,36 @@ public final class BorrowedCaptureRuntime {
 
     public static boolean highObservationEnabled() {
         return HIGH_OBSERVATION;
+    }
+
+    /**
+     * Records a copy that crossed the borrowed capture boundary. Normal capture never calls this;
+     * it exists as an explicit fail-closed hook for any future physical adapter that would copy
+     * a callback window instead of completing the synchronous relay.
+     */
+    public synchronized void recordBorrowedBytesCopied(long bytes) {
+        if (bytes < 0L) throw new IllegalArgumentException("copied borrowed bytes must be non-negative");
+        borrowedBytesCopied = Math.addExact(borrowedBytesCopied, bytes);
+        physical("invariant-violation", "borrowedBytesCopied=" + bytes);
+    }
+
+    /** Records GPU copy-on-write bytes observed at a forbidden capture boundary. */
+    public synchronized void recordGpuCowBytes(long bytes) {
+        if (bytes < 0L) throw new IllegalArgumentException("GPU COW bytes must be non-negative");
+        gpuCowBytes = Math.addExact(gpuCowBytes, bytes);
+        physical("invariant-violation", "gpuCowBytes=" + bytes);
+    }
+
+    /** Records a borrow that escaped the synchronous callback lifetime. */
+    public synchronized void recordDeferredBorrow() {
+        deferredBorrow = Math.incrementExact(deferredBorrow);
+        physical("invariant-violation", "deferredBorrow=1");
+    }
+
+    /** Records a background consumer touching a callback-owned view. */
+    public synchronized void recordBackgroundBorrowConsumer() {
+        backgroundBorrowConsumer = Math.incrementExact(backgroundBorrowConsumer);
+        physical("invariant-violation", "backgroundBorrowConsumer=1");
     }
 
     public void physicalCommand(String layer, String kind, GpuBufferSlice source, GpuBufferSlice destination,

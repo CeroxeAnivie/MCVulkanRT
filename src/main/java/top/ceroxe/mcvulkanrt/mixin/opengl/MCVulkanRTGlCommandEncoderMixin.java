@@ -29,6 +29,14 @@ import top.ceroxe.mcvulkanrt.renderer.RtCaptureCoordinator;
 public abstract class MCVulkanRTGlCommandEncoderMixin {
     @Shadow private long currentSubmitIndex;
 
+    /**
+     * executeDraw reaches drawFromBuffers synchronously, while executeDrawMultiple calls
+     * drawFromBuffers directly.  Both are physical CFR draw boundaries; this marker prevents
+     * the former from being observed twice without losing the latter.
+     */
+    private static final ThreadLocal<Boolean> MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
+
     @Inject(method = "createRenderPass", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$renderPassCreated(RenderPassDescriptor descriptor,
             CallbackInfoReturnable<RenderPassBackend> callback) {
@@ -118,10 +126,31 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
         BorrowedCaptureRuntime.get().presented(textureView, swapchainWidth, swapchainHeight);
     }
 
-    @Inject(method = "drawFromBuffers", at = @At("HEAD"), remap = false)
+    @Inject(
+            method = "executeDraw",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/opengl/GlCommandEncoder;validateDraw(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;)V",
+                    shift = At.Shift.AFTER,
+                    remap = false),
+            remap = false)
     private void mcvulkanrt$directDraw(@Coerce Object pass, int baseVertex, int firstIndex, int count,
+            IndexType indexType, int instanceCount, int firstInstance, CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().directDraw(
+                pass, ((top.ceroxe.mcvulkanrt.capture.BorrowedRenderPassView)pass)
+                        .mcvulkanrt$compiledPipeline(), baseVertex, firstIndex, count, indexType,
+                instanceCount, firstInstance);
+        MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.set(Boolean.TRUE);
+    }
+
+    @Inject(method = "drawFromBuffers", at = @At("HEAD"), remap = false)
+    private void mcvulkanrt$drawFromBuffers(@Coerce Object pass, int baseVertex, int firstIndex, int count,
             IndexType indexType, @Coerce Object pipeline, int instanceCount, int firstInstance,
             CallbackInfo callback) {
+        if (MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.get()) {
+            MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.set(Boolean.FALSE);
+            return;
+        }
         BorrowedCaptureRuntime.get().directDraw(
                 pass, pipeline, baseVertex, firstIndex, count, indexType, instanceCount, firstInstance);
     }

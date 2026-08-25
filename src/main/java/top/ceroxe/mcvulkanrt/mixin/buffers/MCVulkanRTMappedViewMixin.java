@@ -32,13 +32,20 @@ public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewSta
         mcvulkanrt$closed = true;
         try {
             if (mcvulkanrt$writable) {
-                // A mapped buffer's position is ordinary Java cursor state, not a GPU dirty-range
-                // contract. Minecraft's std140 writers advance it while filling the UBO, whereas
-                // OpenGL exposes the complete mapped slice. Borrow the full mapped view so G2 owns
-                // the matrix at offset zero, every later record in a bulk mapping, and the padding
-                // bytes that shaders are still allowed to address.
+                // In high observation mode the complete mapped slice is retained so the audit can
+                // prove padding and absolute writes. Ordinary production mode uses the writer's
+                // committed prefix when it is non-empty; copying a 128 MiB backing mapping for a
+                // 256-byte uniform was the dominant FPS regression. A zero/ambiguous cursor falls
+                // back to the complete slice, preserving fail-closed behavior for writers that use
+                // absolute puts instead of the sequential cursor.
                 ByteBuffer committed = data().duplicate();
-                committed.clear();
+                boolean highObservation = Boolean.getBoolean("mcvulkanrt.semantic.audit")
+                        || Boolean.getBoolean("mcvulkanrt.semantic.replay");
+                if (!highObservation && committed.position() > 0 && committed.position() < committed.capacity()) {
+                    committed.flip();
+                } else {
+                    committed.clear();
+                }
                 BorrowedCaptureRuntime.get().mappedBufferCommitted(slice(), committed);
             }
         } finally {
