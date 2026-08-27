@@ -25,6 +25,7 @@ import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.semantic.SemanticShaderInterface;
 
 /**
  * Synchronous relay for Minecraft's terminal OpenGL submission transaction.
@@ -54,6 +55,7 @@ public final class BorrowedCaptureRuntime {
     private long deferredBorrow;
     private long backgroundBorrowConsumer;
     private long physicalObservation;
+    private long stagingAppendObservation;
     /**
      * High-observation smoke needs one durable aggregate even when the JVM exits
      * before the historical 256-submit sampling boundary.  This is deliberately
@@ -169,6 +171,43 @@ public final class BorrowedCaptureRuntime {
         observer.transientUploaded(sources, destination, destinations, alignment);
     }
 
+    /**
+     * Records an exact write made through CFR's persistently mapped staging
+     * allocator.  The staging append only carries primitive offset/size facts;
+     * byte ownership is still published once by the mapped-view close hook.
+     */
+    public void stagingAppend(Object handle) {
+        if (!(handle instanceof BorrowedStagingBufferHandle append)) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 32L) {
+                LOGGER.warn("G2 staging append hook received non-accessor handle type={}",
+                        handle == null ? "null" : handle.getClass().getName());
+            }
+            return;
+        }
+        if (append.mcvulkanrt$size() <= 0L) return;
+        Object owner = append.mcvulkanrt$owner();
+        if (!(owner instanceof BorrowedPersistentStagingState staging)) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 32L) {
+                LOGGER.info("G2 staging append owner is non-persistent ownerType={} offset={} size={}",
+                        owner == null ? "null" : owner.getClass().getName(),
+                        append.mcvulkanrt$offset(), append.mcvulkanrt$size());
+            }
+            return;
+        }
+        Object mapped = staging.mcvulkanrt$currentMappedView();
+        if (mapped instanceof BorrowedMappedViewState view) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 16L) {
+                LOGGER.info("G2 persistent-staging append offset={} size={} owner={} mappedView=true",
+                        append.mcvulkanrt$offset(), append.mcvulkanrt$size(),
+                        System.identityHashCode(owner));
+            }
+            view.mcvulkanrt$recordWrittenRange(append.mcvulkanrt$offset(), append.mcvulkanrt$size());
+        } else if (HIGH_OBSERVATION && stagingAppendObservation++ < 16L) {
+            LOGGER.warn("G2 persistent-staging append has no mapped view offset={} size={} owner={}",
+                    append.mcvulkanrt$offset(), append.mcvulkanrt$size(), System.identityHashCode(owner));
+        }
+    }
+
     public void resourceClosed(Object resource, CaptureResourceKind kind) {
         enter(CaptureSurface.RESOURCE_CLOSE);
         require(resource != null && kind != null, "invalid resource close");
@@ -176,15 +215,20 @@ public final class BorrowedCaptureRuntime {
     }
 
     public void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data) {
+        mappedBufferCommitted(slice, data, true);
+    }
+
+    public void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data, boolean persistent) {
         enter(CaptureSurface.MAPPED_BUFFER_COMMIT);
         require(validSlice(slice) && data != null && data.capacity() >= slice.length(), "invalid mapped-buffer commit");
-        borrowedBytes += slice.length();
+        borrowedBytes += data.remaining();
         if (HIGH_OBSERVATION) {
             physical("mapped-buffer-commit", "buffer=" + System.identityHashCode(slice.buffer())
                     + " offset=" + slice.offset() + " length=" + slice.length()
-                    + " dataRemaining=" + data.remaining() + " dataCapacity=" + data.capacity());
+                    + " dataRemaining=" + data.remaining() + " dataCapacity=" + data.capacity()
+                    + " persistent=" + persistent);
         }
-        observer.mappedBufferCommitted(slice, data);
+        observer.mappedBufferCommitted(slice, data, persistent);
     }
 
     public void renderPassCreated(RenderPassDescriptor descriptor, Object pass) {
@@ -218,6 +262,11 @@ public final class BorrowedCaptureRuntime {
         enter(CaptureSurface.PIPELINE_EXECUTABLE_PREPARE);
         require(pipeline != null && programId > 0, "invalid prepared pipeline executable");
         observer.pipelineExecutablePrepared(pipeline, programId);
+    }
+
+    public void shaderInterfaceLinked(int programId, SemanticShaderInterface shaderInterface) {
+        require(programId > 0, "invalid linked shader interface");
+        observer.shaderInterfaceLinked(programId, shaderInterface);
     }
 
     public void pipelineCacheCleared() {
@@ -344,6 +393,19 @@ public final class BorrowedCaptureRuntime {
         observer.bufferWritten(destination, source);
     }
 
+    /**
+     * Publishes a mapped-buffer initialization whose source is copied through
+     * native memory (for example BitmapProvider's ImageDataHolder).  This is
+     * a G2 semantic fact, not a second G1 terminal callback, so it deliberately
+     * does not increment the physical BUFFER_WRITE surface counter.
+     */
+    public void mappedBufferInitialized(GpuBuffer buffer, ByteBuffer source) {
+        require(buffer != null && source != null && source.remaining() > 0
+                && source.remaining() <= buffer.size(), "invalid mapped-buffer initialization");
+        borrowedBytes += source.remaining();
+        observer.bufferWritten(new GpuBufferSlice(buffer, 0L, source.remaining()), source);
+    }
+
     public void bufferCopied(GpuBufferSlice source, GpuBufferSlice destination) {
         enter(CaptureSurface.BUFFER_COPY);
         require(validSlice(source) && validSlice(destination) && source.length() <= destination.length(),
@@ -424,6 +486,13 @@ public final class BorrowedCaptureRuntime {
         require(validSlice(source) && destination != null && sourceX >= 0 && sourceY >= 0 && sourceWidth > 0
                 && sourceHeight > 0 && destinationX >= 0 && destinationY >= 0 && copyWidth > 0 && copyHeight > 0
                 && mipLevel >= 0 && arrayLayer >= 0, "invalid buffer-to-texture copy");
+        if (HIGH_OBSERVATION) {
+            physical("buffer-to-texture", "source=" + System.identityHashCode(source.buffer()) + "@"
+                    + source.offset() + ":" + source.length() + " destination="
+                    + System.identityHashCode(destination) + " srcRect=" + sourceX + "," + sourceY + "+"
+                    + sourceWidth + "x" + sourceHeight + " dstRect=" + destinationX + "," + destinationY + "+"
+                    + copyWidth + "x" + copyHeight + " mip=" + mipLevel + " layer=" + arrayLayer);
+        }
         observer.bufferCopiedToTexture(source, sourceX, sourceY, sourceWidth, sourceHeight, destination,
                 destinationX, destinationY, copyWidth, copyHeight, mipLevel, arrayLayer);
     }

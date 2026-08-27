@@ -13,7 +13,12 @@ import top.ceroxe.mcvulkanrt.capture.BorrowedMappedViewState;
 @Mixin(value = GpuBufferSlice.MappedView.class, remap = false)
 public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewState {
     @Unique private boolean mcvulkanrt$writable;
+    @Unique private boolean mcvulkanrt$persistent;
+    @Unique private boolean mcvulkanrt$transientUpload;
     @Unique private boolean mcvulkanrt$closed;
+    @Unique private long mcvulkanrt$dirtyStart = Long.MAX_VALUE;
+    @Unique private long mcvulkanrt$dirtyEnd;
+    @Unique private boolean mcvulkanrt$dirtyInvalid;
 
     @Shadow public abstract GpuBufferSlice slice();
     @Shadow public abstract ByteBuffer data();
@@ -21,6 +26,35 @@ public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewSta
     @Override
     public void mcvulkanrt$markWritable() {
         mcvulkanrt$writable = true;
+    }
+
+    @Override
+    public void mcvulkanrt$recordWrittenRange(long offset, long length) {
+        if (offset < 0L || length <= 0L) {
+            mcvulkanrt$dirtyInvalid = true;
+            return;
+        }
+        try {
+            long end = Math.addExact(offset, length);
+            if (end > slice().length()) {
+                mcvulkanrt$dirtyInvalid = true;
+                return;
+            }
+            mcvulkanrt$dirtyStart = Math.min(mcvulkanrt$dirtyStart, offset);
+            mcvulkanrt$dirtyEnd = Math.max(mcvulkanrt$dirtyEnd, end);
+        } catch (ArithmeticException overflow) {
+            mcvulkanrt$dirtyInvalid = true;
+        }
+    }
+
+    @Override
+    public void mcvulkanrt$markTransientUpload() {
+        mcvulkanrt$transientUpload = true;
+    }
+
+    @Override
+    public void mcvulkanrt$markPersistent() {
+        mcvulkanrt$persistent = true;
     }
 
     @Redirect(method = "close", at = @At(value = "INVOKE", target = "Ljava/lang/Runnable;run()V"), remap = false)
@@ -31,21 +65,37 @@ public abstract class MCVulkanRTMappedViewMixin implements BorrowedMappedViewSta
         }
         mcvulkanrt$closed = true;
         try {
-            if (mcvulkanrt$writable) {
-                // In high observation mode the complete mapped slice is retained so the audit can
-                // prove padding and absolute writes. Ordinary production mode uses the writer's
-                // committed prefix when it is non-empty; copying a 128 MiB backing mapping for a
-                // 256-byte uniform was the dominant FPS regression. A zero/ambiguous cursor falls
-                // back to the complete slice, preserving fail-closed behavior for writers that use
-                // absolute puts instead of the sequential cursor.
-                ByteBuffer committed = data().duplicate();
-                boolean highObservation = BorrowedCaptureRuntime.highObservationEnabled();
-                if (!highObservation && committed.position() > 0 && committed.position() < committed.capacity()) {
-                    committed.flip();
+            if (mcvulkanrt$writable && !mcvulkanrt$transientUpload) {
+                if (mcvulkanrt$dirtyInvalid) {
+                    // The append descriptor was outside the mapped slice. Do
+                    // not guess a range; leaving the write unpublished makes
+                    // the dependent package fail closed without throwing out
+                    // of Minecraft's resource-close path.
+                } else if (mcvulkanrt$dirtyStart != Long.MAX_VALUE
+                        && mcvulkanrt$dirtyEnd > mcvulkanrt$dirtyStart) {
+                    // Persistent StagingBuffer uses native memCopy with an
+                    // explicitly positioned destination. That operation does
+                    // not advance ByteBuffer.position(), so publish the exact
+                    // union of append descriptors instead of inferring a
+                    // prefix from the cursor.
+                    int offset = Math.toIntExact(mcvulkanrt$dirtyStart);
+                    int length = Math.toIntExact(mcvulkanrt$dirtyEnd - mcvulkanrt$dirtyStart);
+                    ByteBuffer committed = data().duplicate();
+                    committed.position(offset);
+                    committed.limit(offset + length);
+                    committed = committed.slice();
+                    BorrowedCaptureRuntime.get().mappedBufferCommitted(
+                            slice().slice(mcvulkanrt$dirtyStart, length), committed, mcvulkanrt$persistent);
                 } else {
-                    committed.clear();
+                    // Direct mapped writers that advance the cursor retain
+                    // only that committed prefix. A zero cursor publishes no
+                    // write fact and leaves later reads fail-closed.
+                    ByteBuffer committed = data().duplicate();
+                    if (committed.position() > 0 && committed.position() <= committed.capacity()) {
+                        committed.flip();
+                        BorrowedCaptureRuntime.get().mappedBufferCommitted(slice(), committed, mcvulkanrt$persistent);
+                    }
                 }
-                BorrowedCaptureRuntime.get().mappedBufferCommitted(slice(), committed);
             }
         } finally {
             originalClose.run();

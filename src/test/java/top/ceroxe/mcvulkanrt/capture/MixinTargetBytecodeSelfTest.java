@@ -26,6 +26,7 @@ public final class MixinTargetBytecodeSelfTest {
         verified += verifyRenderPass();
         verified += verifyTransientMemory();
         verified += verifyMappedView();
+        verified += verifyFrameFactTargets();
         System.out.println("MIXIN_TARGET_BYTECODE_OK methods=" + verified);
     }
 
@@ -159,7 +160,29 @@ public final class MixinTargetBytecodeSelfTest {
         ClassShape shape = read("com/mojang/blaze3d/buffers/GpuBufferSlice$MappedView");
         requireMethods(shape, new String[][]{{"close", "()V"}});
         requireInvocation(shape, "close", "()V", "java/lang/Runnable.run()V");
-        return 1;
+        requireMethods(read("com/mojang/blaze3d/vertex/StagingBuffer"), new String[][]{
+                {"tryAppend", "(Ljava/nio/ByteBuffer;)Lcom/mojang/blaze3d/vertex/StagingBuffer$BufferHandle;"}
+        });
+        requireFields(read("com/mojang/blaze3d/vertex/StagingBuffer$BufferHandle"), new String[][]{
+                {"offset", "I"}, {"size", "I"}, {"this$0", "Lcom/mojang/blaze3d/vertex/StagingBuffer;"}
+        });
+        requireFields(read("com/mojang/blaze3d/vertex/StagingBuffer$PersistentlyMapped"), new String[][]{
+                {"currentMappedView", "Lcom/mojang/blaze3d/buffers/GpuBufferSlice$MappedView;"}
+        });
+        return 5;
+    }
+
+    private static int verifyFrameFactTargets() throws IOException {
+        requireMethods(read("net/minecraft/client/renderer/LevelRenderer"), new String[][]{
+                {"render", "(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V"}
+        });
+        requireMethods(read("net/minecraft/client/renderer/fog/FogRenderer"), new String[][]{
+                {"setupFog", "(Lnet/minecraft/client/Camera;ILnet/minecraft/client/DeltaTracker;FLnet/minecraft/client/multiplayer/ClientLevel;)Lnet/minecraft/client/renderer/fog/FogData;"}
+        });
+        requireMethods(read("com/mojang/blaze3d/opengl/GlProgram"), new String[][]{
+                {"setupBindGroupLayouts", "(Ljava/util/List;)V"}
+        });
+        return 3;
     }
 
     private static ClassShape read(String internalName) throws IOException {

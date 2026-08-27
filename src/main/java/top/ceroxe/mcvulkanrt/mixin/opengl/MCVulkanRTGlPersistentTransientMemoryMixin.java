@@ -85,7 +85,9 @@ public abstract class MCVulkanRTGlPersistentTransientMemoryMixin {
     }
 
     private static void markMappedAllocation(GpuBufferSlice.MappedView mappedView) {
-        ((BorrowedMappedViewState)(Object)mappedView).mcvulkanrt$markWritable();
+        BorrowedMappedViewState state = (BorrowedMappedViewState)(Object)mappedView;
+        state.mcvulkanrt$markWritable();
+        state.mcvulkanrt$markTransientUpload();
         BorrowedCaptureRuntime.get().transientSliceAllocated(mappedView.slice(), true);
     }
 }
