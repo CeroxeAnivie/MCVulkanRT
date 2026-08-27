@@ -17,7 +17,9 @@ public abstract class MCVulkanRTGlFallbackTransientMemoryMixin {
     private void mcvulkanrt$stagingAllocated(long size, long alignment, int usage, long minimumAllocation,
             long elementSize, CallbackInfoReturnable<GpuBufferSlice.MappedView> callback) {
         GpuBufferSlice.MappedView mappedView = callback.getReturnValue();
-        ((BorrowedMappedViewState)(Object)mappedView).mcvulkanrt$markWritable();
+        BorrowedMappedViewState state = (BorrowedMappedViewState)(Object)mappedView;
+        state.mcvulkanrt$markWritable();
+        state.mcvulkanrt$markTransientUpload();
         BorrowedCaptureRuntime.get().transientSliceAllocated(mappedView.slice(), true);
     }
 

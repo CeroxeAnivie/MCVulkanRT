@@ -36,7 +36,7 @@ public abstract class MCVulkanRTGlPersistentTransientMemoryMixin {
         }
         // PersistentMapping writes directly into its mapped transient allocation and therefore
         // never reaches the fallback upload callback. Publish the borrowed sources at the same
-        // physical return boundary so G2 can own them before copyBufferToTexture consumes them.
+        // physical return boundary while the callback-owned sources are still valid.
         BorrowedCaptureRuntime.get().transientUploaded(sources, callback.getReturnValue(), null, alignment);
     }
 
@@ -85,7 +85,9 @@ public abstract class MCVulkanRTGlPersistentTransientMemoryMixin {
     }
 
     private static void markMappedAllocation(GpuBufferSlice.MappedView mappedView) {
-        ((BorrowedMappedViewState)(Object)mappedView).mcvulkanrt$markWritable();
+        BorrowedMappedViewState state = (BorrowedMappedViewState)(Object)mappedView;
+        state.mcvulkanrt$markWritable();
+        state.mcvulkanrt$markTransientUpload();
         BorrowedCaptureRuntime.get().transientSliceAllocated(mappedView.slice(), true);
     }
 }

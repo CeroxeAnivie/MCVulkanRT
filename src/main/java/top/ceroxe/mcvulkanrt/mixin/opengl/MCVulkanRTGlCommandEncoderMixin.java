@@ -22,12 +22,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.CaptureResourceKind;
-import top.ceroxe.mcvulkanrt.renderer.RendererApiRuntime;
-import top.ceroxe.mcvulkanrt.renderer.RtCaptureCoordinator;
 
 @Mixin(targets = "com.mojang.blaze3d.opengl.GlCommandEncoder", remap = false)
 public abstract class MCVulkanRTGlCommandEncoderMixin {
     @Shadow private long currentSubmitIndex;
+
+    /**
+     * executeDraw reaches drawFromBuffers synchronously, while executeDrawMultiple calls
+     * drawFromBuffers directly.  Both are physical CFR draw boundaries; this marker prevents
+     * the former from being observed twice without losing the latter.
+     */
+    private static final ThreadLocal<Boolean> MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Inject(method = "createRenderPass", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$renderPassCreated(RenderPassDescriptor descriptor,
@@ -118,10 +124,31 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
         BorrowedCaptureRuntime.get().presented(textureView, swapchainWidth, swapchainHeight);
     }
 
-    @Inject(method = "drawFromBuffers", at = @At("HEAD"), remap = false)
+    @Inject(
+            method = "executeDraw",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/opengl/GlCommandEncoder;validateDraw(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;)V",
+                    shift = At.Shift.AFTER,
+                    remap = false),
+            remap = false)
     private void mcvulkanrt$directDraw(@Coerce Object pass, int baseVertex, int firstIndex, int count,
+            IndexType indexType, int instanceCount, int firstInstance, CallbackInfo callback) {
+        BorrowedCaptureRuntime.get().directDraw(
+                pass, ((top.ceroxe.mcvulkanrt.capture.BorrowedRenderPassView)pass)
+                        .mcvulkanrt$compiledPipeline(), baseVertex, firstIndex, count, indexType,
+                instanceCount, firstInstance);
+        MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.set(Boolean.TRUE);
+    }
+
+    @Inject(method = "drawFromBuffers", at = @At("HEAD"), remap = false)
+    private void mcvulkanrt$drawFromBuffers(@Coerce Object pass, int baseVertex, int firstIndex, int count,
             IndexType indexType, @Coerce Object pipeline, int instanceCount, int firstInstance,
             CallbackInfo callback) {
+        if (MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.get()) {
+            MCVULKANRT_DIRECT_DRAW_ALREADY_OBSERVED.set(Boolean.FALSE);
+            return;
+        }
         BorrowedCaptureRuntime.get().directDraw(
                 pass, pipeline, baseVertex, firstIndex, count, indexType, instanceCount, firstInstance);
     }
@@ -180,20 +207,14 @@ public abstract class MCVulkanRTGlCommandEncoderMixin {
     @Inject(method = "submit", at = @At("RETURN"), remap = false)
     private void mcvulkanrt$submitted(CallbackInfo callback) {
         BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);
-        // The capture fan-out publishes the exact resource transaction above.  RT may only read
-        // it after this native terminal submit has closed; doing so at renderLevel return races
-        // every upload and permanently produces ACCEPTED instead of GPU_READY evidence.
-        RendererApiRuntime.current().terminalCommandsSubmitted();
-        // G3 is intentionally isolated during the G2 audit. Consume the sealed package at the
-        // real terminal boundary without constructing any RT provider or acceleration structure.
-        if (RendererApiRuntime.g3Isolated()) {
-            RtCaptureCoordinator.get().consumeLatestSemanticFramePackageForG2Audit();
-        }
     }
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$encoderClosed(CallbackInfo callback) {
-        BorrowedCaptureRuntime.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.ENCODER);
+        // Publish after the close event so the final surface ledger includes
+        // the complete encoder lifetime rather than a snapshot taken one
+        // callback too early.
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
     }
 }

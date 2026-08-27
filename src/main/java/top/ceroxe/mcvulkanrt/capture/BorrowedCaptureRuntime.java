@@ -25,6 +25,7 @@ import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.semantic.SemanticShaderInterface;
 
 /**
  * Synchronous relay for Minecraft's terminal OpenGL submission transaction.
@@ -37,7 +38,7 @@ public final class BorrowedCaptureRuntime {
     private static final boolean VERIFY_BINDING_STATE =
             Boolean.getBoolean("mcvulkanrt.capture.verifyBindingState");
     private static final boolean HIGH_OBSERVATION =
-            Boolean.getBoolean("mcvulkanrt.semantic.audit");
+            Boolean.getBoolean("mcvulkanrt.capture.highObservation");
 
     private final long[] surfaceHits = new long[CaptureSurface.values().length];
     private volatile BorrowedSubmissionObserver observer = BorrowedSubmissionObserver.NOOP;
@@ -54,6 +55,7 @@ public final class BorrowedCaptureRuntime {
     private long deferredBorrow;
     private long backgroundBorrowConsumer;
     private long physicalObservation;
+    private long stagingAppendObservation;
     /**
      * High-observation smoke needs one durable aggregate even when the JVM exits
      * before the historical 256-submit sampling boundary.  This is deliberately
@@ -169,6 +171,43 @@ public final class BorrowedCaptureRuntime {
         observer.transientUploaded(sources, destination, destinations, alignment);
     }
 
+    /**
+     * Records an exact write made through CFR's persistently mapped staging
+     * allocator.  The staging append only carries primitive offset/size facts;
+     * byte ownership is still published once by the mapped-view close hook.
+     */
+    public void stagingAppend(Object handle) {
+        if (!(handle instanceof BorrowedStagingBufferHandle append)) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 32L) {
+                LOGGER.warn("G2 staging append hook received non-accessor handle type={}",
+                        handle == null ? "null" : handle.getClass().getName());
+            }
+            return;
+        }
+        if (append.mcvulkanrt$size() <= 0L) return;
+        Object owner = append.mcvulkanrt$owner();
+        if (!(owner instanceof BorrowedPersistentStagingState staging)) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 32L) {
+                LOGGER.info("G2 staging append owner is non-persistent ownerType={} offset={} size={}",
+                        owner == null ? "null" : owner.getClass().getName(),
+                        append.mcvulkanrt$offset(), append.mcvulkanrt$size());
+            }
+            return;
+        }
+        Object mapped = staging.mcvulkanrt$currentMappedView();
+        if (mapped instanceof BorrowedMappedViewState view) {
+            if (HIGH_OBSERVATION && stagingAppendObservation++ < 16L) {
+                LOGGER.info("G2 persistent-staging append offset={} size={} owner={} mappedView=true",
+                        append.mcvulkanrt$offset(), append.mcvulkanrt$size(),
+                        System.identityHashCode(owner));
+            }
+            view.mcvulkanrt$recordWrittenRange(append.mcvulkanrt$offset(), append.mcvulkanrt$size());
+        } else if (HIGH_OBSERVATION && stagingAppendObservation++ < 16L) {
+            LOGGER.warn("G2 persistent-staging append has no mapped view offset={} size={} owner={}",
+                    append.mcvulkanrt$offset(), append.mcvulkanrt$size(), System.identityHashCode(owner));
+        }
+    }
+
     public void resourceClosed(Object resource, CaptureResourceKind kind) {
         enter(CaptureSurface.RESOURCE_CLOSE);
         require(resource != null && kind != null, "invalid resource close");
@@ -176,15 +215,20 @@ public final class BorrowedCaptureRuntime {
     }
 
     public void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data) {
+        mappedBufferCommitted(slice, data, true);
+    }
+
+    public void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data, boolean persistent) {
         enter(CaptureSurface.MAPPED_BUFFER_COMMIT);
         require(validSlice(slice) && data != null && data.capacity() >= slice.length(), "invalid mapped-buffer commit");
-        borrowedBytes += slice.length();
+        borrowedBytes += data.remaining();
         if (HIGH_OBSERVATION) {
             physical("mapped-buffer-commit", "buffer=" + System.identityHashCode(slice.buffer())
                     + " offset=" + slice.offset() + " length=" + slice.length()
-                    + " dataRemaining=" + data.remaining() + " dataCapacity=" + data.capacity());
+                    + " dataRemaining=" + data.remaining() + " dataCapacity=" + data.capacity()
+                    + " persistent=" + persistent);
         }
-        observer.mappedBufferCommitted(slice, data);
+        observer.mappedBufferCommitted(slice, data, persistent);
     }
 
     public void renderPassCreated(RenderPassDescriptor descriptor, Object pass) {
@@ -218,6 +262,11 @@ public final class BorrowedCaptureRuntime {
         enter(CaptureSurface.PIPELINE_EXECUTABLE_PREPARE);
         require(pipeline != null && programId > 0, "invalid prepared pipeline executable");
         observer.pipelineExecutablePrepared(pipeline, programId);
+    }
+
+    public void shaderInterfaceLinked(int programId, SemanticShaderInterface shaderInterface) {
+        require(programId > 0, "invalid linked shader interface");
+        observer.shaderInterfaceLinked(programId, shaderInterface);
     }
 
     public void pipelineCacheCleared() {
@@ -344,6 +393,19 @@ public final class BorrowedCaptureRuntime {
         observer.bufferWritten(destination, source);
     }
 
+    /**
+     * Publishes a mapped-buffer initialization whose source is copied through
+     * native memory (for example BitmapProvider's ImageDataHolder).  This is
+     * a G2 semantic fact, not a second G1 terminal callback, so it deliberately
+     * does not increment the physical BUFFER_WRITE surface counter.
+     */
+    public void mappedBufferInitialized(GpuBuffer buffer, ByteBuffer source) {
+        require(buffer != null && source != null && source.remaining() > 0
+                && source.remaining() <= buffer.size(), "invalid mapped-buffer initialization");
+        borrowedBytes += source.remaining();
+        observer.bufferWritten(new GpuBufferSlice(buffer, 0L, source.remaining()), source);
+    }
+
     public void bufferCopied(GpuBufferSlice source, GpuBufferSlice destination) {
         enter(CaptureSurface.BUFFER_COPY);
         require(validSlice(source) && validSlice(destination) && source.length() <= destination.length(),
@@ -398,7 +460,7 @@ public final class BorrowedCaptureRuntime {
                 "NativeImage pixels do not cover the destination region");
         borrowedBytes += requiredBytes;
         if (HIGH_OBSERVATION) {
-            LOGGER.info("G2 physical kind=texture-native-image-write texture={} mip={} layer={} x={} y={} width={} height={} bytes={}",
+            LOGGER.info("G1 physical kind=texture-native-image-write texture={} mip={} layer={} x={} y={} width={} height={} bytes={}",
                     System.identityHashCode(destination), mipLevel, depthOrLayer, destinationX, destinationY,
                     width, height, requiredBytes);
         }
@@ -424,6 +486,13 @@ public final class BorrowedCaptureRuntime {
         require(validSlice(source) && destination != null && sourceX >= 0 && sourceY >= 0 && sourceWidth > 0
                 && sourceHeight > 0 && destinationX >= 0 && destinationY >= 0 && copyWidth > 0 && copyHeight > 0
                 && mipLevel >= 0 && arrayLayer >= 0, "invalid buffer-to-texture copy");
+        if (HIGH_OBSERVATION) {
+            physical("buffer-to-texture", "source=" + System.identityHashCode(source.buffer()) + "@"
+                    + source.offset() + ":" + source.length() + " destination="
+                    + System.identityHashCode(destination) + " srcRect=" + sourceX + "," + sourceY + "+"
+                    + sourceWidth + "x" + sourceHeight + " dstRect=" + destinationX + "," + destinationY + "+"
+                    + copyWidth + "x" + copyHeight + " mip=" + mipLevel + " layer=" + arrayLayer);
+        }
         observer.bufferCopiedToTexture(source, sourceX, sourceY, sourceWidth, sourceHeight, destination,
                 destinationX, destinationY, copyWidth, copyHeight, mipLevel, arrayLayer);
     }
@@ -469,9 +538,15 @@ public final class BorrowedCaptureRuntime {
                 && vertexOffsets.remaining() >= drawCount
                 && (indexType == null || firstIndexOffsets != null && firstIndexOffsets.remaining() >= drawCount),
                 "invalid multi-draw packet");
-        borrowedBytes += (long)counts.remaining() * Integer.BYTES;
-        borrowedBytes += (long)vertexOffsets.remaining() * Integer.BYTES;
-        if (firstIndexOffsets != null) borrowedBytes += (long)firstIndexOffsets.remaining() * Long.BYTES;
+        // GL consumes exactly drawCount records from each array.  Counting the
+        // unused suffix made the ledger report bytes that were never part of
+        // the terminal transaction, which weakened the strict borrowed-input
+        // accounting and obscured real coverage in high-observation reports.
+        borrowedBytes += Math.multiplyExact((long)drawCount, Integer.BYTES);
+        borrowedBytes += Math.multiplyExact((long)drawCount, Integer.BYTES);
+        if (firstIndexOffsets != null) {
+            borrowedBytes += Math.multiplyExact((long)drawCount, Long.BYTES);
+        }
         observer.multiDraw(view, indexType, firstIndexOffsets, counts, vertexOffsets, drawCount);
     }
 
@@ -520,7 +595,6 @@ public final class BorrowedCaptureRuntime {
      * diagnostic; the ordinary render path keeps the previous zero-log cost.
      */
     public void flushTerminalSummary() {
-        if (!HIGH_OBSERVATION) return;
         emitTerminalSummary(true, surfaceHits[CaptureSurface.SUBMIT.ordinal()]);
     }
 
@@ -602,7 +676,7 @@ public final class BorrowedCaptureRuntime {
     }
 
     private void emitTerminalSummary(boolean force, long submissions) {
-        if (!HIGH_OBSERVATION || submissions <= 0L) return;
+        if ((!HIGH_OBSERVATION && !force) || submissions <= 0L) return;
         long passes = surfaceHits[CaptureSurface.RENDER_PASS_CREATE.ordinal()];
         long draws = drawCount();
         if (passes <= 0L || draws <= 0L) return;
@@ -616,6 +690,22 @@ public final class BorrowedCaptureRuntime {
                 surfaceHits[CaptureSurface.INDIRECT_DRAW.ordinal()], resourceCreateCount(), resourceWriteCount(),
                 bindingCount(), surfaceHits[CaptureSurface.PRESENT.ordinal()], borrowedBytes, rejectedEvents,
                 borrowedBytesCopied, gpuCowBytes, deferredBorrow, backgroundBorrowConsumer, verifiedStateChecks);
+        LOGGER.info("terminal capture surfaces={}", surfaceHitSummary());
+    }
+
+    /**
+     * Emits the exact per-surface ledger once per terminal summary.  The
+     * summary is deliberately built only at shutdown or at the bounded high
+     * observation checkpoints, so ordinary rendering never allocates a second
+     * event representation or a diagnostic string per callback.
+     */
+    private String surfaceHitSummary() {
+        StringBuilder summary = new StringBuilder(CaptureSurface.values().length * 20);
+        for (CaptureSurface surface : CaptureSurface.values()) {
+            if (summary.length() != 0) summary.append(',');
+            summary.append(surface.name()).append('=').append(surfaceHits[surface.ordinal()]);
+        }
+        return summary.toString();
     }
 
     private void enter(CaptureSurface surface) {
@@ -659,13 +749,18 @@ public final class BorrowedCaptureRuntime {
     }
 
     /**
-     * Records a physical-chain observation without becoming part of the semantic stream. The
+     * Records a physical-chain observation without becoming part of the terminal event stream. The
      * guard is inside this method so ordinary mode pays only one predictable branch at each
      * physical hook and never allocates diagnostic strings.
      */
     private void physical(String kind, String detail) {
         if (!HIGH_OBSERVATION) return;
-        LOGGER.info("G2 physical-chain observation={} kind={} {}", ++physicalObservation, kind, detail);
+        long observation = ++physicalObservation;
+        // The physical hook is intentionally present on every CFR terminal entry, but writing
+        // every callback to Log4j turns observation into an unbounded allocation queue.  Keep a
+        // logarithmic chain sample and rely on the terminal aggregate for exact hit counts.
+        if (observation > 2L && (observation & (observation - 1L)) != 0L) return;
+        LOGGER.info("G1 physical-chain observation={} kind={} {}", observation, kind, detail);
     }
 
     private void physicalSlice(String kind, GpuBufferSlice slice, boolean cpuMapped) {
@@ -676,6 +771,36 @@ public final class BorrowedCaptureRuntime {
 
     public static boolean highObservationEnabled() {
         return HIGH_OBSERVATION;
+    }
+
+    /**
+     * Records a copy that crossed the borrowed capture boundary. Normal capture never calls this;
+     * it exists as an explicit fail-closed hook for any future physical adapter that would copy
+     * a callback window instead of completing the synchronous relay.
+     */
+    public synchronized void recordBorrowedBytesCopied(long bytes) {
+        if (bytes < 0L) throw new IllegalArgumentException("copied borrowed bytes must be non-negative");
+        borrowedBytesCopied = Math.addExact(borrowedBytesCopied, bytes);
+        physical("invariant-violation", "borrowedBytesCopied=" + bytes);
+    }
+
+    /** Records GPU copy-on-write bytes observed at a forbidden capture boundary. */
+    public synchronized void recordGpuCowBytes(long bytes) {
+        if (bytes < 0L) throw new IllegalArgumentException("GPU COW bytes must be non-negative");
+        gpuCowBytes = Math.addExact(gpuCowBytes, bytes);
+        physical("invariant-violation", "gpuCowBytes=" + bytes);
+    }
+
+    /** Records a borrow that escaped the synchronous callback lifetime. */
+    public synchronized void recordDeferredBorrow() {
+        deferredBorrow = Math.incrementExact(deferredBorrow);
+        physical("invariant-violation", "deferredBorrow=1");
+    }
+
+    /** Records a background consumer touching a callback-owned view. */
+    public synchronized void recordBackgroundBorrowConsumer() {
+        backgroundBorrowConsumer = Math.incrementExact(backgroundBorrowConsumer);
+        physical("invariant-violation", "backgroundBorrowConsumer=1");
     }
 
     public void physicalCommand(String layer, String kind, GpuBufferSlice source, GpuBufferSlice destination,
