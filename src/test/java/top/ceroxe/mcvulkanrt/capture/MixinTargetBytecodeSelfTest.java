@@ -26,7 +26,7 @@ public final class MixinTargetBytecodeSelfTest {
         verified += verifyRenderPass();
         verified += verifyTransientMemory();
         verified += verifyMappedView();
-        verified += verifyRenderLevelBoundary();
+        verified += verifyFrameFactTargets();
         System.out.println("MIXIN_TARGET_BYTECODE_OK methods=" + verified);
     }
 
@@ -67,6 +67,7 @@ public final class MixinTargetBytecodeSelfTest {
                 {"copyTextureToTexture", "(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/textures/GpuTexture;IIIIIII)V"},
                 {"presentTexture", "(Lcom/mojang/blaze3d/textures/GpuTextureView;II)V"},
                 {"drawFromBuffers", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;IIILcom/mojang/blaze3d/IndexType;Lcom/mojang/blaze3d/opengl/GlRenderPipeline;II)V"},
+                {"executeDraw", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;IIILcom/mojang/blaze3d/IndexType;II)V"},
                 {"executeDraws", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;Lorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;Ljava/nio/IntBuffer;I)V"},
                 {"executeDrawIndirect", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;Lcom/mojang/blaze3d/opengl/GlBuffer;JI)V"},
                 {"lambda$executeDrawMultiple$0", "(Lcom/mojang/blaze3d/opengl/GlRenderPass;Ljava/lang/String;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;)V"},
@@ -77,8 +78,9 @@ public final class MixinTargetBytecodeSelfTest {
         requireMethods(shape, methods);
 
         String validateDraw = ENCODER + ".validateDraw(Lcom/mojang/blaze3d/opengl/GlRenderPass;Lcom/mojang/blaze3d/IndexType;)V";
-        requireInvocation(shape, "executeDraws", methods[15][1], validateDraw);
-        requireInvocation(shape, "executeDrawIndirect", methods[16][1], validateDraw);
+        requireInvocation(shape, "executeDraw", methods[15][1], validateDraw);
+        requireInvocation(shape, "executeDraws", methods[16][1], validateDraw);
+        requireInvocation(shape, "executeDrawIndirect", methods[17][1], validateDraw);
         return methods.length;
     }
 
@@ -158,19 +160,29 @@ public final class MixinTargetBytecodeSelfTest {
         ClassShape shape = read("com/mojang/blaze3d/buffers/GpuBufferSlice$MappedView");
         requireMethods(shape, new String[][]{{"close", "()V"}});
         requireInvocation(shape, "close", "()V", "java/lang/Runnable.run()V");
-        return 1;
+        requireMethods(read("com/mojang/blaze3d/vertex/StagingBuffer"), new String[][]{
+                {"tryAppend", "(Ljava/nio/ByteBuffer;)Lcom/mojang/blaze3d/vertex/StagingBuffer$BufferHandle;"}
+        });
+        requireFields(read("com/mojang/blaze3d/vertex/StagingBuffer$BufferHandle"), new String[][]{
+                {"offset", "I"}, {"size", "I"}, {"this$0", "Lcom/mojang/blaze3d/vertex/StagingBuffer;"}
+        });
+        requireFields(read("com/mojang/blaze3d/vertex/StagingBuffer$PersistentlyMapped"), new String[][]{
+                {"currentMappedView", "Lcom/mojang/blaze3d/buffers/GpuBufferSlice$MappedView;"}
+        });
+        return 5;
     }
 
-    private static int verifyRenderLevelBoundary() throws IOException {
-        ClassShape shape = read("net/minecraft/client/renderer/GameRenderer");
-        String renderLevelDescriptor = "(Lnet/minecraft/client/DeltaTracker;)V";
-        requireMethods(shape, new String[][]{{"renderLevel", renderLevelDescriptor},
-                {"gameRenderState", "()Lnet/minecraft/client/renderer/state/GameRenderState;"},
-                {"mainCamera", "()Lnet/minecraft/client/Camera;"},
-                {"mainRenderTarget", "()Lcom/mojang/blaze3d/pipeline/RenderTarget;"}});
-        requireInvocation(shape, "renderLevel", renderLevelDescriptor,
-                "net/minecraft/client/renderer/LevelRenderer.render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V");
-        return 4;
+    private static int verifyFrameFactTargets() throws IOException {
+        requireMethods(read("net/minecraft/client/renderer/LevelRenderer"), new String[][]{
+                {"render", "(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V"}
+        });
+        requireMethods(read("net/minecraft/client/renderer/fog/FogRenderer"), new String[][]{
+                {"setupFog", "(Lnet/minecraft/client/Camera;ILnet/minecraft/client/DeltaTracker;FLnet/minecraft/client/multiplayer/ClientLevel;)Lnet/minecraft/client/renderer/fog/FogData;"}
+        });
+        requireMethods(read("com/mojang/blaze3d/opengl/GlProgram"), new String[][]{
+                {"setupBindGroupLayouts", "(Ljava/util/List;)V"}
+        });
+        return 3;
     }
 
     private static ClassShape read(String internalName) throws IOException {

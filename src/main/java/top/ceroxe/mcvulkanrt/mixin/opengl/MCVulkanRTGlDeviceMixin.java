@@ -111,7 +111,9 @@ public abstract class MCVulkanRTGlDeviceMixin {
 
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$deviceClosed(CallbackInfo callback) {
-        BorrowedCaptureRuntime.get().flushTerminalSummary();
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.DEVICE);
+        // The device close is part of the terminal ownership interval and
+        // must be visible in the final aggregate before it is flushed.
+        BorrowedCaptureRuntime.get().flushTerminalSummary();
     }
 }

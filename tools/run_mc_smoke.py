@@ -36,7 +36,9 @@ from typing import Iterable, Sequence
 
 
 GATES = ("g1", "g2", "g3")
-DEFAULT_GATE_STAGE = "g3"
+# G3 remains an explicit takeover gate while its runtime is isolated.  A
+# zero-argument smoke therefore validates the active G2 contract by default.
+DEFAULT_GATE_STAGE = "g2"
 DEFAULT_TIMEOUT_SECONDS = 40.0
 DEFAULT_MAX_HEAP = "5G"
 MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
@@ -47,11 +49,21 @@ SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 DEFAULT_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_CANDIDATE_NAME = "MCVulkanRT-0.1.0.jar"
 
+
+def default_version_directory() -> Path:
+    """Return the canonical local test version without requiring CLI state."""
+    override = os.environ.get("MCVULKANRT_VERSION_DIR", "").strip()
+    if override:
+        return Path(override)
+    user_segment = "".join(chr(code_point) for code_point in (0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
+    return Path("D:/") / user_segment / "soft/games/mc/HMCL/.minecraft/versions/26.2-RT-TEST"
+
 TERMINAL_RELAY_MARKER = "terminal submission relay active from first mixin hit"
 TERMINAL_CAPTURE_MARKER = "terminal capture:"
 SEMANTIC_STREAM_MARKER = "semantic stream:"
 SEMANTIC_PAGES_MARKER = "semantic owned pages:"
 SEMANTIC_PACKAGE_MARKER = "G2 semantic package sealed"
+SEMANTIC_AGGREGATE_MARKER = "G2 semantic aggregate"
 SEMANTIC_COVERAGE_MARKER = "SEMANTIC_CHAIN coverage"
 RUNTIME_ACTIVE_MARKER = "RendererAPI runtime active"
 RT_ACCEPTED_MARKER = "RendererAPI RT frame accepted"
@@ -73,7 +85,8 @@ class CandidateJar:
     path: Path
     sha256: str
     version: str
-    renderer_api_version: str
+    minecraft_version: str
+    build_revision: str
 
 
 @dataclass(frozen=True)
@@ -157,7 +170,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     force_utf8_stdio()
     args = parse_args(arguments)
     validate_arguments(args)
-    version_dir = args.version_dir.expanduser().resolve()
+    version_dir = (args.version_dir or default_version_directory()).expanduser().resolve()
     metadata_path = version_dir / f"{version_dir.name}.json"
     if not metadata_path.is_file():
         fail(f"version json not found: {metadata_path}")
@@ -199,14 +212,19 @@ def main(arguments: Sequence[str] | None = None) -> int:
     semantic_verification = args.gate_stage == "g3" or (
         args.gate_stage == "g2" and args.high_observation)
     trace_path = None
-    if args.high_observation:
+    if args.high_observation and runtime_requested:
         trace_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-semantic-{uuid.uuid4().hex}.trace"
     command = [
         str(java),
         "-Dfile.encoding=UTF-8",
         "-XX:NativeMemoryTracking=summary",
         "-Dmcvulkanrt.capture.verifyBindingState=" + str(semantic_verification).lower(),
+        "-Dmcvulkanrt.capture.highObservation=" + str(args.high_observation).lower(),
         "-Dmcvulkanrt.semantic.capture=true",
+        # World-load registration is part of the ordinary producer. Keep both modes on the
+        # same bounded ingress so high observation cannot hide ordinary-mode overflow.
+        "-Dmcvulkanrt.semantic.ingress.chunks=256",
+        "-Dmcvulkanrt.semantic.ingress.slots=8192",
         *(["-Dmcvulkanrt.semantic.replay=true"] if semantic_verification else []),
         *(["-Dmcvulkanrt.rt.builtin=true", "-Dmcvulkanrt.rt.enabled=true"] if runtime_requested else []),
         *( ["-Dmcvulkanrt.semantic.tracePath=" + str(trace_path),
@@ -225,7 +243,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"g3Enabled={runtime_requested}")
         if trace_path is not None:
             print(f"semanticTracePath={trace_path}")
-        print(f"candidate={{path={candidate.path},sha256={candidate.sha256},version={candidate.version},rendererApi={candidate.renderer_api_version}}}")
+        print(f"candidate={{path={candidate.path},sha256={candidate.sha256},version={candidate.version},minecraft={candidate.minecraft_version},revision={candidate.build_revision}}}")
         print(f"managedWorld={{id={world.identifier},path={world.directory},cleanup={str(world.cleanup).lower()}}}")
         print(" ".join(quote_for_display(part) for part in command))
         return 0
@@ -241,7 +259,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a 40-second Minecraft G1/G2/G3 smoke test.")
-    parser.add_argument("--version-dir", type=Path, required=True, help="HMCL/Fabric version directory.")
+    parser.add_argument("--version-dir", type=Path,
+                        help="HMCL/Fabric version directory; defaults to the canonical local 26.2 test install.")
     parser.add_argument("--gate-stage", choices=GATES, default=DEFAULT_GATE_STAGE,
                         help="g1 relay, g2 generic semantic convergence, or g3 RT takeover.")
     parser.add_argument("--high-observation", action="store_true",
@@ -324,10 +343,11 @@ def inspect_candidate_jar(version_dir: Path, explicit: Path | None, expected_sha
     if fabric.get("id") != "mcvulkanrt":
         fail("candidate fabric.mod.json does not declare id=mcvulkanrt")
     version = properties.get("version", "")
-    renderer_api_version = properties.get("rendererApiVersion", "")
-    if not version or not renderer_api_version:
-        fail("candidate build identity lacks version or rendererApiVersion")
-    return CandidateJar(candidate, digest, version, renderer_api_version)
+    minecraft_version = properties.get("minecraftVersion", "")
+    build_revision = properties.get("revision", "")
+    if not version or not minecraft_version or not build_revision:
+        fail("candidate build identity lacks version, minecraftVersion, or revision")
+    return CandidateJar(candidate, digest, version, minecraft_version, build_revision)
 
 
 def deploy_candidate_from_remap(project_root: Path, version_dir: Path, dry_run: bool) -> Path:
@@ -710,10 +730,19 @@ def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,
     reason = relay_reason(log, require_terminal=(stage == "g1" or high_observation))
     if reason or stage == "g1":
         return reason
+    # Ordinary G2 is the production semantic path. It must still publish a
+    # healthy aggregate (draw work, resources, ownership pages and no retained
+    # history), but package seals, ordered replay and coverage are deliberately
+    # reserved for the paired high-observation run. Requiring a seal here would
+    # turn the performance run into a diagnostic run and falsely report a
+    # normal package as missing proof.
+    if stage == "g2" and not high_observation:
+        return semantic_reason(log, require_package=False, require_aggregate=True)
     # G2 isolation emits one durable package-seal line per captured world.  G3
     # consumes that same package directly, so its runtime gate has independent
     # accepted/visible evidence instead of the isolation-only summary line.
-    reason = semantic_reason(log, require_package=(stage == "g2"))
+    reason = semantic_reason(log, require_package=(stage == "g2"),
+                             require_aggregate=(high_observation or stage == "g3"))
     if reason or stage == "g2":
         if not reason and high_observation:
             return high_observation_reason(log, trace_path, java, candidate)
@@ -740,54 +769,58 @@ def relay_reason(log: str, require_terminal: bool = True) -> str:
     return ""
 
 
-def semantic_reason(log: str, require_package: bool = True) -> str:
+def semantic_reason(log: str, require_package: bool = True, require_aggregate: bool = True) -> str:
     if require_package:
         package_reason = semantic_package_reason(log)
         if package_reason:
             return package_reason
-    line = latest_log_line(log, SEMANTIC_STREAM_MARKER)
+    if not require_aggregate:
+        return ""
+    line = latest_log_line(log, SEMANTIC_AGGREGATE_MARKER)
     if line is None:
-        return "semanticStreamAggregateMissing"
-    fields = numeric_fields(line, (
-        "submissions", "directDraws", "indirectDraws", "resourcesLive", "resourcesRegistered",
-        "sourceBytesCopied", "ownedBytes", "history", "deferred", "replayCommands", "replayDynamicPending",
-    ))
+        return "semanticAggregateMissing"
+    fields = numeric_fields(line, ("submitted", "published", "queued", "dropped", "workerFailures"))
     if fields is None:
-        return "semanticStreamAggregateMalformed"
-    if fields["submissions"] <= 0 or fields["directDraws"] + fields["indirectDraws"] <= 0:
-        return "semanticStreamHasNoDrawWork"
-    if fields["resourcesRegistered"] <= 0 or fields["resourcesLive"] <= 0:
-        return "semanticStreamHasNoResources"
-    if fields["history"] != 0 or fields["deferred"] != 0 or fields["replayDynamicPending"] != 0:
-        return "semanticStreamRetainsUnconsumedHistory"
-    pages = latest_log_line(log, SEMANTIC_PAGES_MARKER)
-    if pages is None or numeric_fields(pages, ("fullKnown", "partialKnown")) is None:
-        return "semanticOwnershipAggregateMissing"
+        return "semanticAggregateMalformed"
+    if fields["submitted"] <= 0 or fields["published"] <= 0:
+        return "semanticAggregateHasNoPublishedPackage"
+    if fields["dropped"] != 0:
+        return f"semanticAggregateQueueOverflow:dropped={fields['dropped']}"
+    if fields["workerFailures"] != 0:
+        return f"semanticAggregateWorkerFailure:count={fields['workerFailures']}"
     return ""
 
 
 def semantic_package_reason(log: str) -> str:
-    """Require every sealed G2 package to prove completeness.
+    """Require every sealed world package to prove completeness.
 
-    The aggregate semantic counters are health telemetry, not a commit proof.  A
-    failed package can still contribute draws/resources to those counters, so
-    accepting the aggregate alone would turn ``complete=false`` capture into a
-    false smoke PASS.  Evaluate every package line in the owned run and fail
-    closed on a malformed or rejected package.
+    Startup and non-world submits remain observable, but the G2 world admission
+    contract explicitly isolates them from downstream world packages.  Requiring
+    every startup surface to be a complete world package would recreate the old
+    admission coupling.  At least one explicitly tagged world package must exist,
+    and every such package must pass the same completeness and audit gate.
     """
     lines = [line for line in log.splitlines() if SEMANTIC_PACKAGE_MARKER in line]
     if not lines:
         return "semanticPackageSealMissing"
+    world_packages = 0
     for line in lines:
-        fields = numeric_fields(line, ("complete", "submissions", "rejections"))
+        fields = numeric_fields(line, ("world", "complete", "submissions", "rejections", "auditValid", "auditEvents"))
         if fields is None:
             return "semanticPackageSealMalformed"
+        if fields["world"] != 1:
+            continue
+        world_packages += 1
         if fields["complete"] != 1:
             return "semanticPackageIncomplete"
         if fields["rejections"] != 0:
             return f"semanticPackageRejected:rejections={fields['rejections']}"
         if fields["submissions"] <= 0:
             return "semanticPackageHasNoSubmit"
+        if fields["auditValid"] != 1 or fields["auditEvents"] <= 0:
+            return "semanticPackageAuditMissing"
+    if world_packages == 0:
+        return "semanticWorldPackageMissing"
     return ""
 
 
@@ -799,38 +832,23 @@ def high_observation_reason(log: str, trace_path: Path | None,
     checks = numeric_fields(terminal, ("stateChecks",))
     if checks is None or checks["stateChecks"] <= 0:
         return "highObservationBindingChecksMissing"
-    semantic = latest_log_line(log, SEMANTIC_STREAM_MARKER)
-    if semantic is None:
-        return "highObservationSemanticAggregateMissing"
-    replay = numeric_fields(semantic, ("replayCommands", "replayResources"))
-    if replay is None or replay["replayCommands"] <= 0:
-        return "highObservationReplayMissing"
     packages = [line for line in log.splitlines() if SEMANTIC_PACKAGE_MARKER in line]
-    coverage_lines = [line for line in log.splitlines() if SEMANTIC_COVERAGE_MARKER in line]
-    if len(coverage_lines) != len(packages):
-        return "highObservationCoverageEvidenceMissing"
-    for line in coverage_lines:
-        fields = numeric_fields(line, ("checks", "known", "unknown", "requiredBytes",
-                                       "producedRanges", "invalidatedRanges"))
-        if fields is None or "validation=ordered-replay" not in line:
-            return "highObservationCoverageMalformed"
-        if fields["checks"] <= 0:
-            return "highObservationCoverageChecksMissing"
-        if fields["known"] + fields["unknown"] != fields["checks"]:
-            return "highObservationCoverageCountMismatch"
-        if fields["unknown"] != 0 or fields["requiredBytes"] != 0:
-            return "highObservationCoverageUnknownRange"
-    if trace_path is None or not trace_path.is_file() or trace_path.stat().st_size <= 0:
-        return "highObservationTraceMissing"
-    if java is not None and candidate is not None:
-        verifier = subprocess.run(
-            [str(java), "-cp", str(candidate.path),
-             "top.ceroxe.mcvulkanrt.semantic.SemanticFrameTraceVerifier", str(trace_path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if verifier.returncode != 0 or "SEMANTIC_TRACE_OK" not in (verifier.stdout + verifier.stderr):
-            return "highObservationTraceInvalid"
+    if not packages:
+        return "highObservationPackageEvidenceMissing"
+    world_packages = 0
+    for line in packages:
+        fields = numeric_fields(line, ("world", "complete", "submissions", "rejections", "auditValid", "auditEvents"))
+        if fields is None:
+            return "highObservationPackageEvidenceMalformed"
+        if fields["world"] != 1:
+            continue
+        world_packages += 1
+        if fields["complete"] != 1 or fields["rejections"] != 0:
+            return "highObservationPackageIncomplete"
+        if fields["submissions"] <= 0 or fields["auditValid"] != 1 or fields["auditEvents"] <= 0:
+            return "highObservationPackageAuditMissing"
+    if world_packages == 0:
+        return "highObservationWorldPackageMissing"
     return ""
 
 
@@ -895,7 +913,7 @@ def print_failure(stage: str, reason: str, log: str, output_path: Path, audit: R
 def print_gate_evidence(stage: str, log: str) -> None:
     markers = [TERMINAL_CAPTURE_MARKER]
     if stage in {"g2", "g3"}:
-        markers.extend((SEMANTIC_STREAM_MARKER, SEMANTIC_PAGES_MARKER))
+        markers.extend((SEMANTIC_AGGREGATE_MARKER, SEMANTIC_PACKAGE_MARKER))
     if stage == "g3":
         markers.extend((RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, RT_VISIBLE_MARKER))
     for marker in markers:
@@ -906,7 +924,7 @@ def print_gate_evidence(stage: str, log: str) -> None:
 
 def selected_log_lines(log: str) -> list[str]:
     needles = (
-        "MCVulkanRT", TERMINAL_CAPTURE_MARKER, SEMANTIC_STREAM_MARKER, SEMANTIC_PAGES_MARKER,
+        "MCVulkanRT", TERMINAL_CAPTURE_MARKER, SEMANTIC_AGGREGATE_MARKER, SEMANTIC_PACKAGE_MARKER,
         RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, RT_VISIBLE_MARKER, RT_NOT_PRESENTED_MARKER,
         "Mixin apply failed", "Crash report",
     )

@@ -1,162 +1,112 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
-import java.util.List;
-import java.util.Objects;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
+import java.util.Set;
 
-    /** Independent structural audit for a sealed semantic package. */
+/**
+ * Bounded reverse audit of the already-published package.  It never builds a
+ * second event history; at most a fixed prefix of each payload is read to
+ * prove that the lease can be consumed without changing production ordering.
+ */
 public final class SemanticFrameAudit {
+    private static final int PAYLOAD_SAMPLE_BYTES = 64;
+    private static final int INDEPENDENT_PREFIX_BYTES = 256;
+    private static final long MAX_TOTAL_SAMPLE_BYTES = 1L << 20;
+
     private SemanticFrameAudit() {
     }
 
-    /**
-     * Rechecks the package without consulting a backend projector.  This is intentionally a
-     * separate consumer of the immutable event list, so a producer and a backend cannot share a
-     * mutable counter and falsely prove event completeness.
-     */
-    public static Report verify(SemanticFramePackage frame) {
-        Objects.requireNonNull(frame, "frame");
-        List<SemanticFramePackage.Event> baseline = frame.baselineEvents();
-        List<SemanticFramePackage.Event> events = frame.events();
-        long expected = 0L;
-        for (SemanticFramePackage.Event event : baseline) {
-            if (event.ordinal() != expected++) throw new IllegalStateException("baseline ordinal gap");
-        }
-        long baselineSubmits = count(baseline, SemanticFramePackage.Kind.SUBMITTED);
-        long submits = count(events, SemanticFramePackage.Kind.SUBMITTED);
-        long draws = count(events, SemanticFramePackage.Kind.DRAW);
-        long indirect = count(events, SemanticFramePackage.Kind.INDIRECT_DRAW);
-        for (SemanticFramePackage.Event event : events) {
-            if (event.ordinal() != expected++) throw new IllegalStateException("frame ordinal gap");
-            if (event.kind() == SemanticFramePackage.Kind.DRAW) {
-                event.value(0, SemanticDrawPacket.class);
-            } else if (event.kind() == SemanticFramePackage.Kind.MULTI_DRAW) {
-                event.value(0, SemanticMultiDrawPacket.class);
-            } else if (event.kind() == SemanticFramePackage.Kind.INDIRECT_DRAW) {
-                event.value(0, SemanticIndirectDrawPacket.class);
-            }
-        }
-        if (submits != frame.submissions().size() || submits != frame.world().submissions()) {
-            throw new IllegalStateException("submission event count is not exact");
-        }
-        return new Report(baseline.size(), baselineSubmits, events.size(), submits, draws, indirect,
-                frame.ownership().requestedSlices().size(), frame.ownership().ownedBytes(),
-                frame.rejections().size());
+    public static Result audit(SemanticFramePackage packageValue) {
+        if (packageValue == null) return new Result(false, 0L, 0L, 0L, "package is null");
+        final long[] counters = {0L, 0L, 0L, 0L}; // events, readable leases, sampled bytes, full bytes
+        final String[] failure = {null};
+        final Set<Long> seenLeases = new HashSet<>();
+        packageValue.replay((type, a, b, c, d, e, f, g, ref0, ref1) -> {
+            counters[0]++;
+            inspect(type, ref0, counters, failure, seenLeases);
+            inspect(type, ref1, counters, failure, seenLeases);
+        });
+        SemanticReplayOracle.Result oracle = SemanticReplayOracle.verify(packageValue);
+        String auditFailure = failure[0] != null ? failure[0] : oracle.failure();
+        boolean valid = packageValue.complete() && auditFailure == null && oracle.valid();
+        return new Result(valid, counters[0], counters[2], counters[3], auditFailure);
     }
 
-    /** Compares independently observed callback kinds with the complete package interval. */
-    public static void verifyEventSequence(SemanticFramePackage frame,
-            List<SemanticFramePackage.Kind> independentlyObservedKinds) {
-        Objects.requireNonNull(frame, "frame");
-        verifyEventSequence(frame.baselineEvents(), frame.events(), independentlyObservedKinds);
-    }
-
-    /** Compares event kinds before a builder has materialized the sealed package. */
-    public static void verifyEventSequence(List<SemanticFramePackage.Event> baseline,
-            List<SemanticFramePackage.Event> events,
-            List<SemanticFramePackage.Kind> independentlyObservedKinds) {
-        Objects.requireNonNull(baseline, "baseline");
-        Objects.requireNonNull(events, "events");
-        Objects.requireNonNull(independentlyObservedKinds, "independentlyObservedKinds");
-        java.util.ArrayList<SemanticFramePackage.Kind> packaged = new java.util.ArrayList<>();
-        for (SemanticFramePackage.Event event : baseline) packaged.add(event.kind());
-        for (SemanticFramePackage.Event event : events) packaged.add(event.kind());
-        if (!packaged.equals(List.copyOf(independentlyObservedKinds))) {
-            int mismatch = 0;
-            while (mismatch < packaged.size() && mismatch < independentlyObservedKinds.size()
-                    && packaged.get(mismatch) == independentlyObservedKinds.get(mismatch)) mismatch++;
-            throw new IllegalStateException("event sequence mismatch at index " + mismatch
-                    + " packaged=" + packaged.size() + " observed=" + independentlyObservedKinds.size());
+    private static void inspect(SemanticEventType eventType, Object ref, long[] counters, String[] failure,
+            Set<Long> seenLeases) {
+        if (ref instanceof SemanticCopyFacts copy) {
+            inspect(eventType, copy.sourceLease(), counters, failure, seenLeases);
+            return;
         }
-    }
-
-    /**
-     * Compares callback parameters, not just callback kinds. Derived indirect children are
-     * validated separately against the owned command bytes, so this comparison covers the raw
-     * physical indirect packet exactly as observed at the encoder boundary.
-     */
-    public static void verifyEventFacts(List<SemanticFramePackage.Event> baseline,
-            List<SemanticFramePackage.Event> events, List<Long> independentlyObservedFacts) {
-        Objects.requireNonNull(baseline, "baseline");
-        Objects.requireNonNull(events, "events");
-        Objects.requireNonNull(independentlyObservedFacts, "independentlyObservedFacts");
-        java.util.ArrayList<Long> expected = new java.util.ArrayList<>();
-        for (SemanticFramePackage.Event event : baseline) expected.add(fact(event));
-        for (SemanticFramePackage.Event event : events) expected.add(fact(event));
-        if (!expected.equals(List.copyOf(independentlyObservedFacts))) {
-            int mismatch = 0;
-            while (mismatch < expected.size() && mismatch < independentlyObservedFacts.size()
-                    && expected.get(mismatch).equals(independentlyObservedFacts.get(mismatch))) mismatch++;
-            String packagedKind = flattenedKind(baseline, events, mismatch);
-            long packagedFact = mismatch < expected.size() ? expected.get(mismatch) : Long.MIN_VALUE;
-            long observedFact = mismatch < independentlyObservedFacts.size()
-                    ? independentlyObservedFacts.get(mismatch) : Long.MIN_VALUE;
-            throw new IllegalStateException("event parameter mismatch at index " + mismatch
-                    + " packaged=" + expected.size() + " observed=" + independentlyObservedFacts.size()
-                    + " kind=" + packagedKind + " packagedFact=" + packagedFact
-                    + " observedFact=" + observedFact);
+        if (ref instanceof SemanticOwnedRange owned) {
+            inspect(eventType, owned.lease(), counters, failure, seenLeases);
+            return;
         }
-    }
-
-    /** Confirms that interval-boundary callbacks were accounted for by both observers. */
-    public static void verifyExcludedEvents(List<SemanticFramePackage.ExcludedEvent> packagedSamples,
-            long packagedCount, List<SemanticFramePackage.ExcludedEvent> observedSamples,
-            long observedCount) {
-        Objects.requireNonNull(packagedSamples, "packagedSamples");
-        Objects.requireNonNull(observedSamples, "observedSamples");
-        if (packagedCount != observedCount || !packagedSamples.equals(observedSamples)) {
-            int mismatch = 0;
-            while (mismatch < packagedSamples.size() && mismatch < observedSamples.size()
-                    && packagedSamples.get(mismatch).equals(observedSamples.get(mismatch))) {
-                mismatch++;
-            }
-            String detail;
-            if (mismatch < packagedSamples.size() && mismatch < observedSamples.size()) {
-                SemanticFramePackage.ExcludedEvent packaged = packagedSamples.get(mismatch);
-                SemanticFramePackage.ExcludedEvent observed = observedSamples.get(mismatch);
-                detail = "at index " + mismatch + " packaged=" + packaged
-                        + " observed=" + observed;
-            } else {
-                detail = "firstMissingIndex=" + mismatch;
-            }
-            throw new IllegalStateException("excluded event evidence differs packagedCount=" + packagedCount
-                    + " observedCount=" + observedCount + " packagedSamples=" + packagedSamples.size()
-                    + " observedSamples=" + observedSamples.size() + " " + detail);
+        if (ref instanceof SemanticOwnedRangeSet set) {
+            for (SemanticOwnedRange segment : set.segments()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
+            return;
         }
-    }
-
-    private static String flattenedKind(List<SemanticFramePackage.Event> baseline,
-            List<SemanticFramePackage.Event> events, int index) {
-        if (index < baseline.size()) return baseline.get(index).kind().name();
-        int frameIndex = index - baseline.size();
-        return frameIndex >= 0 && frameIndex < events.size() ? events.get(frameIndex).kind().name() : "<missing>";
-    }
-
-    private static long fact(SemanticFramePackage.Event event) {
-        if (event.kind() == SemanticFramePackage.Kind.RESOURCE_CONTENT_PROMOTED
-                && !event.value(1, ContentPromotion.class).changed()) {
-            return SemanticEventFacts.fingerprint(SemanticFramePackage.Kind.RESOURCE_CONTENT_OBSERVED,
-                    event.value(0, SemanticContentSlice.class), event.value(1, ContentPromotion.class));
+        if (ref instanceof SemanticOwnershipBinding binding) {
+            for (SemanticOwnedRange segment : binding.snapshot().segments()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
+            return;
         }
-        if (event.kind() == SemanticFramePackage.Kind.TEXTURE_CONTENT_PROMOTED
-                && !event.value(1, ContentPromotion.class).changed()) {
-            return SemanticEventFacts.fingerprint(SemanticFramePackage.Kind.TEXTURE_CONTENT_OBSERVED,
-                    event.value(0, SemanticTextureRegion.class), event.value(1, ContentPromotion.class));
+        if (ref instanceof SemanticVertexBinding binding) {
+            for (SemanticOwnedRange witness : binding.witnesses()) inspect(eventType, witness.lease(), counters, failure, seenLeases);
+            return;
         }
-        if (event.kind() == SemanticFramePackage.Kind.INDIRECT_DRAW) {
-            SemanticIndirectDrawPacket packet = event.value(0, SemanticIndirectDrawPacket.class);
-            SemanticIndirectDrawPacket raw = new SemanticIndirectDrawPacket(packet.state(), packet.commandBuffer(),
-                    packet.offset(), packet.drawCount());
-            return SemanticEventFacts.fingerprint(event.kind(), raw);
+        if (ref instanceof SemanticTextureInput texture) {
+            for (NativeReadLease lease : texture.leases()) inspect(eventType, lease, counters, failure, seenLeases);
+            return;
         }
-        return SemanticEventFacts.fingerprint(event);
+        if (ref instanceof SemanticTextureCopyFacts copy) {
+            for (NativeReadLease lease : copy.sourceLeases()) inspect(eventType, lease, counters, failure, seenLeases);
+            return;
+        }
+        if (ref instanceof NativeReadLease[] leases) {
+            for (NativeReadLease lease : leases) inspect(eventType, lease, counters, failure, seenLeases);
+            return;
+        }
+        if (!(ref instanceof NativeReadLease lease)) return;
+        if (!seenLeases.add(lease.ownershipId())) return;
+        counters[1]++;
+        if (!lease.readable()) {
+            if (failure[0] == null) failure[0] = eventType + ":" + lease.failureReason();
+            return;
+        }
+        ByteBuffer bytes = lease.openReadOnly();
+        int verified = Math.min(INDEPENDENT_PREFIX_BYTES, bytes.remaining());
+        long expectedFingerprint = independentPrefixFingerprint(bytes, lease.length(), verified);
+        if (expectedFingerprint != lease.contentFingerprint()) {
+            if (failure[0] == null) failure[0] = eventType + ":owned payload fingerprint mismatch";
+            return;
+        }
+        int sample = (int)Math.min(Math.min(PAYLOAD_SAMPLE_BYTES, bytes.remaining()),
+                Math.max(0L, MAX_TOTAL_SAMPLE_BYTES - counters[2]));
+        long checksum = lease.contentFingerprint();
+        if (checksum == 0L && failure[0] == null) failure[0] = eventType + ":full payload witness unavailable";
+        // Only the bounded prefix was read.  Reporting the actual bytes read
+        // prevents a diagnostic log from claiming that a multi-gigabyte
+        // payload was independently rescanned when it was not.
+        counters[3] += verified;
+        long sampledChecksum = 0L;
+        for (int i = 0; i < sample; i++) checksum = checksum * 31L + (bytes.get() & 0xffL);
+        sampledChecksum ^= checksum;
+        counters[2] += sample + (sampledChecksum & 1L);
     }
 
-    private static long count(List<SemanticFramePackage.Event> events, SemanticFramePackage.Kind kind) {
-        return events.stream().filter(event -> event.kind() == kind).count();
+    /** Independent bounded byte walk; it intentionally does not call the lease's digest implementation. */
+    private static long independentPrefixFingerprint(ByteBuffer source, long length, int prefixLength) {
+        ByteBuffer bytes = source.asReadOnlyBuffer();
+        long value = 0x9E3779B97F4A7C15L ^ length;
+        int limit = Math.min(prefixLength, bytes.remaining());
+        for (int index = 0; index < limit; index++) {
+            value ^= (bytes.get() & 0xffL) + index * 0xBF58476D1CE4E5B9L;
+            value = Long.rotateLeft(value, 13) * 0x94D049BB133111EBL;
+        }
+        return value == 0L ? 1L : value;
     }
 
-    public record Report(long baselineEvents, long baselineSubmissions, long frameEvents,
-            long submissions, long directDraws, long indirectDraws, long ownedSlices,
-            long ownedBytes, long rejections) {
+    public record Result(boolean valid, long eventCount, long sampledBytes, long verifiedBytes, String failure) {
     }
 }

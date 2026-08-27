@@ -21,6 +21,7 @@ import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4fc;
 import org.lwjgl.PointerBuffer;
+import top.ceroxe.mcvulkanrt.semantic.SemanticShaderInterface;
 
 /**
  * Zero-copy, synchronous terminal-submission observer.
@@ -72,6 +73,16 @@ public interface BorrowedSubmissionObserver {
     default void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data) {
     }
 
+    /**
+     * Carries the lifetime fact for a writable mapping.  Implementations may
+     * retain a read-through lease only when the native mapping survives view
+     * close; otherwise the callback must promote the bounded committed range
+     * or reject it.
+     */
+    default void mappedBufferCommitted(GpuBufferSlice slice, ByteBuffer data, boolean persistent) {
+        mappedBufferCommitted(slice, data);
+    }
+
     default void renderPassCreated(RenderPassDescriptor descriptor, BorrowedRenderPassView pass) {
     }
 
@@ -83,6 +94,10 @@ public interface BorrowedSubmissionObserver {
     }
 
     default void pipelineExecutablePrepared(RenderPipeline pipeline, int programId) {
+    }
+
+    /** Complete linked-program ABI captured after GL layout setup. */
+    default void shaderInterfaceLinked(int programId, SemanticShaderInterface shaderInterface) {
     }
 
     default void pipelineCacheCleared() {
