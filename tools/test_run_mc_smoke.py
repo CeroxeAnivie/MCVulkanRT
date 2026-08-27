@@ -19,17 +19,10 @@ RELAY = (
 )
 
 SEMANTIC = (
-    "\n[12:00:01] [Render thread/INFO] semantic stream: submissions=256, directDraws=800, "
-    "indirectPackets=10, indirectDraws=100, bindings=600, renderTargetWrites=20, resourcesLive=30, "
-    "resourcesRegistered=40, resourcesClosed=10, pipelines=5, borrowedWrites=50, borrowedBytes=1000, "
-    "promotedWrites=50, promotedChanges=45, promotedUnchanged=5, sourceBytesCopied=1000, ownedBytes=2000, "
-    "history=0, deferred=0, transientLive=0, preparedPipelines=5, replayCommands=900, "
-    "replayFingerprint=42, replayResources=30, replayDynamicPending=0\n"
-    "[12:00:01] [Render thread/INFO] semantic owned pages: fullKnown=10, partialKnown=2\n"
-    "[12:00:01] [Render thread/INFO] SEMANTIC_CHAIN coverage sequence=1 checks=900 known=900 unknown=0 "
-    "requiredBytes=0 producedRanges=40 invalidatedRanges=2 validation=ordered-replay\n"
-    "[12:00:01] [Render thread/INFO] G2 semantic package sealed sequence=1 complete=true "
-    "events=900 baselineEvents=10 submissions=1 rejections=0 uniquePayloads=30 capturedPayloadReferences=30"
+    "\n[12:00:01] [Render thread/INFO] G2 semantic aggregate submitted=256 published=256 queued=0 "
+    "dropped=0 workerFailures=0 latestComplete=true\n"
+    "[12:00:01] [Render thread/INFO] G2 semantic package sealed package=1 submit=1 world=true complete=true "
+    "submissions=1 rejections=0 events=900 auditValid=true auditEvents=900 sampledBytes=64 failure=null"
 )
 
 TAKEOVER = (
@@ -78,7 +71,7 @@ class GateEvidenceTest(unittest.TestCase):
 
     def test_g2_requires_semantics_but_g1_does_not(self) -> None:
         self.assertEqual(run_mc_smoke.smoke_reason("g1", RELAY, _Audit(), _Jfr()), "")
-        self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY, _Audit(), _Jfr()), "semanticStreamAggregateMissing")
+        self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY, _Audit(), _Jfr()), "semanticAggregateMissing")
         self.assertEqual(run_mc_smoke.smoke_reason("g2", RELAY + SEMANTIC, _Audit(), _Jfr()), "")
 
     def test_ordinary_g2_requires_aggregate_but_not_package_seal(self) -> None:
@@ -86,7 +79,7 @@ class GateEvidenceTest(unittest.TestCase):
                             if "G2 semantic package sealed" in line)
         package_only = RELAY.splitlines()[0] + "\n" + package_line
         self.assertEqual(run_mc_smoke.semantic_reason(package_only, require_aggregate=False), "")
-        self.assertEqual(run_mc_smoke.semantic_reason(package_only), "semanticStreamAggregateMissing")
+        self.assertEqual(run_mc_smoke.semantic_reason(package_only), "semanticAggregateMissing")
         ordinary_log = RELAY + "\n".join(line for line in SEMANTIC.splitlines()
                                             if "G2 semantic package sealed" not in line)
         self.assertEqual(run_mc_smoke.smoke_reason("g2", ordinary_log, _Audit(), _Jfr()), "")
@@ -101,40 +94,43 @@ class GateEvidenceTest(unittest.TestCase):
         self.assertEqual(run_mc_smoke.smoke_reason(
             "g1", relay_marker_only, _Audit(), _Jfr()), "terminalCaptureAggregateMissing")
 
-    def test_g2_rejects_history_or_deferred_semantics(self) -> None:
+    def test_g2_rejects_worker_failure(self) -> None:
         self.assertEqual(
-            run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("history=0", "history=1")),
-            "semanticStreamRetainsUnconsumedHistory",
+            run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("workerFailures=0", "workerFailures=1"),
+                                         require_package=False),
+            "semanticAggregateWorkerFailure:count=1",
         )
 
-    def test_terminal_semantic_aggregate_allows_closed_resources_only(self) -> None:
-        terminal = SEMANTIC.replace("resourcesLive=30", "resourcesLive=0").replace(
-            "resourcesClosed=10", "resourcesClosed=40")
-        terminal = terminal.replace("replayDynamicPending=0", "replayDynamicPending=0, terminal=true")
-        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + terminal), "")
-        still_open = terminal.replace("resourcesClosed=40", "resourcesClosed=39")
-        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + still_open),
-                         "semanticTerminalResourcesRemainOpen")
-        non_terminal_zero = SEMANTIC.replace("resourcesLive=30", "resourcesLive=0")
-        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + non_terminal_zero),
-                         "semanticStreamHasNoResources")
+    def test_semantic_aggregate_rejects_queue_loss_or_worker_failure(self) -> None:
+        dropped = SEMANTIC.replace("dropped=0", "dropped=1")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + dropped, require_package=False),
+                         "semanticAggregateQueueOverflow:dropped=1")
+        failed = SEMANTIC.replace("workerFailures=0", "workerFailures=1")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + failed, require_package=False),
+                         "semanticAggregateWorkerFailure:count=1")
 
     def test_g2_rejects_incomplete_sealed_package_even_with_healthy_aggregates(self) -> None:
-        failed_package = SEMANTIC.replace("complete=true", "complete=false").replace(
-            "rejections=0", "rejections=17")
+        failed_package = SEMANTIC.replace("complete=true", "complete=false").replace("rejections=0", "rejections=17")
         log = RELAY + failed_package
         self.assertEqual(run_mc_smoke.semantic_reason(log), "semanticPackageIncomplete")
+
+    def test_g2_ignores_rejected_startup_package_but_requires_complete_world_package(self) -> None:
+        startup = SEMANTIC.replace("world=true complete=true", "world=false complete=false") \
+                .replace("rejections=0", "rejections=13") \
+                .replace("auditValid=true", "auditValid=false")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + startup + SEMANTIC), "")
+        self.assertEqual(run_mc_smoke.semantic_reason(RELAY + startup), "semanticWorldPackageMissing")
 
     def test_g2_rejects_missing_package_proof(self) -> None:
         self.assertEqual(run_mc_smoke.semantic_reason(RELAY + SEMANTIC.replace(
             "\n[12:00:01] [Render thread/INFO] G2 semantic package sealed", "")),
                          "semanticPackageSealMissing")
 
-    def test_semantic_parser_accepts_real_boolean_dynamic_pending(self) -> None:
-        boolean_log = (RELAY + SEMANTIC).replace("replayDynamicPending=0", "replayDynamicPending=false")
+    def test_semantic_parser_accepts_real_boolean_audit_field(self) -> None:
+        boolean_log = (RELAY + SEMANTIC).replace("auditValid=true", "auditValid=true")
         self.assertEqual(run_mc_smoke.semantic_reason(boolean_log), "")
 
-    def test_high_observation_requires_checks_replay_and_trace(self) -> None:
+    def test_high_observation_requires_checks_and_package_audit(self) -> None:
         observed = (RELAY + SEMANTIC).replace("stateChecks=0", "stateChecks=100")
         self.assertEqual(
             run_mc_smoke.high_observation_reason(observed, _Trace()),
@@ -145,20 +141,18 @@ class GateEvidenceTest(unittest.TestCase):
             "highObservationBindingChecksMissing",
         )
         self.assertEqual(
-            run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("replayDynamicPending=0", "replayDynamicPending=1")),
-            "semanticStreamRetainsUnconsumedHistory",
+            run_mc_smoke.semantic_reason((RELAY + SEMANTIC).replace("auditValid=true", "auditValid=false")),
+            "semanticPackageAuditMissing",
         )
 
-    def test_high_observation_rejects_missing_or_unknown_coverage(self) -> None:
+    def test_high_observation_rejects_incomplete_or_missing_package_audit(self) -> None:
         observed = (RELAY + SEMANTIC).replace("stateChecks=0", "stateChecks=100")
-        missing = observed.replace(
-            "[12:00:01] [Render thread/INFO] SEMANTIC_CHAIN coverage sequence=1 checks=900 known=900 unknown=0 "
-            "requiredBytes=0 producedRanges=40 invalidatedRanges=2 validation=ordered-replay\n", "")
+        missing = observed.replace("G2 semantic package sealed", "G2 semantic package missing")
         self.assertEqual(run_mc_smoke.high_observation_reason(missing, _Trace()),
-                         "highObservationCoverageEvidenceMissing")
-        unknown = observed.replace("known=900 unknown=0", "known=899 unknown=1").replace("requiredBytes=0", "requiredBytes=4")
+                         "highObservationPackageEvidenceMissing")
+        unknown = observed.replace("auditValid=true", "auditValid=false")
         self.assertEqual(run_mc_smoke.high_observation_reason(unknown, _Trace()),
-                         "highObservationCoverageUnknownRange")
+                         "highObservationPackageAuditMissing")
 
     def test_g3_requires_accepted_and_visible_host_evidence(self) -> None:
         complete = RELAY + SEMANTIC + TAKEOVER

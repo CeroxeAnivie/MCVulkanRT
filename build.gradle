@@ -79,6 +79,14 @@ tasks.register('mixinTargetBytecodeSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.capture.MixinTargetBytecodeSelfTest'
 }
 
+tasks.register('semanticPackageSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies G2 bounded package, lease, replay, and frame-fact contracts.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticPackageSelfTest'
+}
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Verifies G1 physical coverage and rejects deferred/copying capture mechanisms.'
@@ -142,7 +150,7 @@ tasks.register('verifyBorrowedCaptureSources') {
         [
                 'System.arraycopy', 'Arrays.copyOf', 'ByteBuffer.allocate', 'MemoryUtil.memAlloc',
                 'CompletableFuture', 'ExecutorService', 'BlockingQueue', 'ConcurrentLinkedQueue',
-                'new Thread(', 'RendererApiRuntime', 'RtCaptureCoordinator', 'SemanticFramePackage'
+                'new Thread(', 'RendererApiRuntime', 'RtCaptureCoordinator'
         ].each { token ->
             if (captureSources.contains(token)) {
                 throw new GradleException("G1 source contains forbidden mechanism or removed phase type: ${token}")
@@ -171,6 +179,7 @@ tasks.register('verifyCaptureCandidate') {
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTCommandEncoderMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlProgramMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlRenderPassMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlPersistentTransientMemoryMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlFallbackTransientMemoryMixin.class',
@@ -181,17 +190,20 @@ tasks.register('verifyCaptureCandidate') {
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureViewMixin.class',
                     'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTTextureBindingMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/buffers/MCVulkanRTMappedViewMixin.class'
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTLevelRendererMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTFogRendererMixin.class',
+                    'top/ceroxe/mcvulkanrt/mixin/buffers/MCVulkanRTMappedViewMixin.class',
+                    'top/ceroxe/mcvulkanrt/bridge/SemanticCaptureCoordinator.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticFramePackage.class',
+                    'top/ceroxe/mcvulkanrt/semantic/SemanticEventArena.class',
+                    'top/ceroxe/mcvulkanrt/semantic/NativeReadLease.class'
             ]
             required.each { path ->
                 if (archive.getEntry(path) == null) throw new GradleException("G1 candidate is missing ${path}")
             }
             def forbidden = archive.entries().find { entry ->
-                entry.name.startsWith('top/ceroxe/mcvulkanrt/semantic/')
-                        || entry.name.startsWith('top/ceroxe/mcvulkanrt/bridge/')
-                        || entry.name.startsWith('top/ceroxe/mcvulkanrt/renderer/')
+                        entry.name.startsWith('top/ceroxe/mcvulkanrt/renderer/')
                         || entry.name.contains('RendererApi')
-                        || entry.name.contains('SemanticFrame')
                         || entry.name.startsWith('mcvulkanrt/rtpack/')
             }
             if (forbidden != null) throw new GradleException("G1 candidate contains removed G2/G3 entry ${forbidden.name}")
@@ -200,7 +212,7 @@ tasks.register('verifyCaptureCandidate') {
         } finally {
             archive.close()
         }
-        logger.lifecycle("G1_CAPTURE_CANDIDATE_VERIFIED path=${candidate} bytes=${candidate.length()}")
+        logger.lifecycle("G1_G2_CAPTURE_CANDIDATE_VERIFIED path=${candidate} bytes=${candidate.length()}")
     }
 }
 
@@ -214,3 +226,4 @@ tasks.register('captureAuditCheck') {
 }
 
 tasks.named('check') { dependsOn tasks.named('captureAuditCheck') }
+tasks.named('check') { dependsOn tasks.named('semanticPackageSelfTest') }

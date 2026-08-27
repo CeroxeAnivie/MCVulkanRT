@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
 import top.ceroxe.mcvulkanrt.capture.BorrowedBufferMemoryView;
+import top.ceroxe.mcvulkanrt.capture.BorrowedBufferMappingState;
 import top.ceroxe.mcvulkanrt.capture.BorrowedMappedViewState;
 import top.ceroxe.mcvulkanrt.capture.CaptureResourceKind;
 
@@ -26,7 +27,11 @@ public abstract class MCVulkanRTGlBufferDirectMixin implements BorrowedBufferMem
     private void mcvulkanrt$mapped(long offset, long length, boolean read, boolean write,
             CallbackInfoReturnable<GpuBufferSlice.MappedView> callback) {
         if (write) {
-            ((BorrowedMappedViewState)(Object)callback.getReturnValue()).mcvulkanrt$markWritable();
+            BorrowedMappedViewState state = (BorrowedMappedViewState)(Object)callback.getReturnValue();
+            state.mcvulkanrt$markWritable();
+            if (((BorrowedBufferMappingState)(Object)this).mcvulkanrt$isPersistentMapping()) {
+                state.mcvulkanrt$markPersistent();
+            }
         }
     }
 

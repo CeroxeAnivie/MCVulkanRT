@@ -4,10 +4,16 @@
   "package": "top.ceroxe.mcvulkanrt.mixin.opengl",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "MCVulkanRTGlBufferMixin",
     "MCVulkanRTGlBufferDirectMixin",
+    "MCVulkanRTStagingBufferMixin",
+    "MCVulkanRTStagingBufferHandleMixin",
+    "MCVulkanRTPersistentStagingMixin",
+    "MCVulkanRTBitmapImageDataMixin",
     "MCVulkanRTCommandEncoderMixin",
     "MCVulkanRTGlCommandEncoderMixin",
     "MCVulkanRTGlDeviceMixin",
+    "MCVulkanRTGlProgramMixin",
     "MCVulkanRTGlFallbackTransientMemoryMixin",
     "MCVulkanRTGlFallbackAllocationMixin",
     "MCVulkanRTGlFenceMixin",
@@ -18,6 +24,8 @@
     "MCVulkanRTShaderCompilationKeyAccessor",
     "MCVulkanRTGlTextureMixin",
     "MCVulkanRTGlTextureViewMixin",
+    "MCVulkanRTLevelRendererMixin",
+    "MCVulkanRTFogRendererMixin",
     "MCVulkanRTTextureBindingMixin"
   ],
   "injectors": {
