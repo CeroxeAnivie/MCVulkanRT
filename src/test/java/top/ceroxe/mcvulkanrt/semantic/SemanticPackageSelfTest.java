@@ -240,7 +240,7 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.SHADER_PREPARE, 11L, 0L, 1L, 0L, linkedShader, null);
         arena.append(SemanticEventType.PIPELINE_BIND, 91L, 10L, 11L, 12L, Long.valueOf(1L),
                 testPipelineBindingFacts(pipelineFacts));
-        arena.append(SemanticEventType.VERTEX_BIND, 91L, 0L, 81L, 0L, 24L, 1L,
+        arena.append(SemanticEventType.VERTEX_BIND, 91L, 0L, 81L, 0L, 36L, 1L,
                 packVertexFactsForSelfTest(12),
                 new SemanticVertexBinding(new SemanticBufferRange(81L, 0L, 36L, 1L),
                         new SemanticOwnershipSnapshot(81L, 1L,

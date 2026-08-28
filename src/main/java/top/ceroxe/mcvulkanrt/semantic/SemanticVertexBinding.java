@@ -6,7 +6,12 @@ package top.ceroxe.mcvulkanrt.semantic;
  * when calculating each direct, multi, or indirect read range.
  */
 public record SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticOwnershipSnapshot ownership,
-        int stride, int stepRate, int uvOffset, int uvFormatOrdinal) {
+        int stride, int stepRate, int uvOffset, int uvFormatOrdinal, SemanticVertexAttribute[] attributes) {
+    public SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticOwnershipSnapshot ownership,
+            int stride, int stepRate, int uvOffset, int uvFormatOrdinal) {
+        this(declaredRange, ownership, stride, stepRate, uvOffset, uvFormatOrdinal, new SemanticVertexAttribute[0]);
+    }
+
     public SemanticVertexBinding {
         if (declaredRange == null || ownership == null || stride < 0 || stepRate < 0
                 || uvOffset < -1 || uvFormatOrdinal < -1
@@ -14,12 +19,16 @@ public record SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticO
                 || declaredRange.generation() != ownership.generation()) {
             throw new IllegalArgumentException("invalid vertex binding proof");
         }
+        attributes = attributes == null ? new SemanticVertexAttribute[0] : attributes.clone();
+        for (SemanticVertexAttribute attribute : attributes) {
+            if (attribute == null || attribute.offset() >= stride) throw new IllegalArgumentException("invalid vertex attribute");
+        }
     }
 
     /** Compatibility constructor for bindings that do not expose UV metadata. */
     public SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticOwnershipSnapshot ownership,
             int stride, int stepRate) {
-        this(declaredRange, ownership, stride, stepRate, -1, -1);
+        this(declaredRange, ownership, stride, stepRate, -1, -1, new SemanticVertexAttribute[0]);
     }
 
     /** Compatibility constructor for narrow, single-range host fixtures. */
@@ -27,8 +36,10 @@ public record SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticO
         this(range == null ? null : range.range(), new SemanticOwnershipSnapshot(
                 range == null ? 0L : range.range().bufferId(), range == null ? 0L : range.range().generation(),
                 range == null ? new SemanticOwnedRange[0] : new SemanticOwnedRange[]{range}), stride, stepRate,
-                -1, -1);
+                -1, -1, new SemanticVertexAttribute[0]);
     }
+
+    @Override public SemanticVertexAttribute[] attributes() { return attributes.clone(); }
 
     public SemanticOwnedRange[] witnesses() { return ownership.segments(); }
 
@@ -70,7 +81,9 @@ public record SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticO
     }
 
     public long stableHash() {
-        return declaredRange.stableHash() ^ ownership.stableHash() ^ ((long)stride << 32) ^ stepRate
+        long value = declaredRange.stableHash() ^ ownership.stableHash() ^ ((long)stride << 32) ^ stepRate
                 ^ ((long)uvOffset << 16) ^ uvFormatOrdinal;
+        for (SemanticVertexAttribute attribute : attributes) value = Long.rotateLeft(value ^ attribute.stableHash(), 7);
+        return value;
     }
 }

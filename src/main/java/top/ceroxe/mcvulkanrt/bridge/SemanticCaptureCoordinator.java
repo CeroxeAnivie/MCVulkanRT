@@ -65,11 +65,14 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticColorTarget;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineBindingFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticRenderPassFacts;
+import top.ceroxe.mcvulkanrt.semantic.SemanticRenderPassClearValues;
 import top.ceroxe.mcvulkanrt.semantic.SemanticLoadOp;
 import top.ceroxe.mcvulkanrt.semantic.SemanticStoreOp;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureWriteFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticViewState;
+import top.ceroxe.mcvulkanrt.s3.S3PackagePreviewRuntime;
 import top.ceroxe.mcvulkanrt.semantic.SemanticVertexBinding;
+import top.ceroxe.mcvulkanrt.semantic.SemanticVertexAttribute;
 
 /**
  * G2 observer and bounded worker handoff.
@@ -215,6 +218,10 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             if (INSTANCE.started) return;
             BorrowedCaptureRuntime.get().setObserver(INSTANCE);
             INSTANCE.started = true;
+            // S3 is an explicitly opt-in validation consumer.  It observes
+            // published immutable packages and never participates in capture
+            // admission or package sealing when disabled.
+            S3PackagePreviewRuntime.start();
             for (int index = 0; index < SEAL_WORKERS; index++) {
                 Thread worker = new Thread(INSTANCE::runWorker, "MCVulkanRT-G2-Seal-" + index);
                 worker.setDaemon(true);
@@ -644,6 +651,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         long[] colorClearDigests = new long[colorAttachments.length];
         SemanticLoadOp[] colorLoadOps = new SemanticLoadOp[colorAttachments.length];
         SemanticStoreOp[] colorStoreOps = new SemanticStoreOp[colorAttachments.length];
+        float[] clearValues = new float[colorAttachments.length * 4];
+        java.util.Arrays.fill(clearValues, 0.0f);
         Object[] attachmentResources = new Object[descriptor.colorAttachments().size()
                 + (descriptor.depthAttachment() == null ? 0 : 1)];
         for (int i = 0; i < colorAttachments.length; i++) {
@@ -665,6 +674,15 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                             attachment.clearValue().hashCode(), state(attachment.textureView()).generation);
                     state(attachment.textureView()).pendingWriteDigest = state(attachment.textureView()).contentFingerprint;
                     state(attachment.textureView()).pendingWriteCount++;
+                    Object clearValue = ((java.util.Optional<?>) attachment.clearValue()).get();
+                    if (!(clearValue instanceof Vector4fc vector)) {
+                        reject("render-pass color clear value is not a four-component value");
+                    } else {
+                        clearValues[i * 4] = vector.x();
+                        clearValues[i * 4 + 1] = vector.y();
+                        clearValues[i * 4 + 2] = vector.z();
+                        clearValues[i * 4 + 3] = vector.w();
+                    }
                 } else if (!known(attachment.textureView())) {
                     colorLoadOps[i] = SemanticLoadOp.LOAD;
                     colorStoreOps[i] = SemanticStoreOp.STORE;
@@ -682,6 +700,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         long depthClearDigest = 0L;
         SemanticLoadOp depthLoadOp = SemanticLoadOp.NONE;
         SemanticStoreOp depthStoreOp = SemanticStoreOp.NONE;
+        boolean depthClearPresent = false;
+        double depthClearValue = 1.0;
         if (descriptor.depthAttachment() != null) {
             depthAttachment = id(descriptor.depthAttachment().textureView());
             attachmentResources[attachmentResources.length - 1] = descriptor.depthAttachment().textureView();
@@ -701,6 +721,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 state(descriptor.depthAttachment().textureView()).pendingWriteDigest =
                         state(descriptor.depthAttachment().textureView()).contentFingerprint;
                 state(descriptor.depthAttachment().textureView()).pendingWriteCount++;
+                depthClearPresent = true;
+                depthClearValue = descriptor.depthAttachment().clearValue().getAsDouble();
             } else if (!known(descriptor.depthAttachment().textureView())) {
                 depthLoadOp = SemanticLoadOp.LOAD;
                 depthStoreOp = SemanticStoreOp.STORE;
@@ -721,8 +743,13 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 colorAttachments, depthAttachment, colorClearDigests, depthClearDigest, true, true, false,
                 colorLoadOps, colorStoreOps, depthLoadOp, depthStoreOp);
         if (!passFacts.complete()) reject("render-pass attachment facts are incomplete");
+        SemanticRenderPassClearValues clearFacts = new SemanticRenderPassClearValues(clearValues,
+                depthClearValue, depthClearPresent);
+        if (!clearFacts.complete(colorAttachments.length, depthAttachment > 0L)) {
+            reject("render-pass clear values are incomplete");
+        }
         append(SemanticEventType.RENDER_PASS_BEGIN, id(pass), descriptor.colorAttachments().size(),
-                descriptor.depthAttachment() == null ? 0L : 1L, renderArea, passFacts, null);
+                descriptor.depthAttachment() == null ? 0L : 1L, renderArea, passFacts, clearFacts);
         append(SemanticEventType.VIEWPORT, descriptor.renderArea.x(), descriptor.renderArea.y(),
                 descriptor.renderArea.width(), descriptor.renderArea.height(), null, null);
     }
@@ -1110,7 +1137,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         if (cached != null) return cached;
         SemanticStageInterfaceFacts stage = stageInterfaceFacts(fact.vertexSource(), fact.fragmentSource());
         SemanticPipelineBindingFacts created = new SemanticPipelineBindingFacts(fact.facts(),
-                linkedShaderInterfaces.get(fact.programId()), stage);
+                linkedShaderInterfaces.get(fact.programId()), stage,
+                fact.vertexSource(), fact.fragmentSource());
         if (pipelineBindingFacts.size() >= MAX_SEMANTIC_CACHE_ENTRIES) {
             reject("pipeline binding ABI cache bound exceeded");
             return created;
@@ -1229,6 +1257,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         int stepRate = format == null ? 0 : format.getStepRate();
         int uvOffset = uv == null ? -1 : uv.offset();
         int uvFormat = uv == null ? -1 : textureUvEncoding(uv.format());
+        SemanticVertexAttribute[] attributes = vertexAttributes(format);
         long packed = packVertexFacts(stride, stepRate, uvOffset, uvFormat);
         if (packed < 0L) {
             reject("vertex format facts exceed primitive descriptor bounds");
@@ -1260,7 +1289,9 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         if (dedup != null && !dedup.vertexChanged(slot, id(value.buffer()), value.offset(), value.length(),
                 resource.generation, packed)) return;
         append(SemanticEventType.VERTEX_BIND, passId(pass), slot, id(value.buffer()), value.offset(), value.length(),
-                resource.generation, packed, ownership, null);
+                resource.generation, packed, ownership, new SemanticVertexBinding(
+                        new SemanticBufferRange(id(value.buffer()), value.offset(), value.length(), resource.generation),
+                        ownership.snapshot(), stride, stepRate, uvOffset, uvFormat, attributes));
     }
 
     @Override
@@ -1372,7 +1403,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         recordTextureClear(value, 0, 0, value.textureWidth, value.textureHeight,
                 color == null ? 0L : color.hashCode());
         append(SemanticEventType.CLEAR_COLOR, id(texture), 0L, 0L, 0L,
-                color.x() + ":" + color.y() + ":" + color.z() + ":" + color.w(), value.contentLease);
+                color == null ? "" : color.x() + ":" + color.y() + ":" + color.z() + ":" + color.w(), value.contentLease);
     }
 
     @Override
@@ -1394,7 +1425,9 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         recordTextureClear(depthState, clearX, clearY, regional ? width : depthState.textureWidth,
                 regional ? height : depthState.textureHeight, Double.doubleToRawLongBits(depth));
         append(SemanticEventType.CLEAR_COLOR_DEPTH, id(colorTexture), id(depthTexture),
-                Double.doubleToRawLongBits(depth), regional ? 1L : 0L, x + ":" + y + ":" + width + ":" + height,
+                Double.doubleToRawLongBits(depth), regional ? 1L : 0L,
+                (color == null ? "" : color.x() + ":" + color.y() + ":" + color.z() + ":" + color.w())
+                        + ";region=" + x + ":" + y + ":" + width + ":" + height,
                 new NativeReadLease[]{colorState.contentLease, depthState.contentLease});
     }
 
@@ -1701,8 +1734,10 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         // preceding ownership-producing event.
         if (blockSize > 0L && readableLength > 0L) {
             ResourceState resource = state(value.buffer());
+            SemanticOwnershipBinding ownership = cachedOwnershipBinding(id(value.buffer()), value.offset(),
+                    readableLength, resource);
             appendDynamicUniform(passId(pass), readableLength, id(value.buffer()), value.offset(),
-                    resource.generation, name, null);
+                    resource.generation, name, ownership);
         } else {
             appendDynamicUniform(passId(pass), value.length(), 0L, 0L, 0L, name,
                     blockSize == 0L ? "NO_OP_UNIFORM" : null);
@@ -1766,7 +1801,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void presented(GpuTextureView textureView, int swapchainWidth, int swapchainHeight) {
         onCaptureThread();
-        append(SemanticEventType.PRESENT, id(textureView), swapchainWidth, swapchainHeight, 0L, null, null);
+        append(SemanticEventType.PRESENT, id(textureView), swapchainWidth, swapchainHeight, 0L,
+                System.nanoTime(), 0L, 0L, null, null);
     }
 
     @Override
@@ -1857,7 +1893,13 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             LOGGER.info("G2 semantic aggregate submitted={} published={} queued={} dropped={} workerFailures={} auditReplaced={} auditFailures={} latestComplete={}",
                     Math.max(0L, nextSubmit), published.get(), pending.size(), dropped.get(),
                     workerFailures.get(), auditReplaced.get(), auditFailures.get(), packageValue != null && packageValue.complete());
+            if (packageValue != null && !packageValue.complete()) {
+                LOGGER.warn("G2 latest package incomplete package={} submit={} rejections={} firstRejection={} world={}",
+                        packageValue.packageId(), packageValue.submitIndex(), packageValue.rejectionCount(),
+                        packageValue.firstRejectionReason(), packageValue.worldPackage());
+            }
             if (HIGH_OBSERVATION) LOGGER.info("G2 native-image texture writes={}", nativeImageWrites);
+            S3PackagePreviewRuntime.stop();
         }
     }
 
@@ -1907,6 +1949,10 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 SemanticFramePackage ordered = completed.packageValue();
                 latest.set(ordered);
                 published.incrementAndGet();
+                // The package is the sole S3/G3 input.  Publish only after it
+                // is visible through the same latest reference used by all
+                // other consumers, preserving package/present association.
+                S3PackagePreviewRuntime.acceptPublished(ordered);
                 if (HIGH_OBSERVATION) enqueueAuditLatest(ordered);
                 // The admission charge covers queued, in-flight and reorder
                 // ownership. Release it only after the sequence is visible to
@@ -2965,6 +3011,18 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             case FLOAT_16 -> 2;
             default -> -1;
         };
+    }
+
+    private static SemanticVertexAttribute[] vertexAttributes(com.mojang.blaze3d.vertex.VertexFormat format) {
+        if (format == null || format.getElements() == null || format.getElements().isEmpty()) {
+            return new SemanticVertexAttribute[0];
+        }
+        SemanticVertexAttribute[] result = new SemanticVertexAttribute[format.getElements().size()];
+        for (int index = 0; index < result.length; index++) {
+            com.mojang.blaze3d.vertex.VertexFormatElement element = format.getElements().get(index);
+            result[index] = new SemanticVertexAttribute(element.name(), element.offset(), element.format().name());
+        }
+        return result;
     }
 
     private static long packVertexFacts(int stride, int stepRate, int uvOffset, int uvFormat) {

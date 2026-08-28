@@ -8,7 +8,15 @@ package top.ceroxe.mcvulkanrt.semantic;
  */
 public record SemanticPipelineBindingFacts(SemanticPipelineFacts pipeline,
         SemanticShaderInterface shaderInterface,
-        SemanticStageInterfaceFacts stageInterface) {
+        SemanticStageInterfaceFacts stageInterface, String vertexSource, String fragmentSource) {
+
+    /** Compatibility constructor for bindings created before source facts
+     * were carried with the immutable pipeline witness. */
+    public SemanticPipelineBindingFacts(SemanticPipelineFacts pipeline,
+            SemanticShaderInterface shaderInterface, SemanticStageInterfaceFacts stageInterface) {
+        this(pipeline, shaderInterface, stageInterface, null, null);
+    }
+
     public boolean complete() {
         return pipeline != null && pipeline.complete() && shaderInterface != null
                 && shaderInterface.complete() && shaderInterface.fingerprint() != 0L
@@ -18,6 +26,8 @@ public record SemanticPipelineBindingFacts(SemanticPipelineFacts pipeline,
     public long stableHash() {
         return (pipeline == null ? 0L : pipeline.stableHash())
                 ^ (shaderInterface == null ? 0L : shaderInterface.stableHash())
-                ^ (stageInterface == null ? 0L : stageInterface.stableHash());
+                ^ (stageInterface == null ? 0L : stageInterface.stableHash())
+                ^ (vertexSource == null ? 0L : vertexSource.hashCode())
+                ^ (fragmentSource == null ? 0L : ((long) fragmentSource.hashCode() << 32));
     }
 }

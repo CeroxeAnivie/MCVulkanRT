@@ -87,6 +87,14 @@ tasks.register('semanticPackageSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticPackageSelfTest'
 }
 
+tasks.register('s3PackagePreviewSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the optional package-only S3 browser preview runtime.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.s3.S3PackagePreviewSelfTest'
+}
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Verifies G1 physical coverage and rejects deferred/copying capture mechanisms.'
