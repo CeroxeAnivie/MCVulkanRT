@@ -84,6 +84,30 @@ public final class SemanticEventArena {
             long e, long f, long g, Object ref0, Object ref1) {
         Objects.requireNonNull(type, "type");
         if (sealed) throw new IllegalStateException("event arena is sealed");
+        // DIRECT_DRAW has a compact replay lane. Keep the general append API
+        // semantically equivalent to appendDirectDraw; otherwise a caller
+        // would write the scalar values into the ordinary lane while replay
+        // reads the still-zero compact lane. References are retained because
+        // host fixtures use them to carry ownership invalidation witnesses.
+        if (type == SemanticEventType.DIRECT_DRAW) {
+            if (b < Integer.MIN_VALUE || b > Integer.MAX_VALUE || c < Integer.MIN_VALUE || c > Integer.MAX_VALUE
+                    || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE || e < Integer.MIN_VALUE || e > Integer.MAX_VALUE
+                    || f < Integer.MIN_VALUE || f > Integer.MAX_VALUE || g < Integer.MIN_VALUE || g > Integer.MAX_VALUE) {
+                reject("direct draw scalar exceeds the bounded descriptor");
+                return -1;
+            }
+            int eventIndex = reserve(type);
+            if (eventIndex < 0) return eventIndex;
+            Chunk chunk = chunks[eventIndex / CHUNK_SIZE];
+            int index = eventIndex % CHUNK_SIZE;
+            chunk.drawPass[index] = a;
+            chunk.drawPacked0[index] = ((long) b << 32) | (c & 0xffffffffL);
+            chunk.drawPacked1[index] = ((long) d << 32) | (e & 0xffffffffL);
+            chunk.drawPacked2[index] = ((long) f << 32) | (g & 0xffffffffL);
+            chunk.ref0[index] = intern(ref0);
+            chunk.ref1[index] = intern(ref1);
+            return eventIndex;
+        }
         if (size >= MAX_EVENTS) {
             reject("event arena limit exceeded");
             return -1;
@@ -115,6 +139,7 @@ public final class SemanticEventArena {
     public int appendDirectDraw(long passId, int baseVertex, int firstIndex, int count,
             int indexType, int instanceCount, int firstInstance) {
         int eventIndex = reserve(SemanticEventType.DIRECT_DRAW);
+        if (eventIndex < 0) return eventIndex;
         Chunk chunk = chunks[eventIndex / CHUNK_SIZE];
         int index = eventIndex % CHUNK_SIZE;
         chunk.drawPass[index] = passId;
@@ -128,6 +153,7 @@ public final class SemanticEventArena {
     public int appendDynamicUniform(long passId, long readableLength, long bufferId,
             long offsetValue, long generation, Object name, Object state) {
         int eventIndex = reserve(SemanticEventType.DYNAMIC_UNIFORM);
+        if (eventIndex < 0) return eventIndex;
         Chunk chunk = chunks[eventIndex / CHUNK_SIZE];
         int index = eventIndex % CHUNK_SIZE;
         chunk.uniformPass[index] = passId;

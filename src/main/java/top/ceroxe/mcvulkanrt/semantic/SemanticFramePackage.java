@@ -263,7 +263,11 @@ public final class SemanticFramePackage {
                     // lease reference is accepted for legacy fixtures.
                     boolean range = a > 0L && b > 0L && e > 0L && f >= 0L && g > 0L
                             && (ref1 == null || ref1 instanceof NativeReadLease lease
-                            && lease.readable() && lease.contentFingerprint() != 0L && lease.length() >= b);
+                            && lease.readable() && lease.contentFingerprint() != 0L && lease.length() >= b
+                            || ref1 instanceof SemanticOwnershipBinding binding && binding.complete()
+                            && binding.declaredRange().bufferId() == e
+                            && binding.declaredRange().offset() <= f
+                            && binding.covers(f, b));
                     if (!(a > 0L && ref0 instanceof String) || !(noOp || range)) orderingValid = false;
                 }
                 case WORLD_BEGIN -> {

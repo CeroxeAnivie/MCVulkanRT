@@ -15,6 +15,7 @@ param(
     [switch]$FrameObservation,
     [switch]$LowObservation,
     [switch]$FullObservation,
+    [switch]$S3,
     [switch]$DryRun
 )
 
@@ -447,6 +448,8 @@ if ($TimeoutSeconds -lt $WorldObservationSeconds + 12) {
     Fail 'TimeoutSeconds must leave at least 12 seconds for startup beyond WorldObservationSeconds.'
 }
 if ($Baseline -and -not $PerformanceOnly) { Fail '-Baseline is valid only with -PerformanceOnly.' }
+if ($S3 -and $Baseline) { Fail '-S3 is valid only with the ordinary capture mode.' }
+if ($S3 -and $FullObservation) { Fail '-S3 must consume ordinary-mode packages, not high-observation packages.' }
 $repositoryRoot = $PSScriptRoot
 $gameUserDirectory = -join ([char[]](0x9648, 0x51A0, 0x6865, 0x4E13, 0x7528))
 $versionDirectory = Join-Path (Join-Path 'D:\' $gameUserDirectory) 'soft\games\mc\HMCL\.minecraft\versions\26.2-RT-TEST'
@@ -563,6 +566,10 @@ if (-not $Baseline -and $FullObservation) {
     [void]$command.Add('-Dmcvulkanrt.capture.highObservation=true')
     [void]$command.Add('-Dmcvulkanrt.capture.verifyBindingState=true')
 }
+if (-not $Baseline -and $S3) {
+    [void]$command.Add('-Dmcvulkanrt.s3.enabled=true')
+    [void]$command.Add('-Dmcvulkanrt.s3.port=8080')
+}
 foreach ($argument in $normalizedJvm) { [void]$command.Add($argument) }
 foreach ($argument in @('-cp', $classpath, [string]$metadata.mainClass)) { [void]$command.Add($argument) }
 foreach ($argument in $normalizedGame) { [void]$command.Add($argument) }
@@ -576,6 +583,8 @@ Write-Output "trajectory=$(if ($AutoRotate) { 'teleport-y150-face-positive-x-hol
 Write-Output "frameObservation=$FrameObservation"
 Write-Output "lowObservation=$LowObservation"
 Write-Output "fullObservation=$FullObservation"
+Write-Output "s3=$S3"
+if ($S3) { Write-Output "s3Url=http://127.0.0.1:8080/" }
 Write-Output "worldObservationSeconds=$WorldObservationSeconds"
 Write-Output "world=$worldDirectory"
 Write-Output "captureReport=$reportPath"
