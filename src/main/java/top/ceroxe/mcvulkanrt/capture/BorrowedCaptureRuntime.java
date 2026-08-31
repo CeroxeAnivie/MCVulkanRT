@@ -64,12 +64,22 @@ public final class BorrowedCaptureRuntime {
     private long lastTerminalSummarySubmission = -1L;
     private boolean physicalTerminalSummaryReported;
     private final ThreadLocal<NativeImageForward> nativeImageForward = new ThreadLocal<>();
+    /** GlDevice consumes createBuffer(ByteBuffer)'s cursor during upload. */
+    private final ThreadLocal<InitialBufferData> initialBufferData = new ThreadLocal<>();
 
     private BorrowedCaptureRuntime() {
     }
 
     public static BorrowedCaptureRuntime get() {
         return INSTANCE;
+    }
+
+    public void bufferCreationStarted(ByteBuffer data) {
+        if (data == null) {
+            initialBufferData.remove();
+        } else {
+            initialBufferData.set(new InitialBufferData(data, data.position(), data.limit()));
+        }
     }
 
     public static void install() {
@@ -91,8 +101,23 @@ public final class BorrowedCaptureRuntime {
     public void bufferCreated(GpuBuffer buffer, int usage, long size, ByteBuffer initialData) {
         enter(CaptureSurface.BUFFER_CREATE);
         require(buffer != null && size >= 0L, "invalid buffer creation");
-        if (initialData != null) borrowedBytes += initialData.remaining();
-        observer.bufferCreated(buffer, usage, size, initialData);
+        InitialBufferData recorded = initialBufferData.get();
+        initialBufferData.remove();
+        ByteBuffer submitted = initialData;
+        long submittedSize = size;
+        if (recorded != null && recorded.source() == initialData && initialData != null) {
+            ByteBuffer view = initialData.duplicate();
+            try {
+                view.position(recorded.position());
+                view.limit(recorded.limit());
+                submitted = view.slice();
+                submittedSize = submitted.remaining();
+            } catch (RuntimeException invalidView) {
+                throw new IllegalStateException("buffer initialization view changed during createBuffer", invalidView);
+            }
+        }
+        if (submitted != null) borrowedBytes += submitted.remaining();
+        observer.bufferCreated(buffer, usage, submittedSize, submitted);
     }
 
     public void textureCreated(GpuTexture texture, int usage, GpuFormat format, int width, int height,
@@ -477,6 +502,9 @@ public final class BorrowedCaptureRuntime {
 
     private static long textureWriteBytes(GpuTexture destination, int width, int height) {
         return Math.multiplyExact(Math.multiplyExact((long) width, height), destination.getFormat().blockSize());
+    }
+
+    private record InitialBufferData(ByteBuffer source, int position, int limit) {
     }
 
     public void bufferCopiedToTexture(GpuBufferSlice source, int sourceX, int sourceY, int sourceWidth,

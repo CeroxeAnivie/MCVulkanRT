@@ -44,23 +44,23 @@ public final class SemanticFrameAudit {
             return;
         }
         if (ref instanceof SemanticOwnedRangeSet set) {
-            for (SemanticOwnedRange segment : set.segments()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
+            for (SemanticOwnedRange segment : set.segmentsView()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
             return;
         }
         if (ref instanceof SemanticOwnershipBinding binding) {
-            for (SemanticOwnedRange segment : binding.snapshot().segments()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
+            for (SemanticOwnedRange segment : binding.snapshot().segmentsView()) inspect(eventType, segment.lease(), counters, failure, seenLeases);
             return;
         }
         if (ref instanceof SemanticVertexBinding binding) {
-            for (SemanticOwnedRange witness : binding.witnesses()) inspect(eventType, witness.lease(), counters, failure, seenLeases);
+            for (SemanticOwnedRange witness : binding.witnessesView()) inspect(eventType, witness.lease(), counters, failure, seenLeases);
             return;
         }
         if (ref instanceof SemanticTextureInput texture) {
-            for (NativeReadLease lease : texture.leases()) inspect(eventType, lease, counters, failure, seenLeases);
+            for (NativeReadLease lease : texture.leasesView()) inspect(eventType, lease, counters, failure, seenLeases);
             return;
         }
         if (ref instanceof SemanticTextureCopyFacts copy) {
-            for (NativeReadLease lease : copy.sourceLeases()) inspect(eventType, lease, counters, failure, seenLeases);
+            for (NativeReadLease lease : copy.sourceLeasesView()) inspect(eventType, lease, counters, failure, seenLeases);
             return;
         }
         if (ref instanceof NativeReadLease[] leases) {
@@ -74,7 +74,7 @@ public final class SemanticFrameAudit {
             if (failure[0] == null) failure[0] = eventType + ":" + lease.failureReason();
             return;
         }
-        ByteBuffer bytes = lease.openReadOnly();
+        ByteBuffer bytes = lease.internalReadOnlyBuffer();
         int verified = Math.min(INDEPENDENT_PREFIX_BYTES, bytes.remaining());
         long expectedFingerprint = independentPrefixFingerprint(bytes, lease.length(), verified);
         if (expectedFingerprint != lease.contentFingerprint()) {
@@ -90,18 +90,19 @@ public final class SemanticFrameAudit {
         // payload was independently rescanned when it was not.
         counters[3] += verified;
         long sampledChecksum = 0L;
-        for (int i = 0; i < sample; i++) checksum = checksum * 31L + (bytes.get() & 0xffL);
+        int start = bytes.position();
+        for (int i = 0; i < sample; i++) checksum = checksum * 31L + (bytes.get(start + i) & 0xffL);
         sampledChecksum ^= checksum;
         counters[2] += sample + (sampledChecksum & 1L);
     }
 
     /** Independent bounded byte walk; it intentionally does not call the lease's digest implementation. */
     private static long independentPrefixFingerprint(ByteBuffer source, long length, int prefixLength) {
-        ByteBuffer bytes = source.asReadOnlyBuffer();
         long value = 0x9E3779B97F4A7C15L ^ length;
-        int limit = Math.min(prefixLength, bytes.remaining());
+        int limit = Math.min(prefixLength, source.remaining());
+        int start = source.position();
         for (int index = 0; index < limit; index++) {
-            value ^= (bytes.get() & 0xffL) + index * 0xBF58476D1CE4E5B9L;
+            value ^= (source.get(start + index) & 0xffL) + index * 0xBF58476D1CE4E5B9L;
             value = Long.rotateLeft(value, 13) * 0x94D049BB133111EBL;
         }
         return value == 0L ? 1L : value;

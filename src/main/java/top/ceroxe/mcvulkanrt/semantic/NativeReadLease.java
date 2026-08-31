@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -216,7 +217,8 @@ public final class NativeReadLease {
         ByteBuffer input = source.duplicate();
         input.limit(input.position() + length);
         input.get(copy);
-        return new NativeReadLease(Kind.OWNED_COPY, ByteBuffer.wrap(copy).asReadOnlyBuffer(),
+        return new NativeReadLease(Kind.OWNED_COPY, ByteBuffer.wrap(copy).asReadOnlyBuffer()
+                .order(ByteOrder.nativeOrder()),
                 null, 0L, length, null, IDS.incrementAndGet(), 0L, 0L);
     }
 
@@ -241,7 +243,7 @@ public final class NativeReadLease {
         // deliberately not copied; State invalidation is the ownership proof.
         ByteBuffer view = source.duplicate();
         view.limit(view.position() + length);
-        view = view.asReadOnlyBuffer();
+        view = view.asReadOnlyBuffer().order(ByteOrder.nativeOrder());
         NativeReadLease lease = new NativeReadLease(Kind.READ_THROUGH, view, state,
                 state.revision(), length, null, IDS.incrementAndGet(), sourceOffset,
                 state.invalidationVersion());
@@ -263,7 +265,7 @@ public final class NativeReadLease {
         ByteBuffer view = bytes.duplicate();
         view.position(view.position() + (int)offset);
         view.limit(view.position() + requestedLength);
-        return new NativeReadLease(kind, view.slice().asReadOnlyBuffer(), state, expectedRevision,
+        return new NativeReadLease(kind, view.slice().asReadOnlyBuffer().order(ByteOrder.nativeOrder()), state, expectedRevision,
                 requestedLength, failure, ownershipId, Math.addExact(sourceOffset, offset),
                 expectedInvalidationVersion);
     }
@@ -313,7 +315,7 @@ public final class NativeReadLease {
                 if (!sourceState.valid(expectedRevision, sourceOffset, length, expectedInvalidationVersion)) {
                     continue;
                 }
-                bytes = ByteBuffer.wrap(owned).asReadOnlyBuffer();
+                bytes = ByteBuffer.wrap(owned).asReadOnlyBuffer().order(ByteOrder.nativeOrder());
                 kind = Kind.OWNED_COPY;
                 state = null;
                 sourceOffset = 0L;
@@ -343,15 +345,45 @@ public final class NativeReadLease {
         return bytes.asReadOnlyBuffer();
     }
 
+    /**
+     * Returns the lease's already read-only backing view for internal absolute reads.
+     * Callers must use absolute accessors and must not change its position or limit; the public
+     * cursor API above remains defensive for external consumers.
+     */
+    ByteBuffer internalReadOnlyBuffer() {
+        if (!readable()) throw new IllegalStateException(failureReason());
+        return bytes;
+    }
+
+    float readFloatAt(int offset) {
+        return internalReadOnlyBuffer().getFloat(absoluteIndex(offset));
+    }
+
+    int readIntAt(int offset) {
+        return internalReadOnlyBuffer().getInt(absoluteIndex(offset));
+    }
+
+    int readUnsignedShortAt(int offset) {
+        return Short.toUnsignedInt(internalReadOnlyBuffer().getShort(absoluteIndex(offset)));
+    }
+
+    private int absoluteIndex(int offset) {
+        if (offset < 0 || offset > length || length - offset < 0L) {
+            throw new IndexOutOfBoundsException("lease-relative offset is outside the owned range");
+        }
+        return Math.addExact(internalReadOnlyBuffer().position(), offset);
+    }
+
     /** Bounded content witness used by independent high-observation checks. */
     public long contentFingerprint() {
         if (!readable()) return 0L;
         if (fingerprintCached) return cachedFingerprint;
-        ByteBuffer input = openReadOnly();
+        ByteBuffer input = internalReadOnlyBuffer();
         int sample = Math.min(input.remaining(), 256);
+        int start = input.position();
         long value = 0x9E3779B97F4A7C15L ^ length;
         for (int index = 0; index < sample; index++) {
-            value ^= (input.get() & 0xffL) + index * 0xBF58476D1CE4E5B9L;
+            value ^= (input.get(start + index) & 0xffL) + index * 0xBF58476D1CE4E5B9L;
             value = Long.rotateLeft(value, 13) * 0x94D049BB133111EBL;
         }
         value = value == 0L ? 1L : value;

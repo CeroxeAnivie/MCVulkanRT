@@ -2,6 +2,8 @@ package top.ceroxe.mcvulkanrt.semantic;
 
 import java.util.Objects;
 import java.util.IdentityHashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -143,6 +145,9 @@ public final class SemanticFramePackage {
         private long expectedCheckpoints;
         private long generations;
         private boolean orderingValid = true;
+        private int passDepth;
+        private long activePassId;
+        private final Set<Long> passIds = new HashSet<>();
 
         private void accept(SemanticEventType type, long a, long b, long c, long d, long e, long f, long g,
                 Object ref0, Object ref1) {
@@ -154,9 +159,18 @@ public final class SemanticFramePackage {
                     submits++;
                 }
                 case PRESENT -> present = true;
-                case MULTI_DRAW, INDIRECT_DRAW -> draw = true;
+                case MULTI_DRAW, INDIRECT_DRAW -> {
+                    draw = true;
+                    if (passDepth != 1 || a != activePassId || a <= 0L) orderingValid = false;
+                }
                 case RENDER_PASS_BEGIN -> {
-                    if (!(ref0 instanceof SemanticRenderPassFacts facts) || !facts.complete()) orderingValid = false;
+                    if (a <= 0L || passDepth != 0 || !passIds.add(a)
+                            || !(ref0 instanceof SemanticRenderPassFacts facts) || !facts.complete()) {
+                        orderingValid = false;
+                    } else {
+                        passDepth = 1;
+                        activePassId = a;
+                    }
                     passBegins++;
                     if (ref0 instanceof SemanticRenderPassFacts facts) {
                         long attachmentCount = 0L;
@@ -171,13 +185,28 @@ public final class SemanticFramePackage {
                         }
                     }
                 }
-                case RENDER_PASS_END -> passEnds++;
+                case RENDER_PASS_END -> {
+                    if (passDepth != 1 || activePassId <= 0L) orderingValid = false;
+                    passDepth = 0;
+                    activePassId = 0L;
+                    passEnds++;
+                }
                 case RESOURCE_GENERATION -> generations++;
                 case VIEW_MATRIX -> view = true;
                 case ENVIRONMENT -> environment = true;
                 case PIPELINE_PREPARE -> {
                     if (a <= 0L || b <= 0L || !(ref0 instanceof SemanticPipelineFacts facts)
                             || !facts.complete()) orderingValid = false;
+                }
+                case SHADER_PREPARE -> {
+                    // c==1 is the linked reflection witness; c==0 is a
+                    // source compilation witness. Both forms are explicit
+                    // and bounded, never an opaque concatenated debug string.
+                    if (c == 0L && (!(ref0 instanceof SemanticShaderSourceFacts source)
+                            || !source.complete() || a < 0L)) orderingValid = false;
+                    else if (c == 1L && (a <= 0L || !(ref0 instanceof SemanticShaderInterface shader)
+                            || !shader.complete() || shader.fingerprint() == 0L)) orderingValid = false;
+                    else if (c != 0L && c != 1L) orderingValid = false;
                 }
                 case TEXTURE_CREATE -> {
                     if (a <= 0L || !(ref0 instanceof SemanticTextureDescription description)
@@ -230,7 +259,9 @@ public final class SemanticFramePackage {
                     if (!(ref0 instanceof SemanticTextureCopyFacts facts) || !facts.complete()) orderingValid = false;
                 }
                 case DIRECT_DRAW -> {
-                    if (a <= 0L || d < 0L || f < 0L || g < 0L || e < -1L || e > 1L) orderingValid = false;
+                    draw = true;
+                    if (passDepth != 1 || a != activePassId || a <= 0L || d < 0L || f < 0L || g < 0L
+                            || e < -1L || e > 1L) orderingValid = false;
                 }
                 case TEXTURE_BIND -> {
                     // A null sampler is CFR's explicit unbind operation.  A
@@ -285,7 +316,7 @@ public final class SemanticFramePackage {
         private boolean complete(long rejectionCount) {
             // Non-world submits are allowed to be metadata-only. A package with a draw
             // must have a matching present, while all packages need a terminal submit.
-            return rejectionCount == 0L && orderingValid && submit && submits == 1L
+            return rejectionCount == 0L && orderingValid && passDepth == 0 && submit && submits == 1L
                     && passBegins == passEnds && checkpoints == expectedCheckpoints
                     && (!draw || present) && (!worldBegin || worldEnd)
                     && (!worldBegin || view && environment && passBegins > 0L && checkpoints > 0L && generations > 0L);

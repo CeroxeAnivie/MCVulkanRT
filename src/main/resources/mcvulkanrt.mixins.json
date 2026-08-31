@@ -26,7 +26,9 @@
     "MCVulkanRTGlTextureViewMixin",
     "MCVulkanRTLevelRendererMixin",
     "MCVulkanRTFogRendererMixin",
-    "MCVulkanRTTextureBindingMixin"
+    "MCVulkanRTTextureBindingMixin",
+    "MCVulkanRTGpuSurfaceMixin",
+    "MCVulkanRTHudMixin"
   ],
   "injectors": {
     "defaultRequire": 1

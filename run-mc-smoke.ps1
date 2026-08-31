@@ -16,6 +16,7 @@ param(
     [switch]$LowObservation,
     [switch]$FullObservation,
     [switch]$S3,
+    [switch]$DisableVsync,
     [switch]$DryRun
 )
 
@@ -25,6 +26,23 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 function Fail([string]$Message) {
     throw $Message
+}
+
+function Upsert-Option([string]$Text, [string]$Key, [string]$Value) {
+    $lines = [Collections.Generic.List[string]]::new()
+    $found = $false
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match ('^' + [regex]::Escape($Key) + ':')) {
+            if (-not $found) {
+                [void]$lines.Add("$Key`:$Value")
+                $found = $true
+            }
+        } elseif ($line.Length -gt 0) {
+            [void]$lines.Add($line)
+        }
+    }
+    if (-not $found) { [void]$lines.Add("$Key`:$Value") }
+    return ($lines -join "`n") + "`n"
 }
 
 if ($AutoRotate) {
@@ -354,6 +372,9 @@ function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$
         1000.0 / [double]$_.'msBetweenDisplayChange'
     } | Sort-Object)
     if ($fpsSamples.Count -eq 0) { return $null }
+    $intervals = @($worldRows | ForEach-Object { [double]$_.'msBetweenDisplayChange' })
+    $maximumInterval = ($intervals | Measure-Object -Maximum).Maximum
+    $frozenIntervals = @($intervals | Where-Object { $_ -gt 100.0 }).Count
     return [pscustomobject]@{
         Samples = $fpsSamples.Count
         StartTime = [Math]::Round($StartTime, 3)
@@ -362,6 +383,8 @@ function Get-PresentedFpsSummary([string]$CsvPath, [double]$StartTime, [double]$
         Median = [Math]::Round($fpsSamples[[Math]::Floor(($fpsSamples.Count - 1) * 0.5)], 2)
         P95 = [Math]::Round($fpsSamples[[Math]::Ceiling(($fpsSamples.Count - 1) * 0.95)], 2)
         Maximum = [Math]::Round($fpsSamples[-1], 2)
+        MaximumIntervalMs = [Math]::Round($maximumInterval, 2)
+        FrozenIntervals = $frozenIntervals
     }
 }
 
@@ -470,6 +493,10 @@ $presentCsv = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-pres
 $presentStdout = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-present.out.log" -f [Guid]::NewGuid().ToString('N'))
 $presentStderr = Join-Path ([IO.Path]::GetTempPath()) ("mcvulkanrt-capture-{0}-present.err.log" -f [Guid]::NewGuid().ToString('N'))
 $presentSessionName = "MCVulkanRT-{0}" -f [Guid]::NewGuid().ToString('N')
+$optionsPath = Join-Path $versionDirectory 'options.txt'
+$optionsOriginalExists = Test-Path -LiteralPath $optionsPath -PathType Leaf
+$optionsOriginal = if ($optionsOriginalExists) { Get-Content -LiteralPath $optionsPath -Raw -Encoding UTF8 } else { '' }
+$optionsChanged = $false
 
 if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { Fail "Minecraft metadata is missing: $metadataPath" }
 if (-not (Test-Path -LiteralPath $presentMon -PathType Leaf)) { Fail "PresentMon is missing: $presentMon" }
@@ -597,6 +624,13 @@ Write-Output "presentMonSession=$presentSessionName"
 if ($DryRun) {
     Write-Output ('command=' + (($command | ForEach-Object { if ([string]::IsNullOrWhiteSpace([string]$_)) { '""' } elseif ([string]$_ -match '\s') { '"' + [string]$_ + '"' } else { [string]$_ } }) -join ' '))
     exit 0
+}
+
+if ($PerformanceOnly -or $DisableVsync) {
+    $updatedOptions = Upsert-Option $optionsOriginal 'enableVsync' 'false'
+    $updatedOptions = Upsert-Option $updatedOptions 'maxFps' '240'
+    Set-Content -LiteralPath $optionsPath -Value $updatedOptions -Encoding UTF8 -NoNewline
+    $optionsChanged = $true
 }
 
 $launchArguments = @($command[1..($command.Count - 1)] | ForEach-Object {
@@ -811,6 +845,13 @@ try {
     }
     if ($null -ne $disabledJar -and (Test-Path -LiteralPath $disabledJar -PathType Leaf)) {
         Move-Item -LiteralPath $disabledJar -Destination $deployedJar -Force
+    }
+    if ($optionsChanged) {
+        if ($optionsOriginalExists) {
+            Set-Content -LiteralPath $optionsPath -Value $optionsOriginal -Encoding UTF8 -NoNewline
+        } else {
+            Remove-Item -LiteralPath $optionsPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 $process = if ($null -eq $process) { Fail 'Minecraft process was not started.' } else { $process }
@@ -1028,6 +1069,13 @@ if ($null -ne $presentedFps) {
     Write-Output "presentedFpsMedian=$($presentedFps.Median)"
     Write-Output "presentedFpsP95=$($presentedFps.P95)"
     Write-Output "presentedFpsMaximum=$($presentedFps.Maximum)"
+    Write-Output "presentedFpsMaximumIntervalMs=$($presentedFps.MaximumIntervalMs)"
+    Write-Output "presentedFpsFrozenIntervals=$($presentedFps.FrozenIntervals)"
+}
+$performanceFpsGate = $true
+if (-not $Baseline -and -not $FullObservation) {
+    $performanceFpsGate = $null -ne $presentedFps -and
+        $presentedFps.Median -ge 110.0 -and $presentedFps.FrozenIntervals -le 2
 }
 Write-Output "semanticPackageGate=$latestSemanticGate"
 Write-Output "semanticHistoryGate=$semanticHistoryGate"
@@ -1041,6 +1089,7 @@ Write-Output "captureSummaryGate=$captureSummaryGate"
 Write-Output "runtimeEvidenceGate=$runtimeEvidenceGate"
 Write-Output "memoryEvidenceGate=$memoryEvidenceGate"
 Write-Output "presentedFpsGate=$($null -ne $presentedFps)"
+Write-Output "performanceFpsGate=$performanceFpsGate"
 Write-Output "reportFileGate=$reportValid"
 if ($missing.Count -gt 0) { Write-Output ('missingRuntimeEvidence=' + ($missing -join ',')) }
 if ($null -ne $capture) {
@@ -1069,7 +1118,7 @@ if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or
     ($FullObservation -and ($stateChecks -le 0L -or $physicalObservationCount -le 0 -or -not $semanticAuditValid)) -or
     -not $jfrCaptured -or -not $nmtCaptured -or $null -eq $fps -or
     [double]::IsNaN($worldPresentationStart) -or [double]::IsNaN($worldPresentationEnd) -or
-    $null -eq $presentedFps) {
+    $null -eq $presentedFps -or -not $performanceFpsGate) {
     $gateReasons = [Collections.Generic.List[string]]::new()
     if ($terminatedByHarness) { $gateReasons.Add('terminatedByHarness') }
     if ($processExitCode -ne 0) { $gateReasons.Add('processExitCode') }
@@ -1082,6 +1131,10 @@ if ($terminatedByHarness -or $processExitCode -ne 0 -or $missing.Count -gt 0 -or
     if (-not $fatalLogGate) { $gateReasons.Add('fatalLogMarker') }
     if (-not $memoryEvidenceGate) { $gateReasons.Add('memoryEvidenceMissing') }
     if ($null -eq $presentedFps) { $gateReasons.Add('presentedFpsMissing') }
+    if (-not $performanceFpsGate) {
+        if ($null -eq $presentedFps -or $presentedFps.Median -lt 110.0) { $gateReasons.Add('presentedFpsMedianBelow110') }
+        if ($null -ne $presentedFps -and $presentedFps.FrozenIntervals -gt 2) { $gateReasons.Add("frozenIntervals=$($presentedFps.FrozenIntervals):baselineBudget=2") }
+    }
     if ($AutoRotate -and $autoRotationSteps -lt 200) { $gateReasons.Add('autoRotationEvidenceInsufficient') }
     if (-not $worldObservationCompleted) { $gateReasons.Add('worldObservationIncomplete') }
     if (-not $jfrCaptured) { $gateReasons.Add('jfrEvidenceMissing') }

@@ -20,7 +20,12 @@ public record SemanticPipelineBindingFacts(SemanticPipelineFacts pipeline,
     public boolean complete() {
         return pipeline != null && pipeline.complete() && shaderInterface != null
                 && shaderInterface.complete() && shaderInterface.fingerprint() != 0L
-                && stageInterface != null && stageInterface.complete();
+                && stageInterface != null && stageInterface.complete()
+                // A pipeline bind must remain self-describing when the
+                // prepare callback belonged to an earlier frame. Empty
+                // source witnesses would force a consumer to guess the ABI.
+                && vertexSource != null && !vertexSource.isBlank()
+                && fragmentSource != null && !fragmentSource.isBlank();
     }
 
     public long stableHash() {

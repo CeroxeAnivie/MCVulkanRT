@@ -21,6 +21,9 @@ public record SemanticTextureCopyFacts(long sourceResourceId, long sourceGenerat
     /** Package-local immutable array view used by the worker reducer. */
     NativeReadLease[] sourceLeasesView() { return sourceLeases; }
 
+    /** Package-local immutable array view used by the replay oracle. */
+    SemanticTextureCoverage[] sourceCoverageView() { return sourceCoverage; }
+
     public boolean complete() {
         if (sourceResourceId <= 0L || sourceGeneration <= 0L || destinationResourceId <= 0L
                 || destinationGeneration <= 0L || sourceMip < 0 || sourceLayer < 0 || sourceX < 0

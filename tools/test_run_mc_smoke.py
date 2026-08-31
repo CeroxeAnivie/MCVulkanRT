@@ -162,6 +162,14 @@ class GateEvidenceTest(unittest.TestCase):
         self.assertEqual(run_mc_smoke.takeover_reason(RELAY + SEMANTIC + TAKEOVER.replace("RT frame accepted", "RT frame rejected")),
                          "rendererApiFrameNotAccepted")
 
+    def test_g3_early_failure_stop_is_bounded_and_gates_only_g3(self) -> None:
+        failures = "\n".join("G3 package execution failed closed: reason" for _ in range(11))
+        self.assertEqual(run_mc_smoke.g3_early_failure_reason("g3", failures),
+                         "g3EarlyFailureThreshold:count=11:limit=10")
+        self.assertEqual(run_mc_smoke.g3_early_failure_reason("g2", failures), "")
+        self.assertEqual(run_mc_smoke.g3_early_failure_reason("g3", "\n".join(
+            "G3 package execution failed closed: reason" for _ in range(10))), "")
+
     def test_g3_rejects_post_acceptance_presentation_failure(self) -> None:
         self.assertEqual(
             run_mc_smoke.takeover_reason(RELAY + SEMANTIC + TAKEOVER + "\nRendererAPI RT frame not presented: failure"),
