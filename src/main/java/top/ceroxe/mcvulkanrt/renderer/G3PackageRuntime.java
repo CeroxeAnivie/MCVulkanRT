@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.SemanticCaptureCoordinator;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
+import top.ceroxe.mcvulkanrt.semantic.SemanticResourceRetirement;
 import top.ceroxe.rt.renderer.api.AccelerationStructureBuildMode;
 import top.ceroxe.rt.renderer.api.AccelerationStructureInstance;
 import top.ceroxe.rt.renderer.api.AccelerationStructureKind;
@@ -91,6 +92,7 @@ public final class G3PackageRuntime implements AutoCloseable {
     private RendererApiResourceTable persistentResources;
     private RtAccelerationStructurePlanner persistentPlanner;
     private long resourceRevision;
+    private final SemanticResourceRetirement retirementLedger = new SemanticResourceRetirement(4096);
     private long commandSequence;
     private long tlasOrdinal;
     private AccelerationStructureResource previousTlas;
@@ -328,10 +330,18 @@ public final class G3PackageRuntime implements AutoCloseable {
             Map<top.ceroxe.mcvulkanrt.semantic.SemanticResourceId,
                     top.ceroxe.rt.renderer.api.ResourceGenerationKey> retirements = persistentResources.changedRetirements();
             if (!retirements.isEmpty()) {
+                for (var entry : retirements.entrySet()) {
+                    retirementLedger.request(entry.getKey().value(), entry.getValue().version().value());
+                }
                 var retirementEvidence = renderer.submitResources(new RenderResourceTransaction(++resourceRevision,
                         List.of(), List.of(), retirements.values()));
                 if (retirementEvidence.outcome() != top.ceroxe.rt.renderer.api.ResourceTransactionEvidence.Outcome.ACCEPTED) {
                     throw new IllegalStateException("resource retirement rejected: " + retirementEvidence.detail());
+                }
+                for (var entry : retirements.entrySet()) {
+                    if (!retirementLedger.acknowledge(entry.getKey().value(), entry.getValue().version().value())) {
+                        throw new IllegalStateException("resource retirement consumer acknowledgement missing: " + entry.getKey());
+                    }
                 }
                 persistentResources.acknowledgeChangedRetirements(retirements);
             }

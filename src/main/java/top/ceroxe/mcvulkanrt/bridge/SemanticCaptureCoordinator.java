@@ -663,6 +663,13 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         SemanticStoreOp[] colorStoreOps = new SemanticStoreOp[colorAttachments.length];
         float[] clearValues = new float[colorAttachments.length * 4];
         java.util.Arrays.fill(clearValues, 0.0f);
+        long[] colorResolveAttachmentIds = new long[colorAttachments.length];
+        int[] colorAttachmentMipLevels = new int[colorAttachments.length];
+        int[] colorAttachmentLayers = new int[colorAttachments.length];
+        // Unused color slots have no subresource; zero is the canonical empty
+        // coordinate. Populated slots are overwritten from the captured view.
+        java.util.Arrays.fill(colorAttachmentMipLevels, 0);
+        java.util.Arrays.fill(colorAttachmentLayers, 0);
         Object[] attachmentResources = new Object[descriptor.colorAttachments().size()
                 + (descriptor.depthAttachment() == null ? 0 : 1)];
         for (int i = 0; i < colorAttachments.length; i++) {
@@ -670,6 +677,15 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             if (attachment != null) {
                 colorAttachments[i] = id(attachment.textureView());
                 attachmentResources[i] = attachment.textureView();
+                TextureViewFact viewFact = textureViews.get(attachment.textureView());
+                if (viewFact == null) {
+                    reject("render-pass color attachment view subresource is unavailable");
+                } else {
+                    colorAttachmentMipLevels[i] = viewFact.baseMipLevel();
+                    // The current host view creation contract exposes a mip range but no
+                    // array-layer selector. Layer zero is therefore the only provable value.
+                    colorAttachmentLayers[i] = 0;
+                }
                 ResourceState attachmentState = state(attachment.textureView());
                 attachmentState.pendingX = descriptor.renderArea.x();
                 attachmentState.pendingY = descriptor.renderArea.y();
@@ -707,6 +723,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             }
         }
         long depthAttachment = 0L;
+        int depthAttachmentMipLevel = 0;
+        int depthAttachmentLayer = 0;
         long depthClearDigest = 0L;
         SemanticLoadOp depthLoadOp = SemanticLoadOp.NONE;
         SemanticStoreOp depthStoreOp = SemanticStoreOp.NONE;
@@ -714,6 +732,12 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         double depthClearValue = 1.0;
         if (descriptor.depthAttachment() != null) {
             depthAttachment = id(descriptor.depthAttachment().textureView());
+            TextureViewFact depthViewFact = textureViews.get(descriptor.depthAttachment().textureView());
+            if (depthViewFact == null) {
+                reject("render-pass depth attachment view subresource is unavailable");
+            } else {
+                depthAttachmentMipLevel = depthViewFact.baseMipLevel();
+            }
             attachmentResources[attachmentResources.length - 1] = descriptor.depthAttachment().textureView();
             ResourceState depthState = state(descriptor.depthAttachment().textureView());
             depthState.pendingX = descriptor.renderArea.x();
@@ -748,10 +772,22 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         }
         passAttachments.put(pass, attachmentResources);
         passBindingDedup.put(pass, new BindingDedupState());
+        boolean resolveKnown = true;
+        for (Object attachment : attachmentResources) {
+            if (attachment == null) continue;
+            ResourceState attachmentState = state(attachment);
+            if (attachmentState.textureDescription == null || attachmentState.textureDescription.sampleCount() != 1) {
+                resolveKnown = false;
+                break;
+            }
+        }
+        if (!resolveKnown) reject("render-pass resolve state is unavailable for multisample attachment");
         SemanticRenderPassFacts passFacts = new SemanticRenderPassFacts(descriptor.renderArea.x(),
                 descriptor.renderArea.y(), descriptor.renderArea.width(), descriptor.renderArea.height(),
-                colorAttachments, depthAttachment, colorClearDigests, depthClearDigest, true, true, false,
-                colorLoadOps, colorStoreOps, depthLoadOp, depthStoreOp);
+                colorAttachments, depthAttachment, colorClearDigests, depthClearDigest, true, resolveKnown, false,
+                colorLoadOps, colorStoreOps, depthLoadOp, depthStoreOp, colorResolveAttachmentIds,
+                colorAttachmentMipLevels, colorAttachmentLayers, depthAttachmentMipLevel,
+                depthAttachmentLayer);
         if (!passFacts.complete()) reject("render-pass attachment facts are incomplete");
         SemanticRenderPassClearValues clearFacts = new SemanticRenderPassClearValues(clearValues,
                 depthClearValue, depthClearPresent);
@@ -2146,7 +2182,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     private static SemanticPipelineFacts pipelineFacts(RenderPipeline pipeline) {
         if (pipeline == null || pipeline.getColorTargetStates() == null) {
             return new SemanticPipelineFacts("", "", "", "", false, "", "", false, 0.0f, 0.0f,
-                    new SemanticColorTarget[0]);
+                    new SemanticColorTarget[0], "UNKNOWN", "UNKNOWN", 0, false, false, false);
         }
         ColorTargetState[] colors = pipeline.getColorTargetStates();
         SemanticColorTarget[] targets = new SemanticColorTarget[colors.length];
@@ -2161,7 +2197,15 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 pipeline.getFragmentShader().toString(), pipeline.getPrimitiveTopology().name(), pipeline.isCull(),
                 pipeline.getPolygonMode().name(), depth == null ? "NONE" : depth.depthTest().name(),
                 depth != null && depth.writeDepth(), depth == null ? 0.0f : depth.depthBiasScaleFactor(),
-                depth == null ? 0.0f : depth.depthBiasConstant(), targets);
+                depth == null ? 0.0f : depth.depthBiasConstant(), targets,
+                // RenderPipeline 26.2 exposes no configurable winding, stencil,
+                // or sample-shading fields. GlCommandEncoder.applyPipelineState
+                // likewise emits no corresponding GL calls; these are therefore
+                // explicit physical defaults captured at the G1 boundary, not
+                // projection guesses. A future host exposing such state must
+                // replace these values with observed facts and set the flag only
+                // after capturing them.
+                "COUNTER_CLOCKWISE", "DISABLED", 1, false, false, true);
     }
 
     private NativeReadLease mappedRange(ByteBuffer data, long offset, long length, ResourceState state) {

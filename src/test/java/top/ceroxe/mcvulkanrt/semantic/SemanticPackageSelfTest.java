@@ -34,6 +34,7 @@ public final class SemanticPackageSelfTest {
         testShaderSourceFactsAreStructured();
         testPipelineSourceMatchesShaderWitness();
         testLoadAttachmentNeedsContentWitness();
+        testResourceRetirementRequiresConsumerAcknowledgement();
         System.out.println("SEMANTIC_PACKAGE_OK");
     }
 
@@ -525,6 +526,16 @@ public final class SemanticPackageSelfTest {
         SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
         require(!result.valid() && result.failure().contains("LOAD attachment"),
                 "load attachment without prior content witness was accepted");
+    }
+
+    private static void testResourceRetirementRequiresConsumerAcknowledgement() {
+        SemanticResourceRetirement ledger = new SemanticResourceRetirement(1);
+        ledger.request(91L, 3L);
+        require(ledger.canRetire(91L, 3L), "retirement request was not recorded");
+        require(!ledger.acknowledge(91L, 2L), "wrong generation acknowledged retirement");
+        require(ledger.pendingCount() == 1, "wrong-generation acknowledgement cleared retirement");
+        require(ledger.acknowledge(91L, 3L), "exact consumer acknowledgement was rejected");
+        require(ledger.pendingCount() == 0, "retirement remained pending after acknowledgement");
     }
 
     private static void require(boolean condition, String message) {
