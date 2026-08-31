@@ -80,3 +80,16 @@ marked known only for single-sample attachments; multisample passes reject until
 descriptor is available. Package strings use bounded explicit UTF-8 bytes with strict decoding,
 and RendererAPI resource retirement now requires an exact generation consumer acknowledgement.
 `SemanticResourceRetirement` provides the bounded, independently tested lifetime ledger.
+
+## High-Observation Regression
+
+The first 2026-08-31 high-observation run exposed a real cross-package aliasing defect:
+the oracle did not know that a retained texture view ID mapped to its canonical texture ID,
+so attachment checkpoint generations were compared against the view's stale generation. The
+capture path now emits an explicit `RESOURCE_CONTENT_WITNESS` carrying that canonical ID; the
+oracle installs the alias before validating LOAD dependencies and checkpoints.
+
+Regression result after the fix: `CAPTURE_SMOKE=PASS`, `semanticHistoryGate=True`,
+`semanticAuditValid=True`, `semanticAggregateAuditFailures=0`, `semanticAggregateWorkerFailures=0`,
+`semanticAggregateDropped=0`, `reportFileGate=True`, `captureRejected=0`. The run used JDK
+25.0.4 and Central-only RendererAPI 3.1.13.

@@ -185,7 +185,13 @@ public final class SemanticReplayOracle {
                                 + ":pass=" + d + ":activePass=" + state.activePassId
                                 + ":passDepth=" + state.passDepth + ":activeAttachments="
                                 + state.activeAttachmentIds + ":expected=" + state.activeExpectedCheckpointCount
-                                + ":seen=" + state.activeCheckpointCount + ":fact=" + attachmentFact);
+                                + ":seen=" + state.activeCheckpointCount + ":canonical="
+                                + (state.textureViews.get(a) == null ? a : state.textureViews.get(a).textureId())
+                                + ":actualGeneration=" + state.resourceGenerations.get(
+                                state.textureViews.get(a) == null ? a : state.textureViews.get(a).textureId())
+                                + ":attached=" + state.activeAttachmentIds.contains(a)
+                                + ":factPass=" + (attachmentFact == null ? 0L : attachmentFact.passId())
+                                + ":fact=" + attachmentFact);
                     }
                     else {
                         state.attachmentCheckpoints++;
@@ -700,6 +706,24 @@ public final class SemanticReplayOracle {
                 case RESOURCE_CLOSE -> {
                     if (a <= 0L) state.fail("resource close has no resource identity");
                     else if (!state.closedResources.add(a)) state.fail("resource was closed more than once");
+                }
+                case RESOURCE_CONTENT_WITNESS -> {
+                    TextureViewFact view = state.textureViews.get(a);
+                    long canonical = d > 0L ? d : view == null ? a : view.textureId();
+                    Long actualGeneration = state.resourceGenerations.get(canonical);
+                    if (a <= 0L || b <= 0L || c == 0L || state.closedResources.contains(a)
+                            || canonical <= 0L
+                            || !(ref0 instanceof SemanticContentWitness witness)
+                            || !witness.complete() || witness.resourceId() != a
+                            || witness.generation() != b || witness.contentFingerprint() != c
+                            || actualGeneration != null && actualGeneration.longValue() != b) {
+                        state.fail("resource content witness is incomplete");
+                    } else {
+                        if (canonical != a) state.textureViews.put(a, new TextureViewFact(canonical, 0L, 1L));
+                        state.resourceGenerations.put(canonical, b);
+                        state.initializedResources.add(a);
+                        state.initializedResources.add(canonical);
+                    }
                 }
                 case SOURCE_WITNESS -> {
                     if (!(ref0 instanceof SemanticSourceWitness witness) || !witness.complete()
