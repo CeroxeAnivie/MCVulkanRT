@@ -2006,8 +2006,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             SemanticFramePackage packageValue = latest.get();
             LOGGER.info("G2 semantic aggregate submitted={} published={} queued={} dropped={} workerFailures={} auditReplaced={} auditFailures={} latestComplete={}",
                     Math.max(0L, nextSubmit), published.get(), pending.size(), dropped.get(),
-                    workerFailures.get(), auditReplaced.get(), auditFailures.get(), packageValue != null && packageValue.complete());
-            if (packageValue != null && !packageValue.complete()) {
+                    workerFailures.get(), auditReplaced.get(), auditFailures.get(), packageValue != null && packageValue.structurallyComplete());
+            if (packageValue != null && !packageValue.structurallyComplete()) {
                 LOGGER.warn("G2 latest package incomplete package={} submit={} rejections={} firstRejection={} world={}",
                         packageValue.packageId(), packageValue.submitIndex(), packageValue.rejectionCount(),
                         packageValue.firstRejectionReason(), packageValue.worldPackage());
@@ -2114,7 +2114,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                     if (!audit.valid() && current) auditFailures.incrementAndGet();
                     boolean reportedValid = audit.valid() || !current;
                     LOGGER.info("G2 semantic package sealed package={} submit={} world={} complete={} submissions=1 rejections={} firstRejection={} events={} auditValid={} auditEvents={} sampledBytes={} verifiedBytes={} failure={}",
-                            packageValue.packageId(), packageValue.submitIndex(), packageValue.worldPackage(), packageValue.complete(),
+                            packageValue.packageId(), packageValue.submitIndex(), packageValue.worldPackage(), packageValue.structurallyComplete(),
                             packageValue.rejectionCount(), packageValue.firstRejectionReason(), packageValue.eventCount(), reportedValid,
                             audit.eventCount(), audit.sampledBytes(), audit.verifiedBytes(), current ? audit.failure() : "retired");
                 } finally {
