@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * never refers to a Minecraft renderer, world category, or RT implementation.
  */
 public final class SemanticFramePackage {
+    /** Version of the platform-neutral package contract. */
+    public static final int SCHEMA_VERSION = 1;
     private static final AtomicLong IDS = new AtomicLong();
 
     private final long packageId;
@@ -24,6 +26,7 @@ public final class SemanticFramePackage {
     private final OwnershipProof ownershipProof;
     private final CapturedAssetView assets;
     private final String stabilizationFailure;
+    private volatile SemanticReplayOracle.Result oracleResult;
 
     private SemanticFramePackage(long submitIndex, SemanticEventArena.Frozen events) {
         this.packageId = IDS.incrementAndGet();
@@ -90,6 +93,7 @@ public final class SemanticFramePackage {
     }
 
     public long packageId() { return packageId; }
+    public int schemaVersion() { return SCHEMA_VERSION; }
     public long submitIndex() { return submitIndex; }
     public int eventCount() { return events.size(); }
     public boolean worldPackage() { return worldPackage; }
@@ -103,6 +107,24 @@ public final class SemanticFramePackage {
         if (!structurallyComplete || stabilizationFailure != null || !ownershipProof.valid()) return false;
         for (NativeReadLease lease : leases) if (!lease.readable()) return false;
         return true;
+    }
+
+    /**
+     * Runs the independent parameter-level oracle at most once for this immutable package.
+     * Structural completeness remains a cheap production check; consumers that can execute or
+     * publish the package must explicitly require this stronger proof.
+     */
+    public SemanticReplayOracle.Result oracleVerification() {
+        SemanticReplayOracle.Result cached = oracleResult;
+        if (cached != null) return cached;
+        synchronized (this) {
+            cached = oracleResult;
+            if (cached == null) {
+                cached = SemanticReplayOracle.verify(this);
+                oracleResult = cached;
+            }
+            return cached;
+        }
     }
     public long digest() { return digest; }
     public String[] rejectionReasons() { return rejectionReasons.clone(); }

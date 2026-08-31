@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import top.ceroxe.mcvulkanrt.semantic.MatrixLayout;
 import top.ceroxe.mcvulkanrt.semantic.NativeReadLease;
@@ -16,6 +18,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticBufferRange;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineBindingFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticShaderInterface;
+import top.ceroxe.mcvulkanrt.semantic.SemanticShaderSourceFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticStageInterfaceFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticVertexAttribute;
 import top.ceroxe.mcvulkanrt.semantic.SemanticVertexBinding;
@@ -27,7 +30,7 @@ public final class G3FullDrawPackageAdmissionSelfTest {
     private G3FullDrawPackageAdmissionSelfTest() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         SemanticFramePackage complete = packageValue(true);
         G3FullDrawPackageAdmission.Admission accepted = G3FullDrawPackageAdmission.admit(complete);
         require(accepted.accepted(), "complete G2 package was not admitted: " + accepted.rejection());
@@ -41,6 +44,28 @@ public final class G3FullDrawPackageAdmissionSelfTest {
                 "G2 shader reflection was dropped at the G3 projection boundary");
         require(accepted.draws().get(0).draw().pipeline().vertexBindings().get(0).layout().attributes().get(0).column() == 2,
                 "vertex attribute location was not preserved from linked reflection");
+        Path publication = Files.createTempFile("mcvulkanrt-g2-", ".package");
+        try {
+            top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.publish(publication, complete);
+            require(top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.verify(publication, complete).valid(),
+                    "clean consumer rejected the published G2 package");
+            require(!top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.verify(publication,
+                    packageValue(false)).valid(), "publication attestation accepted a different package");
+        } finally {
+            Files.deleteIfExists(publication);
+        }
+        boolean incompletePublicationRejected = false;
+        Path rejectedPublication = Files.createTempFile("mcvulkanrt-g2-rejected-", ".package");
+        try {
+            top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.publish(
+                    rejectedPublication,
+                    SemanticFramePackage.rejected(10L, "fixture rejection"));
+        } catch (IllegalArgumentException expected) {
+            incompletePublicationRejected = true;
+        } finally {
+            Files.deleteIfExists(rejectedPublication);
+        }
+        require(incompletePublicationRejected, "incomplete package was publishable");
         G3GraphicsShaderTranslator.Translation translated = G3GraphicsShaderTranslator.translate(
                 accepted.draws().get(0).draw().pipeline().shaders(),
                 accepted.draws().get(0).draw().pipeline().shaders().interfaceContract().orElseThrow());
@@ -124,11 +149,13 @@ public final class G3FullDrawPackageAdmissionSelfTest {
         arena.append(SemanticEventType.RESOURCE_GENERATION, 1L, 1L, 0L, 0L, null, null);
         arena.append(SemanticEventType.TEXTURE_VIEW_CREATE, 2L, 1L, 0L, 1L, outputDescription, null);
         arena.append(SemanticEventType.WORLD_BEGIN, 1L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.BUFFER_CREATE, 7L, 32L, vertexBytes, 0L, null, null);
         arena.append(SemanticEventType.BUFFER_WRITE, 7L, 0L, vertexBytes, 0L, lease, owned);
         arena.append(SemanticEventType.RESOURCE_GENERATION, 7L, 1L, 0L, 0L, null, null);
         arena.append(SemanticEventType.RENDER_PASS_BEGIN, 41L, 1L, 0L, 0L,
                 new top.ceroxe.mcvulkanrt.semantic.SemanticRenderPassFacts(0, 0, 1, 1,
                         new long[]{2L}, 0L, new long[]{1L}, 0L, true, true, false), null);
+        arena.append(SemanticEventType.VIEWPORT, 0L, 0L, 1L, 1L, null, null);
         SemanticPipelineFacts facts = new SemanticPipelineFacts("stage6", "vertex", "fragment", topology,
                 false, "FILL", "NONE", false, 0.0f, 0.0f,
                 new SemanticColorTarget[]{new SemanticColorTarget("RGBA8_UNORM", 15, "NONE")});
@@ -140,11 +167,18 @@ public final class G3FullDrawPackageAdmissionSelfTest {
                 : new SemanticShaderInterface(new String[0], new int[0], new int[0],
                         new int[0], new int[0], new int[0], new int[0],
                         new String[0], new int[0], new int[0], 17L);
+        arena.append(SemanticEventType.SHADER_PREPARE, 0L, 0L, 0L, 0L,
+                new SemanticShaderSourceFacts("vertex", "VERTEX", "", "main",
+                        "#version 460\nlayout(location=2) in vec3 Position;\nvoid main(){ gl_Position=vec4(Position,1.0); }"), null);
+        arena.append(SemanticEventType.SHADER_PREPARE, 0L, 0L, 0L, 0L,
+                new SemanticShaderSourceFacts("fragment", "FRAGMENT", "", "main",
+                        "#version 460\nlayout(location=0) out vec4 Color;\nvoid main(){ Color=vec4(1.0); }"), null);
+        arena.append(SemanticEventType.SHADER_PREPARE, 11L, 0L, 1L, 0L, shader, null);
         SemanticPipelineBindingFacts binding = new SemanticPipelineBindingFacts(facts, shader,
                 SemanticStageInterfaceFacts.empty(),
                 "#version 460\nlayout(location=2) in vec3 Position;\nvoid main(){ gl_Position=vec4(Position,1.0); }",
                 "#version 460\nlayout(location=0) out vec4 Color;\nvoid main(){ Color=vec4(1.0); }");
-        arena.append(SemanticEventType.PIPELINE_BIND, 41L, 10L, 11L, 12L,
+        arena.append(SemanticEventType.PIPELINE_BIND, 41L, 10L, 11L, 17L,
                 Long.valueOf(position ? 1L : 0L), binding);
         SemanticVertexAttribute[] attributes = position
                 ? new SemanticVertexAttribute[]{new SemanticVertexAttribute("Position", 0, "RGB32_FLOAT")}

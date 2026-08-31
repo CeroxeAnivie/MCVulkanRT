@@ -435,9 +435,9 @@ final class RendererApiPackageProjection {
         }
 
         /**
-         * A bounded package may carry a binding to a resource created in an earlier interval. The
-         * binding's declared range is sufficient to represent that exact API storage envelope;
-         * it is not permission to invent bytes outside the owned range.
+         * Resource descriptors are G2 facts, not values that a consumer may infer from a binding.
+         * A package referring to an earlier resource must carry its descriptor in the package's
+         * resource table; otherwise the projection fails closed.
          */
         private void ensureBuffer(SemanticBufferRange range, long usageBit) {
             SemanticResourceId resource = id(range.bufferId());
@@ -449,18 +449,14 @@ final class RendererApiPackageProjection {
             }
             SemanticResourceDescriptor current = descriptors.get(resource);
             if (current == null) {
-                descriptors.put(resource, new SemanticResourceDescriptor.Buffer(
-                        usageBit | RendererApiResourceTable.INFERRED_BUFFER_BIT, requiredSize));
-                warn("resource descriptor inferred from owned binding id=" + resource.value()
-                        + " size=" + requiredSize);
+                throw new IllegalArgumentException("G2 package has no buffer descriptor for owned binding id="
+                        + resource.value());
             } else if (!(current instanceof SemanticResourceDescriptor.Buffer buffer)) {
                 throw new IllegalArgumentException("owned binding refers to non-buffer resource: " + resource);
             } else if (buffer.byteSize() < requiredSize) {
-                descriptors.put(resource, new SemanticResourceDescriptor.Buffer(
-                        buffer.usageBits() | usageBit | RendererApiResourceTable.INFERRED_BUFFER_BIT,
-                        requiredSize));
-                warn("buffer descriptor expanded to owned range id=" + resource.value()
-                        + " size=" + requiredSize);
+                throw new IllegalArgumentException("G2 buffer descriptor is smaller than owned binding id="
+                        + resource.value() + " descriptorSize=" + buffer.byteSize()
+                        + " requiredSize=" + requiredSize);
             }
             generations.merge(resource, range.generation(), Math::max);
         }
@@ -572,10 +568,13 @@ final class RendererApiPackageProjection {
             for (int index = 0; index < uniformNames.length; index++) {
                 if (uniformBlocks[index] >= 0) continue;
                 PipelineState.UniformKind kind = uniformKind(uniformTypes[index]);
+                if (kind == null || kind != PipelineState.UniformKind.SAMPLER) {
+                    throw new IllegalArgumentException("non-sampler standalone uniform has no captured binding contract: type="
+                            + uniformTypes[index] + " name=" + uniformNames[index]);
+                }
                 bindings.add(new PipelineState.InterfaceBinding(uniformNames[index], 0, binding++, kind, 1,
                         false, java.util.Set.of("VERTEX", "FRAGMENT"), Optional.empty(),
-                        kind == PipelineState.UniformKind.UNIFORM_BUFFER
-                                ? Math.max(16, elementSize(uniformTypes[index])) : 0));
+                        0));
             }
             List<PipelineState.UniformMember> members = new ArrayList<>();
             int[] offsets = source.uniformOffsets();
@@ -624,7 +623,9 @@ final class RendererApiPackageProjection {
             return switch (type) {
                 case 35678, 35680, 35679, 36289, 36290, 36291, 36292, 36293,
                         35682, 35683, 35685, 35686, 35687, 35688, 35689 -> PipelineState.UniformKind.SAMPLER;
-                default -> PipelineState.UniformKind.UNIFORM_BUFFER;
+                case 5126, 35664, 35665, 35666, 5124, 35667, 35668, 35669,
+                        5125, 36294, 36295, 36296, 35674, 35675, 35676 -> null;
+                default -> null;
             };
         }
 
@@ -635,7 +636,7 @@ final class RendererApiPackageProjection {
                 case 35665, 35668, 36295 -> 12;
                 case 35666, 35669, 36296 -> 16;
                 case 35674, 35675, 35676 -> 16 * (type == 35674 ? 2 : type == 35675 ? 3 : 4);
-                default -> 16;
+                default -> throw new IllegalArgumentException("unsupported reflected element type: " + type);
             };
         }
 
@@ -656,7 +657,7 @@ final class RendererApiPackageProjection {
                 case 35674 -> "mat2";
                 case 35675 -> "mat3";
                 case 35676 -> "mat4";
-                default -> "opaque";
+                default -> throw new IllegalArgumentException("unsupported reflected uniform type: " + type);
             };
         }
 
@@ -665,7 +666,8 @@ final class RendererApiPackageProjection {
             List<PipelineState.StageVariable> result = new ArrayList<>();
             for (int index = 0; index < names.length; index++) {
                 SemanticFormat format = formatForGlType(types[index]);
-                if (format == null) continue;
+                if (format == null) throw new IllegalArgumentException("unsupported reflected stage type: "
+                        + types[index] + " name=" + names[index]);
                 int qualifier = interpolation[index];
                 PipelineState.Interpolation mode = qualifier == 1 ? PipelineState.Interpolation.FLAT
                         : qualifier == 2 ? PipelineState.Interpolation.NOPERSPECTIVE
