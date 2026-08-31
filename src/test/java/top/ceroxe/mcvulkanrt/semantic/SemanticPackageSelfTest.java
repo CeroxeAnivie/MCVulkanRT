@@ -50,9 +50,11 @@ public final class SemanticPackageSelfTest {
                         new long[]{123L}, 0L, true, true, false), null);
         SemanticPipelineFacts pipelineFacts = testPipelineFacts();
         arena.append(SemanticEventType.PIPELINE_PREPARE, 10L, 11L, 0L, 0L, pipelineFacts, null);
-        arena.append(SemanticEventType.PIPELINE_BIND, 9L, 10L, 11L, 12L, Long.valueOf(1L),
-                testPipelineBindingFacts(pipelineFacts));
-        arena.append(SemanticEventType.VERTEX_BIND, 9L, 0L, 12L, 0L,
+        SemanticPipelineBindingFacts pipelineBinding = testPipelineBindingFacts(pipelineFacts);
+        arena.append(SemanticEventType.SHADER_PREPARE, 11L, 0L, 1L, 0L,
+                pipelineBinding.shaderInterface(), null);
+        arena.append(SemanticEventType.PIPELINE_BIND, 9L, 10L, 11L, 12L, Long.valueOf(1L), pipelineBinding);
+        arena.append(SemanticEventType.VERTEX_BIND, 9L, 0L, 7L, 0L, 12L, 1L, 4L,
                 new SemanticVertexBinding(vertexRange, 4, 0), null);
         arena.append(SemanticEventType.DIRECT_DRAW, 9L, 0L, 0L, 3L, -1L, 1L, 0L, null, null);
         arena.append(SemanticEventType.ATTACHMENT_CHECKPOINT, 20L, 1L, 1L, 9L,
@@ -61,10 +63,10 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.PRESENT, 11L, 800L, 600L, 0L, null, null);
         arena.append(SemanticEventType.SUBMIT, 1L, 0L, 0L, 0L, null, null);
         SemanticFramePackage packageValue = SemanticFramePackage.seal(1L, arena.seal());
-        require(packageValue.complete(), "complete package was rejected");
+        require(packageValue.complete(), "complete package was rejected: " + packageValue.oracleVerification().failure());
         final int[] events = {0};
         packageValue.replay((type, a, b, c, d, e, f, g, ref0, ref1) -> events[0]++);
-        require(events[0] == 11, "replay did not preserve event count");
+        require(events[0] == 12, "replay did not preserve event count");
         require(packageValue.digest() != 0L, "package digest was empty");
     }
 
@@ -107,7 +109,7 @@ public final class SemanticPackageSelfTest {
                         new long[0], 0L, true, true, false), null);
         arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
         arena.append(SemanticEventType.SUBMIT, 3L, 0L, 0L, 0L, null, null);
-        require(SemanticFramePackage.seal(3L, arena.seal()).complete(),
+        require(SemanticFramePackage.seal(3L, arena.seal()).structurallyComplete(),
                 "attachmentless render pass was incorrectly rejected");
     }
 
@@ -240,7 +242,7 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.PRESENT, 1L, 1L, 1L, 0L, null, null);
         arena.append(SemanticEventType.SUBMIT, 5L, 0L, 0L, 0L, null, null);
         SemanticFramePackage packageValue = SemanticFramePackage.seal(5L, arena.seal());
-        require(packageValue.complete(), "16-bit indexed draw was rejected: "
+        require(packageValue.structurallyComplete(), "16-bit indexed draw was rejected: "
                 + SemanticReplayOracle.verify(packageValue).failure());
     }
 
@@ -288,7 +290,7 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.SUBMIT, 92L, 0L, 0L, 0L, null, null);
         SemanticFramePackage packageValue = SemanticFramePackage.seal(92L, arena.seal());
         SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
-        require(packageValue.complete() && result.valid(),
+        require(packageValue.structurallyComplete() && result.valid(),
                 "indexed draw crossing adjacent ownership segments was rejected: " + result.failure());
     }
 
@@ -332,7 +334,7 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.PRESENT, 1L, 1L, 1L, 0L, null, null);
         arena.append(SemanticEventType.SUBMIT, 6L, 0L, 0L, 0L, null, null);
         SemanticFramePackage packageValue = SemanticFramePackage.seal(6L, arena.seal());
-        require(packageValue.complete(), "multi-lease texture package was rejected");
+        require(packageValue.structurallyComplete(), "multi-lease texture package was rejected");
         SemanticFrameAudit.Result audit = SemanticFrameAudit.audit(packageValue);
         require(audit.valid(), "multi-lease texture audit failed: " + audit.failure());
         require(packageValue.assets().size() >= 2, "binding leases were omitted from package asset ownership");
@@ -522,7 +524,7 @@ public final class SemanticPackageSelfTest {
         arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
         arena.append(SemanticEventType.SUBMIT, 62L, 0L, 0L, 0L, null, null);
         SemanticFramePackage packageValue = SemanticFramePackage.seal(62L, arena.seal());
-        require(packageValue.complete(), "load attachment fixture failed structural sealing");
+        require(packageValue.structurallyComplete(), "load attachment fixture failed structural sealing");
         SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
         require(!result.valid() && result.failure().contains("LOAD attachment"),
                 "load attachment without prior content witness was accepted");

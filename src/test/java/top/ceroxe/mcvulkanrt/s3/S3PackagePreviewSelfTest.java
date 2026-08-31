@@ -129,6 +129,7 @@ public final class S3PackagePreviewSelfTest {
                 "#version 330\\nvoid main() { gl_Position = vec4(0.0); }",
                 "#version 330\\nout vec4 Color; void main() { Color = vec4(1.0); }");
         arena.append(SemanticEventType.PIPELINE_PREPARE, 10L, 11L, 0L, 0L, pipeline, null);
+        arena.append(SemanticEventType.SHADER_PREPARE, 11L, 0L, 1L, 0L, shader, null);
         arena.append(SemanticEventType.PIPELINE_BIND, 9L, 10L, 11L, 12L, Long.valueOf(1L), binding);
         SemanticVertexBinding vertex = new SemanticVertexBinding(range, snapshot, 12, 0, -1, -1,
                 new SemanticVertexAttribute[]{new SemanticVertexAttribute("Position", 0, "RGB32_FLOAT")});

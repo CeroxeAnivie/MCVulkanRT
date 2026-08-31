@@ -107,13 +107,19 @@ public final class SemanticFramePackage {
     public long submitIndex() { return submitIndex; }
     public int eventCount() { return events.size(); }
     public boolean worldPackage() { return worldPackage; }
-    /** Completeness is dynamic because a read-through lease can be invalidated by a later write. */
+    /**
+     * A package is complete only after both structural validation and the independent
+     * parameter-level replay oracle succeed. The oracle result is cached, so consumers do
+     * not repeat the scan. Capture-thread telemetry that must remain cheap can use
+     * {@link #structurallyComplete()} explicitly; it is never a publication or execution gate.
+     */
     public boolean complete() {
-        // The production gate is intentionally bounded: all facts and
-        // ownership proofs are captured in the same immutable package, while
-        // the independent replay oracle is an observation of that package.
-        // Running it here as well would make ordinary mode pay a second full
-        // event scan and starve package admission under real draw volume.
+        if (!structurallyComplete()) return false;
+        return oracleVerification().valid();
+    }
+
+    /** Cheap bounded production check; deliberately weaker than {@link #complete()}. */
+    public boolean structurallyComplete() {
         if (!structurallyComplete || stabilizationFailure != null || !ownershipProof.valid()) return false;
         for (NativeReadLease lease : leases) if (!lease.readable()) return false;
         return true;

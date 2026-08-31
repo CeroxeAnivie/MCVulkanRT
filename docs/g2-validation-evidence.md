@@ -47,10 +47,11 @@ The FullObservation FPS values are intentionally not used as an A/B performance 
 
 ## G2-to-G3 Code Contract Closure
 
-The package boundary now has an explicit, cached independent-oracle gate. Structural
-`SemanticFramePackage.complete()` remains a bounded production check; any G3 admission
-must additionally pass `SemanticFramePackage.oracleVerification()`. This prevents a
-structurally complete but parameter-invalid package from reaching projection or execution.
+The package boundary now has an explicit, cached independent-oracle gate. `SemanticFramePackage.complete()`
+requires both the bounded structural check and a valid independent oracle result. Capture-thread
+telemetry that cannot pay the oracle scan uses the separately named `structurallyComplete()` check;
+publication and execution cannot use that weaker result. This prevents a structurally complete but
+parameter-invalid package from reaching projection or execution.
 
 The projection boundary is fail-closed for resource identity. A buffer descriptor must
 be present in the G2 package; binding ranges may not be used to infer or expand a missing
