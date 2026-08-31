@@ -44,3 +44,19 @@ observation deadline, the FullObservation run completed with:
   `history=0`, `deferred=0`, `transientLive=0`, replay dynamic pending `false`
 
 The FullObservation FPS values are intentionally not used as an A/B performance result.
+
+## G2-to-G3 Code Contract Closure
+
+The package boundary now has an explicit, cached independent-oracle gate. Structural
+`SemanticFramePackage.complete()` remains a bounded production check; any G3 admission
+must additionally pass `SemanticFramePackage.oracleVerification()`. This prevents a
+structurally complete but parameter-invalid package from reaching projection or execution.
+
+The projection boundary is fail-closed for resource identity. A buffer descriptor must
+be present in the G2 package; binding ranges may not be used to infer or expand a missing
+descriptor. Consumers therefore never guess resource facts.
+
+`SemanticPackagePublication` provides a versioned G2 publication attestation containing
+schema, package identity, event/digest metadata, ownership accounting, and oracle result.
+A clean consumer can compare the attestation against the received immutable package before
+projection. Publication is restricted to complete, oracle-verified packages.

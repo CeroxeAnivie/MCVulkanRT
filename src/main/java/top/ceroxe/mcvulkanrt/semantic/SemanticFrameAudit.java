@@ -27,7 +27,7 @@ public final class SemanticFrameAudit {
             inspect(type, ref0, counters, failure, seenLeases);
             inspect(type, ref1, counters, failure, seenLeases);
         });
-        SemanticReplayOracle.Result oracle = SemanticReplayOracle.verify(packageValue);
+        SemanticReplayOracle.Result oracle = packageValue.oracleVerification();
         String auditFailure = failure[0] != null ? failure[0] : oracle.failure();
         boolean valid = packageValue.complete() && auditFailure == null && oracle.valid();
         return new Result(valid, counters[0], counters[2], counters[3], auditFailure);

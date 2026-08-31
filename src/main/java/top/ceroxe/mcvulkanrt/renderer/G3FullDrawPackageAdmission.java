@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import top.ceroxe.mcvulkanrt.semantic.SemanticAssetView;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
+import top.ceroxe.mcvulkanrt.semantic.SemanticReplayOracle;
 import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.rt.renderer.api.AccelerationStructureBuildMode;
 import top.ceroxe.rt.renderer.api.AccelerationStructureResource;
@@ -44,6 +45,9 @@ public final class G3FullDrawPackageAdmission {
         Objects.requireNonNull(limits, "limits");
         if (!source.complete()) return Admission.rejected(source, "G2 package is incomplete: "
                 + source.firstRejectionReason());
+        SemanticReplayOracle.Result oracle = source.oracleVerification();
+        if (!oracle.valid()) return Admission.rejected(source, "G2 package oracle rejected: "
+                + oracle.failure());
         RendererApiPackageProjection.Result projection = RendererApiPackageProjection.project(source);
         return admit(projection, limits);
     }
@@ -61,6 +65,9 @@ public final class G3FullDrawPackageAdmission {
         Objects.requireNonNull(persistentPlanner, "persistentPlanner");
         if (!source.complete()) return Admission.rejected(source, "G2 package is incomplete: "
                 + source.firstRejectionReason());
+        SemanticReplayOracle.Result oracle = source.oracleVerification();
+        if (!oracle.valid()) return Admission.rejected(source, "G2 package oracle rejected: "
+                + oracle.failure());
         RendererApiPackageProjection.Result projection = RendererApiPackageProjection.project(source);
         if (!projection.frame().complete()) return admit(projection, limits);
         RendererApiResourceTable working = persistentResources.snapshotAll();
