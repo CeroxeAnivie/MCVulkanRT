@@ -70,3 +70,12 @@ summary.
 Render-pass facts now include explicit per-color resolve target IDs and attachment mip/layer
 subresource coordinates. A resolve flag must agree with the presence of resolve targets; unknown
 or contradictory values are rejected before projection.
+
+The remaining raster and lifetime gaps are now closed in code: pipeline facts carry front-face,
+stencil, multisample and provenance fields; the projection maps those captured values and rejects
+unknown state. The 26.2 OpenGL host has no configurable fields for these states, so its physical
+defaults are recorded at capture (rather than reintroduced as projection defaults). Resolve is
+marked known only for single-sample attachments; multisample passes reject until a host resolve
+descriptor is available. Package strings use bounded explicit UTF-8 bytes with strict decoding,
+and RendererAPI resource retirement now requires an exact generation consumer acknowledgement.
+`SemanticResourceRetirement` provides the bounded, independently tested lifetime ledger.

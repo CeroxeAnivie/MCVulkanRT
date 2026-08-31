@@ -531,8 +531,34 @@ final class RendererApiPackageProjection {
             return new PipelineState(facts.location(), shader,
                     vertexBindings, enumValue(PipelineState.PrimitiveTopology.class, facts.topology()),
                     new PipelineState.RasterState(enumValue(PipelineState.PolygonMode.class, facts.polygonMode()),
-                    facts.cull(), PipelineState.FrontFace.COUNTER_CLOCKWISE, Optional.empty(),
-                    new PipelineState.MultisampleState(1, false, false)), colors, depth);
+                    facts.cull(), enumValue(PipelineState.FrontFace.class, facts.frontFace()),
+                    stencil(facts.stencil()), new PipelineState.MultisampleState(facts.sampleCount(),
+                            facts.alphaToCoverage(), facts.sampleShading())), colors, depth);
+        }
+
+        private static Optional<PipelineState.StencilState> stencil(String value) {
+            if (value == null || value.isBlank() || "UNKNOWN".equals(value)) {
+                throw new IllegalArgumentException("captured stencil state is unavailable");
+            }
+            if ("DISABLED".equals(value)) return Optional.empty();
+            String[] fields = value.split("\\|", -1);
+            if (fields.length != 7) throw new IllegalArgumentException("captured stencil state is malformed");
+            return Optional.of(new PipelineState.StencilState(
+                    compareOperation(fields[0]), boundedByte(fields[1], "stencil reference"),
+                    boundedByte(fields[2], "stencil compare mask"), boundedByte(fields[3], "stencil write mask"),
+                    enumValue(PipelineState.StencilOperation.class, fields[4]),
+                    enumValue(PipelineState.StencilOperation.class, fields[5]),
+                    enumValue(PipelineState.StencilOperation.class, fields[6])));
+        }
+
+        private static int boundedByte(String value, String name) {
+            try {
+                int parsed = Integer.parseInt(value);
+                if (parsed < 0 || parsed > 255) throw new NumberFormatException();
+                return parsed;
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException(name + " is out of bounds", invalid);
+            }
         }
 
         /** Preserve linked G2 reflection at the G3 boundary instead of replacing it with an empty
