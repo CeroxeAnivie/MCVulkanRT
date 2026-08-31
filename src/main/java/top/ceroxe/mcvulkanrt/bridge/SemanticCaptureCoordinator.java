@@ -23,6 +23,8 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.OptionalDouble;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -54,6 +56,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticOwnedRangeSet;
 import top.ceroxe.mcvulkanrt.semantic.SemanticOwnershipBinding;
 import top.ceroxe.mcvulkanrt.semantic.SemanticOwnershipSnapshot;
 import top.ceroxe.mcvulkanrt.semantic.SemanticShaderInterface;
+import top.ceroxe.mcvulkanrt.semantic.SemanticShaderSourceFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticScissorFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticStageInterfaceFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticSourceWitness;
@@ -94,8 +97,11 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
      * submit burst while the fixed seal pool drains it.  Overflow remains a
      * hard rejection; it is never converted into silent latest-only loss.
      */
-    private static final int QUEUE_CAPACITY = 4096;
-    private static final long MAX_PENDING_BYTES = 512L << 20;
+    private static final int QUEUE_CAPACITY = 32;
+    /** Hard cap for one immutable package; an oversized world interval is rejected before G3. */
+    private static final long MAX_PACKAGE_BYTES = 128L << 20;
+    /** Aggregate cap for queued and in-flight package arenas. */
+    private static final long MAX_PENDING_BYTES = 256L << 20;
     /*
      * Sealing is a throughput service for the descriptor stream.  Each world
      * interval can contain millions of draw facts and every queued package
@@ -107,7 +113,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     /* Keep enough bounded reducer lanes to drain the world stream; payloads
      * are immutable read-through leases, so this no longer creates a copy
      * storm on the render thread. */
-    private static final int SEAL_WORKERS = Math.max(1, Math.min(8,
+    private static final int SEAL_WORKERS = Math.max(1, Math.min(2,
             Runtime.getRuntime().availableProcessors()));
     private static final int AUDIT_QUEUE_CAPACITY = 1;
     private static final int MAX_INDIRECT_DRAWS = 1_000_000;
@@ -177,6 +183,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     private final Map<Integer, SemanticShaderInterface> linkedShaderInterfaces = new HashMap<>();
     private final Map<Integer, SemanticPipelineBindingFacts> pipelineBindingFacts = new HashMap<>();
     private final Map<String, String> shaderSources = new HashMap<>();
+    private final Map<String, SemanticShaderSourceFacts> shaderSourceFacts = new HashMap<>();
     private final Map<Integer, SemanticShaderInterface> pendingShaderInterfaces = new HashMap<>();
     private final Map<Integer, ArrayList<Integer>> pendingPipelineEvents = new HashMap<>();
     private final Map<String, ArrayList<Integer>> pendingPipelineSignatureEvents = new HashMap<>();
@@ -197,6 +204,9 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     private long partialTextureDiagnostics;
     private long vertexOwnershipDiagnostics;
     private long pipelineDiagnostics;
+    private long partialBufferWriteDiagnostics;
+    private long indexPayloadDiagnostics;
+    private final Set<Long> indexPayloadDiagnosticBuffers = new HashSet<>();
     private Thread captureThread;
     private volatile boolean started;
     private boolean worldActive;
@@ -785,14 +795,24 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void shaderExecutablePrepared(Identifier shader, ShaderType type, ShaderDefines defines, String source) {
         onCaptureThread();
+        if (shader == null || type == null || defines == null || source == null) {
+            reject("shader source facts are incomplete");
+            return;
+        }
+        SemanticShaderSourceFacts sourceFacts = new SemanticShaderSourceFacts(
+                shader.toString(), type.name(), defines.toString(), "main", source);
+        if (!sourceFacts.complete()) {
+            reject("shader source facts exceed the bounded contract");
+            return;
+        }
         String sourceKey = shader.toString() + "|" + type.name();
         if (!shaderSources.containsKey(sourceKey) && shaderSources.size() >= MAX_SEMANTIC_CACHE_ENTRIES) {
             reject("shader source cache bound exceeded");
             return;
         }
         shaderSources.put(sourceKey, source);
-        append(SemanticEventType.SHADER_PREPARE, type.ordinal(), 0L, 0L, 0L,
-                shader.toString() + "\n" + defines + "\n" + source, null);
+        shaderSourceFacts.put(sourceKey, sourceFacts);
+        append(SemanticEventType.SHADER_PREPARE, type.ordinal(), 0L, 0L, 0L, sourceFacts, null);
         resolvePendingShaderInterfaces();
     }
 
@@ -1311,6 +1331,25 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         // writes, avoiding the old per-bind snapshot/index-range scan.
         SemanticOwnershipBinding ownership = value == null ? null
                 : cachedOwnershipBinding(bufferId, 0L, size, resource);
+        if (HIGH_OBSERVATION && value != null && size >= 1024L && ownership != null
+                && indexPayloadDiagnostics < 16L && indexPayloadDiagnosticBuffers.add(bufferId)) {
+            indexPayloadDiagnostics++;
+            try {
+                SemanticOwnedRange[] segments = ownership.snapshot().segments();
+                if (segments.length > 0 && segments[0].complete() && segments[0].lease().length() >= 2L) {
+                    java.nio.ByteBuffer bytes = segments[0].lease().openReadOnly();
+                    int p = bytes.position();
+                    int first = bytes.get(p) & 0xff;
+                    int second = bytes.get(p + 1) & 0xff;
+                    int little = first | (second << 8);
+                    int big = (first << 8) | second;
+                    LOGGER.info("G2 index payload sample buffer={} size={} encoding={} bytes={}:{} shortLE={} shortBE={} lease={}",
+                            bufferId, size, indexType, first, second, little, big, segments[0].lease().kind());
+                }
+            } catch (RuntimeException ignored) {
+                LOGGER.info("G2 index payload sample unavailable buffer={} size={} encoding={}", bufferId, size, indexType);
+            }
+        }
         append(SemanticEventType.INDEX_BIND, passId(pass), bufferId,
                 indexEncoding, 0L,
                 size, generation,
@@ -1451,6 +1490,10 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         if (!payload.readable()) reject(payload.failureReason());
         ResourceState state = state(destination.buffer());
         long writeLength = source.remaining();
+        if (HIGH_OBSERVATION && writeLength < destination.length() && partialBufferWriteDiagnostics++ < 32L) {
+            LOGGER.info("G2 partial buffer write buffer={} offset={} sourceBytes={} destinationSliceBytes={} generation={}",
+                    id(destination.buffer()), destination.offset(), writeLength, destination.length(), state.generation);
+        }
         state.contentLease = payload;
         state.contentOffset = destination.offset();
         state.contentFingerprint = contentToken(state.contentFingerprint ^ payload.contentFingerprint(), state.generation);
@@ -1748,15 +1791,47 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     public void directDraw(BorrowedRenderPassView pass, int baseVertex, int firstIndex, int count,
             IndexType indexType, int instanceCount, int firstInstance) {
         onCaptureThread();
+        observeCurrentVertexStateIfMissing(pass);
         validateDrawInputs(pass);
         appendDirectDraw(passId(pass), baseVertex, firstIndex, count,
                 indexType == null ? -1 : indexType.ordinal(), instanceCount, firstInstance);
+    }
+
+    /**
+     * Some backend draw paths update the render-pass arrays as part of their
+     * setup and do not call the public binding entry point.  At the physical
+     * draw boundary the arrays are still borrowed and authoritative, so take
+     * one bounded pass-local observation if no non-null vertex binding has
+     * reached the dedup state.  This never invents a buffer and is suppressed
+     * after the first effective bind per slot.
+     */
+    private void observeCurrentVertexStateIfMissing(BorrowedRenderPassView pass) {
+        if (pass == null) return;
+        BindingDedupState dedup = passBindingDedup.get(pass);
+        if (dedup == null) return;
+        GpuBufferSlice[] current = pass.mcvulkanrt$vertexBuffers();
+        if (current == null) return;
+        int limit = Math.min(current.length, Long.SIZE);
+        com.mojang.blaze3d.pipeline.RenderPipeline pipeline = pass.mcvulkanrt$pipelineDescription();
+        com.mojang.blaze3d.vertex.VertexFormat[] required = pipeline == null
+                ? null : pipeline.getVertexFormatBindings();
+        for (int slot = 0; slot < limit; slot++) {
+            // A draw may have one required slot observed while another required
+            // slot was installed by an internal backend path. Reconcile each
+            // required slot independently; checking only hasBoundVertex()
+            // loses that state and produces a package with an incomplete draw.
+            if (required != null && (slot >= required.length || required[slot] == null)) continue;
+            if (required != null && dedup.hasBoundVertexSlot(slot)) continue;
+            GpuBufferSlice value = current[slot];
+            if (value != null) vertexBufferBound(pass, slot, value);
+        }
     }
 
     @Override
     public void multiDraw(BorrowedRenderPassView pass, IndexType indexType, PointerBuffer firstIndexOffsets,
             IntBuffer counts, IntBuffer vertexOffsets, int drawCount) {
         onCaptureThread();
+        observeCurrentVertexStateIfMissing(pass);
         validateDrawInputs(pass);
         if (drawCount < 0 || drawCount > MAX_INDIRECT_DRAWS || counts == null || vertexOffsets == null
                 || counts.remaining() < drawCount || vertexOffsets.remaining() < drawCount
@@ -1780,6 +1855,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     public void indirectDraw(BorrowedRenderPassView pass, IndexType indexType, GpuBuffer commands, long offset,
             int drawCount) {
         onCaptureThread();
+        observeCurrentVertexStateIfMissing(pass);
         validateDrawInputs(pass);
         if (drawCount < 0 || drawCount > MAX_INDIRECT_DRAWS) {
             reject("indirect draw count exceeds the bounded decoder");
@@ -1871,13 +1947,15 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             worldEndRequested = false;
             sealInFlight.incrementAndGet();
             long retainedBytes = frozen.retainedBytesEstimate();
-            boolean reserved = reservePendingBytes(retainedBytes);
+            boolean oversized = retainedBytes > MAX_PACKAGE_BYTES;
+            boolean reserved = !oversized && reservePendingBytes(retainedBytes);
             if (!reserved || !pending.offer(frame)) {
                 if (reserved) pendingBytes.addAndGet(-retainedBytes);
                 sealInFlight.decrementAndGet();
                 dropped.incrementAndGet();
-                publishOrdered(frame.sequence(), SemanticFramePackage.rejected(Math.max(0L, submitIndex),
-                        "semantic worker queue overflow"), 0L);
+                String reason = oversized ? "semantic package byte bound exceeded: " + retainedBytes
+                        : "semantic worker queue overflow";
+                publishOrdered(frame.sequence(), SemanticFramePackage.rejected(Math.max(0L, submitIndex), reason), 0L);
                 if (HIGH_OBSERVATION) LOGGER.warn("G2 package rejected: worker queue overflow submit={}", submitIndex);
             }
         }
@@ -3274,6 +3352,18 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             vertexGenerations[slot] = generation;
             vertexFacts[slot] = facts;
             return true;
+        }
+
+        private boolean hasBoundVertex() {
+            for (int slot = 0; slot < vertexSeen.length; slot++) {
+                if (vertexSeen[slot] && vertexBufferIds[slot] > 0L) return true;
+            }
+            return false;
+        }
+
+        private boolean hasBoundVertexSlot(int slot) {
+            return slot >= 0 && slot < vertexSeen.length && vertexSeen[slot]
+                    && vertexBufferIds[slot] > 0L;
         }
 
         private boolean indexChanged(long bufferId, long encoding, long size, long generation) {

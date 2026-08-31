@@ -40,6 +40,9 @@ public record SemanticTextureInput(long resourceId, long generation, long conten
     /** Package-local immutable array view used by the worker reducer. */
     NativeReadLease[] leasesView() { return leases; }
 
+    /** Package-local immutable array view used by the replay oracle. */
+    SemanticTextureCoverage[] coverageView() { return coverage; }
+
     /** Compatibility accessor for single-range callers; new code must use leases(). */
     public NativeReadLease lease() {
         return leases.length == 0 ? null : leases[0];

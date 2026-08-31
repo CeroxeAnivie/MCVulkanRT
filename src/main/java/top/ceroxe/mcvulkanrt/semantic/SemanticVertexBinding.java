@@ -43,6 +43,9 @@ public record SemanticVertexBinding(SemanticBufferRange declaredRange, SemanticO
 
     public SemanticOwnedRange[] witnesses() { return ownership.segments(); }
 
+    /** Package-local immutable array view used by the replay and audit workers. */
+    SemanticOwnedRange[] witnessesView() { return ownership.segmentsView(); }
+
     public boolean complete() {
         // The declared GpuBufferSlice is a binding envelope, not proof that
         // every byte in it is read by the draw.  The oracle proves the exact

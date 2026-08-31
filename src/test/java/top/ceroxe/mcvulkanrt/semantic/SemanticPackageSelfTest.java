@@ -12,6 +12,8 @@ public final class SemanticPackageSelfTest {
         testCompletePackageAndReplay();
         testLeaseInvalidationFailsClosed();
         testReadThroughLeaseFailsClosedOnRevisionChange();
+        testReadThroughLeasePreservesSourcePosition();
+        testReadThroughLeaseStabilizationPreservesByteOrder();
         testAttachmentlessRenderPassIsComplete();
         testRangeLeaseInvalidation();
         testRejectionCannotComplete();
@@ -27,6 +29,11 @@ public final class SemanticPackageSelfTest {
         testTextureRepeatAddressing();
         testStageInterfaceContractIsBounded();
         testStageInterfaceSourceParser();
+        testDirectDrawRequiresPresent();
+        testRenderPassIdentityIsRequired();
+        testShaderSourceFactsAreStructured();
+        testPipelineSourceMatchesShaderWitness();
+        testLoadAttachmentNeedsContentWitness();
         System.out.println("SEMANTIC_PACKAGE_OK");
     }
 
@@ -113,6 +120,32 @@ public final class SemanticPackageSelfTest {
         require(!lease.readable(), "invalidated read-through lease remained readable");
         require(lease.contentFingerprint() == 0L, "invalidated lease exposed a content fingerprint");
         require(fingerprint != 0L, "fresh lease did not produce a fingerprint");
+    }
+
+    private static void testReadThroughLeasePreservesSourcePosition() {
+        NativeReadLease.State state = new NativeReadLease.State();
+        ByteBuffer source = ByteBuffer.allocate(12).order(ByteOrder.nativeOrder());
+        source.position(4);
+        source.putFloat(1.25f).putFloat(-2.5f);
+        source.position(4);
+        NativeReadLease lease = NativeReadLease.readThrough(source, state, 0L, 8);
+        require(Float.floatToIntBits(lease.readFloatAt(0)) == Float.floatToIntBits(1.25f),
+                "zero-copy float read ignored the source position");
+        require(Float.floatToIntBits(lease.readFloatAt(4)) == Float.floatToIntBits(-2.5f),
+                "zero-copy second float read ignored the source position");
+        require(lease.readIntAt(0) != 0, "zero-copy integer read lost the source bytes");
+    }
+
+    private static void testReadThroughLeaseStabilizationPreservesByteOrder() {
+        NativeReadLease.State state = new NativeReadLease.State();
+        ByteBuffer source = ByteBuffer.allocate(2).order(ByteOrder.nativeOrder());
+        source.putShort((short) 44).flip();
+        NativeReadLease lease = NativeReadLease.readThrough(source, state, 0L, 2);
+        require(lease.stabilizeInPlace(), "read-through lease did not stabilize");
+        require(lease.kind() == NativeReadLease.Kind.OWNED_COPY,
+                "stabilized lease did not become owned");
+        require(lease.readUnsignedShortAt(0) == 44,
+                "stabilized index payload changed byte order");
     }
 
     private static void testRejectionCannotComplete() {
@@ -403,6 +436,97 @@ public final class SemanticPackageSelfTest {
         }
     }
 
+    private static void testDirectDrawRequiresPresent() {
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.DIRECT_DRAW, 41L, 0L, 0L, 0L, -1L, 1L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 41L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage packageValue = SemanticFramePackage.seal(41L, arena.seal());
+        require(!packageValue.complete(), "direct draw without present was accepted as complete");
+        require(!SemanticReplayOracle.verify(packageValue).valid(),
+                "independent oracle accepted direct draw without a render pass");
+    }
+
+    private static void testRenderPassIdentityIsRequired() {
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 0L, 0L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[0], 0L,
+                        new long[0], 0L, true, true, false), null);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 42L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage packageValue = SemanticFramePackage.seal(42L, arena.seal());
+        require(!packageValue.complete(), "zero render-pass identity was accepted");
+        require(!SemanticReplayOracle.verify(packageValue).valid(),
+                "independent oracle accepted zero render-pass identity");
+    }
+
+    private static void testShaderSourceFactsAreStructured() {
+        SemanticShaderSourceFacts source = new SemanticShaderSourceFacts(
+                "test:shader", "VERTEX", "FOG=true", "main",
+                "#version 330\nvoid main() { gl_Position = vec4(0.0); }");
+        require(source.complete() && source.stableHash() != 0L,
+                "valid shader source facts were rejected");
+        SemanticEventArena valid = new SemanticEventArena();
+        valid.append(SemanticEventType.SHADER_PREPARE, 0L, 0L, 0L, 0L, source, null);
+        valid.append(SemanticEventType.SUBMIT, 43L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage validPackage = SemanticFramePackage.seal(43L, valid.seal());
+        require(validPackage.complete() && SemanticReplayOracle.verify(validPackage).valid(),
+                "structured shader source facts were not accepted");
+
+        SemanticEventArena invalid = new SemanticEventArena();
+        invalid.append(SemanticEventType.SHADER_PREPARE, 0L, 0L, 0L, 0L,
+                "shader\nDEFINES\nsource", null);
+        invalid.append(SemanticEventType.SUBMIT, 44L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage invalidPackage = SemanticFramePackage.seal(44L, invalid.seal());
+        require(!invalidPackage.complete() && !SemanticReplayOracle.verify(invalidPackage).valid(),
+                "opaque shader source facts were accepted");
+    }
+
+    private static void testPipelineSourceMatchesShaderWitness() {
+        SemanticEventArena arena = new SemanticEventArena();
+        SemanticRenderPassFacts pass = new SemanticRenderPassFacts(0, 0, 1, 1,
+                new long[0], 0L, new long[0], 0L, true, true, false);
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 51L, 0L, 0L, 0L, pass, null);
+        SemanticPipelineFacts pipeline = testPipelineFacts();
+        String vertex = "#version 330\\nvoid main() { gl_Position = vec4(0.0); }";
+        String fragment = "#version 330\\nout vec4 Color; void main() { Color = vec4(1.0); }";
+        arena.append(SemanticEventType.SHADER_PREPARE, 0L, 0L, 0L, 0L,
+                new SemanticShaderSourceFacts("test:vertex", "VERTEX", "", "main", vertex), null);
+        arena.append(SemanticEventType.SHADER_PREPARE, 1L, 0L, 0L, 0L,
+                new SemanticShaderSourceFacts("test:fragment", "FRAGMENT", "", "main", fragment), null);
+        arena.append(SemanticEventType.PIPELINE_PREPARE, 10L, 11L, 0L, 0L, pipeline, null);
+        SemanticShaderInterface shader = new SemanticShaderInterface(
+                new String[0], new int[0], new int[0], new int[0], new int[0], new int[0], new int[0],
+                new String[0], new int[0], new int[0], 12L);
+        SemanticPipelineBindingFacts mismatched = new SemanticPipelineBindingFacts(pipeline, shader,
+                SemanticStageInterfaceFacts.empty(), vertex + " mismatch", fragment);
+        arena.append(SemanticEventType.PIPELINE_BIND, 51L, 10L, 11L, 12L, Long.valueOf(0L), mismatched);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 51L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage packageValue = SemanticFramePackage.seal(51L, arena.seal());
+        require(!SemanticReplayOracle.verify(packageValue).valid(),
+                "pipeline source mismatch was accepted by independent oracle");
+    }
+
+    private static void testLoadAttachmentNeedsContentWitness() {
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.TEXTURE_CREATE, 61L, 0L, 1L, 1L,
+                new SemanticTextureDescription(0, "RGBA8", 4, 1, 1, 1, 1, 1,
+                        "TEXTURE_2D", "COLOR"), null);
+        arena.append(SemanticEventType.RESOURCE_GENERATION, 61L, 1L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 62L, 1L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[]{61L}, 0L,
+                        new long[]{0L}, 0L, true, true, false), null);
+        arena.append(SemanticEventType.ATTACHMENT_CHECKPOINT, 61L, 1L, 1L, 62L,
+                new SemanticAttachmentFacts(61L, 1L, true, 3L, 62L, 4L, 1L), null);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 62L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage packageValue = SemanticFramePackage.seal(62L, arena.seal());
+        require(packageValue.complete(), "load attachment fixture failed structural sealing");
+        SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
+        require(!result.valid() && result.failure().contains("LOAD attachment"),
+                "load attachment without prior content witness was accepted");
+    }
+
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
@@ -417,6 +541,8 @@ public final class SemanticPackageSelfTest {
         SemanticShaderInterface shader = new SemanticShaderInterface(
                 new String[0], new int[0], new int[0], new int[0], new int[0], new int[0], new int[0],
                 new String[0], new int[0], new int[0], 12L);
-        return new SemanticPipelineBindingFacts(pipeline, shader, SemanticStageInterfaceFacts.empty());
+        return new SemanticPipelineBindingFacts(pipeline, shader, SemanticStageInterfaceFacts.empty(),
+                "#version 330\\nvoid main() { gl_Position = vec4(0.0); }",
+                "#version 330\\nout vec4 Color; void main() { Color = vec4(1.0); }");
     }
 }

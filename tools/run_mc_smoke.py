@@ -45,6 +45,7 @@ MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
 DEFAULT_WIDTH = 2560
 DEFAULT_HEIGHT = 1440
 WORLD_STARTUP_TIMEOUT_SECONDS = 90.0
+G3_EARLY_FAILURE_LIMIT = 10
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 DEFAULT_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_CANDIDATE_NAME = "MCVulkanRT-0.1.0.jar"
@@ -214,6 +215,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     trace_path = None
     if args.high_observation and runtime_requested:
         trace_path = Path(tempfile.gettempdir()) / f"mcvulkanrt-semantic-{uuid.uuid4().hex}.trace"
+    disable_jvmci = os.environ.get("MCVULKANRT_DISABLE_JVMCI", "").lower() in {"1", "true", "yes"}
+    jvmci_override = (["-XX:-UseJVMCICompiler", "-XX:-UseJVMCINativeLibrary", "-XX:TieredStopAtLevel=1",
+                       "-XX:CompileCommand=exclude,org.lwjgl.system.MemoryUtil::memAddress0",
+                       "-XX:CompileCommand=exclude,sun.misc.Unsafe::getLong"]
+                      if disable_jvmci else [])
     command = [
         str(java),
         "-Dfile.encoding=UTF-8",
@@ -234,6 +240,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         "-XX:+UnlockExperimentalVMOptions",
         "-XX:-UseJVMCICompiler",
         *jvm_metadata,
+        # Keep the opt-in override after version metadata so a GraalVM metadata flag cannot
+        # silently re-enable JVMCI for a retry after a VM/compiler crash.
+        *jvmci_override,
         metadata["mainClass"],
         *game_args,
     ]
@@ -673,6 +682,11 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
             final_log = read_new_log(log_path, log_offset)
             if process.poll() is not None:
                 return print_failure(args.gate_stage, "clientExitedBeforeSmokeWindow", final_log, output_path, audit, jfr_path)
+            early = g3_early_failure_reason(args.gate_stage, final_log)
+            if early:
+                return stop_early_for_diagnosis(process, java, recording_name, jfr_path, audit,
+                                                output_path, log_path, log_offset, args.gate_stage,
+                                                early, final_log)
             if world_entry_reason(final_log, args.username) == "":
                 joined_at = time.monotonic()
                 deadline = joined_at + args.timeout
@@ -686,6 +700,11 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
             final_log = read_new_log(log_path, log_offset)
             if process.poll() is not None:
                 return print_failure(args.gate_stage, "clientExitedDuringSmokeWindow", final_log, output_path, audit, jfr_path)
+            early = g3_early_failure_reason(args.gate_stage, final_log)
+            if early:
+                return stop_early_for_diagnosis(process, java, recording_name, jfr_path, audit,
+                                                output_path, log_path, log_offset, args.gate_stage,
+                                                early, final_log)
             time.sleep(0.25)
         dump_jfr_recording(java, process.pid, recording_name, jfr_path)
         audit.capture_final_memory()
@@ -711,6 +730,34 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
             dump_jfr_recording(java, process.pid, recording_name, jfr_path)
             audit.capture_final_memory()
             shutdown_process(process)
+
+
+def g3_early_failure_reason(stage: str, log: str) -> str:
+    """Stop only a G3 run when repeated package failures prove a fast feedback loop is needed."""
+    if stage != "g3":
+        return ""
+    count = sum(1 for line in log.splitlines() if "G3 package execution failed closed" in line)
+    return f"g3EarlyFailureThreshold:count={count}:limit={G3_EARLY_FAILURE_LIMIT}" \
+        if count > G3_EARLY_FAILURE_LIMIT else ""
+
+
+def stop_early_for_diagnosis(process: subprocess.Popen, java: Path, recording_name: str,
+                             jfr_path: Path, audit: RuntimeAudit, output_path: Path,
+                             log_path: Path, log_offset: int, stage: str, reason: str,
+                             final_log: str) -> int:
+    """Persist the same evidence as a normal run before ending a known-failing G3 process."""
+    print(f"g3_early_stop={{reason={reason}}}")
+    dump_jfr_recording(java, process.pid, recording_name, jfr_path)
+    audit.capture_final_memory()
+    memory_path = audit.write(None)
+    shutdown_process(process)
+    final_log = read_new_log(log_path, log_offset)
+    launcher_log = output_path.read_text(encoding="utf-8", errors="replace") \
+        if output_path.is_file() else ""
+    combined_log = final_log + "\n" + launcher_log
+    print(f"memory_audit_path={memory_path}")
+    print(f"jfr_result={'ready' if jfr_path.is_file() and jfr_path.stat().st_size > 0 else 'missing'}")
+    return print_failure(stage, reason, combined_log, output_path, audit, jfr_path)
 
 
 def smoke_reason(stage: str, log: str, audit: RuntimeAudit, jfr_path: Path,

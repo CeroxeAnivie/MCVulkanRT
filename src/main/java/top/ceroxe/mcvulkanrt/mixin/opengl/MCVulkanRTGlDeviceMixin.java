@@ -97,6 +97,15 @@ public abstract class MCVulkanRTGlDeviceMixin {
 
     @Inject(
             method = "createBuffer(Ljava/util/function/Supplier;ILjava/nio/ByteBuffer;)Lcom/mojang/blaze3d/buffers/GpuBuffer;",
+            at = @At("HEAD"),
+            remap = false)
+    private void mcvulkanrt$initializedBufferCreateStarted(Supplier<String> label, int usage, ByteBuffer data,
+            CallbackInfoReturnable<GpuBuffer> callback) {
+        BorrowedCaptureRuntime.get().bufferCreationStarted(data);
+    }
+
+    @Inject(
+            method = "createBuffer(Ljava/util/function/Supplier;ILjava/nio/ByteBuffer;)Lcom/mojang/blaze3d/buffers/GpuBuffer;",
             at = @At("RETURN"),
             remap = false)
     private void mcvulkanrt$initializedBufferCreated(Supplier<String> label, int usage, ByteBuffer data,
@@ -112,6 +121,7 @@ public abstract class MCVulkanRTGlDeviceMixin {
     @Inject(method = "close", at = @At("TAIL"), remap = false)
     private void mcvulkanrt$deviceClosed(CallbackInfo callback) {
         BorrowedCaptureRuntime.get().resourceOwnerClosed(this, CaptureResourceKind.DEVICE);
+        top.ceroxe.mcvulkanrt.renderer.G3PackageRuntime.current().close();
         // The device close is part of the terminal ownership interval and
         // must be visible in the final aggregate before it is flushed.
         BorrowedCaptureRuntime.get().flushTerminalSummary();

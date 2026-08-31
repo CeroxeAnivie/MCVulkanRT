@@ -17,6 +17,16 @@ dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings files('gradle/mappings/minecraft-26.2-empty-named.jar')
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+
+    // G3 uses the public Maven Central 3.1.13 contract exclusively.
+    // G1/G2 remain API-neutral; only the isolated renderer package imports these types.
+    compileOnly "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+    testImplementation "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+    testImplementation "top.ceroxe.rt:renderer-core:${project.rt_renderer_version}"
+    testRuntimeOnly "top.ceroxe.rt:renderer-nvidia:${project.rt_renderer_version}"
+    include "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
+    include "top.ceroxe.rt:renderer-core:${project.rt_renderer_version}"
+    include "top.ceroxe.rt:renderer-nvidia:${project.rt_renderer_version}"
 }
 
 java {
@@ -95,6 +105,110 @@ tasks.register('s3PackagePreviewSelfTest', JavaExec) {
     mainClass = 'top.ceroxe.mcvulkanrt.s3.S3PackagePreviewSelfTest'
 }
 
+tasks.register('g3PackageProjectionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies that G3 rejects incomplete G2 packages at its package-only boundary.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiPackageProjectionSelfTest'
+}
+
+tasks.register('g3Stage1SingleTriangleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the package-only G3 stage 1 single-triangle scene contract.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3Stage1SingleTriangleSelfTest'
+}
+
+tasks.named('check') { dependsOn tasks.named('g3Stage1SingleTriangleSelfTest') }
+
+tasks.register('g3RetainedSceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies retained BLAS/TLAS identity and rollback lifecycle.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3RetainedSceneSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3RetainedSceneSelfTest') }
+
+tasks.register('g3MultiGeometryAbiSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies multi-geometry BLAS metadata and shader-index ABI.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryAbiSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3MultiGeometryAbiSelfTest') }
+
+tasks.register('g3MultiGeometryApiNativeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the optional hardware stage-4 multi-geometry RTAPI execution gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryApiNativeSelfTest'
+}
+
+tasks.register('g3GenerationLifecycleApiNativeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the optional hardware stage-5 AS dependency retirement gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryApiNativeSelfTest'
+    systemProperty 'mcvulkanrt.g3.stage5.native', 'true'
+}
+
+tasks.register('g3GenerationLifecycleSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies evidence-gated resource generation retirement and rollback.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3GenerationLifecycleSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3GenerationLifecycleSelfTest') }
+
+tasks.register('g3FullDrawPackageAdmissionSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies bounded stage-6 full-draw package admission from the G2 source.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawPackageAdmissionSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3FullDrawPackageAdmissionSelfTest') }
+
+tasks.register('g3FullDrawBatchNativeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the optional hardware stage-6 bounded full-draw batch gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawBatchNativeSelfTest'
+}
+
+tasks.register('g3FullDrawTraceNativeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the optional hardware stage-6 bounded TLAS/trace/output gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawTraceNativeSelfTest'
+}
+
+tasks.register('g3ProceduralGraphicsApiNativeSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the optional hardware gate for generic vertexless procedural graphics.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3ProceduralGraphicsApiNativeSelfTest'
+}
+
+tasks.register('g3ExecutionEvidenceSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the fail-closed RendererAPI execution evidence gate.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3ExecutionEvidenceSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3ExecutionEvidenceSelfTest') }
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Verifies G1 physical coverage and rejects deferred/copying capture mechanisms.'
@@ -152,8 +266,10 @@ tasks.register('verifyBorrowedCaptureSources') {
         }
         def captureSourceFiles = []
         captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/capture').matching { include '**/*.java' }.files)
-        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/mixin').matching { include '**/*.java' }.files)
-        captureSourceFiles.add(file('src/main/java/top/ceroxe/mcvulkanrt/MCVulkanRTClient.java'))
+        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/mixin').matching {
+            include '**/*.java'
+            // G3 host-boundary hooks are intentionally absent through stage 5.
+        }.files)
         def captureSources = captureSourceFiles.collect { it.getText('UTF-8') }.join('\n')
         [
                 'System.arraycopy', 'Arrays.copyOf', 'ByteBuffer.allocate', 'MemoryUtil.memAlloc',
@@ -172,7 +288,7 @@ tasks.register('verifyBorrowedCaptureSources') {
 
 tasks.register('verifyCaptureCandidate') {
     group = 'verification'
-    description = 'Checks that the remapped candidate contains only the complete G1 relay.'
+    description = 'Checks that the remapped candidate contains the complete G1/G2 relay and pre-runtime G3 stage gates.'
     dependsOn tasks.named('remapJar')
     doLast {
         def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
@@ -204,17 +320,19 @@ tasks.register('verifyCaptureCandidate') {
                     'top/ceroxe/mcvulkanrt/bridge/SemanticCaptureCoordinator.class',
                     'top/ceroxe/mcvulkanrt/semantic/SemanticFramePackage.class',
                     'top/ceroxe/mcvulkanrt/semantic/SemanticEventArena.class',
-                    'top/ceroxe/mcvulkanrt/semantic/NativeReadLease.class'
+                    'top/ceroxe/mcvulkanrt/semantic/NativeReadLease.class',
+                    'top/ceroxe/mcvulkanrt/renderer/G3Stage1SingleTriangle.class',
+                    'top/ceroxe/mcvulkanrt/renderer/G3RetainedScene.class',
+                    'top/ceroxe/mcvulkanrt/renderer/G3MultiGeometryAbi.class',
             ]
             required.each { path ->
                 if (archive.getEntry(path) == null) throw new GradleException("G1 candidate is missing ${path}")
             }
             def forbidden = archive.entries().find { entry ->
-                        entry.name.startsWith('top/ceroxe/mcvulkanrt/renderer/')
-                        || entry.name.contains('RendererApi')
-                        || entry.name.startsWith('mcvulkanrt/rtpack/')
+                        entry.name.startsWith('top/ceroxe/mcvulkanrt/legacy/')
+                        || entry.name.startsWith('mcvulkanrt/legacy-rtpack/')
             }
-            if (forbidden != null) throw new GradleException("G1 candidate contains removed G2/G3 entry ${forbidden.name}")
+            if (forbidden != null) throw new GradleException("Candidate contains removed legacy entry ${forbidden.name}")
             def targetPackageMixin = archive.entries().find { entry -> entry.name.startsWith('com/mojang/') && entry.name.contains('MCVulkanRT') }
             if (targetPackageMixin != null) throw new GradleException("Capture candidate places a mixin in a Minecraft target package: ${targetPackageMixin.name}")
         } finally {

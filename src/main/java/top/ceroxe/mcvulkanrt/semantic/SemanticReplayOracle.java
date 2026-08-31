@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.semantic;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -85,6 +86,7 @@ public final class SemanticReplayOracle {
                         } else {
                             state.pendingInitialBuffers.put(a, new SemanticOwnedRange(
                                     new SemanticBufferRange(a, 0L, Math.min(c, lease.length()), 0L), lease));
+                            state.initializedResources.add(a);
                         }
                     }
                 }
@@ -189,6 +191,7 @@ public final class SemanticReplayOracle {
                         state.attachmentCheckpoints++;
                         state.activeCheckpointCount++;
                         state.activeAttachmentIds.remove(a);
+                        state.initializedResources.add(a);
                     }
                 }
                 case BUFFER_COPY -> {
@@ -209,6 +212,7 @@ public final class SemanticReplayOracle {
                     } else {
                         rememberOwnedRange(state, new SemanticOwnedRange(copy.destination(), copy.sourceLease()));
                         state.resourceGenerations.put(copy.destination().bufferId(), copy.destination().generation());
+                        state.initializedResources.add(copy.destination().bufferId());
                     }
                 }
                 case MAPPED_WRITE -> {
@@ -221,10 +225,12 @@ public final class SemanticReplayOracle {
                     } else {
                         rememberOwnedRange(state, new SemanticOwnedRange(range, lease));
                         state.resourceGenerations.put(range.bufferId(), range.generation());
+                        state.initializedResources.add(range.bufferId());
                     }
                 }
                 case RENDER_PASS_BEGIN -> {
-                    if (state.passDepth != 0 || !(ref0 instanceof SemanticRenderPassFacts passFacts)
+                    if (a <= 0L || state.passDepth != 0 || state.passIds.containsKey(a)
+                            || !(ref0 instanceof SemanticRenderPassFacts passFacts)
                             || !passFacts.complete()) state.fail("render-pass facts are incomplete");
                     state.passDepth = 1;
                     state.activePassId = a;
@@ -234,8 +240,23 @@ public final class SemanticReplayOracle {
                         for (long attachment : passFacts.colorAttachmentIds()) if (attachment > 0L) state.activeAttachmentIds.add(attachment);
                         if (passFacts.depthAttachmentId() > 0L) state.activeAttachmentIds.add(passFacts.depthAttachmentId());
                         state.activeExpectedCheckpointCount = state.activeAttachmentIds.size();
+                        SemanticLoadOp[] colorLoads = passFacts.colorLoadOps();
+                        long[] colors = passFacts.colorAttachmentIds();
+                        for (int index = 0; index < colors.length; index++) {
+                            if (colors[index] > 0L && colorLoads[index] == SemanticLoadOp.LOAD
+                                    && state.createdResources.contains(colors[index])
+                                    && !state.initializedResources.contains(colors[index])) {
+                                state.fail("render-pass LOAD attachment has no prior content witness");
+                            }
+                        }
+                        if (passFacts.depthAttachmentId() > 0L
+                                && passFacts.depthLoadOp() == SemanticLoadOp.LOAD
+                                && state.createdResources.contains(passFacts.depthAttachmentId())
+                                && !state.initializedResources.contains(passFacts.depthAttachmentId())) {
+                            state.fail("render-pass LOAD depth attachment has no prior content witness");
+                        }
                     }
-                    state.passIds.put(a, new DrawState());
+                    if (a > 0L) state.passIds.put(a, new DrawState());
                     state.passBegins++;
                 }
                 case RENDER_PASS_END -> {
@@ -268,9 +289,19 @@ public final class SemanticReplayOracle {
                     } else if (!(ref0 instanceof Long requiredMask) || requiredMask < 0L) {
                         state.fail("pipeline vertex layout is missing");
                     } else {
+                        SemanticShaderSourceFacts vertexSource = state.shaderSources.get(
+                                pipelineFacts.vertexShader() + "|VERTEX");
+                        SemanticShaderSourceFacts fragmentSource = state.shaderSources.get(
+                                pipelineFacts.fragmentShader() + "|FRAGMENT");
+                        if (vertexSource != null && !vertexSource.source().equals(bindingFacts.vertexSource())
+                                || fragmentSource != null && !fragmentSource.source().equals(bindingFacts.fragmentSource())) {
+                            state.fail("pipeline binding source does not match captured shader source");
+                            break;
+                        }
                         pass.pipeline = true;
                         pass.requiredVertexMask = requiredMask;
                         pass.topology = pipelineFacts.topology();
+                        pass.activeTextureUniforms = new HashSet<>(Arrays.asList(boundShader.uniformNames()));
                         state.pipelineBindings.add(new PipelineBindingProof(b, c, d));
                     }
                 }
@@ -283,12 +314,12 @@ public final class SemanticReplayOracle {
                         VertexBindingState binding = vertexBindingState(state, c, d, e, f, g, ref0);
                         if (binding != null) {
                             if (ref0 instanceof SemanticVertexBinding descriptor) {
-                                for (SemanticOwnedRange witness : descriptor.witnesses()) {
+                                for (SemanticOwnedRange witness : descriptor.witnessesView()) {
                                     if (witness != null && witness.complete()) rememberOwnedRange(state, witness);
                                 }
                             }
                             if (ref0 instanceof SemanticOwnershipBinding ownership) {
-                                for (SemanticOwnedRange witness : ownership.snapshot().segments()) {
+                                for (SemanticOwnedRange witness : ownership.snapshot().segmentsView()) {
                                     if (witness != null && witness.complete()) rememberOwnedRange(state, witness);
                                 }
                             }
@@ -470,7 +501,7 @@ public final class SemanticReplayOracle {
                         }
                         pass.texture = true;
                         pass.textureResources.add(texture.resourceId());
-                        pass.textureInputs.put(texture.resourceId(), new TextureBinding(texture, c));
+                        pass.textureInputs.put(texture.resourceId(), new TextureBinding(texture, c, name));
                     }
                 }
                 case DIRECT_DRAW -> {
@@ -510,6 +541,7 @@ public final class SemanticReplayOracle {
                                         : "direct draw index bytes are not covered")
                                         + ":baseVertex=" + b + ":firstIndex=" + c + ":count=" + d
                                         + ":indexType=" + e + ":indexBinding=" + indexRangeDescription(pass.indexRange)
+                                        + ":indexedGap=" + indexedVertexGapDescription(state, pass, b, e, c, d, f, g)
                                         + ":vertexBindings=" + vertexBindingsDescription(state, pass, b, d, f, g));
                             }
                             if (!validateTextureCoverage(state, pass, b, c, d, e, f, g)) {
@@ -589,7 +621,10 @@ public final class SemanticReplayOracle {
                         state.fail("scissor facts are incomplete");
                     }
                 }
-                case PRESENT -> state.presents++;
+                case PRESENT -> {
+                    if (a <= 0L || b <= 0L || c <= 0L) state.fail("present facts are incomplete");
+                    state.presents++;
+                }
                 case SUBMIT -> {
                     state.submits++;
                     state.submitSeen = true;
@@ -605,8 +640,20 @@ public final class SemanticReplayOracle {
                             && shader.complete() && shader.fingerprint() != 0L) {
                         state.linkedPrograms.add(a);
                         state.linkedInterfaces.put(a, shader);
+                    } else if (c == 1L) {
+                        state.fail("linked shader ABI reflection is incomplete");
+                    } else if (c == 0L && a >= 0L && ref0 instanceof SemanticShaderSourceFacts source
+                            && source.complete()) {
+                        String key = source.shaderId() + "|" + source.stage();
+                        SemanticShaderSourceFacts previous = state.shaderSources.putIfAbsent(key, source);
+                        if (previous != null && previous.stableHash() != source.stableHash()) {
+                            state.fail("shader source facts changed within one package");
+                        }
+                    } else if (c == 0L) {
+                        state.fail("shader source facts are incomplete");
+                    } else {
+                        state.fail("shader prepare kind is invalid");
                     }
-                    else if (c == 1L) state.fail("linked shader ABI reflection is incomplete");
                 }
                 case TEXTURE_WRITE, TEXTURE_WRITE_NATIVE_IMAGE -> {
                     SemanticTextureWriteFacts write = ref0 instanceof SemanticTextureWriteFacts value ? value : null;
@@ -623,6 +670,8 @@ public final class SemanticReplayOracle {
                             || ((int)d) != write.y() || !boundsValid || blockSize <= 0L
                             || lease.length() < (long)write.width() * write.height() * blockSize) {
                         state.fail("texture write payload is not owned");
+                    } else {
+                        state.initializedResources.add(a);
                     }
                 }
                 case BUFFER_WRITE -> {
@@ -633,6 +682,7 @@ public final class SemanticReplayOracle {
                     } else {
                         rememberOwnedRange(state, owned);
                         state.resourceGenerations.put(owned.range().bufferId(), owned.range().generation());
+                        state.initializedResources.add(owned.range().bufferId());
                     }
                 }
                 case BUFFER_TO_TEXTURE_COPY, TEXTURE_TO_BUFFER_COPY, TEXTURE_COPY -> {
@@ -643,6 +693,8 @@ public final class SemanticReplayOracle {
                     } else if (copy.destinationBufferRange() != null
                             && state.closedResources.contains(copy.destinationBufferRange().bufferId())) {
                         state.fail("texture copy destination resource is closed");
+                    } else {
+                        state.initializedResources.add(copy.destinationResourceId());
                     }
                 }
                 case RESOURCE_CLOSE -> {
@@ -980,6 +1032,7 @@ public final class SemanticReplayOracle {
             long firstIndex, long count, long indexType, long instanceCount, long firstInstance) {
         if (pass == null || pass.textureInputs.isEmpty() || count == 0L) return true;
         for (TextureBinding binding : pass.textureInputs.values()) {
+            if (pass.activeTextureUniforms != null && !pass.activeTextureUniforms.contains(binding.name())) continue;
             SemanticTextureInput input = binding.input();
             if (input.fullCoverage()) continue;
             String samplerFacts = state.samplerDescriptions.get(binding.samplerId());
@@ -1058,15 +1111,10 @@ public final class SemanticReplayOracle {
                 long vertex = Math.addExact(baseVertex, element);
                 long offset = Math.addExact(uvBinding.offset,
                         Math.addExact(Math.multiplyExact(vertex, uvBinding.stride), uvBinding.uvOffset));
-                ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-                if (bytes == null || bytes.remaining() < 8) {
-                    return "sample=" + i + ":vertex=" + vertex + ":offset=" + offset + ":unreadable";
-                }
-                bytes.order(ByteOrder.nativeOrder());
-                float u = bytes.getFloat();
-                float v = bytes.getFloat();
+                float u = readBindingFloat(state, uvBinding, offset);
+                float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
                 if (!Float.isFinite(u) || !Float.isFinite(v)) {
-                    return "sample=" + i + ":vertex=" + vertex + ":uv=" + u + "," + v + ":nonfinite";
+                    return "sample=" + i + ":vertex=" + vertex + ":offset=" + offset + ":unreadable";
                 }
                 int centerX = addressTexel((long) Math.floor(u * input.width()), input.width(), input.addressModeU());
                 int centerY = addressTexel((long) Math.floor(v * input.height()), input.height(), input.addressModeV());
@@ -1134,15 +1182,13 @@ public final class SemanticReplayOracle {
                 long vertex = Math.addExact(baseVertex, element);
                 long offset = Math.addExact(uvBinding.offset,
                         Math.addExact(Math.multiplyExact(vertex, uvBinding.stride), uvBinding.uvOffset));
-                ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-                if (bytes == null || bytes.remaining() < 8) {
+                float u = readBindingFloat(state, uvBinding, offset);
+                float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
+                if (!Float.isFinite(u) || !Float.isFinite(v)) {
                     result.append("i=").append(i).append("/v=").append(vertex).append("/unreadable@")
                             .append(offset);
                     continue;
                 }
-                bytes.order(ByteOrder.nativeOrder());
-                float u = bytes.getFloat();
-                float v = bytes.getFloat();
                 result.append("i=").append(i).append("/v=").append(vertex).append("/uv=")
                         .append(u).append(',').append(v).append("/covered=")
                         .append(texturePointCovered(input, u, v, 0));
@@ -1182,11 +1228,8 @@ public final class SemanticReplayOracle {
                 long vertex = Math.addExact(baseVertex, element);
                 long offset = Math.addExact(uvBinding.offset,
                         Math.addExact(Math.multiplyExact(vertex, uvBinding.stride), uvBinding.uvOffset));
-                ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-                if (bytes == null || bytes.remaining() < 8) return false;
-                bytes.order(ByteOrder.nativeOrder());
-                float u = bytes.getFloat();
-                float v = bytes.getFloat();
+                float u = readBindingFloat(state, uvBinding, offset);
+                float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
                 if (!Float.isFinite(u) || !Float.isFinite(v)
                         || !texturePointCovered(input, u, v, padding)) return false;
             }
@@ -1199,11 +1242,8 @@ public final class SemanticReplayOracle {
         for (long vertex = firstVertex; vertex <= lastVertex; vertex++) {
             long offset = Math.addExact(uvBinding.offset,
                     Math.addExact(Math.multiplyExact(vertex, uvBinding.stride), uvBinding.uvOffset));
-            ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-            if (bytes == null || bytes.remaining() < 8) return false;
-            bytes.order(ByteOrder.nativeOrder());
-            float u = bytes.getFloat();
-            float v = bytes.getFloat();
+            float u = readBindingFloat(state, uvBinding, offset);
+            float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
             if (!Float.isFinite(u) || !Float.isFinite(v)
                     || !texturePointCovered(input, u, v, padding)) return false;
             if (vertex == Long.MAX_VALUE) break;
@@ -1249,7 +1289,7 @@ public final class SemanticReplayOracle {
 
     /** True when any owned write rectangle contains one texel of the sample footprint. */
     private static boolean isTextureTexelCovered(SemanticTextureInput input, int x, int y) {
-        for (SemanticTextureCoverage coverage : input.coverage()) {
+        for (SemanticTextureCoverage coverage : input.coverageView()) {
             if (coverage == null || coverage.mip() != 0 || coverage.layer() != 0) continue;
             long right = (long) coverage.x() + coverage.width();
             long bottom = (long) coverage.y() + coverage.height();
@@ -1319,11 +1359,8 @@ public final class SemanticReplayOracle {
                     long vertex = Math.addExact(baseVertex, element);
                     long offset = Math.addExact(uvBinding.offset,
                             Math.addExact(Math.multiplyExact(vertex, uvBinding.stride), uvBinding.uvOffset));
-                    ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-                    if (bytes == null || bytes.remaining() < 8) return null;
-                    bytes.order(ByteOrder.nativeOrder());
-                    float u = bytes.getFloat();
-                    float v = bytes.getFloat();
+                    float u = readBindingFloat(state, uvBinding, offset);
+                    float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
                     if (!Float.isFinite(u) || !Float.isFinite(v)) return null;
                     result = result.include(u, v);
                 } catch (ArithmeticException | IndexOutOfBoundsException failure) {
@@ -1348,11 +1385,8 @@ public final class SemanticReplayOracle {
             } catch (ArithmeticException failure) {
                 return null;
             }
-            ByteBuffer bytes = readBindingBytes(state, uvBinding, offset, 8);
-            if (bytes == null || bytes.remaining() < 8) return null;
-            bytes.order(ByteOrder.nativeOrder());
-            float u = bytes.getFloat();
-            float v = bytes.getFloat();
+            float u = readBindingFloat(state, uvBinding, offset);
+            float v = readBindingFloat(state, uvBinding, Math.addExact(offset, 4L));
             if (!Float.isFinite(u) || !Float.isFinite(v)) return null;
             result = result.include(u, v);
             if (vertex == Long.MAX_VALUE) break;
@@ -1360,44 +1394,45 @@ public final class SemanticReplayOracle {
         return result;
     }
 
-    private static ByteBuffer readBindingBytes(State state, VertexBindingState binding, long offset, int length) {
+    private static float readBindingFloat(State state, VertexBindingState binding, long offset) {
         ArrayList<SemanticOwnedRange> ranges = state.ownedBufferRanges.get(binding.bufferId);
-        if (ranges == null) return null;
+        if (ranges == null) return Float.NaN;
         for (SemanticOwnedRange segment : ranges) {
-            if (segment != null && segment.covers(offset, length)) {
+            if (segment != null && segment.covers(offset, 4)) {
                 try {
-                    return segment.lease().slice(offset - segment.range().offset(), length).openReadOnly();
+                    return segment.lease().readFloatAt(Math.toIntExact(offset - segment.range().offset()));
                 } catch (RuntimeException failure) {
-                    return null;
+                    return Float.NaN;
                 }
             }
         }
-        return null;
+        return Float.NaN;
     }
 
     private static long readUnsignedIndex(Object range, long offset, int bytes) {
-        ByteBuffer value = null;
         if (range instanceof SemanticOwnedRange owned) {
-            value = owned.covers(offset, bytes) ? owned.lease().slice(offset - owned.range().offset(), bytes).openReadOnly() : null;
+            if (owned.covers(offset, bytes)) {
+                return readUnsignedAt(owned.lease(), offset - owned.range().offset(), bytes);
+            }
         } else if (range instanceof SemanticOwnershipBinding binding) {
-            for (SemanticOwnedRange segment : binding.snapshot().segments()) {
+            for (SemanticOwnedRange segment : binding.snapshot().segmentsView()) {
                 if (segment.covers(offset, bytes)) {
-                    value = segment.lease().slice(offset - segment.range().offset(), bytes).openReadOnly();
-                    break;
+                    return readUnsignedAt(segment.lease(), offset - segment.range().offset(), bytes);
                 }
             }
         } else if (range instanceof SemanticOwnedRangeSet set) {
-            value = null;
-            for (SemanticOwnedRange segment : set.segments()) {
+            for (SemanticOwnedRange segment : set.segmentsView()) {
                 if (segment.covers(offset, bytes)) {
-                    value = segment.lease().slice(offset - segment.range().offset(), bytes).openReadOnly();
-                    break;
+                    return readUnsignedAt(segment.lease(), offset - segment.range().offset(), bytes);
                 }
             }
-        } else value = null;
-        if (value == null) throw new ArithmeticException("index bytes are not owned");
-        value.order(ByteOrder.nativeOrder());
-        return bytes == 2 ? Short.toUnsignedLong(value.getShort()) : Integer.toUnsignedLong(value.getInt());
+        }
+        throw new ArithmeticException("index bytes are not owned");
+    }
+
+    private static long readUnsignedAt(NativeReadLease lease, long offset, int bytes) {
+        int index = Math.toIntExact(offset);
+        return bytes == 2 ? lease.readUnsignedShortAt(index) : Integer.toUnsignedLong(lease.readIntAt(index));
     }
 
     private static boolean coverageContains(SemanticTextureInput input,
@@ -1419,7 +1454,7 @@ public final class SemanticReplayOracle {
         ArrayList<Integer> xs = new ArrayList<>();
         ArrayList<Integer> ys = new ArrayList<>();
         xs.add(x); xs.add(right); ys.add(y); ys.add(bottom);
-        for (SemanticTextureCoverage coverage : input.coverage()) {
+        for (SemanticTextureCoverage coverage : input.coverageView()) {
             if (coverage == null || coverage.mip() != 0 || coverage.layer() != 0) continue;
             int left = Math.max(x, coverage.x());
             int top = Math.max(y, coverage.y());
@@ -1460,7 +1495,7 @@ public final class SemanticReplayOracle {
 
     private static String textureCoverageDescription(SemanticTextureInput input) {
         StringBuilder result = new StringBuilder();
-        SemanticTextureCoverage[] coverage = input.coverage();
+        SemanticTextureCoverage[] coverage = input.coverageView();
         // The source texture segment table is bounded, so a complete failure
         // witness can include every rectangle without creating unbounded
         // diagnostic history. This keeps atlas failures self-contained.
@@ -1512,7 +1547,7 @@ public final class SemanticReplayOracle {
                     .append(set.declaredRange().bufferId()).append('@')
                     .append(set.declaredRange().offset()).append('+')
                     .append(set.declaredRange().length()).append(":segments=");
-            SemanticOwnedRange[] segments = set.segments();
+            SemanticOwnedRange[] segments = set.segmentsView();
             for (int index = 0; index < segments.length && index < 6; index++) {
                 if (index > 0) result.append(';');
                 SemanticBufferRange rangeValue = segments[index].range();
@@ -1527,7 +1562,7 @@ public final class SemanticReplayOracle {
                     .append(binding.declaredRange().bufferId()).append('@')
                     .append(binding.declaredRange().offset()).append('+')
                     .append(binding.declaredRange().length()).append(":segments=");
-            SemanticOwnedRange[] segments = binding.snapshot().segments();
+            SemanticOwnedRange[] segments = binding.snapshot().segmentsView();
             for (int index = 0; index < segments.length && index < 6; index++) {
                 if (index > 0) result.append(';');
                 SemanticBufferRange rangeValue = segments[index].range();
@@ -1542,7 +1577,7 @@ public final class SemanticReplayOracle {
 
     private static String rangeSetDescription(SemanticOwnedRangeSet set) {
         StringBuilder result = new StringBuilder();
-        SemanticOwnedRange[] segments = set.segments();
+        SemanticOwnedRange[] segments = set.segmentsView();
         for (int index = 0; index < segments.length && index < 6; index++) {
             if (index > 0) result.append(';');
             SemanticBufferRange value = segments[index].range();
@@ -1608,12 +1643,12 @@ public final class SemanticReplayOracle {
             return owned.covers(offset, length) ? owned : null;
         }
         if (range instanceof SemanticOwnedRangeSet set) {
-            for (SemanticOwnedRange segment : set.segments()) {
+            for (SemanticOwnedRange segment : set.segmentsView()) {
                 if (segment.covers(offset, length)) return segment;
             }
         }
         if (range instanceof SemanticOwnershipBinding binding) {
-            for (SemanticOwnedRange segment : binding.snapshot().segments()) {
+            for (SemanticOwnedRange segment : binding.snapshot().segmentsView()) {
                 if (segment.covers(offset, length)) return segment;
             }
         }
@@ -1675,40 +1710,49 @@ public final class SemanticReplayOracle {
         int bytes = indexType == 0L ? 2 : indexType == 1L ? 4 : 0;
         if (count < 0L || count > MAX_UV_VERTICES || count > Integer.MAX_VALUE) return false;
         if (count == 0L) return true;
-        long[] vertices = new long[Math.toIntExact(count)];
         try {
             for (long index = 0; index < count; index++) {
                 long position = Math.addExact(Math.multiplyExact(firstIndex + index, bytes), 0L);
                 SemanticOwnedRange segment = indexSegment(pass.indexRange, position, bytes);
                 if (segment == null) return false;
-                ByteBuffer input = segment.lease().openReadOnly().order(ByteOrder.nativeOrder());
                 int local = Math.toIntExact(position - segment.range().offset());
-                long value = bytes == 2 ? input.getShort(local) & 0xffffL
-                        : input.getInt(local) & 0xffffffffL;
-                vertices[Math.toIntExact(index)] = Math.addExact(baseVertex, value);
-                if (vertices[Math.toIntExact(index)] < 0L) return false;
-            }
-            java.util.Arrays.sort(vertices);
-            long runStart = vertices[0];
-            long previous = runStart;
-            for (int index = 1; index < vertices.length; index++) {
-                long vertex = vertices[index];
-                if (vertex == previous) continue;
-                if (previous != Long.MAX_VALUE && vertex == previous + 1L) {
-                    previous = vertex;
-                    continue;
-                }
-                if (!validateVertexCoverage(state, pass, runStart,
-                        Math.addExact(Math.subtractExact(previous, runStart), 1L),
+                long value = readUnsignedAt(segment.lease(), local, bytes);
+                long vertex = Math.addExact(baseVertex, value);
+                if (vertex < 0L || !validateVertexCoverage(state, pass, vertex, 1L,
                         instanceCount, firstInstance)) return false;
-                runStart = previous = vertex;
             }
-            return validateVertexCoverage(state, pass, runStart,
-                    Math.addExact(Math.subtractExact(previous, runStart), 1L),
-                    instanceCount, firstInstance);
+            return true;
         } catch (RuntimeException overflow) {
             return false;
         }
+    }
+
+    /** Failure-only diagnostic; the normal oracle path still performs one bounded index walk. */
+    private static String indexedVertexGapDescription(State state, DrawState pass, long baseVertex, long indexType,
+            long firstIndex, long count, long instanceCount, long firstInstance) {
+        int bytes = indexType == 0L ? 2 : indexType == 1L ? 4 : 0;
+        if (bytes == 0 || count < 0L || count > MAX_UV_VERTICES || pass == null || pass.indexRange == null) {
+            return "invalid-index-descriptor";
+        }
+        long maxVertex = -1L;
+        for (long i = 0L; i < count; i++) {
+            try {
+                long indexOffset = Math.multiplyExact(Math.addExact(firstIndex, i), bytes);
+                SemanticOwnedRange segment = indexSegment(pass.indexRange, indexOffset, bytes);
+                if (segment == null) return "index=" + i + ":unowned-index-bytes";
+                long value = readUnsignedAt(segment.lease(), indexOffset - segment.range().offset(), bytes);
+                long vertex = Math.addExact(baseVertex, value);
+                maxVertex = Math.max(maxVertex, vertex);
+                if (vertex < 0L || !validateVertexCoverage(state, pass, vertex, 1L, instanceCount, firstInstance)) {
+                    return "index=" + i + ":value=" + value + ":vertex=" + vertex
+                            + ":maxVertex=" + maxVertex;
+                }
+            } catch (RuntimeException failure) {
+                return "index=" + i + ":error=" + failure.getClass().getSimpleName()
+                        + ":maxVertex=" + maxVertex;
+            }
+        }
+        return "unknown:maxVertex=" + maxVertex;
     }
 
     private static boolean validateMultiIndexedVertexCoverage(State state, DrawState pass, SemanticMultiDrawPayload multi,
@@ -1856,11 +1900,13 @@ public final class SemanticReplayOracle {
         private final Map<Long, TextureViewFact> textureViews = new HashMap<>();
         private final Set<Long> linkedPrograms = new HashSet<>();
         private final Map<Long, SemanticShaderInterface> linkedInterfaces = new HashMap<>();
+        private final Map<String, SemanticShaderSourceFacts> shaderSources = new HashMap<>();
         private final ArrayList<PipelineBindingProof> pipelineBindings = new ArrayList<>();
         private final Set<Long> generations = new HashSet<>();
         private final Map<Long, Long> resourceGenerations = new HashMap<>();
         private final Set<Long> createdResources = new HashSet<>();
         private final Set<Long> closedResources = new HashSet<>();
+        private final Set<Long> initializedResources = new HashSet<>();
         private final Map<Long, ArrayList<SemanticOwnedRange>> ownedBufferRanges = new HashMap<>();
         private final Map<Long, SemanticOwnedRange> pendingInitialBuffers = new HashMap<>();
         private final Map<Long, Boolean> nearestSamplers = new HashMap<>();
@@ -1908,6 +1954,7 @@ public final class SemanticReplayOracle {
         private final Set<Long> textureResources = new HashSet<>();
         private final Map<Long, TextureBinding> textureInputs = new HashMap<>();
         private final Map<String, Long> textureNames = new HashMap<>();
+        private Set<String> activeTextureUniforms;
 
         private boolean bindingsLive(State state) {
             if (state == null) return false;
@@ -1926,7 +1973,7 @@ public final class SemanticReplayOracle {
         }
     }
 
-    private record TextureBinding(SemanticTextureInput input, long samplerId) {
+    private record TextureBinding(SemanticTextureInput input, long samplerId, String name) {
     }
 
     /** Primitive vertex declaration retained by the worker replay state. */
