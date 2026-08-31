@@ -60,3 +60,13 @@ descriptor. Consumers therefore never guess resource facts.
 schema, package identity, event/digest metadata, ownership accounting, and oracle result.
 A clean consumer can compare the attestation against the received immutable package before
 projection. Publication is restricted to complete, oracle-verified packages.
+
+The publication artifact now also carries the complete bounded event stream and every structured
+reference needed to rebuild it, including owned payload bytes. `readPackage()` reconstructs a fresh
+immutable package and rejects any manifest/event mismatch. Lease ownership identities are preserved
+across the round-trip so ownership accounting remains stable rather than becoming a diagnostic-only
+summary.
+
+Render-pass facts now include explicit per-color resolve target IDs and attachment mip/layer
+subresource coordinates. A resolve flag must agree with the presence of resolve targets; unknown
+or contradictory values are rejected before projection.

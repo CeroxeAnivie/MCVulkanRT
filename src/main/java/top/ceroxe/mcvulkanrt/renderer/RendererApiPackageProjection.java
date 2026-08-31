@@ -263,14 +263,11 @@ final class RendererApiPackageProjection {
                     ensureBuffer(range, 128L);
                     addOwnership(new SemanticOwnedRange[] { owned });
                 } else if (value instanceof SemanticDeferredUniform deferred) {
-                    warn("deferred uniform skipped name=" + name + " buffer=" + deferred.bufferId());
-                    state.uniforms.remove(name);
-                    return;
+                    throw new IllegalArgumentException("G2 deferred uniform has no executable ownership binding: name="
+                            + name + " buffer=" + deferred.bufferId());
                 } else {
-                    warn("uniform ownership skipped name=" + name + " type="
-                            + (value == null ? "null" : value.getClass().getSimpleName()));
-                    state.uniforms.remove(name);
-                    return;
+                    throw new IllegalArgumentException("G2 uniform ownership fact is unavailable: name=" + name
+                            + " type=" + (value == null ? "null" : value.getClass().getName()));
                 }
                 state.uniforms.put(name, range);
             }

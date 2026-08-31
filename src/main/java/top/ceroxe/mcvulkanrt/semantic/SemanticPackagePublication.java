@@ -20,7 +20,7 @@ import java.util.Objects;
  */
 public final class SemanticPackagePublication {
     private static final int MAGIC = 0x4D435047; // MCPG
-    private static final int FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION = 2;
 
     private SemanticPackagePublication() {
     }
@@ -40,6 +40,7 @@ public final class SemanticPackagePublication {
                 output.writeInt(MAGIC);
                 output.writeInt(FORMAT_VERSION);
                 manifest.write(output);
+                SemanticPackageCodec.write(output, packageValue);
             }
             try {
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE,
@@ -59,6 +60,22 @@ public final class SemanticPackagePublication {
             if (input.readInt() != MAGIC) throw new IOException("invalid G2 package publication magic");
             if (input.readInt() != FORMAT_VERSION) throw new IOException("unsupported G2 publication format");
             return Manifest.read(input);
+        }
+    }
+
+    /** Reads and verifies the complete package event stream from a publication artifact. */
+    public static SemanticFramePackage readPackage(Path source) throws IOException {
+        Objects.requireNonNull(source, "source");
+        try (DataInputStream input = new DataInputStream(Files.newInputStream(source))) {
+            if (input.readInt() != MAGIC) throw new IOException("invalid G2 package publication magic");
+            if (input.readInt() != FORMAT_VERSION) throw new IOException("unsupported G2 publication format");
+            Manifest expected = Manifest.read(input);
+            SemanticFramePackage packageValue = SemanticPackageCodec.read(input);
+            if (!expected.equals(Manifest.from(packageValue))) {
+                throw new IOException("published G2 package manifest does not match encoded event stream expected="
+                        + expected + " actual=" + Manifest.from(packageValue));
+            }
+            return packageValue;
         }
     }
 
