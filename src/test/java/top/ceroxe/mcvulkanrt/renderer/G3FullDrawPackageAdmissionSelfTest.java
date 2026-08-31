@@ -49,6 +49,10 @@ public final class G3FullDrawPackageAdmissionSelfTest {
             top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.publish(publication, complete);
             require(top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.verify(publication, complete).valid(),
                     "clean consumer rejected the published G2 package");
+            SemanticFramePackage decoded = top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.readPackage(publication);
+            require(decoded.packageId() == complete.packageId() && decoded.digest() == complete.digest()
+                            && decoded.eventCount() == complete.eventCount() && decoded.oracleVerification().valid(),
+                    "full G2 package round-trip changed its immutable contract");
             require(!top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication.verify(publication,
                     packageValue(false)).valid(), "publication attestation accepted a different package");
         } finally {

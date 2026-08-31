@@ -209,8 +209,12 @@ public final class NativeReadLease {
     }
 
     public static NativeReadLease owned(ByteBuffer source, int length) {
+        return owned(source, length, IDS.incrementAndGet());
+    }
+
+    static NativeReadLease owned(ByteBuffer source, int length, long ownershipId) {
         Objects.requireNonNull(source, "source");
-        if (length < 0 || source.remaining() < length) {
+        if (ownershipId <= 0L || length < 0 || source.remaining() < length) {
             return unavailable("source range is shorter than the requested owned payload");
         }
         byte[] copy = new byte[length];
@@ -219,7 +223,7 @@ public final class NativeReadLease {
         input.get(copy);
         return new NativeReadLease(Kind.OWNED_COPY, ByteBuffer.wrap(copy).asReadOnlyBuffer()
                 .order(ByteOrder.nativeOrder()),
-                null, 0L, length, null, IDS.incrementAndGet(), 0L, 0L);
+                null, 0L, length, null, ownershipId, 0L, 0L);
     }
 
     /** Shared immutable proof for render-target metadata that has no payload bytes. */

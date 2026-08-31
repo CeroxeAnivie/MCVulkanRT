@@ -29,7 +29,11 @@ public final class SemanticFramePackage {
     private volatile SemanticReplayOracle.Result oracleResult;
 
     private SemanticFramePackage(long submitIndex, SemanticEventArena.Frozen events) {
-        this.packageId = IDS.incrementAndGet();
+        this(IDS.incrementAndGet(), submitIndex, events);
+    }
+
+    private SemanticFramePackage(long packageId, long submitIndex, SemanticEventArena.Frozen events) {
+        this.packageId = packageId;
         this.submitIndex = submitIndex;
         this.events = Objects.requireNonNull(events, "events");
         this.rejectionReasons = events.rejectionReasons();
@@ -83,6 +87,12 @@ public final class SemanticFramePackage {
     public static SemanticFramePackage seal(long submitIndex, SemanticEventArena.Frozen events) {
         if (submitIndex < 0L) throw new IllegalArgumentException("submitIndex must be non-negative");
         return new SemanticFramePackage(submitIndex, events);
+    }
+
+    static SemanticFramePackage reconstitute(long packageId, long submitIndex, SemanticEventArena.Frozen events) {
+        if (packageId <= 0L || submitIndex < 0L) throw new IllegalArgumentException("invalid package identity");
+        IDS.accumulateAndGet(packageId, Math::max);
+        return new SemanticFramePackage(packageId, submitIndex, events);
     }
 
     public static SemanticFramePackage rejected(long submitIndex, String reason) {
