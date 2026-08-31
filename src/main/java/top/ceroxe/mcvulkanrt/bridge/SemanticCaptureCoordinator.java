@@ -65,6 +65,7 @@ import top.ceroxe.mcvulkanrt.semantic.SemanticTextureCoverage;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureDescription;
 import top.ceroxe.mcvulkanrt.semantic.SemanticTextureCopyFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticColorTarget;
+import top.ceroxe.mcvulkanrt.semantic.SemanticContentWitness;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticPipelineBindingFacts;
 import top.ceroxe.mcvulkanrt.semantic.SemanticRenderPassFacts;
@@ -782,6 +783,36 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             }
         }
         if (!resolveKnown) reject("render-pass resolve state is unavailable for multisample attachment");
+        // A LOAD may consume content established by an earlier package. Publish
+        // an explicit scalar witness so the independent oracle does not mistake
+        // the package-local event window for the resource lifetime window.
+        for (int index = 0; index < colorAttachments.length; index++) {
+            if (colorAttachments[index] <= 0L || colorLoadOps[index] != SemanticLoadOp.LOAD) continue;
+            Object attachment = descriptor.colorAttachments().get(index).textureView();
+            ResourceState attachmentState = state(attachment);
+            TextureViewFact viewFact = textureViews.get(attachment);
+            long canonicalId = viewFact == null || viewFact.texture() == null ? colorAttachments[index]
+                    : id(viewFact.texture());
+            if (attachmentState.known && attachmentState.contentFingerprint != 0L) {
+                append(SemanticEventType.RESOURCE_CONTENT_WITNESS, colorAttachments[index],
+                        attachmentState.generation, attachmentState.contentFingerprint, canonicalId,
+                        new SemanticContentWitness(colorAttachments[index], attachmentState.generation,
+                                attachmentState.contentFingerprint), null);
+            }
+        }
+        if (depthAttachment > 0L && depthLoadOp == SemanticLoadOp.LOAD) {
+            Object attachment = descriptor.depthAttachment().textureView();
+            ResourceState attachmentState = state(attachment);
+            TextureViewFact viewFact = textureViews.get(attachment);
+            long canonicalId = viewFact == null || viewFact.texture() == null ? depthAttachment
+                    : id(viewFact.texture());
+            if (attachmentState.known && attachmentState.contentFingerprint != 0L) {
+                append(SemanticEventType.RESOURCE_CONTENT_WITNESS, depthAttachment,
+                        attachmentState.generation, attachmentState.contentFingerprint, canonicalId,
+                        new SemanticContentWitness(depthAttachment, attachmentState.generation,
+                                attachmentState.contentFingerprint), null);
+            }
+        }
         SemanticRenderPassFacts passFacts = new SemanticRenderPassFacts(descriptor.renderArea.x(),
                 descriptor.renderArea.y(), descriptor.renderArea.width(), descriptor.renderArea.height(),
                 colorAttachments, depthAttachment, colorClearDigests, depthClearDigest, true, resolveKnown, false,

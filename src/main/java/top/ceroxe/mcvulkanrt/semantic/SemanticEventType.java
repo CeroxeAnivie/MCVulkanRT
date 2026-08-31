@@ -57,5 +57,7 @@ public enum SemanticEventType {
     SUBMIT,
     /** A physical terminal submit retained inside an open world interval. */
     SUBMIT_BOUNDARY,
-    REJECTION
+    REJECTION,
+    /** Explicit witness that a LOAD attachment refers to prior established content. */
+    RESOURCE_CONTENT_WITNESS
 }

@@ -230,6 +230,14 @@ public final class SemanticFramePackage {
                     passEnds++;
                 }
                 case RESOURCE_GENERATION -> generations++;
+                case RESOURCE_CONTENT_WITNESS -> {
+                    if (a <= 0L || b <= 0L || c == 0L
+                            || !(ref0 instanceof SemanticContentWitness witness)
+                            || !witness.complete() || witness.resourceId() != a
+                            || witness.generation() != b || witness.contentFingerprint() != c) {
+                        orderingValid = false;
+                    }
+                }
                 case VIEW_MATRIX -> view = true;
                 case ENVIRONMENT -> environment = true;
                 case PIPELINE_PREPARE -> {
