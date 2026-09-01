@@ -54,13 +54,24 @@ final class G3GraphicsPackageAdmission {
         try {
             working.mergeSemanticSnapshots(frame.resources());
             List<SemanticWorldFrame.Draw> draws = new ArrayList<>(frame.draws().size());
+            List<String> blockers = new ArrayList<>();
             for (int index = 0; index < frame.draws().size(); index++) {
                 SemanticWorldFrame.Draw draw = frame.draws().get(index);
-                validateDraw(draw, output, index);
-                // Compile during admission so no shader/compiler failure can occur after the
-                // package has been selected for execution.
-                G3GraphicsPipelineCompiler.compile(draw.pipeline());
-                draws.add(draw);
+                try {
+                    validateDraw(draw, output, index);
+                    // Compile during admission so no shader/compiler failure can occur after the
+                    // package has been selected for execution.
+                    G3GraphicsPipelineCompiler.compile(draw.pipeline());
+                    draws.add(draw);
+                } catch (RuntimeException failure) {
+                    // Do not short-circuit a package at the first draw.  A stable,
+                    // complete blocker set makes producer fixes converge in one
+                    // iteration and keeps runtime smoke from becoming discovery.
+                    blockers.add("draw[" + index + "]:" + String.valueOf(failure.getMessage()));
+                }
+            }
+            if (!blockers.isEmpty()) {
+                return Admission.rejected(source, "graphics blockers=" + String.join(" | ", blockers));
             }
             return new Admission(true, frame, working, projection.assets(), output, List.copyOf(draws), ownedBytes,
                     projection.closedResources(), null);

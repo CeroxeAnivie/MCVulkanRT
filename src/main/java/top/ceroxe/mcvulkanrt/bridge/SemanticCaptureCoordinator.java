@@ -1252,6 +1252,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         ArrayList<String> names = new ArrayList<>();
         ArrayList<String> types = new ArrayList<>();
         ArrayList<Integer> locations = new ArrayList<>();
+        java.util.HashSet<Integer> usedLocations = new java.util.HashSet<>();
         ArrayList<Integer> interpolation = new ArrayList<>();
         for (Map.Entry<String, StageVarying> entry : new java.util.TreeMap<>(outputs).entrySet()) {
             StageVarying input = inputs.get(entry.getKey());
@@ -1262,10 +1263,27 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             if (input == null) continue;
             names.add(entry.getKey());
             types.add(entry.getValue().type());
-            locations.add(entry.getValue().location());
+            int location = entry.getValue().location();
+            if (location >= 0) {
+                if (!usedLocations.add(location)) return null;
+            }
+            locations.add(location);
             interpolation.add(entry.getValue().interpolation());
         }
         for (String input : inputs.keySet()) if (!outputs.containsKey(input)) return null;
+        // OpenGL does not expose VS->FS varying locations through the
+        // non-separable program interface query.  When both stages prove the
+        // same name, type, and interpolation, an omitted location is still an
+        // exact linkage fact: Vulkan only needs a deterministic ABI number.
+        // Preserve every explicit location and assign the remaining matched
+        // names in stable lexical order, rejecting any conflict above.
+        int nextLocation = 0;
+        for (int index = 0; index < locations.size(); index++) {
+            if (locations.get(index) >= 0) continue;
+            while (usedLocations.contains(nextLocation)) nextLocation++;
+            locations.set(index, nextLocation);
+            usedLocations.add(nextLocation++);
+        }
         return new SemanticStageInterfaceFacts(names.toArray(String[]::new), types.toArray(String[]::new),
                 locations.stream().mapToInt(Integer::intValue).toArray(),
                 interpolation.stream().mapToInt(Integer::intValue).toArray());

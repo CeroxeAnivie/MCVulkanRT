@@ -774,7 +774,15 @@ final class RendererApiPackageProjection {
                 if (format == null) throw new IllegalArgumentException("unsupported reflected stage type: "
                         + types[index] + " name=" + names[index]);
                 int qualifier = interpolation[index];
-                PipelineState.Interpolation mode = qualifier == 1 ? PipelineState.Interpolation.FLAT
+                // GLSL requires integer user varyings to use flat interpolation.
+                // Some drivers omit the qualifier bit from the non-separable
+                // program reflection even though the linked type makes the
+                // rule unambiguous; normalize that fact without project-specific
+                // shader knowledge.
+                boolean integer = format.encoding() == SemanticFormat.ComponentEncoding.SINT
+                        || format.encoding() == SemanticFormat.ComponentEncoding.UINT;
+                PipelineState.Interpolation mode = integer ? PipelineState.Interpolation.FLAT
+                        : qualifier == 1 ? PipelineState.Interpolation.FLAT
                         : qualifier == 2 ? PipelineState.Interpolation.NOPERSPECTIVE
                         : (qualifier & 4) != 0 ? PipelineState.Interpolation.CENTROID
                         : (qualifier & 8) != 0 ? PipelineState.Interpolation.SAMPLE
