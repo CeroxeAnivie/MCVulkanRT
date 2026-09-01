@@ -191,6 +191,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     private final IdentityHashMap<RenderPipeline, ArrayList<Integer>> pendingPipelineObjects = new IdentityHashMap<>();
     /** One generation witness per resource revision in the active package. */
     private final GenerationWitnessSet frameGenerationWitnesses = new GenerationWitnessSet();
+    /** Resource declarations emitted in the currently open package. */
+    private final Set<Long> frameDeclaredResources = new HashSet<>();
     private SemanticEventArena arena = new SemanticEventArena();
     private SemanticSourceWitness.Recorder sourceRecorder = new SemanticSourceWitness.Recorder();
     private long nextHandle = 1L;
@@ -368,8 +370,11 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         state.contentLease = payload;
         state.contentOffset = 0L;
         state.contentFingerprint = payload == null ? 0L : payload.contentFingerprint();
+        state.bufferUsage = usage;
+        state.bufferSize = size;
         if (payload != null) rememberOwnedRange(state, 0L, payload.length(), payload);
         append(SemanticEventType.BUFFER_CREATE, id(buffer), usage, size, 0L, payload, null);
+        frameDeclaredResources.add(id(buffer));
         generationFact(buffer);
     }
 
@@ -456,8 +461,11 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void transientBackingCreated(GpuBuffer buffer, int usage, long size) {
         onCaptureThread();
-        state(buffer);
+        ResourceState resource = state(buffer);
+        resource.bufferUsage = usage;
+        resource.bufferSize = size;
         append(SemanticEventType.BUFFER_CREATE, id(buffer), usage, size, 1L, "transient-backing", null);
+        frameDeclaredResources.add(id(buffer));
     }
 
     @Override
@@ -1282,6 +1290,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void uniformBufferBound(BorrowedRenderPassView pass, String name, GpuBuffer value) {
         onCaptureThread();
+        declareBuffer(value);
         if (value != null) generationFact(value);
         if (!known(value)) reject("uniform buffer content has not been observed");
         long blockSize = uniformBlockSize(pass, name);
@@ -1300,6 +1309,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void uniformSliceBound(BorrowedRenderPassView pass, String name, GpuBufferSlice value) {
         onCaptureThread();
+        if (value != null) declareBuffer(value.buffer());
         if (value != null) generationFact(value.buffer());
         if (!known(value.buffer())) reject("uniform slice content has not been observed");
         long blockSize = uniformBlockSize(pass, name);
@@ -1329,6 +1339,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void vertexBufferBound(BorrowedRenderPassView pass, int slot, GpuBufferSlice value) {
         onCaptureThread();
+        if (value != null) declareBuffer(value.buffer());
         if (value != null) generationFact(value.buffer());
         if (value != null && !known(value.buffer())) reject("vertex buffer content has not been observed");
         if (value == null) {
@@ -1384,6 +1395,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void indexBufferBound(BorrowedRenderPassView pass, GpuBuffer value, IndexType indexType) {
         onCaptureThread();
+        declareBuffer(value);
         if (value != null) generationFact(value);
         if (value != null && !known(value)) reject("index buffer content has not been observed");
         ResourceState resource = value == null ? null : state(value);
@@ -2004,6 +2016,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             arena = new SemanticEventArena();
             sourceRecorder = new SemanticSourceWitness.Recorder();
             frameGenerationWitnesses.clear();
+            frameDeclaredResources.clear();
             // Event indices belong to the sealed arena.  Retaining them would
             // let a late shader callback patch a newly opened frame at an old
             // index, corrupting both the package and its source witness.
@@ -3226,6 +3239,20 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         }
     }
 
+    /** Re-emits a historical buffer descriptor at first use in this package. */
+    private void declareBuffer(GpuBuffer buffer) {
+        if (buffer == null) return;
+        long resourceId = id(buffer);
+        if (!frameDeclaredResources.add(resourceId)) return;
+        ResourceState value = state(buffer);
+        long size = value.bufferSize > 0L ? value.bufferSize : buffer.size();
+        if (size < 0L) {
+            reject("buffer descriptor size is unavailable");
+            return;
+        }
+        append(SemanticEventType.BUFFER_CREATE, resourceId, value.bufferUsage, size, 0L, null, null);
+    }
+
     private static long shaderFingerprint(String[] names) {
         String[] copy = names.clone();
         java.util.Arrays.sort(copy);
@@ -3591,6 +3618,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     private static final class ResourceState {
         private final NativeReadLease.State leaseState = new NativeReadLease.State();
         private boolean known;
+        private int bufferUsage;
+        private long bufferSize;
         private long generation;
         private NativeReadLease contentLease;
         private long contentOffset;
