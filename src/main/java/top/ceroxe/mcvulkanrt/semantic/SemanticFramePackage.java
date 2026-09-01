@@ -146,9 +146,17 @@ public final class SemanticFramePackage {
     public String[] rejectionReasons() { return rejectionReasons.clone(); }
     public int rejectionCount() { return events.rejectionCount() + (stabilizationFailure == null ? 0 : 1); }
     public String firstRejectionReason() {
-        return rejectionReasons.length == 0
-                ? stabilizationFailure == null ? "" : stabilizationFailure
-                : rejectionReasons[0];
+        if (rejectionReasons.length > 0) return rejectionReasons[0];
+        if (stabilizationFailure != null) return stabilizationFailure;
+        if (!structurallyComplete) return "structural package validation failed";
+        if (!ownershipProof.valid()) return "ownership proof invalid: unavailableLeases="
+                + ownershipProof.unavailableLeases();
+        for (NativeReadLease lease : leases) {
+            if (!lease.readable()) return "package lease unavailable: " + lease.failureReason();
+        }
+        SemanticReplayOracle.Result oracle = oracleVerification();
+        if (!oracle.valid()) return "semantic oracle rejected: " + oracle.failure();
+        return "";
     }
     public OwnershipProof ownershipProof() { return ownershipProof; }
     public CapturedAssetView assets() { return assets; }
