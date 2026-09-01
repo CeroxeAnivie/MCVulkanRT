@@ -27,10 +27,11 @@ final class G3GraphicsShaderTranslator {
     private static final Pattern BLOCK = Pattern.compile(
             "(?m)(layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{");
     private static final Pattern OPAQUE_UNIFORM = Pattern.compile(
-            "(?m)^(\\s*)(uniform\\s+)(sampler[A-Za-z0-9_]*|image[A-Za-z0-9_]*|subpassInput[A-Za-z0-9_]*)\\s+"
+            "(?m)^(\\s*)(uniform\\s+)((?:[iu]?sampler|image|subpassInput)[A-Za-z0-9_]*)\\s+"
                     + "([A-Za-z_][A-Za-z0-9_]*)(\\s*\\[[^]]+\\])?\\s*;");
     private static final Pattern PLAIN_UNIFORM = Pattern.compile(
-            "(?m)^\\s*uniform\\s+(?!sampler|image|subpassInput)([A-Za-z_][A-Za-z0-9_]*(?:\\s*\\[[^]]+\\])?)\\s+"
+            "(?m)^\\s*uniform\\s+(?!(?:[iu]?sampler|image|subpassInput))("
+                    + "[A-Za-z_][A-Za-z0-9_]*(?:\\s*\\[[^]]+\\])?)\\s+"
                     + "([A-Za-z_][A-Za-z0-9_]*)(?:\\s*\\[[^]]+\\])?\\s*;");
 
     private G3GraphicsShaderTranslator() {
@@ -84,6 +85,11 @@ final class G3GraphicsShaderTranslator {
         for (PipelineState.StageVariable variable : variables) {
             if (variable.name().startsWith("gl_")) continue;
             if (variable.location() < 0) {
+                // An inactive stage output is a linked fact, not an ABI input.
+                // It may remain as a private shader variable after removing the
+                // output storage qualifier; an unlocated input cannot be
+                // reconstructed without inventing vertex data.
+                if ("output".equals(direction)) continue;
                 throw new IllegalArgumentException("reflected " + direction
                         + " has no exact location: " + variable.name());
             }
@@ -125,6 +131,17 @@ final class G3GraphicsShaderTranslator {
             if (location == null) {
                 if (name.startsWith("gl_")) {
                     matcher.appendReplacement(output, Matcher.quoteReplacement(matcher.group()));
+                    continue;
+                }
+                if ("out".equals(matcher.group(5))) {
+                    // GL_PROGRAM_OUTPUT is the linked truth for fragment (and
+                    // other terminal) outputs.  A source declaration absent
+                    // from the active reflection is therefore unobservable at
+                    // the pipeline boundary. Keep its calculations as a
+                    // private global while removing the Vulkan interface ABI.
+                    String replacement = matcher.group(1) + matcher.group(6) + " " + name
+                            + (matcher.group(8) == null ? "" : matcher.group(8)) + ";";
+                    matcher.appendReplacement(output, Matcher.quoteReplacement(replacement));
                     continue;
                 }
                 throw new IllegalArgumentException("linked interface has no location for " + name);

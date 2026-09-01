@@ -154,6 +154,8 @@ final class G3GraphicsPipelineCompiler {
             case FLOAT -> "FLOAT";
             case UINT -> "UINT";
             case SINT -> "SINT";
+            case UNORM -> "UNORM";
+            case SNORM -> "SNORM";
             default -> throw new IllegalArgumentException("vertex format is not exactly representable: " + format);
         };
         String suffix = format.componentCount() == 1 ? "" : "X" + format.componentCount();

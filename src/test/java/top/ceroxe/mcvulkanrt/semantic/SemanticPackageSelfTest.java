@@ -434,6 +434,11 @@ public final class SemanticPackageSelfTest {
             require(method.invoke(null,
                     "layout(location = 0) smooth out vec4 vertexColor;", fragment) == null,
                     "varying source parser accepted a type mismatch");
+            Object implicit = method.invoke(null,
+                    "smooth out vec3 animation;", "smooth in vec3 animation;");
+            require(implicit instanceof SemanticStageInterfaceFacts implicitFacts
+                            && implicitFacts.complete() && implicitFacts.locations()[0] == 0,
+                    "matching implicit varying did not receive a deterministic canonical location");
         } catch (ReflectiveOperationException exception) {
             throw new AssertionError("varying source parser failed without a rejection", exception);
         }

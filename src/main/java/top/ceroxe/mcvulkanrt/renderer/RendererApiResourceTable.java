@@ -84,8 +84,7 @@ public final class RendererApiResourceTable {
             }
         }
         for (SemanticWorldFrame.ResourceFact snapshot : values) {
-            if (snapshot.contentVersion() >= 0L
-                    && !(snapshot.descriptor() instanceof SemanticResourceDescriptor.TextureView)) {
+            if (snapshot.contentVersion() >= 0L && isStorage(snapshot.descriptor())) {
                 result.observeContentVersion(snapshot.id(), snapshot.contentVersion());
             }
         }
@@ -126,12 +125,16 @@ public final class RendererApiResourceTable {
         }
         for (SemanticWorldFrame.ResourceFact snapshot : snapshots.values()) {
             Objects.requireNonNull(snapshot, "resource fact");
-            if (snapshot.contentVersion() < 0L
-                    || snapshot.descriptor() instanceof SemanticResourceDescriptor.TextureView) continue;
+            if (snapshot.contentVersion() < 0L || !isStorage(snapshot.descriptor())) continue;
             if (snapshot.contentVersion() >= contentVersion(snapshot.id())) {
                 observeContentVersion(snapshot.id(), snapshot.contentVersion());
             }
         }
+    }
+
+    private static boolean isStorage(SemanticResourceDescriptor descriptor) {
+        return descriptor instanceof SemanticResourceDescriptor.Buffer
+                || descriptor instanceof SemanticResourceDescriptor.Texture;
     }
 
     private void mergeSemanticSnapshot(SemanticWorldFrame.ResourceFact snapshot) {

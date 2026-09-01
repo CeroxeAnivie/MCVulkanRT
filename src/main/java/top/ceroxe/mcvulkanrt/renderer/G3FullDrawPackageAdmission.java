@@ -153,6 +153,7 @@ public final class G3FullDrawPackageAdmission {
             List<AccelerationStructureResource> retiredBlas;
             ArrayList<RayTracingGeometryMapper.MappedGeometry> mappedGeometries =
                     new ArrayList<>(frame.draws().size());
+            ArrayList<String> blockers = new ArrayList<>();
             for (int drawIndex = 0; drawIndex < frame.draws().size(); drawIndex++) {
                 SemanticWorldFrame.Draw draw = frame.draws().get(drawIndex);
                 try {
@@ -161,10 +162,14 @@ public final class G3FullDrawPackageAdmission {
                             resources, draw, position, assets);
                     mappedGeometries.add(mapped);
                 } catch (RuntimeException failure) {
-                    throw new IllegalArgumentException("draw[" + drawIndex + "] topology="
-                            + draw.pipeline().topology() + " count=" + draw.elementCount()
-                            + " indexed=" + draw.indexed() + ": " + failure.getMessage(), failure);
+                    blockers.add("draw[" + drawIndex + "] topology=" + draw.pipeline().topology()
+                            + " count=" + draw.elementCount() + " indexed=" + draw.indexed()
+                            + ": " + String.valueOf(failure.getMessage()));
                 }
+            }
+            if (!blockers.isEmpty()) {
+                planner.rollback();
+                return Admission.rejected(null, "RT blockers=" + String.join(" | ", blockers));
             }
             // One ordered multi-geometry BLAS is the retained scene identity for this package.
             // Draws remain separate semantic facts, but they must not allocate one AS per draw.
