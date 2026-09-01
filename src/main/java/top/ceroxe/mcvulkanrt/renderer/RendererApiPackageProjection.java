@@ -575,13 +575,17 @@ final class RendererApiPackageProjection {
                 for (SemanticVertexAttribute attribute : source.attributes()) {
                     Integer location = attributeLocations.get(attribute.name());
                     if (location == null) {
-                        throw new IllegalArgumentException("vertex attribute has no linked shader location: "
-                                + attribute.name());
+                        // Vertex formats may contain inactive attributes. They have no linked
+                        // location and must not be presented to Vulkan as a guessed location;
+                        // omit them while retaining every active reflected attribute.
+                        continue;
                     }
                     attributes.add(new VertexLayout.Attribute(attribute.name(), location, attribute.offset(),
                             SemanticFormat.valueOf(attribute.format())));
                 }
-                if (attributes.isEmpty()) throw new IllegalArgumentException("vertex attributes are absent");
+                if (attributes.isEmpty() && !attributeLocations.isEmpty()) {
+                    throw new IllegalArgumentException("vertex binding has no active linked attributes");
+                }
                 vertexBindings.add(new PipelineState.VertexBinding(entry.getKey(),
                         new VertexLayout(source.stride(), source.stepRate(), attributes)));
             }
@@ -721,7 +725,9 @@ final class RendererApiPackageProjection {
         private static PipelineState.UniformKind uniformKind(int type) {
             return switch (type) {
                 case 35678, 35680, 35679, 36289, 36290, 36291, 36292, 36293,
-                        35682, 35683, 35685, 35686, 35687, 35688, 35689 -> PipelineState.UniformKind.SAMPLER;
+                        35682, 35683, 35685, 35686, 35687, 35688, 35689,
+                        36304, 36305, 36306, 36307, 36308, 36309, 36310, 36311,
+                        37128, 37129, 37130, 37131, 37132, 37133 -> PipelineState.UniformKind.SAMPLER;
                 case 5126, 35664, 35665, 35666, 5124, 35667, 35668, 35669,
                         5125, 36294, 36295, 36296, 35674, 35675, 35676 -> null;
                 default -> null;
