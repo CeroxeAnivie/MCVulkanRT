@@ -355,6 +355,16 @@ public final class RendererApiResourceTable {
         return require(id).descriptor;
     }
 
+    /** Returns an immutable semantic view of resources already published to this runtime. */
+    synchronized Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> semanticSnapshots() {
+        Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> result = new HashMap<>();
+        for (Map.Entry<SemanticResourceId, Entry> entry : entries.entrySet()) {
+            result.put(entry.getKey(), new SemanticWorldFrame.ResourceFact(entry.getKey(), entry.getValue().descriptor,
+                    entry.getValue().contentVersion));
+        }
+        return Map.copyOf(result);
+    }
+
     /**
      * Closes one logical resource after its GPU use is known to be idle. The returned generation
      * is present only when a storage resource became physically removable; views never own an API

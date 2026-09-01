@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.SemanticCaptureCoordinator;
 import top.ceroxe.mcvulkanrt.semantic.SemanticContentSlice;
 import top.ceroxe.mcvulkanrt.semantic.SemanticFramePackage;
+import top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame;
 import top.ceroxe.mcvulkanrt.semantic.SemanticResourceRetirement;
 import top.ceroxe.rt.renderer.api.AccelerationStructureBuildMode;
 import top.ceroxe.rt.renderer.api.AccelerationStructureInstance;
@@ -161,11 +162,30 @@ public final class G3PackageRuntime implements AutoCloseable {
     }
 
     private void execute(SemanticFramePackage source) throws Exception {
+        Map<top.ceroxe.mcvulkanrt.semantic.SemanticResourceId,
+                top.ceroxe.mcvulkanrt.semantic.SemanticWorldFrame.ResourceFact> metadata =
+                RendererApiPackageProjection.resourceFacts(source);
+        if (!metadata.isEmpty()) {
+            RendererApiResourceTable metadataTable = persistentResources.snapshotAll();
+            try {
+                metadataTable.mergeSemanticSnapshots(metadata);
+                persistentResources.replaceWith(metadataTable);
+            } catch (RuntimeException metadataFailure) {
+                logBoundedFailure("G3 resource metadata rejected: " + metadataFailure.getMessage());
+            }
+        }
         G3FullDrawPackageAdmission.Admission admission = G3FullDrawPackageAdmission.admit(source,
                 G3FullDrawPackageAdmission.DEFAULT_LIMITS, persistentResources, persistentPlanner);
         if (!admission.accepted()) {
+            G3GraphicsPackageAdmission.Admission graphics = G3GraphicsPackageAdmission.admit(source,
+                    G3FullDrawPackageAdmission.DEFAULT_LIMITS, persistentResources);
+            if (graphics.accepted()) {
+                executeGraphics(source, graphics);
+                return;
+            }
             rejectedFrames++;
-            logBoundedFailure("G3 package execution failed closed: reason=" + admission.rejection());
+            logBoundedFailure("G3 package execution failed closed: rt=" + admission.rejection()
+                    + " graphics=" + graphics.rejection());
             return;
         }
         List<top.ceroxe.rt.renderer.api.BufferResource> buffers = new ArrayList<>();
@@ -358,17 +378,96 @@ public final class G3PackageRuntime implements AutoCloseable {
                 source.submitIndex(), admission.draws().size(), builds.size(), instances.size());
     }
 
+    /** Executes a complete package through the generic graphics lane exactly once. */
+    private void executeGraphics(SemanticFramePackage source,
+            G3GraphicsPackageAdmission.Admission admission) throws Exception {
+        List<top.ceroxe.rt.renderer.api.BufferResource> buffers = new ArrayList<>();
+        Map<RenderResourceId, top.ceroxe.rt.renderer.api.BufferResource> unique = new HashMap<>();
+        Set<WriteKey> writes = new HashSet<>();
+        ArrayList<RenderCommand> commands = new ArrayList<>();
+        for (SemanticWorldFrame.Draw draw : admission.draws()) {
+            for (SemanticWorldFrame.BufferBinding vertex : draw.vertexBuffers()) {
+                appendGraphicsBufferUpload(admission, vertex.resource(), vertex.offset(), vertex.length(),
+                        unique, buffers, writes, commands);
+            }
+            if (draw.indexed()) {
+                appendGraphicsBufferUpload(admission, draw.indexBuffer(), draw.indexOffset(), draw.indexLength(),
+                        unique, buffers, writes, commands);
+            }
+            for (SemanticWorldFrame.UniformBinding uniform : draw.uniforms()) {
+                appendGraphicsBufferUpload(admission, uniform.resource(), uniform.offset(), uniform.length(),
+                        unique, buffers, writes, commands);
+            }
+            if (!draw.textures().isEmpty()) {
+                throw new IllegalArgumentException("graphics texture upload requires an exact texture-write witness");
+            }
+        }
+        commands.addAll(G3GraphicsCommandBuilder.build(admission));
+        List<top.ceroxe.rt.renderer.api.BufferResource> changedBuffers = new ArrayList<>();
+        List<top.ceroxe.rt.renderer.api.TextureResource> changedTextures = new ArrayList<>();
+        for (RenderResource changed : admission.resources().changedResources().values()) {
+            if (changed instanceof top.ceroxe.rt.renderer.api.BufferResource buffer) changedBuffers.add(buffer);
+            else if (changed instanceof top.ceroxe.rt.renderer.api.TextureResource texture) changedTextures.add(texture);
+        }
+        if (!outputPublished) changedTextures.add(admission.output().texture());
+        var resourceBatch = admission.resources().changedResources();
+        var resourceEvidence = renderer.submitResources(new RenderResourceTransaction(++resourceRevision,
+                changedBuffers, changedTextures, List.of()));
+        if (resourceEvidence.outcome() != top.ceroxe.rt.renderer.api.ResourceTransactionEvidence.Outcome.ACCEPTED) {
+            throw new IllegalStateException("graphics resource transaction rejected: " + resourceEvidence.detail());
+        }
+        admission.resources().acknowledgeChangedResources(resourceBatch);
+        outputPublished = true;
+        CommandExecutionEvidence recorded = renderer.submitCommands(new RenderCommandTransaction(++commandSequence, commands));
+        if (!recorded.outcome().accepted()) {
+            throw new IllegalStateException("graphics command rejected: " + recorded.detail());
+        }
+        CommandExecutionEvidence completed = await(commandSequence);
+        if (!completed.outcome().outputProduced()) {
+            throw new IllegalStateException("graphics output not produced: " + completed.detail());
+        }
+        persistentResources.replaceWith(admission.resources());
+        for (var id : admission.closedResources()) persistentResources.closeIfPresent(id);
+        CpuFrame frame = awaitCpuFrame();
+        latestFrame.set(frame);
+        acceptedFrames++;
+        outputProducedFrames++;
+        LOGGER.info("RendererAPI graphics frame accepted sequence={} output=OUTPUT_PRODUCED draws={} buffers={}",
+                source.submitIndex(), admission.draws().size(), buffers.size());
+    }
+
+    private void appendGraphicsBufferUpload(G3GraphicsPackageAdmission.Admission admission,
+            top.ceroxe.mcvulkanrt.semantic.SemanticResourceId resource, long offset, long length,
+            Map<RenderResourceId, top.ceroxe.rt.renderer.api.BufferResource> unique,
+            List<top.ceroxe.rt.renderer.api.BufferResource> buffers, Set<WriteKey> writes,
+            List<RenderCommand> commands) {
+        var buffer = admission.resources().buffer(resource);
+        if (unique.putIfAbsent(buffer.id(), buffer) == null) buffers.add(buffer);
+        WriteKey key = new WriteKey(buffer.id(), offset, length, admission.resources().contentVersion(resource));
+        boolean owned = admission.assets().hasKnownContent(new SemanticContentSlice(resource, 0, offset, length));
+        if (owned && writes.add(key)) {
+            ByteBuffer payload = read(admission.assets(), resource, offset, length);
+            commands.add(new WriteBufferCommand(new ResourceSlice.BufferSlice(buffer, new ByteRange(offset, length)),
+                    new ResourceData(payload)));
+        }
+    }
+
     private int[] sourceDimensions(G3FullDrawPackageAdmission.Admission admission) {
         return new int[]{admission.frame().width(), admission.frame().height()};
     }
 
     private ByteBuffer read(G3FullDrawPackageAdmission.Admission admission,
             top.ceroxe.mcvulkanrt.semantic.SemanticResourceId resource, long offset, long length) {
+        return read(admission.assets(), resource, offset, length);
+    }
+
+    private ByteBuffer read(top.ceroxe.mcvulkanrt.semantic.SemanticAssetView assets,
+            top.ceroxe.mcvulkanrt.semantic.SemanticResourceId resource, long offset, long length) {
         if (length <= 0L || length > MAX_UPLOAD_BYTES || length > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("G3 upload exceeds bounded package limit");
         }
         ByteBuffer bytes = ByteBuffer.allocateDirect(Math.toIntExact(length)).order(ByteOrder.nativeOrder());
-        admission.assets().readKnown(new SemanticContentSlice(resource, 0, offset, length), bytes);
+        assets.readKnown(new SemanticContentSlice(resource, 0, offset, length), bytes);
         return bytes.flip();
     }
 
