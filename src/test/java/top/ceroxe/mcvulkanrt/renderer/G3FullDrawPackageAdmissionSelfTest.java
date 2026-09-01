@@ -81,6 +81,18 @@ public final class G3FullDrawPackageAdmissionSelfTest {
                 "G3 graphics compiler did not preserve the linked vertex location");
         require(G3GraphicsCommandBuilder.build(accepted, accepted.draws().get(0)).size() >= 7,
                 "G3 graphics command builder did not retain pass, pipeline, draw, and end boundaries");
+        G3GraphicsPackageAdmission.Admission graphicsAdmission = G3GraphicsPackageAdmission.admit(complete,
+                G3FullDrawPackageAdmission.DEFAULT_LIMITS,
+                new RendererApiResourceTable(G3FullDrawPackageAdmission.DEFAULT_LIMITS.maxResources()));
+        require(graphicsAdmission.accepted(), "complete G2 package was not admitted to graphics lane: "
+                + graphicsAdmission.rejection());
+        List<top.ceroxe.rt.renderer.api.RenderCommand> graphicsCommands = G3GraphicsCommandBuilder.build(graphicsAdmission);
+        require(graphicsCommands.get(0) instanceof top.ceroxe.rt.renderer.api.BeginRenderPassCommand
+                        && graphicsCommands.get(graphicsCommands.size() - 1)
+                                instanceof top.ceroxe.rt.renderer.api.EndRenderPassCommand,
+                "graphics package plan did not preserve one pass boundary");
+        require(!RendererApiPackageProjection.resourceFacts(complete).isEmpty(),
+                "resource metadata pass did not retain package declarations");
 
         SemanticFramePackage procedural = packageValue(false);
         RendererApiPackageProjection.Result proceduralProjection = RendererApiPackageProjection.project(procedural);

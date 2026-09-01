@@ -69,6 +69,8 @@ SEMANTIC_COVERAGE_MARKER = "SEMANTIC_CHAIN coverage"
 RUNTIME_ACTIVE_MARKER = "RendererAPI runtime active"
 RT_ACCEPTED_MARKER = "RendererAPI RT frame accepted"
 RT_VISIBLE_MARKER = "RendererAPI RT frame visible"
+GRAPHICS_ACCEPTED_MARKER = "RendererAPI graphics frame accepted"
+GRAPHICS_VISIBLE_MARKER = "RendererAPI graphics frame visible"
 RT_NOT_PRESENTED_MARKER = "RendererAPI RT frame not presented:"
 RUNTIME_UNAVAILABLE_MARKER = "RendererAPI runtime unavailable"
 
@@ -904,12 +906,14 @@ def takeover_reason(log: str) -> str:
         return "rendererApiRuntimeInactive"
     if RUNTIME_UNAVAILABLE_MARKER in log:
         return "rendererApiRuntimeUnavailable"
-    if RT_ACCEPTED_MARKER not in log:
+    accepted_markers = (RT_ACCEPTED_MARKER, GRAPHICS_ACCEPTED_MARKER)
+    visible_markers = (RT_VISIBLE_MARKER, GRAPHICS_VISIBLE_MARKER)
+    if not any(marker in log for marker in accepted_markers):
         return "rendererApiFrameNotAccepted"
-    if RT_VISIBLE_MARKER not in log:
+    if not any(marker in log for marker in visible_markers):
         return "rendererApiFrameNotVisible"
-    accepted_at = log.rfind(RT_ACCEPTED_MARKER)
-    visible_at = log.rfind(RT_VISIBLE_MARKER)
+    accepted_at = max(log.rfind(marker) for marker in accepted_markers)
+    visible_at = max(log.rfind(marker) for marker in visible_markers)
     if visible_at < accepted_at:
         return "rendererApiVisibleEvidencePrecedesAcceptedFrame"
     if RT_NOT_PRESENTED_MARKER in log[accepted_at:]:
@@ -962,7 +966,8 @@ def print_gate_evidence(stage: str, log: str) -> None:
     if stage in {"g2", "g3"}:
         markers.extend((SEMANTIC_AGGREGATE_MARKER, SEMANTIC_PACKAGE_MARKER))
     if stage == "g3":
-        markers.extend((RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, RT_VISIBLE_MARKER))
+        markers.extend((RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, GRAPHICS_ACCEPTED_MARKER,
+                        RT_VISIBLE_MARKER, GRAPHICS_VISIBLE_MARKER))
     for marker in markers:
         line = latest_log_line(log, marker)
         if line is not None:
@@ -972,7 +977,8 @@ def print_gate_evidence(stage: str, log: str) -> None:
 def selected_log_lines(log: str) -> list[str]:
     needles = (
         "MCVulkanRT", TERMINAL_CAPTURE_MARKER, SEMANTIC_AGGREGATE_MARKER, SEMANTIC_PACKAGE_MARKER,
-        RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, RT_VISIBLE_MARKER, RT_NOT_PRESENTED_MARKER,
+        RUNTIME_ACTIVE_MARKER, RT_ACCEPTED_MARKER, GRAPHICS_ACCEPTED_MARKER,
+        RT_VISIBLE_MARKER, GRAPHICS_VISIBLE_MARKER, RT_NOT_PRESENTED_MARKER,
         "Mixin apply failed", "Crash report",
     )
     return [line for line in log.splitlines() if any(needle in line for needle in needles)][-100:]

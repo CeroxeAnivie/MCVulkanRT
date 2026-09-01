@@ -68,7 +68,7 @@ public final class G3FullDrawPackageAdmission {
         SemanticReplayOracle.Result oracle = source.oracleVerification();
         if (!oracle.valid()) return Admission.rejected(source, "G2 package oracle rejected: "
                 + oracle.failure());
-        RendererApiPackageProjection.Result projection = RendererApiPackageProjection.project(source);
+        RendererApiPackageProjection.Result projection = RendererApiPackageProjection.project(source, persistentResources);
         if (!projection.frame().complete()) return admit(projection, limits);
         RendererApiResourceTable working = persistentResources.snapshotAll();
         try {
@@ -187,7 +187,7 @@ public final class G3FullDrawPackageAdmission {
         }
     }
 
-    private static TextureView providerOutput(SemanticWorldFrame frame) {
+    static TextureView providerOutput(SemanticWorldFrame frame) {
         // One renderer-owned output identity is reused across package intervals. A package
         // sequence is evidence, not a reason to allocate another native image every frame.
         long id = 0x6f00_0000_0000_0001L;

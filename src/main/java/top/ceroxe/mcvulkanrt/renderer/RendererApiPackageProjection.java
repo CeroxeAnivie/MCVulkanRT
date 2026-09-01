@@ -53,8 +53,78 @@ final class RendererApiPackageProjection {
     }
 
     static Result project(SemanticFramePackage source) {
+        return project(source, null);
+    }
+
+    /**
+     * Extracts only resource declarations from an incremental package. This metadata pass never
+     * admits draws or publishes GPU handles; it lets a later complete package refer to a resource
+     * created in an earlier startup interval without weakening projection validation.
+     */
+    static Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> resourceFacts(SemanticFramePackage source) {
         Objects.requireNonNull(source, "source");
-        Projector projector = new Projector(source);
+        Map<SemanticResourceId, SemanticResourceDescriptor> descriptors = new LinkedHashMap<>();
+        Map<SemanticResourceId, Long> generations = new HashMap<>();
+        try {
+            source.replay((type, a, b, c, d, e, f, g, ref0, ref1) -> {
+                switch (type) {
+                    case BUFFER_CREATE -> descriptors.put(Projector.id(a), new SemanticResourceDescriptor.Buffer(b, c));
+                    case TEXTURE_CREATE -> {
+                        if (!(ref0 instanceof SemanticTextureDescription value) || !value.complete()) {
+                            throw new IllegalArgumentException("texture descriptor is incomplete");
+                        }
+                        SemanticFormat format = SemanticFormat.valueOf(value.format());
+                        descriptors.put(Projector.id(a), new SemanticResourceDescriptor.Texture(value.usage(), format,
+                                value.width(), value.height(), value.depthOrLayers(), value.mipLevels(), false,
+                                top.ceroxe.mcvulkanrt.semantic.SemanticTextureDimension.TEXTURE_2D, 1,
+                                value.sampleCount()));
+                    }
+                    case TEXTURE_VIEW_CREATE -> {
+                        SemanticResourceDescriptor parent = descriptors.get(Projector.id(b));
+                        if (!(parent instanceof SemanticResourceDescriptor.Texture texture)) {
+                            throw new IllegalArgumentException("texture view parent is unavailable");
+                        }
+                        SemanticTextureDescription value = ref0 instanceof SemanticTextureDescription dsc ? dsc : null;
+                        int layers = value == null ? texture.layers() : value.depthOrLayers();
+                        descriptors.put(Projector.id(a), new SemanticResourceDescriptor.TextureView(Projector.id(b), Projector.nonNegativeInt(c, "base mip"),
+                                Projector.positiveInt(d, "mip count"), 0, layers,
+                                top.ceroxe.mcvulkanrt.semantic.SemanticTextureViewDimension.TEXTURE_2D,
+                                switch (texture.format().aspect()) {
+                                    case COLOR -> top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect.COLOR;
+                                    case DEPTH -> top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect.DEPTH;
+                                    case STENCIL -> top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect.STENCIL;
+                                    case DEPTH_STENCIL -> top.ceroxe.mcvulkanrt.semantic.SemanticTextureAspect.DEPTH;
+                                }));
+                    }
+                    case SAMPLER_CREATE -> {
+                        if (!(ref0 instanceof String text)) throw new IllegalArgumentException("sampler facts are absent");
+                        String[] fields = text.split("/", -1);
+                        if (fields.length != 4) throw new IllegalArgumentException("sampler facts are malformed");
+                        descriptors.put(Projector.id(a), new SemanticResourceDescriptor.Sampler(
+                                Projector.enumValue(SemanticResourceDescriptor.AddressMode.class, fields[0]),
+                                Projector.enumValue(SemanticResourceDescriptor.AddressMode.class, fields[1]),
+                                Projector.enumValue(SemanticResourceDescriptor.FilterMode.class, fields[2]),
+                                Projector.enumValue(SemanticResourceDescriptor.FilterMode.class, fields[3]),
+                                Projector.positiveInt(b, "anisotropy"), java.util.OptionalDouble.empty()));
+                    }
+                    case RESOURCE_GENERATION -> generations.put(Projector.id(a), b);
+                    default -> { }
+                }
+            });
+        } catch (RuntimeException invalidMetadata) {
+            return Map.of();
+        }
+        Map<SemanticResourceId, SemanticWorldFrame.ResourceFact> result = new LinkedHashMap<>();
+        for (Map.Entry<SemanticResourceId, SemanticResourceDescriptor> entry : descriptors.entrySet()) {
+            result.put(entry.getKey(), new SemanticWorldFrame.ResourceFact(entry.getKey(), entry.getValue(),
+                    generations.getOrDefault(entry.getKey(), 0L)));
+        }
+        return Map.copyOf(result);
+    }
+
+    static Result project(SemanticFramePackage source, RendererApiResourceTable persistentResources) {
+        Objects.requireNonNull(source, "source");
+        Projector projector = new Projector(source, persistentResources);
         source.replay(projector::accept);
         return projector.finish();
     }
@@ -90,8 +160,14 @@ final class RendererApiPackageProjection {
         private long lastVertexBindPass;
         private long lastDrawPass;
 
-        private Projector(SemanticFramePackage source) {
+        private Projector(SemanticFramePackage source, RendererApiResourceTable persistentResources) {
             this.source = source;
+            if (persistentResources != null) {
+                for (SemanticWorldFrame.ResourceFact fact : persistentResources.semanticSnapshots().values()) {
+                    descriptors.put(fact.id(), fact.descriptor());
+                    generations.put(fact.id(), fact.contentVersion());
+                }
+            }
         }
 
         private void accept(SemanticEventType type, long a, long b, long c, long d, long e, long f, long g,
