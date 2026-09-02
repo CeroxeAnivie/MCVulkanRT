@@ -414,53 +414,74 @@ public final class SemanticReplayOracle {
                     }
                     else if (ref1 instanceof SemanticOwnedRangeSet set) {
                         SemanticBufferRange range = set.declaredRange();
-                        if (!set.complete() || !set.coversDeclaredRange() || range.length() <= 0L
-                                || range.generation() <= 0L || !rangeGenerationKnownOrConsistent(state, range)) {
+                        boolean complete = set.complete() && set.coversDeclaredRange() && range.length() > 0L
+                                && range.generation() > 0L && rangeGenerationKnownOrConsistent(state, range);
+                        if (!complete) {
                             state.fail("uniform range generation is incomplete"
                                     + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
                                     + ":length=" + range.length() + ":generation=" + range.generation()
                                     + ":segments=" + rangeSetDescription(set));
+                        } else {
+                            // A range-set is an immutable G2 ownership witness
+                            // captured at bind time.  Carry its segments into
+                            // the ordered worker state so later dynamic binds
+                            // and draw-time resource checks can use the same
+                            // proof without requiring a duplicate write event
+                            // in this package.
+                            for (SemanticOwnedRange segment : set.segmentsView()) rememberOwnedRange(state, segment);
+                            pass.uniform = true;
+                            pass.uniformResources.add(range.bufferId());
+                            if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
+                                SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
+                                if (deferred != null && (deferred.bufferId() != range.bufferId()
+                                        || deferred.length() != range.length())) {
+                                    state.fail("dynamic uniform did not resolve its backing declaration");
+                                }
+                            }
                         }
                     } else if (ref1 instanceof SemanticOwnershipBinding binding) {
                         SemanticBufferRange range = binding.declaredRange();
-                        if (!binding.complete() || !binding.covers(range.offset(), range.length())
-                                || range.length() <= 0L || range.generation() <= 0L
-                                || !rangeGenerationKnownOrConsistent(state, range)) {
+                        boolean complete = binding.complete() && binding.covers(range.offset(), range.length())
+                                && range.length() > 0L && range.generation() > 0L
+                                && rangeGenerationKnownOrConsistent(state, range);
+                        if (!complete) {
                             state.fail("uniform range generation is incomplete");
-                        }
-                        pass.uniform = true;
-                        pass.uniformResources.add(range.bufferId());
-                        if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
-                            SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
-                            if (deferred != null && (deferred.bufferId() != range.bufferId()
-                                    || deferred.length() != range.length())) {
-                                state.fail("dynamic uniform did not resolve its backing declaration");
+                        } else {
+                            // Binding snapshots are equally authoritative for
+                            // historical resources whose write event belongs
+                            // to an earlier package.  Register only complete
+                            // segments after validating the declared envelope.
+                            for (SemanticOwnedRange segment : binding.snapshot().segmentsView()) {
+                                if (segment != null && segment.complete()) rememberOwnedRange(state, segment);
                             }
-                        }
-                        pass.uniform = true;
-                        pass.uniformResources.add(range.bufferId());
-                        if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
-                            SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
-                            if (deferred != null && (deferred.bufferId() != range.bufferId()
-                                    || deferred.length() != range.length())) {
-                                state.fail("dynamic uniform did not resolve its backing declaration");
+                            pass.uniform = true;
+                            pass.uniformResources.add(range.bufferId());
+                            if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
+                                SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
+                                if (deferred != null && (deferred.bufferId() != range.bufferId()
+                                        || deferred.length() != range.length())) {
+                                    state.fail("dynamic uniform did not resolve its backing declaration");
+                                }
                             }
                         }
                     } else if (ref1 instanceof SemanticOwnedRange owned) {
                         SemanticBufferRange range = owned.range();
-                        if (!owned.complete() || range.length() <= 0L || range.generation() <= 0L
-                                || !rangeGenerationKnownOrConsistent(state, range)) {
+                        boolean complete = owned.complete() && range.length() > 0L && range.generation() > 0L
+                                && rangeGenerationKnownOrConsistent(state, range);
+                        if (!complete) {
                             state.fail("uniform range generation is incomplete"
                                     + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
                                     + ":length=" + range.length() + ":generation=" + range.generation());
-                        }
-                        pass.uniform = true;
-                        pass.uniformResources.add(range.bufferId());
-                        if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
-                            SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
-                            if (deferred != null && (deferred.bufferId() != range.bufferId()
-                                    || deferred.length() != range.length())) {
-                                state.fail("dynamic uniform did not resolve its backing declaration");
+                        } else {
+                            rememberOwnedRange(state, owned);
+                            pass.uniform = true;
+                            pass.uniformResources.add(range.bufferId());
+                            if (type == SemanticEventType.DYNAMIC_UNIFORM && ref0 instanceof String name) {
+                                SemanticDeferredUniform deferred = pass.pendingUniforms.remove(name);
+                                if (deferred != null && (deferred.bufferId() != range.bufferId()
+                                        || deferred.length() != range.length())) {
+                                    state.fail("dynamic uniform did not resolve its backing declaration");
+                                }
                             }
                         }
                     } else if (ref1 instanceof SemanticDeferredUniform deferred
