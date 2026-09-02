@@ -20,6 +20,7 @@ public final class SemanticPackageSelfTest {
         testMatrixAndEnvironmentFacts();
         testLinkedShaderAbiFacts();
         testLinkedUniformBlockReadRange();
+        testUniformOwnershipSnapshotFeedsDynamicOracle();
         testIndexedRangeOracleUsesDeclaredWidth();
         testIndexedDrawCanSpanOwnedSegments();
         testTextureLeaseSetIsAudited();
@@ -210,6 +211,29 @@ public final class SemanticPackageSelfTest {
                 "single active member range was not retained");
         require(shader.uniformBlockReadSize("Inactive") == 0L,
                 "missing uniform block was not treated as a linked no-op");
+    }
+
+    private static void testUniformOwnershipSnapshotFeedsDynamicOracle() {
+        NativeReadLease lease = NativeReadLease.owned(ByteBuffer.allocate(16), 16);
+        SemanticBufferRange declared = new SemanticBufferRange(44L, 0L, 16L, 2L);
+        SemanticOwnedRange owned = new SemanticOwnedRange(declared, lease);
+        SemanticOwnershipBinding binding = new SemanticOwnershipBinding(declared,
+                new SemanticOwnershipSnapshot(44L, 2L, new SemanticOwnedRange[]{owned}));
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.RESOURCE_GENERATION, 44L, 2L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 1L, 0L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[0], 0L,
+                        new long[0], 0L, true, true, false), null);
+        // The binding snapshot is the only ownership witness in this package;
+        // the write that produced it belongs to an earlier package.
+        arena.append(SemanticEventType.UNIFORM_BIND, 1L, 44L, 16L, 0L, "Globals", binding);
+        arena.appendDynamicUniform(1L, 16L, 44L, 0L, 2L, "Globals", null);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 1L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage packageValue = SemanticFramePackage.seal(1L, arena.seal());
+        SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
+        require(result.valid(), "uniform ownership snapshot was not carried into dynamic oracle: "
+                + result.failure());
     }
 
     private static void testIndexedRangeOracleUsesDeclaredWidth() {
