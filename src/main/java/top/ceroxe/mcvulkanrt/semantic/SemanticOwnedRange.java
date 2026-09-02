@@ -28,6 +28,13 @@ public record SemanticOwnedRange(SemanticBufferRange range, NativeReadLease leas
     }
 
     public long stableHash() {
-        return range.stableHash() ^ lease.contentFingerprint();
+        // Lease storage may transition from READ_THROUGH to OWNED_COPY (or
+        // become unreadable) while a package is being sealed.  Content
+        // fingerprints are therefore not stable identity.  Use the lease's
+        // immutable ownership id so source witnesses remain reproducible
+        // across that representation transition; readability is validated
+        // separately by the package and replay oracle.
+        long leaseIdentity = lease.ownershipId() ^ lease.length();
+        return range.stableHash() ^ Long.rotateLeft(leaseIdentity, 17);
     }
 }
