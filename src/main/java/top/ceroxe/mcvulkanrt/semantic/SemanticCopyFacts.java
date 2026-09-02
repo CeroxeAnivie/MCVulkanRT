@@ -10,6 +10,6 @@ public record SemanticCopyFacts(SemanticBufferRange destination, NativeReadLease
 
     public long stableHash() {
         return destination.stableHash() ^ (sourceLease.length() * 0x9E3779B97F4A7C15L)
-                ^ sourceLease.kind().ordinal();
+                ^ Long.rotateLeft(sourceLease.ownershipId(), 17);
     }
 }

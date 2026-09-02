@@ -66,7 +66,10 @@ public record SemanticTextureCopyFacts(long sourceResourceId, long sourceGenerat
         value ^= direction.ordinal();
         if (sourceDescription != null) value ^= sourceDescription.stableHash();
         if (destinationDescription != null) value ^= destinationDescription.stableHash();
-        for (NativeReadLease lease : sourceLeases) value = Long.rotateLeft(value ^ lease.contentFingerprint(), 7);
+        for (NativeReadLease lease : sourceLeases) {
+            long identity = lease == null ? 0L : lease.ownershipId() ^ lease.length();
+            value = Long.rotateLeft(value ^ identity, 7);
+        }
         return value ^ (value >>> 29);
     }
 

@@ -63,7 +63,8 @@ public record SemanticTextureInput(long resourceId, long generation, long conten
                 ^ ((long)width << 7) ^ ((long)height << 19) ^ ((long)mipLevels << 31) ^ samplerFilter
                 ^ ((long)addressModeU << 43) ^ ((long)addressModeV << 47);
         for (NativeReadLease lease : leases) {
-            result = Long.rotateLeft(result ^ (lease == null ? 0L : lease.contentFingerprint()), 11);
+            long identity = lease == null ? 0L : lease.ownershipId() ^ lease.length();
+            result = Long.rotateLeft(result ^ identity, 11);
         }
         for (SemanticTextureCoverage rectangle : coverage) {
             result = Long.rotateLeft(result ^ (rectangle == null ? 0L : rectangle.stableHash()), 7);
