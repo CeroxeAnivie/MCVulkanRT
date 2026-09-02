@@ -417,10 +417,26 @@ public final class SemanticReplayOracle {
                         boolean complete = set.complete() && set.coversDeclaredRange() && range.length() > 0L
                                 && range.generation() > 0L && rangeGenerationKnownOrConsistent(state, range);
                         if (!complete) {
-                            state.fail("uniform range generation is incomplete"
-                                    + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
-                                    + ":length=" + range.length() + ":generation=" + range.generation()
-                                    + ":segments=" + rangeSetDescription(set));
+                            if (type == SemanticEventType.UNIFORM_BIND && ref0 instanceof String name
+                                    && range.bufferId() > 0L && range.length() > 0L && range.generation() > 0L) {
+                                // A GpuBuffer uniform declaration is an
+                                // envelope. Its ownership may legitimately
+                                // be superseded by a later dynamic slice
+                                // before the draw. Keep the declaration
+                                // pending so that dynamicUniform can replace
+                                // it with a current-generation witness;
+                                // unresolved declarations still fail at the
+                                // draw boundary.
+                                pass.uniform = true;
+                                pass.uniformResources.add(range.bufferId());
+                                pass.pendingUniforms.put(name,
+                                        new SemanticDeferredUniform(range.bufferId(), range.length(), range.generation()));
+                            } else {
+                                state.fail("uniform range generation is incomplete"
+                                        + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
+                                        + ":length=" + range.length() + ":generation=" + range.generation()
+                                        + ":segments=" + rangeSetDescription(set));
+                            }
                         } else {
                             // A range-set is an immutable G2 ownership witness
                             // captured at bind time.  Carry its segments into
@@ -445,7 +461,15 @@ public final class SemanticReplayOracle {
                                 && range.length() > 0L && range.generation() > 0L
                                 && rangeGenerationKnownOrConsistent(state, range);
                         if (!complete) {
-                            state.fail("uniform range generation is incomplete");
+                            if (type == SemanticEventType.UNIFORM_BIND && ref0 instanceof String name
+                                    && range.bufferId() > 0L && range.length() > 0L && range.generation() > 0L) {
+                                pass.uniform = true;
+                                pass.uniformResources.add(range.bufferId());
+                                pass.pendingUniforms.put(name,
+                                        new SemanticDeferredUniform(range.bufferId(), range.length(), range.generation()));
+                            } else {
+                                state.fail("uniform range generation is incomplete");
+                            }
                         } else {
                             // Binding snapshots are equally authoritative for
                             // historical resources whose write event belongs
@@ -469,9 +493,17 @@ public final class SemanticReplayOracle {
                         boolean complete = owned.complete() && range.length() > 0L && range.generation() > 0L
                                 && rangeGenerationKnownOrConsistent(state, range);
                         if (!complete) {
-                            state.fail("uniform range generation is incomplete"
-                                    + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
-                                    + ":length=" + range.length() + ":generation=" + range.generation());
+                            if (type == SemanticEventType.UNIFORM_BIND && ref0 instanceof String name
+                                    && range.bufferId() > 0L && range.length() > 0L && range.generation() > 0L) {
+                                pass.uniform = true;
+                                pass.uniformResources.add(range.bufferId());
+                                pass.pendingUniforms.put(name,
+                                        new SemanticDeferredUniform(range.bufferId(), range.length(), range.generation()));
+                            } else {
+                                state.fail("uniform range generation is incomplete"
+                                        + ":buffer=" + range.bufferId() + ":offset=" + range.offset()
+                                        + ":length=" + range.length() + ":generation=" + range.generation());
+                            }
                         } else {
                             rememberOwnedRange(state, owned);
                             pass.uniform = true;
