@@ -21,6 +21,7 @@ public final class SemanticPackageSelfTest {
         testLinkedShaderAbiFacts();
         testLinkedUniformBlockReadRange();
         testUniformOwnershipSnapshotFeedsDynamicOracle();
+        testStaleUniformDeclarationIsSupersededByDynamicBinding();
         testIndexedRangeOracleUsesDeclaredWidth();
         testIndexedDrawCanSpanOwnedSegments();
         testTextureLeaseSetIsAudited();
@@ -234,6 +235,33 @@ public final class SemanticPackageSelfTest {
         SemanticReplayOracle.Result result = SemanticReplayOracle.verify(packageValue);
         require(result.valid(), "uniform ownership snapshot was not carried into dynamic oracle: "
                 + result.failure());
+    }
+
+    private static void testStaleUniformDeclarationIsSupersededByDynamicBinding() {
+        NativeReadLease staleLease = NativeReadLease.owned(ByteBuffer.allocate(16), 16);
+        SemanticOwnedRange staleRange = new SemanticOwnedRange(
+                new SemanticBufferRange(45L, 0L, 16L, 1L), staleLease);
+        SemanticOwnedRangeSet staleSet = new SemanticOwnedRangeSet(staleRange.range(),
+                new SemanticOwnedRange[]{staleRange});
+        NativeReadLease currentLease = NativeReadLease.owned(ByteBuffer.allocate(16), 16);
+        SemanticBufferRange currentRange = new SemanticBufferRange(45L, 0L, 16L, 2L);
+        SemanticOwnershipBinding currentBinding = new SemanticOwnershipBinding(currentRange,
+                new SemanticOwnershipSnapshot(45L, 2L,
+                        new SemanticOwnedRange[]{new SemanticOwnedRange(currentRange, currentLease)}));
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.RESOURCE_GENERATION, 45L, 2L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 2L, 0L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[0], 0L,
+                        new long[0], 0L, true, true, false), null);
+        // The backing declaration is stale, but the dynamic slice below is a
+        // complete current-generation replacement.
+        arena.append(SemanticEventType.UNIFORM_BIND, 2L, 45L, 16L, 0L, "Globals", staleSet);
+        arena.appendDynamicUniform(2L, 16L, 45L, 0L, 2L, "Globals", currentBinding);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.SUBMIT, 2L, 0L, 0L, 0L, null, null);
+        SemanticReplayOracle.Result result = SemanticReplayOracle.verify(
+                SemanticFramePackage.seal(2L, arena.seal()));
+        require(result.valid(), "stale uniform declaration blocked dynamic replacement: " + result.failure());
     }
 
     private static void testIndexedRangeOracleUsesDeclaredWidth() {
