@@ -1308,6 +1308,8 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
     @Override
     public void uniformBufferBound(BorrowedRenderPassView pass, String name, GpuBuffer value) {
         onCaptureThread();
+        BindingDedupState dedup = passBindingDedup.get(pass);
+        if (dedup != null) dedup.trackUniformBuffer(name);
         declareBuffer(value);
         if (value != null) generationFact(value);
         if (!known(value)) reject("uniform buffer content has not been observed");
@@ -1889,6 +1891,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             IndexType indexType, int instanceCount, int firstInstance) {
         onCaptureThread();
         observeCurrentVertexStateIfMissing(pass);
+        observeCurrentUniformStateIfNeeded(pass);
         validateDrawInputs(pass);
         appendDirectDraw(passId(pass), baseVertex, firstIndex, count,
                 indexType == null ? -1 : indexType.ordinal(), instanceCount, firstInstance);
@@ -1921,6 +1924,30 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
             if (required != null && dedup.hasBoundVertexSlot(slot)) continue;
             GpuBufferSlice value = current[slot];
             if (value != null) vertexBufferBound(pass, slot, value);
+        }
+    }
+
+    /**
+     * {@code setUniform(String, GpuBuffer)} stores a slice in GlRenderPass,
+     * but its callback exposes only the backing buffer.  At the physical draw
+     * boundary reconcile the current slice for those names so a dynamic ring
+     * update has an exact owned range.  The fixed per-pass signature table
+     * suppresses duplicate events and keeps ordinary direct draws bounded.
+     */
+    private void observeCurrentUniformStateIfNeeded(BorrowedRenderPassView pass) {
+        if (pass == null) return;
+        BindingDedupState dedup = passBindingDedup.get(pass);
+        if (dedup == null || dedup.uniformBufferCount == 0) return;
+        Map<String, GpuBufferSlice> uniforms = pass.mcvulkanrt$uniforms();
+        if (uniforms == null || uniforms.isEmpty()) return;
+        for (int index = 0; index < dedup.uniformBufferCount; index++) {
+            String name = dedup.uniformBufferNames[index];
+            GpuBufferSlice value = uniforms.get(name);
+            if (value == null) continue;
+            ResourceState resource = state(value.buffer());
+            if (dedup.uniformChanged(index, id(value.buffer()), value.offset(), value.length(), resource.generation)) {
+                dynamicUniformBound(pass, name, value);
+            }
         }
     }
 
@@ -3447,6 +3474,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
 
     /** Primitive per-pass state used to suppress redundant bind descriptors. */
     private static final class BindingDedupState {
+        private static final int MAX_TRACKED_UNIFORM_BUFFERS = 32;
         private final long[] vertexBufferIds = new long[Long.SIZE];
         private final long[] vertexOffsets = new long[Long.SIZE];
         private final long[] vertexLengths = new long[Long.SIZE];
@@ -3458,6 +3486,37 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
         private long indexEncoding;
         private long indexSize;
         private long indexGeneration;
+        private final String[] uniformBufferNames = new String[MAX_TRACKED_UNIFORM_BUFFERS];
+        private final long[] uniformBufferIds = new long[MAX_TRACKED_UNIFORM_BUFFERS];
+        private final long[] uniformOffsets = new long[MAX_TRACKED_UNIFORM_BUFFERS];
+        private final long[] uniformLengths = new long[MAX_TRACKED_UNIFORM_BUFFERS];
+        private final long[] uniformGenerations = new long[MAX_TRACKED_UNIFORM_BUFFERS];
+        private final boolean[] uniformSeen = new boolean[MAX_TRACKED_UNIFORM_BUFFERS];
+        private int uniformBufferCount;
+
+        private void trackUniformBuffer(String name) {
+            if (name == null || name.isBlank()) return;
+            for (int index = 0; index < uniformBufferCount; index++) {
+                if (name.equals(uniformBufferNames[index])) return;
+            }
+            if (uniformBufferCount < MAX_TRACKED_UNIFORM_BUFFERS) {
+                uniformBufferNames[uniformBufferCount++] = name;
+            }
+        }
+
+        private boolean uniformChanged(int index, long bufferId, long offset, long length,
+                long generation) {
+            if (index < 0 || index >= uniformBufferCount) return false;
+            if (uniformSeen[index] && uniformBufferIds[index] == bufferId
+                    && uniformOffsets[index] == offset && uniformLengths[index] == length
+                    && uniformGenerations[index] == generation) return false;
+            uniformSeen[index] = true;
+            uniformBufferIds[index] = bufferId;
+            uniformOffsets[index] = offset;
+            uniformLengths[index] = length;
+            uniformGenerations[index] = generation;
+            return true;
+        }
 
         private boolean vertexChanged(int slot, long bufferId, long offset, long length,
                 long generation, long facts) {

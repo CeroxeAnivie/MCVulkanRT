@@ -146,11 +146,15 @@ public final class SemanticPackageSelfTest {
         ByteBuffer source = ByteBuffer.allocate(2).order(ByteOrder.nativeOrder());
         source.putShort((short) 44).flip();
         NativeReadLease lease = NativeReadLease.readThrough(source, state, 0L, 2);
+        SemanticOwnedRange range = new SemanticOwnedRange(new SemanticBufferRange(99L, 0L, 2L, 1L), lease);
+        long stableHash = range.stableHash();
         require(lease.stabilizeInPlace(), "read-through lease did not stabilize");
         require(lease.kind() == NativeReadLease.Kind.OWNED_COPY,
                 "stabilized lease did not become owned");
         require(lease.readUnsignedShortAt(0) == 44,
                 "stabilized index payload changed byte order");
+        require(range.stableHash() == stableHash,
+                "owned-range identity hash changed during lease stabilization");
     }
 
     private static void testRejectionCannotComplete() {
