@@ -9,7 +9,7 @@ import top.ceroxe.rt.renderer.api.interop.ExternalFrameConsumptionEvidence;
 import top.ceroxe.rt.renderer.api.interop.ExternalFrameLease;
 
 /**
- * Central fail-closed interpretation of RendererAPI 3.1.13 execution evidence.
+ * Central fail-closed interpretation of RendererAPI 3.1.14 execution evidence.
  *
  * <p>The API intentionally gives {@code FALLBACK_COMPLETED} all four descriptive flags because a
  * fallback may have completed and produced pixels. G3 must nevertheless treat it as zero true-RT

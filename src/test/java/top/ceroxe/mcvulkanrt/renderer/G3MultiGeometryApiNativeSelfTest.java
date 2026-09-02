@@ -58,7 +58,7 @@ import org.lwjgl.util.shaderc.Shaderc;
 
 /**
  * Optional hardware gate for stage 4. It submits the exact multi-geometry BLAS/TLAS command
- * through the public 3.1.13 Renderer API; it is intentionally separate from the default checks.
+ * through the public 3.1.14 Renderer API; it is intentionally separate from the default checks.
  */
 public final class G3MultiGeometryApiNativeSelfTest {
     private static final long SEQUENCE = 0L;

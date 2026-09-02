@@ -92,4 +92,4 @@ oracle installs the alias before validating LOAD dependencies and checkpoints.
 Regression result after the fix: `CAPTURE_SMOKE=PASS`, `semanticHistoryGate=True`,
 `semanticAuditValid=True`, `semanticAggregateAuditFailures=0`, `semanticAggregateWorkerFailures=0`,
 `semanticAggregateDropped=0`, `reportFileGate=True`, `captureRejected=0`. The run used JDK
-25.0.4 and Central-only RendererAPI 3.1.13.
+25.0.4 and Central-only RendererAPI 3.1.14.

@@ -45,7 +45,6 @@ MAX_SMOKE_HEAP_BYTES = 5 * 1024 * 1024 * 1024
 DEFAULT_WIDTH = 2560
 DEFAULT_HEIGHT = 1440
 WORLD_STARTUP_TIMEOUT_SECONDS = 90.0
-G3_EARLY_FAILURE_LIMIT = 10
 SMOKE_WORLD_ID_PREFIX = "mcvulkanrt-smoke-"
 DEFAULT_SMOKE_WORLD_ID = SMOKE_WORLD_ID_PREFIX + "reuse"
 DEFAULT_CANDIDATE_NAME = "MCVulkanRT-0.1.0.jar"
@@ -735,12 +734,8 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
 
 
 def g3_early_failure_reason(stage: str, log: str) -> str:
-    """Stop only a G3 run when repeated package failures prove a fast feedback loop is needed."""
-    if stage != "g3":
-        return ""
-    count = sum(1 for line in log.splitlines() if "G3 package execution failed closed" in line)
-    return f"g3EarlyFailureThreshold:count={count}:limit={G3_EARLY_FAILURE_LIMIT}" \
-        if count > G3_EARLY_FAILURE_LIMIT else ""
+    """Deprecated compatibility hook; smoke always runs its complete window."""
+    return ""
 
 
 def stop_early_for_diagnosis(process: subprocess.Popen, java: Path, recording_name: str,

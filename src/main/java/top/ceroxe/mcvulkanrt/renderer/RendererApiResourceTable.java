@@ -519,13 +519,13 @@ public final class RendererApiResourceTable {
         return result;
     }
 
-    /** Stage-2 package projection accepts only formats represented by RTAPI 3.1.13. */
+    /** Stage-2 package projection accepts only formats represented by RTAPI 3.1.14. */
     private static TextureFormat requireApiTextureFormat(SemanticFormat format) {
         Objects.requireNonNull(format, "format");
         try {
             return TextureFormat.valueOf(format.name());
         } catch (IllegalArgumentException unsupported) {
-            throw new IllegalArgumentException("RTAPI 3.1.13 has no exact texture format for " + format,
+            throw new IllegalArgumentException("RTAPI 3.1.14 has no exact texture format for " + format,
                     unsupported);
         }
     }

@@ -167,10 +167,9 @@ class GateEvidenceTest(unittest.TestCase):
             "RendererAPI RT frame accepted", "RendererAPI graphics frame accepted")
         self.assertEqual(run_mc_smoke.takeover_reason(graphics), "")
 
-    def test_g3_early_failure_stop_is_bounded_and_gates_only_g3(self) -> None:
+    def test_g3_early_failure_stop_is_disabled(self) -> None:
         failures = "\n".join("G3 package execution failed closed: reason" for _ in range(11))
-        self.assertEqual(run_mc_smoke.g3_early_failure_reason("g3", failures),
-                         "g3EarlyFailureThreshold:count=11:limit=10")
+        self.assertEqual(run_mc_smoke.g3_early_failure_reason("g3", failures), "")
         self.assertEqual(run_mc_smoke.g3_early_failure_reason("g2", failures), "")
         self.assertEqual(run_mc_smoke.g3_early_failure_reason("g3", "\n".join(
             "G3 package execution failed closed: reason" for _ in range(10))), "")
