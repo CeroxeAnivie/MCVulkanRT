@@ -18,7 +18,7 @@ dependencies {
     mappings files('gradle/mappings/minecraft-26.2-empty-named.jar')
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-    // G3 uses the public Maven Central 3.1.13 contract exclusively.
+    // G3 uses the public Maven Central 3.1.14 contract exclusively.
     // G1/G2 remain API-neutral; only the isolated renderer package imports these types.
     compileOnly "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
     testImplementation "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
