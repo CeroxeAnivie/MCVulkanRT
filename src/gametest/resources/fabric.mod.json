@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mcvulkanrt-tests",
+  "version": "1.0.0",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["top.ceroxe.mcvulkanrt.TerrainGameTest"]
+  },
+  "depends": { "mcvulkanrt": "*", "fabric-client-gametest-api-v1": "*" }
+}

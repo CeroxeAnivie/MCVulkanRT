@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "mcvulkanrt",
+  "version": "${version}",
+  "name": "MCVulkanRT",
+  "description": "Hardware ray traced terrain using RTRendererAPI.",
+  "environment": "client",
+  "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },
+  "mixins": ["mcvulkanrt.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.2",
+    "java": ">=25",
+    "fabric-api": ">=0.161.0+26.2"
+  }
+}
