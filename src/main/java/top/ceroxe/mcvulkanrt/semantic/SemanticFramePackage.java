@@ -71,7 +71,7 @@ public final class SemanticFramePackage {
         this.worldPackage = validation.worldPackage();
         this.leases = leaseCollector.toArray();
         String failedLease = null;
-        for (NativeReadLease lease : leases) {
+        for (NativeReadLease lease : leaseCollector.observedLeases()) {
             if (lease.kind() == NativeReadLease.Kind.READ_THROUGH && !lease.stabilizeInPlace()) {
                 failedLease = "mapped payload changed before package ownership promotion:lease="
                         + lease.ownershipId();
@@ -422,6 +422,7 @@ public final class SemanticFramePackage {
     private static final class LeaseCollector {
         private long[] keys;
         private NativeReadLease[] values;
+        private final IdentityHashMap<NativeReadLease, Boolean> observed = new IdentityHashMap<>();
         private int size;
         private long ownedBytes;
         private long readThroughBytes;
@@ -441,6 +442,7 @@ public final class SemanticFramePackage {
 
         private void add(NativeReadLease lease) {
             if (lease == null) return;
+            observed.put(lease, Boolean.TRUE);
             long ownershipId = lease.ownershipId();
             if (ownershipId <= 0L) throw new IllegalStateException("invalid semantic ownership id");
             if ((size + 1) * 10 >= keys.length * 7) grow();
@@ -464,6 +466,10 @@ public final class SemanticFramePackage {
             int index = 0;
             for (NativeReadLease lease : values) if (lease != null) result[index++] = lease;
             return result;
+        }
+
+        private NativeReadLease[] observedLeases() {
+            return observed.keySet().toArray(NativeReadLease[]::new);
         }
 
         private void grow() {

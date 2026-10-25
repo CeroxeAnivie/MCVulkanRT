@@ -55,6 +55,18 @@ class GateEvidenceTest(unittest.TestCase):
         self.assertNotEqual(normal.gate_stage, "g3")
         self.assertNotEqual(observed.gate_stage, "g3")
 
+    def test_real_g3_gate_requires_separate_capture_and_preflight_phases(self) -> None:
+        invalid_capture = run_mc_smoke.parse_args(["--gate-stage", "g3", "--capture-only"])
+        with self.assertRaises(SystemExit):
+            run_mc_smoke.validate_arguments(invalid_capture)
+        invalid_stage = run_mc_smoke.parse_args(["--gate-stage", "g2", "--preflight-publication", "x.package"])
+        with self.assertRaises(SystemExit):
+            run_mc_smoke.validate_arguments(invalid_stage)
+        invalid_overlap = run_mc_smoke.parse_args(["--gate-stage", "g3", "--high-observation", "--capture-only",
+                                                   "--preflight-publication", "x.package"])
+        with self.assertRaises(SystemExit):
+            run_mc_smoke.validate_arguments(invalid_overlap)
+
     def test_g1_accepts_only_zero_copy_terminal_relay(self) -> None:
         self.assertEqual(run_mc_smoke.relay_reason(RELAY), "")
         self.assertEqual(run_mc_smoke.smoke_reason("g1", RELAY, _Audit(), _Jfr()), "")

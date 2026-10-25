@@ -184,6 +184,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if args.build_and_deploy:
         deploy_candidate_from_remap(Path(__file__).resolve().parents[1], version_dir, args.dry_run)
     candidate = inspect_candidate_jar(version_dir, args.candidate_jar, args.candidate_sha256)
+    publication_output = (args.publication_output or
+                          (Path(tempfile.gettempdir()) / f"mcvulkanrt-g2-{uuid.uuid4().hex}.package")).expanduser().resolve()
+    if args.preflight_publication is not None:
+        run_g3_preflight(Path(args.preflight_publication).expanduser().resolve(),
+                         Path(__file__).resolve().parents[1], args.dry_run)
     world = prepare_managed_world(version_dir, args.smoke_world_id, args.fresh_smoke_world,
                                   args.keep_smoke_world, args.dry_run)
     minecraft_root = version_dir.parent.parent
@@ -210,7 +215,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     # G2 is the semantic convergence gate, not the RT takeover gate. Keep the
     # normal G2 performance run free of the expensive observers; the explicit
     # high-observation mode enables them without enabling G3.
-    runtime_requested = args.gate_stage == "g3"
+    runtime_requested = args.gate_stage == "g3" and not args.capture_only
     semantic_verification = args.gate_stage == "g3" or (
         args.gate_stage == "g2" and args.high_observation)
     trace_path = None
@@ -237,6 +242,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         *( ["-Dmcvulkanrt.semantic.tracePath=" + str(trace_path),
            "-Dmcvulkanrt.semantic.maximumTraceBytes=67108864"] if trace_path is not None else []),
         *( ["-Dmcvulkanrt.semantic.audit=true"] if args.high_observation else []),
+        *( ["-Dmcvulkanrt.semantic.publicationPath=" + str(publication_output)]
+           if args.capture_only else []),
         f"-Xmx{args.max_heap}",
         "-XX:+UnlockExperimentalVMOptions",
         "-XX:-UseJVMCICompiler",
@@ -251,6 +258,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"gate={args.gate_stage}")
         print(f"highObservation={args.high_observation}")
         print(f"g3Enabled={runtime_requested}")
+        print(f"captureOnly={args.capture_only}")
+        if args.capture_only:
+            print(f"publicationOutput={publication_output}")
         if trace_path is not None:
             print(f"semanticTracePath={trace_path}")
         print(f"candidate={{path={candidate.path},sha256={candidate.sha256},version={candidate.version},minecraft={candidate.minecraft_version},revision={candidate.build_revision}}}")
@@ -259,6 +269,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         return 0
     try:
         with temporary_smoke_options(version_dir, args.smoke_max_fps, args.smoke_disable_vsync):
+            args.publication_output = publication_output
             return launch_and_evaluate(command, java, version_dir, args, candidate, world, trace_path)
     finally:
         if world.cleanup:
@@ -275,6 +286,12 @@ def parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
                         help="g1 relay, g2 generic semantic convergence, or g3 RT takeover.")
     parser.add_argument("--high-observation", action="store_true",
                         help="For G2/G3, enable binding verification, replay, and a bounded semantic trace.")
+    parser.add_argument("--capture-only", action="store_true",
+                        help="Run the real G2 capture phase without starting G3; write one immutable publication.")
+    parser.add_argument("--publication-output", type=Path,
+                        help="Path for the capture-only G2 publication, or the generated path printed by the harness.")
+    parser.add_argument("--preflight-publication", type=Path,
+                        help="Read and preflight a real G2 publication before launching a G3 smoke.")
     parser.add_argument("--candidate-jar", type=Path,
                         help="Deployed MCVulkanRT JAR. Defaults to the sole mcvulkanrt JAR under mods.")
     parser.add_argument("--build-and-deploy", action="store_true",
@@ -319,6 +336,13 @@ def validate_arguments(args: argparse.Namespace) -> None:
         fail("--runtime-audit-interval must be finite and positive")
     if getattr(args, "high_observation", False) and args.gate_stage not in {"g2", "g3"}:
         fail("--high-observation is valid only for G2 or G3")
+    if getattr(args, "capture_only", False) and (getattr(args, "gate_stage", "") != "g3"
+                                                   or not getattr(args, "high_observation", False)):
+        fail("--capture-only requires --gate-stage g3 --high-observation")
+    if getattr(args, "preflight_publication", None) is not None and getattr(args, "gate_stage", "") != "g3":
+        fail("--preflight-publication requires --gate-stage g3")
+    if getattr(args, "capture_only", False) and getattr(args, "preflight_publication", None) is not None:
+        fail("--capture-only and --preflight-publication are separate phases")
 
 
 def inspect_candidate_jar(version_dir: Path, explicit: Path | None, expected_sha256: str) -> CandidateJar:
@@ -400,6 +424,25 @@ def deploy_candidate_from_remap(project_root: Path, version_dir: Path, dry_run: 
         temporary.unlink(missing_ok=True)
     print(f"smoke_candidate_deployed={{source={source},target={target},bytes={target.stat().st_size}}}")
     return target
+
+
+def run_g3_preflight(publication: Path, project_root: Path, dry_run: bool) -> None:
+    """Run the real publication gate before any G3 Minecraft process is launched."""
+    publication = publication.expanduser().resolve()
+    if not publication.is_file():
+        fail(f"G3 preflight publication is missing: {publication}")
+    gradle = project_root.expanduser().resolve() / "gradlew.bat"
+    if not gradle.is_file():
+        fail(f"Gradle wrapper is missing for G3 preflight: {gradle}")
+    command = [str(gradle), "g3PreflightPublication", "--no-daemon",
+               f"-PpublicationPath={publication}"]
+    if dry_run:
+        print("g3_preflight=" + " ".join(quote_for_display(part) for part in command))
+        return
+    completed = subprocess.run(command, cwd=project_root, check=False)
+    if completed.returncode != 0:
+        fail(f"G3 preflight blocked; Minecraft was not launched (exit={completed.returncode})")
+    print(f"g3_preflight=PASS publication={publication}")
 
 
 def find_mcvulkanrt_mods(mods_dir: Path) -> list[Path]:
@@ -715,6 +758,13 @@ def launch_and_evaluate(command: list[str], java: Path, game_dir: Path, args: ar
         launcher_log = output_path.read_text(encoding="utf-8", errors="replace") \
             if output_path.is_file() else ""
         combined_log = final_log + "\n" + launcher_log
+        if args.capture_only:
+            publication = getattr(args, "publication_output", None)
+            if publication is None or not publication.is_file():
+                return print_failure(args.gate_stage, "capturePublicationMissing", combined_log,
+                                     output_path, audit, jfr_path)
+            print(f"capture_only_result=PASS publication={publication}")
+            return 0
         reason = smoke_reason(args.gate_stage, combined_log, audit, jfr_path,
                               args.high_observation, trace_path, java, candidate)
         print(f"memory_audit_path={memory_path}")

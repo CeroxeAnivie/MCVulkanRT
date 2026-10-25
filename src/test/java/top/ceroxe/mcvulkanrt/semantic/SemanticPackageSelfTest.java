@@ -14,6 +14,7 @@ public final class SemanticPackageSelfTest {
         testReadThroughLeaseFailsClosedOnRevisionChange();
         testReadThroughLeasePreservesSourcePosition();
         testReadThroughLeaseStabilizationPreservesByteOrder();
+        testPackageStabilizesAllLeaseObjectsWithSameIdentity();
         testAttachmentlessRenderPassIsComplete();
         testRangeLeaseInvalidation();
         testRejectionCannotComplete();
@@ -22,6 +23,7 @@ public final class SemanticPackageSelfTest {
         testLinkedUniformBlockReadRange();
         testUniformOwnershipSnapshotFeedsDynamicOracle();
         testStaleUniformDeclarationIsSupersededByDynamicBinding();
+        testSourceWitnessMatchesDynamicUniformEncoding();
         testIndexedRangeOracleUsesDeclaredWidth();
         testIndexedDrawCanSpanOwnedSegments();
         testTextureLeaseSetIsAudited();
@@ -157,6 +159,22 @@ public final class SemanticPackageSelfTest {
                 "owned-range identity hash changed during lease stabilization");
     }
 
+    private static void testPackageStabilizesAllLeaseObjectsWithSameIdentity() {
+        NativeReadLease.State state = new NativeReadLease.State();
+        NativeReadLease parent = NativeReadLease.readThrough(ByteBuffer.wrap(new byte[]{1, 2, 3, 4}), state, 0L, 4);
+        NativeReadLease slice = parent.slice(1, 2);
+        require(parent.ownershipId() == slice.ownershipId(), "slice changed lease identity");
+        SemanticEventArena arena = new SemanticEventArena();
+        arena.append(SemanticEventType.BUFFER_WRITE, 7L, 0L, 4L, 0L, parent, null);
+        arena.append(SemanticEventType.BUFFER_WRITE, 7L, 1L, 2L, 0L, slice, null);
+        arena.append(SemanticEventType.SUBMIT, 1L, 0L, 0L, 0L, null, null);
+        SemanticFramePackage.seal(1L, arena.seal());
+        require(parent.kind() == NativeReadLease.Kind.OWNED_COPY && slice.kind() == NativeReadLease.Kind.OWNED_COPY,
+                "package seal stabilized only the first lease object for an identity");
+        state.advance();
+        require(parent.readable() && slice.readable(), "stabilized lease objects were invalidated by source revision");
+    }
+
     private static void testRejectionCannotComplete() {
         SemanticEventArena arena = new SemanticEventArena();
         arena.reject("unknown indirect command source");
@@ -266,6 +284,38 @@ public final class SemanticPackageSelfTest {
         SemanticReplayOracle.Result result = SemanticReplayOracle.verify(
                 SemanticFramePackage.seal(2L, arena.seal()));
         require(result.valid(), "stale uniform declaration blocked dynamic replacement: " + result.failure());
+    }
+
+    private static void testSourceWitnessMatchesDynamicUniformEncoding() {
+        NativeReadLease lease = NativeReadLease.owned(ByteBuffer.allocate(16), 16);
+        SemanticBufferRange range = new SemanticBufferRange(46L, 0L, 16L, 1L);
+        SemanticOwnershipBinding binding = new SemanticOwnershipBinding(range,
+                new SemanticOwnershipSnapshot(46L, 1L,
+                        new SemanticOwnedRange[]{new SemanticOwnedRange(range, lease)}));
+        SemanticEventArena arena = new SemanticEventArena();
+        SemanticSourceWitness.Recorder recorder = new SemanticSourceWitness.Recorder();
+        arena.append(SemanticEventType.RESOURCE_GENERATION, 46L, 1L, 0L, 0L, null, null);
+        recorder.record(SemanticEventType.RESOURCE_GENERATION, 46L, 1L, 0L, 0L, 0L, 0L, 0L, null, null);
+        arena.append(SemanticEventType.RENDER_PASS_BEGIN, 3L, 0L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[0], 0L,
+                        new long[0], 0L, true, true, false), null);
+        recorder.record(SemanticEventType.RENDER_PASS_BEGIN, 3L, 0L, 0L, 0L, 0L, 0L, 0L,
+                new SemanticRenderPassFacts(0, 0, 1, 1, new long[0], 0L,
+                        new long[0], 0L, true, true, false), null);
+        arena.append(SemanticEventType.UNIFORM_BIND, 3L, 46L, 16L, 0L, "Globals", binding);
+        recorder.record(SemanticEventType.UNIFORM_BIND, 3L, 46L, 16L, 0L, 0L, 0L, 0L, "Globals", binding);
+        arena.appendDynamicUniform(3L, 16L, 46L, 0L, 1L, "Globals", binding);
+        recorder.record(SemanticEventType.DYNAMIC_UNIFORM, 3L, 16L, 0L, 0L, 46L, 0L, 1L,
+                "Globals", binding);
+        arena.append(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, null, null);
+        recorder.record(SemanticEventType.RENDER_PASS_END, 0L, 0L, 0L, 0L, 0L, 0L, 0L, null, null);
+        SemanticSourceWitness witness = recorder.snapshot();
+        arena.append(SemanticEventType.SOURCE_WITNESS, witness.eventCount(), witness.drawCount(),
+                witness.attachmentCount(), witness.digest(), witness, null);
+        arena.append(SemanticEventType.SUBMIT, 3L, 0L, 0L, 0L, null, null);
+        SemanticReplayOracle.Result result = SemanticReplayOracle.verify(
+                SemanticFramePackage.seal(3L, arena.seal()));
+        require(result.valid(), "source witness diverged for dynamic uniform encoding: " + result.failure());
     }
 
     private static void testIndexedRangeOracleUsesDeclaredWidth() {

@@ -25,10 +25,13 @@ import java.util.OptionalDouble;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
+import java.nio.file.Path;
+import java.io.IOException;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import top.ceroxe.mcvulkanrt.semantic.SemanticPackagePublication;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4fc;
@@ -589,8 +592,14 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                     break;
                 }
             }
-            state.leaseState.close();
-            state.promotedSegments.clear();
+            // Capture-only publication is a deliberate handoff boundary: the sealed package
+            // may still be serialized after the host closes its resources. Keep the read-through
+            // state readable until that bounded process exits; ordinary runs retain the normal
+            // close semantics and never pay this lifetime extension.
+            if (!publicationHandoffEnabled()) {
+                state.leaseState.close();
+                state.promotedSegments.clear();
+            }
         }
         clearBufferDescriptorCaches(resource);
         handles.remove(resource);
@@ -2152,6 +2161,7 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 SemanticFramePackage ordered = completed.packageValue();
                 latest.set(ordered);
                 published.incrementAndGet();
+                publishConfiguredPublication(ordered);
                 // The package is the sole S3/G3 input.  Publish only after it
                 // is visible through the same latest reference used by all
                 // other consumers, preserving package/present association.
@@ -2167,6 +2177,32 @@ public final class SemanticCaptureCoordinator implements BorrowedSubmissionObser
                 nextPublishSequence++;
             }
         }
+    }
+
+    /**
+     * Optional capture-only handoff. The property is intentionally absent from ordinary runs;
+     * when configured, only the newest complete world package is atomically published for the
+     * separate offline G3 preflight process.
+     */
+    private void publishConfiguredPublication(SemanticFramePackage packageValue) {
+        String configured = publicationPath();
+        if (configured.isEmpty() || !packageValue.worldPackage() || !packageValue.complete()) return;
+        try {
+            SemanticPackagePublication.publish(Path.of(configured), packageValue);
+            LOGGER.info("G2 semantic publication written path={} package={} submit={}", configured,
+                    packageValue.packageId(), packageValue.submitIndex());
+        } catch (IOException | RuntimeException failure) {
+            LOGGER.warn("G2 semantic publication failed path={} package={} reason={}", configured,
+                    packageValue.packageId(), failure.toString());
+        }
+    }
+
+    private static String publicationPath() {
+        return System.getProperty("mcvulkanrt.semantic.publicationPath", "").trim();
+    }
+
+    private static boolean publicationHandoffEnabled() {
+        return !publicationPath().isEmpty();
     }
 
     /** Keeps only the newest reverse-window candidate; production packages are never discarded. */
