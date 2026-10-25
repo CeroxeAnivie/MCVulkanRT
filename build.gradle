@@ -209,6 +209,30 @@ tasks.register('g3ExecutionEvidenceSelfTest', JavaExec) {
 }
 tasks.named('check') { dependsOn tasks.named('g3ExecutionEvidenceSelfTest') }
 
+tasks.register('g3PreflightSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies the offline, deterministic G3 preflight gate used before smoke.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3PreflightSelfTest'
+}
+tasks.named('check') { dependsOn tasks.named('g3PreflightSelfTest') }
+
+tasks.register('g3PreflightPublication', JavaExec) {
+    group = 'verification'
+    description = 'Runs the real publication preflight used before a G3 smoke launch.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3PreflightCli'
+    def publicationPath = providers.gradleProperty('publicationPath')
+    doFirst {
+        if (!publicationPath.isPresent() || publicationPath.get().isBlank()) {
+            throw new GradleException('publicationPath is required')
+        }
+        args publicationPath.get()
+    }
+}
+
 tasks.register('verifyBorrowedCaptureSources') {
     group = 'verification'
     description = 'Verifies G1 physical coverage and rejects deferred/copying capture mechanisms.'
