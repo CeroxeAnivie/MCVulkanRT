@@ -35,6 +35,11 @@ public final class CameraFrame {
 
     public double[] cameraToWorld() { return cameraToWorld.clone(); }
     public double[] projection() { return projection.clone(); }
+    public boolean sameView(CameraFrame other) {
+        return other != null && width == other.width && height == other.height
+                && java.util.Arrays.equals(cameraToWorld, other.cameraToWorld)
+                && java.util.Arrays.equals(projection, other.projection);
+    }
     private static double[] rowMajor(Matrix4dc m) {
         double[] values = new double[16];
         for (int row = 0; row < 4; row++) for (int col = 0; col < 4; col++) values[row * 4 + col] = m.get(col, row);

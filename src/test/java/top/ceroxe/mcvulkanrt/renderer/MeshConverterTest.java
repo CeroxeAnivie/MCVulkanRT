@@ -20,5 +20,12 @@ class MeshConverterTest {
         assertEquals(1, mesh.lightmapCoordinates().get(1));
         assertEquals(7, mesh.triangleMaterialIds().get(0));
         assertEquals(2, mesh.positions().get(6));
+        var shadow = MeshConverter.decode(4, bytes, 3, 3, i -> i, 7, null, false);
+        assertFalse(shadow.vertexColorsRgba8().hasRemaining(), "Native color must not be duplicated for shadows");
+        assertFalse(shadow.textureCoordinates().hasRemaining(), "Opaque shadows do not sample color UVs");
+        assertEquals(mesh.positions(), shadow.positions());
+        assertEquals(mesh.lightmapCoordinates(), shadow.lightmapCoordinates());
+        assertEquals(mesh.triangleIndices(), shadow.triangleIndices());
+        assertEquals(mesh.triangleMaterialIds(), shadow.triangleMaterialIds());
     }
 }

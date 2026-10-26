@@ -1,0 +1,124 @@
+package top.ceroxe.mcvulkanrt.lighting;
+
+import it.unimi.dsi.fastutil.shorts.Short2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.shorts.Short2ByteMaps;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Sparse, client-owned native block emitters. No whitelist and no nearest-N truncation. */
+public final class BlockLightIndex {
+    public static final int MAGIC = 0x4d434c31;
+    private final Map<Section, Short2ByteOpenHashMap> sections = new HashMap<>();
+    private long revision;
+    private int sources;
+    public record Section(int x, int y, int z) {}
+    /** Inclusive source-section range; receiver geometry supplies the bounds, not the camera. */
+    public record SectionRange(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        public boolean contains(Section section) {
+            return section.x >= minX && section.x <= maxX && section.y >= minY && section.y <= maxY
+                    && section.z >= minZ && section.z <= maxZ;
+        }
+    }
+    public record Packed(byte[] bytes, int sources, int sections, long revision) {}
+
+    public long revision() { return revision; }
+    public int sourceCount() { return sources; }
+    public int sectionCount() { return sections.size(); }
+    public int level(int x, int y, int z) {
+        var data = sections.get(new Section(x >> 4, y >> 4, z >> 4));
+        return data == null ? 0 : data.get((short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8)));
+    }
+
+    public void set(int x, int y, int z, int level) {
+        if (level < 0 || level > 15) throw new IllegalArgumentException("Native emission must be 0..15");
+        var key = new Section(x >> 4, y >> 4, z >> 4);
+        var data = sections.get(key);
+        short local = (short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8));
+        int previous = data == null ? 0 : data.get(local);
+        if (previous == level) return;
+        if (data == null) { data = new Short2ByteOpenHashMap(); sections.put(key, data); }
+        if (level == 0) { data.remove(local); sources--; if (data.isEmpty()) sections.remove(key); }
+        else { data.put(local, (byte)level); if (previous == 0) sources++; }
+        revision++;
+    }
+
+    public void replaceSection(int x, int y, int z, byte[] levels) {
+        var key = new Section(x, y, z);
+        var next = new Short2ByteOpenHashMap();
+        if (levels != null) {
+            if (levels.length != 4096) throw new IllegalArgumentException("Section must contain 4096 levels");
+            for (int i = 0; i < levels.length; i++) {
+                int level = levels[i];
+                if (level < 0 || level > 15) throw new IllegalArgumentException("Native emission must be 0..15");
+                if (level != 0) next.put((short)i, (byte)level);
+            }
+        }
+        var previous = sections.get(key);
+        if (next.isEmpty() && previous == null || next.equals(previous)) return;
+        sources += next.size() - (previous == null ? 0 : previous.size());
+        if (next.isEmpty()) sections.remove(key); else sections.put(key, next);
+        revision++;
+    }
+
+    public void removeChunk(int x, int z) {
+        var iterator = sections.entrySet().iterator();
+        boolean changed = false;
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (entry.getKey().x == x && entry.getKey().z == z) {
+                sources -= entry.getValue().size(); iterator.remove(); changed = true;
+            }
+        }
+        if (changed) revision++;
+    }
+
+    public void clear() {
+        if (!sections.isEmpty()) { sections.clear(); sources = 0; revision++; }
+    }
+
+    public Packed pack() {
+        return pack(null);
+    }
+
+    public Packed pack(SectionRange range) {
+        int selectedSections = 0, selectedSources = 0;
+        for (var entry : sections.entrySet()) {
+            if (range == null || range.contains(entry.getKey())) {
+                selectedSections++; selectedSources = Math.addExact(selectedSources, entry.getValue().size());
+            }
+        }
+        int buckets = 2;
+        while (buckets < selectedSections * 2L) buckets = Math.multiplyExact(buckets, 2);
+        int words = Math.addExact(Math.addExact(4, Math.multiplyExact(buckets, 8)), selectedSources);
+        byte[] bytes = new byte[Math.multiplyExact(words, 4)];
+        var output = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        output.putInt(0, MAGIC).putInt(4, buckets - 1).putInt(8, selectedSources).putInt(12, selectedSections);
+        int cursor = 4 + buckets * 8;
+        for (var entry : sections.entrySet()) {
+            var s = entry.getKey();
+            if (range != null && !range.contains(s)) continue;
+            int bucket = hash(s.x, s.y, s.z) & (buckets - 1);
+            while (output.getInt((4 + bucket * 8 + 4) * 4) != 0) bucket = (bucket + 1) & (buckets - 1);
+            int base = (4 + bucket * 8) * 4;
+            output.putInt(base, s.x).putInt(base + 4, s.y).putInt(base + 8, s.z);
+            output.putInt(base + 12, cursor).putInt(base + 16, entry.getValue().size());
+            int maximum = 0;
+            // Reuse the primitive entry cursor instead of allocating one wrapper per emitter.
+            for (var lights = Short2ByteMaps.fastIterator(entry.getValue()); lights.hasNext();) {
+                var light = lights.next();
+                int level = light.getByteValue(); maximum = Math.max(maximum, level);
+                output.putInt(cursor++ * 4, Short.toUnsignedInt(light.getShortKey()) | (level << 12));
+            }
+            output.putInt(base + 20, maximum);
+        }
+        return new Packed(bytes, selectedSources, selectedSections, revision);
+    }
+
+    public static int hash(int x, int y, int z) {
+        int value = x * 73856093 ^ y * 19349663 ^ z * 83492791;
+        value ^= value >>> 16;
+        return value;
+    }
+}

@@ -19,6 +19,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import top.ceroxe.mcvulkanrt.benchmark.FrameProbe;
+import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 
@@ -27,7 +28,7 @@ final class ComplexTerrainBenchmark {
     private static final Path OUTPUT = Path.of("benchmark");
     private static final boolean VISIBLE_MOTION = Boolean.getBoolean("mcvulkanrt.visibleMotionDemo");
     private static final int MOTION_TICKS = VISIBLE_MOTION ? 1200 : 300;
-    private static boolean motionRunning;
+    private static volatile boolean motionRunning;
     private static int motionTicks;
 
     static {
@@ -67,8 +68,13 @@ final class ComplexTerrainBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if (Boolean.getBoolean("mcvulkanrt.motionProbe")) {
+                    measureMotionPair(context, world);
+                    MCVulkanRTClient.LOG.info("MCVULKANRT_MOTION_PROBE_OK");
+                    return;
+                }
                 if (VISIBLE_MOTION) {
-                    measureMotion(context);
+                    measureMotion(context, true);
                     MCVulkanRTClient.LOG.info("MCVULKANRT_VISIBLE_MOTION_OK");
                     return;
                 }
@@ -87,7 +93,7 @@ final class ComplexTerrainBenchmark {
                     MCVulkanRTClient.LOG.info("MCVULKANRT_PERFORMANCE_PROBE_OK");
                     return;
                 }
-                measureMotion(context);
+                measureMotionPair(context, world);
                 System.setProperty("mcvulkanrt.disabled", "true");
                 view(context, world, 96, 64, -35, "ridge");
                 measurePair(context, "ridge", width, height);
@@ -169,9 +175,21 @@ final class ComplexTerrainBenchmark {
         }
     }
 
-    private static void measureMotion(ClientGameTestContext context) {
-        System.setProperty("mcvulkanrt.disabled", "false");
-        context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE, 600);
+    private static void measureMotionPair(ClientGameTestContext context, TestSingleplayerContext world) {
+        Position origin = context.computeOnClient(ComplexTerrainBenchmark::position);
+        measureMotion(context, false);
+        world.getServer().runOnServer(server -> {
+            var player = server.getPlayerList().getPlayers().getFirst();
+            player.teleportTo(server.overworld(), origin.x(), origin.y(), origin.z(), Set.of(),
+                    origin.yaw(), origin.pitch(), true);
+        });
+        awaitStable(context, "motion-repeat", 5, 2400);
+        measureMotion(context, true);
+    }
+
+    private static void measureMotion(ClientGameTestContext context, boolean rt) {
+        System.setProperty("mcvulkanrt.disabled", Boolean.toString(!rt));
+        context.waitFor(client -> RenderStatus.current().mode() == (rt ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED), 600);
         Position start = context.computeOnClient(ComplexTerrainBenchmark::position);
         var startImage = VISIBLE_MOTION ? context.takeScreenshot("visible-motion-start") : null;
         context.runOnClient(client -> {
@@ -184,21 +202,21 @@ final class ComplexTerrainBenchmark {
             client.player.setXRot(38);
             motionTicks = 0;
             motionRunning = true;
-            FrameProbe.start(true, true);
-            MCVulkanRTClient.LOG.info("MOTION_START: position={}, loadedChunks={}, scene={}",
-                    position(client), client.level.getChunkSource().getLoadedChunksCount(), describeScene());
+            FrameProbe.start(rt, true);
+            MCVulkanRTClient.LOG.info("MOTION_START: rt={}, position={}, loadedChunks={}, scene={}",
+                    rt, position(client), client.level.getChunkSource().getLoadedChunksCount(), describeScene());
         });
         try {
-            context.waitTicks(MOTION_TICKS);
+            RealtimeWindow.run(java.time.Duration.ofSeconds(MOTION_TICKS / 20 + 30), () -> !motionRunning);
         } finally {
             context.runOnClient(ComplexTerrainBenchmark::stopMotion);
         }
         Position end = context.computeOnClient(ComplexTerrainBenchmark::position);
         FrameProbe.Result result = context.computeOnClient(client -> FrameProbe.stop());
         int distance = (int)Math.round(Math.hypot(end.x() - start.x(), end.z() - start.z()));
-        MCVulkanRTClient.LOG.info("MOTION_RESULT: ticks={}, distanceBlocks={}, start={}, end={}, {}",
-                motionTicks, distance, start, end, result.summary());
-        write("dynamic-motion", "start=" + start + ", end=" + end + ", distanceBlocks=" + distance, result);
+        MCVulkanRTClient.LOG.info("MOTION_RESULT: rt={}, ticks={}, distanceBlocks={}, start={}, end={}, {}",
+                rt, motionTicks, distance, start, end, result.summary());
+        write("dynamic-motion-" + (rt ? "rt" : "native"), "start=" + start + ", end=" + end + ", distanceBlocks=" + distance, result);
         if (VISIBLE_MOTION) {
             var endImage = context.takeScreenshot("visible-motion-end");
             ShadowVisualChecks.compareMovement(startImage, endImage);
@@ -207,6 +225,8 @@ final class ComplexTerrainBenchmark {
         if (result.unexpectedFrames() != 0 || result.fallbackFrames() != 0) {
             throw new AssertionError("Unexpected RT state during continuous movement: " + result.summary());
         }
+
+        if (!rt) return;
 
         awaitStable(context, "dynamic-end", 5, 2400);
         context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE, 600);
@@ -292,8 +312,7 @@ final class ComplexTerrainBenchmark {
                 + ", triangles=" + triangles + ", vertices=" + vertices;
     }
     private static void waitSeconds(ClientGameTestContext context, int seconds) {
-        long deadline = System.nanoTime() + seconds * 1_000_000_000L;
-        context.waitFor(client -> System.nanoTime() >= deadline, seconds * 100 + 200);
+        RealtimeWindow.waitFor(java.time.Duration.ofSeconds(seconds));
     }
     private static void write(String name, String scene, FrameProbe.Result result) {
         try {

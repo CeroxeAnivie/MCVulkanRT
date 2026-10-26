@@ -12,25 +12,29 @@ public final class MeshConverter {
         return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, mesh.cutout ? 2 : 1);
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas) {
-        return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
-                mesh.cutout ? atlas.mapping(mesh) : null);
+        return convert(mesh, atlas, mesh.id);
+    }
+    public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas, long residentId) {
+        return decode(residentId, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
+                mesh.cutout ? atlas.mapping(mesh) : null, false);
     }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
-        return decode(id, v, count, indexCount, index, material, null);
+        return decode(id, v, count, indexCount, index, material, null, true);
     }
-    private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
-            java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles) {
-        float[] positions = new float[count * 3], uv = new float[count * 2], light = new float[count * 2];
-        int[] colors = new int[count], indices = new int[indexCount];
+    static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
+            java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes) {
+        // Native Minecraft owns color. Shadow geometry needs UVs only for alpha-tested sprites.
+        float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0], light = new float[count * 2];
+        int[] colors = new int[fullAttributes ? count : 0], indices = new int[indexCount];
         long[] materials = new long[indexCount / 3];
         Arrays.fill(materials, material);
         for (int i = 0; i < count; i++) {
             int p = i * 28;
             for (int axis = 0; axis < 3; axis++) positions[i * 3 + axis] = v.getFloat(p + axis * 4);
             // API packed RGBA8 has red in the low byte, matching BLOCK's byte order.
-            colors[i] = v.getInt(p + 12);
-            uv[i * 2] = v.getFloat(p + 16); uv[i * 2 + 1] = v.getFloat(p + 20);
+            if (colors.length != 0) colors[i] = v.getInt(p + 12);
+            if (uv.length != 0) { uv[i * 2] = v.getFloat(p + 16); uv[i * 2 + 1] = v.getFloat(p + 20); }
             if (tiles != null) {
                 var tile = tiles[i / 4];
                 uv[i * 2] = (uv[i * 2] - tile.u0) / (tile.u1 - tile.u0);
