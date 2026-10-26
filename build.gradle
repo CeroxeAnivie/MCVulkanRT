@@ -8,6 +8,9 @@ loom {
     runs {
         client {
             vmArg '-Xmx3G'
+            if (project.hasProperty('jfrProfile')) {
+                vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
+            }
             programArgs '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
             if (project.hasProperty('manualPlay')) {
                 vmArg '-Dmcvulkanrt.manualProbe=true'
@@ -33,21 +36,27 @@ fabricApi.configureTests {
     clearRunDirectory = false
 }
 loom.runs.configureEach {
+    if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
+    if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
+    if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
         vmArg '-Xmx3G'
         programArgs '--width', project.hasProperty('benchmarkResizeControl') ? '960' : (project.findProperty('benchmarkWidth') ?: '960'),
                 '--height', project.hasProperty('benchmarkResizeControl') ? '540' : (project.findProperty('benchmarkHeight') ?: '540'),
                 '--offlineDeveloperMode', '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
-        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo')) {
+        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo') || project.hasProperty('motionProbe')) {
             vmArg '-Dmcvulkanrt.benchmark=true'
             if (project.hasProperty('visibleMotionDemo')) vmArg '-Dmcvulkanrt.visibleMotionDemo=true'
             if (project.hasProperty('performanceProbe')) vmArg '-Dmcvulkanrt.performanceProbe=true'
+            if (project.hasProperty('motionProbe')) vmArg '-Dmcvulkanrt.motionProbe=true'
             vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '960'}"
             vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '540'}"
             if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
         if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
+        if (project.hasProperty('localLightTest')) vmArg '-Dmcvulkanrt.localLightTest=true'
+        if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
         if (project.hasProperty('nativeResizeControl')) {
             vmArg '-Dmcvulkanrt.nativeResizeControl=true'
@@ -63,14 +72,14 @@ dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    implementation('top.ceroxe.rt:renderer-api:4.2.2') { transitive = false }
-    runtimeOnly('top.ceroxe.rt:renderer-core:4.2.2') { transitive = false }
-    runtimeOnly('top.ceroxe.rt:renderer-nvidia:4.2.2') { transitive = false }
+    implementation('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
     // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
-    include('top.ceroxe.rt:renderer-api:4.2.2') { transitive = false }
-    include('top.ceroxe.rt:renderer-core:4.2.2') { transitive = false }
-    include('top.ceroxe.rt:renderer-nvidia:4.2.2') { transitive = false }
+    include('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

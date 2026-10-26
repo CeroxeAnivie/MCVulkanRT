@@ -15,6 +15,10 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.localLightTest")) {
+            LocalLightGameTest.run(context);
+            return;
+        }
         if (Boolean.getBoolean("mcvulkanrt.nativeResizeControl")) {
             nativeResizeControl(context);
             return;
@@ -29,6 +33,8 @@ public final class TerrainGameTest implements FabricClientGameTest {
             client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             // Vignette adapts over time and would change the sky between otherwise identical screenshots.
             client.options.vignette().set(false);
+            // Falling leaf particles move between A/B screenshots and are outside the terrain shadow contract.
+            client.options.particles().set(net.minecraft.server.level.ParticleStatus.MINIMAL);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
             client.options.maxAnisotropyBit().set(4);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
@@ -67,7 +73,12 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     client.player.setYRot(0);
                 });
                 long initialFrames = TerrainRenderer.deliveredFrames();
-                context.waitFor(client -> TerrainRenderer.deliveredFrames() >= initialFrames + 5, 600);
+                context.waitFor(client -> {
+                    if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK)
+                        throw new AssertionError("RT initialization failed: " + RenderStatus.current());
+                    return TerrainRenderer.deliveredFrames() >= initialFrames + 5;
+                }, 600);
+                long initialTraces = TerrainRenderer.tracedFrames();
                 for (int i = 0; i < 6; i++) {
                     final int yaw = -4 + i * 2;
                     context.runOnClient(client -> client.player.setYRot(yaw));
@@ -77,7 +88,10 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     if (RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE) {
                         throw new AssertionError("Terrain delivery stopped while moving the camera: " + RenderStatus.current());
                     }
+                    if (TerrainRenderer.tracedFrames() <= initialTraces) throw new AssertionError("Camera changes must invalidate shadow reuse");
                 });
+                long initialReused = TerrainRenderer.reusedFrames();
+                context.waitFor(client -> TerrainRenderer.reusedFrames() > initialReused, 100);
                 context.takeScreenshot("mcvulkanrt-noon-terrain");
                 world.getServer().runOnServer(server -> server.getCommands().performPrefixedCommand(
                         server.createCommandSourceStack(), "time set 9000"));

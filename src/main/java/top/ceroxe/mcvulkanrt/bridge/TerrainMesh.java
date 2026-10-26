@@ -15,12 +15,25 @@ public final class TerrainMesh {
     private final int[] indices;
     public final int vertexCount;
     public final boolean cutout;
+    public final float minX, minY, minZ, maxX, maxY, maxZ;
+    // Render-thread caches live with the immutable source, avoiding a global map retaining chunks.
+    private TerrainFrame.Section selected, fading;
 
     private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, boolean cutout) {
         this.vertices = vertices;
         this.indices = indices;
         this.vertexCount = vertexCount;
         this.cutout = cutout;
+        var data = ByteBuffer.wrap(vertices).order(ByteOrder.LITTLE_ENDIAN);
+        float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0;
+        float x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+        for (int i = 0; i < vertexCount; i++) {
+            int p = i * 28;
+            float x = data.getFloat(p), y = data.getFloat(p + 4), z = data.getFloat(p + 8);
+            x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z);
+            x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
+        }
+        minX = x0; minY = y0; minZ = z0; maxX = x1; maxY = y1; maxZ = z1;
     }
 
     public static TerrainMesh copy(MeshData mesh, boolean cutout) {
@@ -49,6 +62,14 @@ public final class TerrainMesh {
     }
 
     public ByteBuffer vertices() { return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); }
+    public TerrainFrame.Section section(int x, int y, int z, float visibility) {
+        var cached = visibility == 1f ? selected : fading;
+        if (cached == null || cached.x() != x || cached.y() != y || cached.z() != z || cached.visibility() != visibility) {
+            cached = new TerrainFrame.Section(this, x, y, z, visibility);
+            if (visibility == 1f) selected = cached; else fading = cached;
+        }
+        return cached;
+    }
     public int indexCount() { return vertexCount / 4 * 6; }
     public int index(int i) {
         java.util.Objects.checkIndex(i, indexCount());

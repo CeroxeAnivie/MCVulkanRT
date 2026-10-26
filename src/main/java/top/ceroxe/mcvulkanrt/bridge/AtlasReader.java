@@ -29,6 +29,7 @@ public final class AtlasReader implements AutoCloseable {
     private List<Tile> tiles = List.of();
     private Tile[] grid = new Tile[0];
     private final Map<TerrainMesh, Tile[]> meshTiles = new WeakHashMap<>();
+    private final Map<TerrainMesh, Tile[]> meshUsedTiles = new WeakHashMap<>();
     private final LinkedHashSet<Tile> selected = new LinkedHashSet<>();
     private final LinkedHashSet<Tile> dirty = new LinkedHashSet<>();
 
@@ -57,7 +58,9 @@ public final class AtlasReader implements AutoCloseable {
         if (source.isClosed() || source.getFormat() != GpuFormat.RGBA8_UNORM) return false;
         selected.clear();
         for (var section : terrain.sections()) {
-            if (section.mesh().cutout) java.util.Collections.addAll(selected, mapping(section.mesh()));
+            if (section.mesh().cutout) java.util.Collections.addAll(selected,
+                    meshUsedTiles.computeIfAbsent(section.mesh(), mesh ->
+                            new LinkedHashSet<>(java.util.Arrays.asList(mapping(mesh))).toArray(Tile[]::new)));
         }
         long now = System.nanoTime();
         boolean ready = true;
@@ -165,6 +168,6 @@ public final class AtlasReader implements AutoCloseable {
 
     @Override public void close() {
         epoch++; source = null; tiles = List.of(); grid = new Tile[0];
-        meshTiles.clear(); selected.clear(); dirty.clear();
+        meshTiles.clear(); meshUsedTiles.clear(); selected.clear(); dirty.clear();
     }
 }

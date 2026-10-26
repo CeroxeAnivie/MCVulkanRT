@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Tag("native")
 class NativeSmokeTest {
     @Test void publishedRendererRunsAgainstMinecraftLwjgl() throws Exception {
-        try (Renderer renderer = RendererBootstrap.open(TerrainRenderer.configuration())) {
+        try (Renderer renderer = Renderer.open(RendererConfig.builder().temporalRendering(TemporalRenderingOptions.disabled()).build())) {
             var material = MaterialAsset.builder(1).baseColorRgba8(0xff0000ff)
                     .shadingModel(MaterialAsset.ShadingModel.UNLIT).doubleSided(true).build();
             var mesh = MeshAsset.triangles(1, new float[]{-5, -5, 0, 5, -5, 0, 0, 5, 0}, new int[]{0, 1, 2}, 1);
@@ -31,7 +31,7 @@ class NativeSmokeTest {
             assertEquals(1, frame.frameSequence());
             assertEquals(revision, frame.renderedSceneRevision());
             int center = (16 * 32 + 16) * 4;
-            var pixels = frame.pixelsRgba8();
+            var pixels = frame.pixels();
             assertTrue(Byte.toUnsignedInt(pixels.get(center)) > 150);
             assertTrue(Byte.toUnsignedInt(pixels.get(center + 1)) < 40);
             // Consume repeated slots before retirement, without a public immutable frame snapshot.
@@ -46,9 +46,9 @@ class NativeSmokeTest {
                     assertEquals(pixels, view);
                     return true;
                 }));
-                assertTrue(renderer.pollLatestCpuFrame().isEmpty(), "Scoped upload must consume its completion");
+                assertTrue(renderer.pollFrame().isEmpty(), "Scoped upload must consume its completion");
             }
-            System.out.println("Published 4.2.2 native RT frame verified with Minecraft runtime: " + renderer.health());
+            System.out.println("Published 5.0.0 native RT frame verified with Minecraft runtime: " + renderer.health());
         }
     }
 }

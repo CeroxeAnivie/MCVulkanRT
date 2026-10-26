@@ -2,6 +2,6 @@
   "required": true,
   "package": "top.ceroxe.mcvulkanrt.benchmark.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["BenchmarkFrameMixin"],
+  "client": ["BenchmarkFrameMixin", "ThreadingAccessor"],
   "injectors": { "defaultRequire": 1 }
 }

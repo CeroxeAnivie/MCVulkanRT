@@ -23,6 +23,7 @@ public final class TerrainBridge {
     private static TerrainFrame frame;
     private static Object world;
     private static final List<TerrainFrame.Section> selected = new ArrayList<>();
+    private static final ChunkSectionLayer[] CAPTURED_LAYERS = {ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT};
     private static int candidateStart;
     private static boolean complete;
     private static Sink sink;
@@ -69,20 +70,21 @@ public final class TerrainBridge {
     public static void select(SectionRenderDispatcher.RenderSection section, SectionMesh mesh, SectionRenderDispatcher dispatcher) {
         candidateStart = selected.size();
         var origin = section.getRenderOrigin();
-        for (var layer : new ChunkSectionLayer[] { ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT }) {
+        for (var layer : CAPTURED_LAYERS) {
             var draw = mesh.getSectionDraw(layer);
             var slice = dispatcher.getRenderSectionSlice(mesh, layer);
             if (draw == null || slice == null || (draw.hasCustomIndexBuffer() && slice.indexBuffer() == null)) continue;
             if (!(mesh instanceof CompiledTerrain terrain) || !terrain.mcvulkanrt$complete()) { complete = false; continue; }
             TerrainMesh cpuMesh = terrain.mcvulkanrt$meshes().get(layer);
             if (cpuMesh == null || cpuMesh.indexCount() != draw.indexCount()) { complete = false; continue; }
-            selected.add(new TerrainFrame.Section(cpuMesh, origin.getX(), origin.getY(), origin.getZ(), 1));
+            selected.add(cpuMesh.section(origin.getX(), origin.getY(), origin.getZ(), 1));
         }
     }
     public static void visibility(float value) {
+        if (value == 1f) return;
         for (int i = candidateStart; i < selected.size(); i++) {
             var s = selected.get(i);
-            selected.set(i, new TerrainFrame.Section(s.mesh(), s.x(), s.y(), s.z(), value));
+            selected.set(i, s.mesh().section(s.x(), s.y(), s.z(), value));
         }
     }
     public static void endSelection() { frame = new TerrainFrame(++frameSequence, complete, selected); }

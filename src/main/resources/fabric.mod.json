@@ -3,7 +3,7 @@
   "id": "mcvulkanrt",
   "version": "${version}",
   "name": "MCVulkanRT",
-  "description": "Hardware ray traced terrain sunlight shadows with native Minecraft colors, using RTRendererAPI.",
+  "description": "Hardware ray traced terrain sunlight and block-light shadows with native Minecraft colors, using RTRendererAPI.",
   "environment": "client",
   "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },
   "mixins": ["mcvulkanrt.mixins.json"],
