@@ -29,16 +29,20 @@ final class StatusHud {
             String fourth = String.format(Locale.ROOT, "%d×%d | 区块 %d | %s", target.width, target.height,
                     client.level.getChunkSource().getLoadedChunksCount(),
                     client.levelRenderer.hasRenderedAllSections() ? "当前渲染队列就绪" : "动态加载中");
+            String gpu = "显示 GPU " + com.mojang.blaze3d.systems.RenderSystem.getDevice()
+                    .getDeviceInfo().name().replace("/PCIe/SSE2", "");
             int width = Math.max(Math.max(client.font.width(first), client.font.width(second)),
                     Math.max(client.font.width(third), client.font.width(fourth))) + 12;
             String demonstration = RenderStatus.demonstration();
+            width = Math.max(width, client.font.width(gpu) + 12);
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
-            graphics.fill(4, 4, width + 4, demonstration == null ? 52 : 63, 0xa010141c);
+            graphics.fill(4, 4, width + 4, demonstration == null ? 63 : 74, 0xa010141c);
             graphics.text(client.font, first, 10, 8, color, true);
             graphics.text(client.font, second, 10, 19, 0xffeeeeee, true);
             graphics.text(client.font, third, 10, 30, timings.p95Ms() > 16.67 ? 0xffffd078 : 0xffeeeeee, true);
             graphics.text(client.font, fourth, 10, 41, 0xffeeeeee, true);
-            if (demonstration != null) graphics.text(client.font, demonstration, 10, 52, 0xffffff79, true);
+            graphics.text(client.font, gpu, 10, 52, 0xffeeeeee, true);
+            if (demonstration != null) graphics.text(client.font, demonstration, 10, 63, 0xffffff79, true);
         });
     }
 }

@@ -46,11 +46,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var instances = new ArrayList<PrimitiveInstance>(resident.size());
         for (var entry : resident.entrySet()) {
             var retained = entry.getValue();
-            var location = retained.location;
-            instances.add(PrimitiveInstance.builder(entry.getKey())
-                    .transform(new AffineTransform(new float[]{1, 0, 0, location.x, 0, 1, 0, location.y, 0, 0, 1, location.z}))
-                    .visibilityMask(wanted.contains(entry.getKey()) ? 3 : 2)
-                    .surfaceVisibility(retained.visibility).build());
+            instances.add(retained.instance(wanted.contains(entry.getKey()) ? 3 : 2));
         }
         var projection = ExactProjectionState.builder(camera.width, camera.height)
                 .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
@@ -143,16 +139,29 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         final MeshLocation location;
         final WeakReference<TerrainMesh> source;
         final long estimatedBytes;
+        final AffineTransform transform;
+        PrimitiveInstance instance;
+        int instanceMask;
+        float instanceVisibility;
         float visibility;
         long lastSeen;
         ResidentMesh(TerrainFrame.Section section) {
             TerrainMesh mesh = section.mesh();
             id = mesh.id;
             location = new MeshLocation(section.x(), section.y(), section.z(), mesh.cutout);
+            transform = new AffineTransform(new float[]{1, 0, 0, location.x, 0, 1, 0, location.y, 0, 0, 1, location.z});
             source = new WeakReference<>(mesh);
             // Conservative accounting for retained API arrays and GPU geometry;
             // this limits extra offscreen assets, rather than claiming exact VRAM.
             estimatedBytes = mesh.vertexCount * 96L + mesh.indexCount() * 16L;
+        }
+        PrimitiveInstance instance(int mask) {
+            if (instance == null || instanceMask != mask || Float.compare(instanceVisibility, visibility) != 0) {
+                instance = PrimitiveInstance.builder(id).transform(transform).visibilityMask(mask)
+                        .surfaceVisibility(visibility).build();
+                instanceMask = mask; instanceVisibility = visibility;
+            }
+            return instance;
         }
     }
     private record MeshLocation(int x, int y, int z, boolean cutout) {}

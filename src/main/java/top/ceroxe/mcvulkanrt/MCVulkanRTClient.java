@@ -22,10 +22,15 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             ClientTickEvents.END_CLIENT_TICK.register(client -> {
                 if (client.player == null || ++ticks[0] % 100 != 0) return;
                 var target = client.gameRenderer.mainRenderTarget();
-                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, extent={}x{}, RT={}",
+                var terrain = TerrainBridge.snapshot();
+                long sourceBytes = terrain == null ? 0 : terrain.sections().stream()
+                        .mapToLong(section -> section.mesh().ownedArrayBytes()).sum();
+                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}",
                         client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot(),
-                        client.player.getXRot(), client.mouseHandler.isMouseGrabbed(), target.width, target.height,
-                        RenderStatus.current().mode());
+                        client.player.getXRot(), client.mouseHandler.isMouseGrabbed(),
+                        client.gui.screen() == null ? "game" : client.gui.screen().getClass().getSimpleName(), client.isPaused(),
+                        target.width, target.height, RenderStatus.current().mode(), sourceBytes / 1048576,
+                        (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576);
             });
         }
         if (Boolean.getBoolean("mcvulkanrt.verifyMixins")) {
@@ -47,6 +52,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 finally { client.stop(); }
             });
         }
-        LOG.info("MCVulkanRT: fresh terrain bridge initialized (Minecraft 26.2)");
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
+                com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
+        LOG.info("MCVulkanRT: native Minecraft controls with terrain RT shadows (Minecraft 26.2)");
     }
 }
