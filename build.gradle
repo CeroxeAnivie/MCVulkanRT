@@ -7,9 +7,19 @@ repositories { mavenCentral() }
 loom {
     runs {
         client {
+            vmArg '-Xmx3G'
+            if (project.hasProperty('manualPlay')) {
+                vmArg '-Dmcvulkanrt.manualProbe=true'
+                programArgs '--width', '1280', '--height', '720', '--offlineDeveloperMode',
+                        '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+                if (project.hasProperty('quickPlayWorld')) {
+                    programArgs '--quickPlaySingleplayer', project.property('quickPlayWorld').toString()
+                }
+            }
             if (project.hasProperty('clientSmoke')) {
                 vmArg '-Dmcvulkanrt.verifyMixins=true'
-                programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode', '--graphicsBackend', 'VULKAN'
+                programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode',
+                        '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
             }
         }
     }
@@ -24,7 +34,28 @@ fabricApi.configureTests {
 }
 loom.runs.configureEach {
     if (name == 'clientGameTest') {
-        programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode', '--graphicsBackend', 'VULKAN'
+        vmArg '-Xmx3G'
+        programArgs '--width', project.hasProperty('benchmarkResizeControl') ? '960' : (project.findProperty('benchmarkWidth') ?: '960'),
+                '--height', project.hasProperty('benchmarkResizeControl') ? '540' : (project.findProperty('benchmarkHeight') ?: '540'),
+                '--offlineDeveloperMode', '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo')) {
+            vmArg '-Dmcvulkanrt.benchmark=true'
+            if (project.hasProperty('visibleMotionDemo')) vmArg '-Dmcvulkanrt.visibleMotionDemo=true'
+            if (project.hasProperty('performanceProbe')) vmArg '-Dmcvulkanrt.performanceProbe=true'
+            vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '960'}"
+            vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '540'}"
+            if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
+            if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
+        }
+        if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
+        if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
+        if (project.hasProperty('nativeResizeControl')) {
+            vmArg '-Dmcvulkanrt.nativeResizeControl=true'
+            vmArg '-Dmcvulkanrt.disabled=true'
+        }
+        if (project.hasProperty('jfrProfile')) {
+            vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
+        }
     }
 }
 
@@ -58,12 +89,14 @@ processResources {
     filesMatching('fabric.mod.json') { expand version: project.version }
 }
 test {
+    maxHeapSize = '512m'
     useJUnitPlatform { excludeTags 'native' }
 }
 tasks.register('nativeSmoke', Test) {
     description = 'Exercise the published renderer with the Minecraft runtime libraries.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = '768m'
     useJUnitPlatform { includeTags 'native' }
     testLogging { events 'passed', 'failed'; showStandardStreams = true }
 }

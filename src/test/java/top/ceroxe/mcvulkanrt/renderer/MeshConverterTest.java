@@ -16,7 +16,8 @@ class MeshConverterTest {
         var mesh = MeshConverter.decode(3, bytes, 3, 3, i -> i, 7);
         assertEquals(0x78563412, mesh.vertexColorsRgba8().get(0));
         assertEquals(.25f, mesh.textureCoordinates().get(0));
-        assertEquals(240, mesh.lightmapCoordinates().get(1));
+        assertEquals(128 / 240f, mesh.lightmapCoordinates().get(0));
+        assertEquals(1, mesh.lightmapCoordinates().get(1));
         assertEquals(7, mesh.triangleMaterialIds().get(0));
         assertEquals(2, mesh.positions().get(6));
     }

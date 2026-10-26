@@ -1,0 +1,51 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "gpuscene_common.glsl"
+
+layout(set = 0, binding = GPU_SCENE_BINDING_TLAS) uniform accelerationStructureEXT sceneTlas;
+layout(set = 0, binding = GPU_SCENE_BINDING_OUTPUT_IMAGE, rgba8) uniform writeonly image2D outputImage;
+layout(location = 0) rayPayloadEXT GpuScenePayload payload;
+
+float fogAmount(float distance, uint startWord, uint endWord) {
+    float start = uintBitsToFloat(gsFrame.words[startWord]);
+    float end = uintBitsToFloat(gsFrame.words[endWord]);
+    return distance <= start ? 0.0 : distance >= end ? 1.0 : (distance - start) / (end - start);
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_LaunchIDEXT.xy), extent = imageSize(outputImage);
+    if (any(greaterThanEqual(pixel, extent))) return;
+    float daylight = clamp(uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_SUN_INTENSITY_WORD]), 0.0, 1.0);
+    float factor = 1.0;
+    // A neutral mask at night and in skyless dimensions also avoids unnecessary traces.
+    if (daylight > 0.001) {
+        vec3 origin = gsFrameCameraPosition();
+        vec3 direction = gsRayDirectionAtSample(vec2(pixel) + vec2(0.5), extent);
+        payload.state = uvec4(0u, GS_PAYLOAD_RADIANCE_QUERY, 0u, 0u);
+        payload.launchInfo = uvec4(pixel, extent);
+        traceRayEXT(sceneTlas, gl_RayFlagsNoneEXT, 0x1, 0, 0, 0, origin, 0.001, direction, 1.0e20, 0);
+        if (payload.state.x != 0u) {
+            vec3 position = payload.worldPositionAndDistance.xyz;
+            vec3 normal = payload.worldNormalAndRoughness.xyz;
+            vec3 toSun = -normalize(gsFrameVec3(GPU_SCENE_FRAME_SUN_DIRECTION_WORD));
+            float blockLight = payload.compositeState.x, skyLight = payload.compositeState.y;
+            float visibility = payload.compositeState.z;
+            float fog = max(fogAmount(payload.transmissionIor.z, GPU_SCENE_FRAME_FOG_SPHERICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_SPHERICAL_END_WORD),
+                            fogAmount(payload.transmissionIor.w, GPU_SCENE_FRAME_FOG_CYLINDRICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_CYLINDRICAL_END_WORD));
+            fog *= uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 3u]);
+            // Preserve local block lighting and existing ambient/AO; replace only part of the direct sky contribution.
+            float direct = 0.55 * daylight * skyLight * (1.0 - blockLight) * visibility * (1.0 - fog);
+            if (direct > 0.001 && dot(normal, toSun) > 0.001) {
+                payload.state = uvec4(0u, GS_PAYLOAD_SHADOW_QUERY, 0u, 0u);
+                traceRayEXT(sceneTlas, gl_RayFlagsTerminateOnFirstHitEXT, 0x2, 0, 0, 0,
+                    position + normal * 0.003, 0.001, toSun, 1.0e20, 0);
+                if (payload.state.x != 0u) factor -= direct;
+            }
+        }
+    }
+    // Multiplicative display-space mask, not a replacement color or tonemapped PBR image.
+    imageStore(outputImage, pixel, vec4(vec3(factor), 1.0));
+}

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
+import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
 import top.ceroxe.rt.renderer.api.MeshAsset;
 
 public final class MeshConverter {
@@ -10,8 +11,16 @@ public final class MeshConverter {
     public static MeshAsset convert(TerrainMesh mesh) {
         return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, mesh.cutout ? 2 : 1);
     }
+    public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas) {
+        return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
+                mesh.cutout ? atlas.mapping(mesh) : null);
+    }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
+        return decode(id, v, count, indexCount, index, material, null);
+    }
+    private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
+            java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles) {
         float[] positions = new float[count * 3], uv = new float[count * 2], light = new float[count * 2];
         int[] colors = new int[count], indices = new int[indexCount];
         long[] materials = new long[indexCount / 3];
@@ -22,10 +31,22 @@ public final class MeshConverter {
             // API packed RGBA8 has red in the low byte, matching BLOCK's byte order.
             colors[i] = v.getInt(p + 12);
             uv[i * 2] = v.getFloat(p + 16); uv[i * 2 + 1] = v.getFloat(p + 20);
-            light[i * 2] = Short.toUnsignedInt(v.getShort(p + 24));
-            light[i * 2 + 1] = Short.toUnsignedInt(v.getShort(p + 26));
+            if (tiles != null) {
+                var tile = tiles[i / 4];
+                uv[i * 2] = (uv[i * 2] - tile.u0) / (tile.u1 - tile.u0);
+                uv[i * 2 + 1] = (uv[i * 2 + 1] - tile.v0) / (tile.v1 - tile.v0);
+            }
+            light[i * 2] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 24)) / 240f, 0f, 1f);
+            light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 26)) / 240f, 0f, 1f);
         }
         for (int i = 0; i < indexCount; i++) indices[i] = index.applyAsInt(i);
+        if (tiles != null) for (int t = 0; t < materials.length; t++) {
+            int quad = indices[t * 3] / 4;
+            if (indices[t * 3 + 1] / 4 != quad || indices[t * 3 + 2] / 4 != quad) {
+                throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
+            }
+            materials[t] = tiles[quad].id;
+        }
         return MeshAsset.builder(id, positions, indices, materials)
                 .textureCoordinates(uv).lightmapCoordinates(light).vertexColorsRgba8(colors).build();
     }

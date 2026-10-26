@@ -2,16 +2,43 @@ package top.ceroxe.mcvulkanrt;
 
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import java.util.Set;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.nativeResizeControl")) {
+            nativeResizeControl(context);
+            return;
+        }
+        if (Boolean.getBoolean("mcvulkanrt.benchmark")) {
+            ComplexTerrainBenchmark.run(context);
+            return;
+        }
         context.runOnClient(client -> {
             client.options.framerateLimit().set(260);
             client.options.enableVsync().set(false);
+            client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
+            // Vignette adapts over time and would change the sky between otherwise identical screenshots.
+            client.options.vignette().set(false);
+            client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
+            client.options.maxAnisotropyBit().set(4);
+            client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
-        try (var world = context.worldBuilder().create()) {
+        try (var world = context.worldBuilder().adjustSettings(creator -> {
+            var preset = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
+                    .getOrThrow(WorldPresets.FLAT);
+            creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(preset));
+            creator.setSeed("20261025");
+        }).create()) {
             String previousDisabled = System.getProperty("mcvulkanrt.disabled");
             try {
                 System.clearProperty("mcvulkanrt.disabled");
@@ -19,18 +46,30 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     var commands = server.getCommands();
                     var source = server.createCommandSourceStack();
                     commands.performPrefixedCommand(source, "time set noon");
-                    commands.performPrefixedCommand(source, "fill -3 -60 6 -2 -57 7 stone");
-                    commands.performPrefixedCommand(source, "fill 2 -60 8 3 -57 9 oak_leaves[persistent=true]");
+                    commands.performPrefixedCommand(source, "gamerule minecraft:advance_time false");
+                    commands.performPrefixedCommand(source, "gamerule minecraft:advance_weather false");
+                    commands.performPrefixedCommand(source, "weather clear");
+                    commands.performPrefixedCommand(source, "gamemode spectator @a");
+                    var player = server.getPlayerList().getPlayers().getFirst();
+                    var level = server.overworld();
+                    int x = player.blockPosition().getX(), z = player.blockPosition().getZ();
+                    int ground = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                    for (int dx = -1; dx <= 0; dx++) for (int dy = 0; dy < 5; dy++)
+                        for (int dz = 9; dz <= 10; dz++) level.setBlockAndUpdate(new BlockPos(x + dx, ground + dy, z + dz), Blocks.STONE.defaultBlockState());
+                    var leaves = Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+                    for (int dx = 3; dx <= 4; dx++) for (int dy = 4; dy <= 6; dy++)
+                        for (int dz = 10; dz <= 11; dz++) level.setBlockAndUpdate(new BlockPos(x + dx, ground + dy, z + dz), leaves);
+                    player.teleportTo(level, x - 4.5, ground + 9, z + 1.5, Set.of(), 0, 25, true);
                 });
                 world.getConnection().waitForChunksRender();
                 context.runOnClient(client -> {
                     client.player.setXRot(25);
-                    client.player.setYRot(-40);
+                    client.player.setYRot(0);
                 });
                 long initialFrames = TerrainRenderer.deliveredFrames();
                 context.waitFor(client -> TerrainRenderer.deliveredFrames() >= initialFrames + 5, 600);
                 for (int i = 0; i < 6; i++) {
-                    final int yaw = -40 + i * 10;
+                    final int yaw = -4 + i * 2;
                     context.runOnClient(client -> client.player.setYRot(yaw));
                     context.waitTicks(10);
                 }
@@ -43,23 +82,108 @@ public final class TerrainGameTest implements FabricClientGameTest {
                 world.getServer().runOnServer(server -> server.getCommands().performPrefixedCommand(
                         server.createCommandSourceStack(), "time set 9000"));
                 context.waitFor(client -> TerrainBridge.environment().sunDirectionX() > .25f, 100);
+                context.waitTicks(60);
                 var screenshot = context.takeScreenshot("mcvulkanrt-terrain-shadow");
                 context.runOnClient(client -> MCVulkanRTClient.LOG.info(
                         "MCVULKANRT_TERRAIN_GAME_TEST_OK: delivered={}, FPS={}, status={}, environment={}, screenshot={}",
                         TerrainRenderer.deliveredFrames(), client.getFps(), RenderStatus.current(), TerrainBridge.environment(), screenshot));
                 System.setProperty("mcvulkanrt.disabled", "true");
                 context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 60);
-                context.takeScreenshot("mcvulkanrt-native-reference");
+                var nativeReference = context.takeScreenshot("mcvulkanrt-native-reference");
+                ShadowVisualChecks.compare(nativeReference, screenshot, true);
                 long beforeResume = TerrainRenderer.deliveredFrames();
                 System.clearProperty("mcvulkanrt.disabled");
                 context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE
                         && TerrainRenderer.deliveredFrames() > beforeResume, 100);
                 MCVulkanRTClient.LOG.info("MCVULKANRT_TOGGLE_RESUME_OK");
+                world.getServer().runCommand("time set midnight");
+                context.waitFor(client -> TerrainBridge.environment().sunIntensity() == 0, 100);
+                context.waitTicks(60);
+                var nightRt = context.takeScreenshot("mcvulkanrt-night-rt");
+                System.setProperty("mcvulkanrt.disabled", "true");
+                context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 60);
+                var nightNative = context.takeScreenshot("mcvulkanrt-night-native");
+                ShadowVisualChecks.compare(nightNative, nightRt, false);
+                world.getServer().runCommand("time set 9000");
+                System.clearProperty("mcvulkanrt.disabled");
+                waitForDelivery(context, 960, 540);
+                if (Boolean.getBoolean("mcvulkanrt.lifecycleStress")) resize(context);
+                if (Boolean.getBoolean("mcvulkanrt.resourceReload")) reloadResources(context);
             } finally {
                 if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
                 else System.setProperty("mcvulkanrt.disabled", previousDisabled);
                 // Stop before disconnecting, including on assertion/screenshot failure:
                 // avoids the Fabric scheduler's barrier during IntegratedServer.halt.
+                world.getServer().runOnServer(server -> server.halt(false));
+            }
+        }
+    }
+
+    private static void waitForDelivery(ClientGameTestContext context, int width, int height) {
+        long before = TerrainRenderer.deliveredFrames();
+        context.waitFor(client -> {
+            if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK) {
+                throw new AssertionError("RT lifecycle failed: " + RenderStatus.current());
+            }
+            var target = client.gameRenderer.mainRenderTarget();
+            return target.width == width && target.height == height
+                    && RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE
+                    && TerrainRenderer.deliveredFrames() >= before + 5;
+        }, 600);
+    }
+
+    private static void resize(ClientGameTestContext context) {
+        for (int[] size : new int[][]{{1920, 1080}, {2560, 1600}, {960, 540}}) {
+            context.runOnClient(client -> client.getWindow().setWindowed(size[0], size[1]));
+            // Let Minecraft recreate the Vulkan swapchain before polling the new target.
+            context.waitTicks(30);
+            waitForDelivery(context, size[0], size[1]);
+            var rt = context.takeScreenshot("mcvulkanrt-resize-" + size[0] + "x" + size[1]);
+            if (size[0] == 2560) {
+                System.setProperty("mcvulkanrt.disabled", "true");
+                context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 120);
+                var nativeImage = context.takeScreenshot("mcvulkanrt-resize-2560x1600-native");
+                ShadowVisualChecks.compare(nativeImage, rt, true);
+                System.clearProperty("mcvulkanrt.disabled");
+                waitForDelivery(context, size[0], size[1]);
+            }
+            MCVulkanRTClient.LOG.info("RT_RESIZE_OK: extent={}x{}, delivered={}", size[0], size[1], TerrainRenderer.deliveredFrames());
+        }
+    }
+
+    private static void reloadResources(ClientGameTestContext context) {
+        var reload = context.computeOnClient(client -> client.reloadResourcePacks());
+        context.waitFor(client -> reload.isDone(), 1200);
+        reload.join();
+        context.waitTicks(60);
+        waitForDelivery(context, 960, 540);
+        var afterReload = context.takeScreenshot("mcvulkanrt-resource-reload-rt");
+        System.setProperty("mcvulkanrt.disabled", "true");
+        context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 120);
+        var nativeReference = context.takeScreenshot("mcvulkanrt-resource-reload-native");
+        ShadowVisualChecks.compare(nativeReference, afterReload, true);
+        System.clearProperty("mcvulkanrt.disabled");
+        waitForDelivery(context, 960, 540);
+        MCVulkanRTClient.LOG.info("RT_RESOURCE_RELOAD_OK: delivered={}", TerrainRenderer.deliveredFrames());
+    }
+
+    private static void nativeResizeControl(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            client.options.enableVsync().set(false);
+            client.options.framerateLimit().set(260);
+        });
+        try (var world = context.worldBuilder().create()) {
+            try {
+                world.getConnection().waitForChunksRender();
+                for (int[] size : new int[][]{{1920, 1080}, {960, 540}}) {
+                    context.runOnClient(client -> client.getWindow().setWindowed(size[0], size[1]));
+                    context.waitFor(client -> client.gameRenderer.mainRenderTarget().width == size[0]
+                            && client.gameRenderer.mainRenderTarget().height == size[1], 200);
+                    context.waitTicks(30);
+                    if (TerrainRenderer.deliveredFrames() != 0) throw new AssertionError("RT opened during native control");
+                    MCVulkanRTClient.LOG.info("NATIVE_RESIZE_CONTROL_OK: {}x{}, RT never opened", size[0], size[1]);
+                }
+            } finally {
                 world.getServer().runOnServer(server -> server.halt(false));
             }
         }
