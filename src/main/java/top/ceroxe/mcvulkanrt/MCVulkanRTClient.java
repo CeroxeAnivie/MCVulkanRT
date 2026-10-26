@@ -17,7 +17,9 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(TerrainBridge::reset));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+            TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
+        }));
         if (Boolean.getBoolean("mcvulkanrt.manualProbe")) {
             int[] ticks = {0};
             ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -26,14 +28,17 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 var terrain = TerrainBridge.snapshot();
                 long sourceBytes = terrain == null ? 0 : terrain.sections().stream()
                         .mapToLong(section -> section.mesh().ownedArrayBytes()).sum();
-                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}",
+                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}, particleLights={}, layerLights={}, rejectedLights={}",
                         client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot(),
                         client.player.getXRot(), client.mouseHandler.isMouseGrabbed(),
                         client.gui.screen() == null ? "game" : client.gui.screen().getClass().getSimpleName(), client.isPaused(),
                         target.width, target.height, RenderStatus.current().mode(), sourceBytes / 1048576,
                         (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576,
                         FrameTimings.current(), top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.index().sourceCount(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks());
+                        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.particleSources(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.layerSources(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.rejectedSources());
             });
         }
         if (Boolean.getBoolean("mcvulkanrt.verifyMixins")) {
@@ -57,6 +62,6 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         }
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
                 com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
-        LOG.info("MCVulkanRT: native Minecraft controls with terrain RT shadows (Minecraft 26.2)");
+        LOG.info("MCVulkanRT: native Minecraft controls with colored hardware-RT terrain direct light (Minecraft 26.2)");
     }
 }

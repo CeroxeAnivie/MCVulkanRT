@@ -2,6 +2,32 @@
   "required": true,
   "package": "top.ceroxe.mcvulkanrt.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["CompiledTerrainMixin", "TerrainSelectionMixin", "ProjectionMixin", "TerrainPassMixin", "FrameTimingsMixin", "TextureAtlasAccessor", "BlockEmissionMixin"],
-  "injectors": { "defaultRequire": 1 }
+  "client": [
+    "CompiledTerrainMixin",
+    "TerrainSelectionMixin",
+    "ProjectionMixin",
+    "TerrainPassMixin",
+    "FrameTimingsMixin",
+    "TextureAtlasAccessor",
+    "BlockEmissionMixin",
+    "EntityLightAccess",
+    "EntityLightMixin",
+    "ParticleLightMixin",
+    "ParticleColorMixin",
+    "ParticleEngineAccess",
+    "ParticleGroupAccess",
+    "ItemEmissionAccess",
+    "LivingLayersAccess",
+    "RenderTypeAccess",
+    "RenderSetupAccess",
+    "TextureBindingAccess",
+    "EyesEmissionMixin",
+    "LivingEmissionMixin",
+    "BreezeEmissionMixin",
+    "LightningAccess",
+    "SpriteImageAccess"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
 }
