@@ -1,8 +1,49 @@
-# MCVulkanRT 0.3.1
+# MCVulkanRT 0.4.0
 
-Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版不透明地形增加硬件光追太阳与方块光源遮挡阴影。
+Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形增加彩色硬件光追直接光与遮挡。
 
-## 第三版：已验收的原版交互与硬件光源阴影
+## 第四版：彩色直接光（等待人眼验收）
+
+0.4.0 将方块状态/模型发光、双手与装备、掉落物、展示实体、原版 renderer 固有发光、发光眼睛/动态发光图层、已接纳的发光粒子、彩色信标和特殊光束、太阳与月光统一送入真实硬件遮挡查询。受光及遮挡几何仍是 SOLID/CUTOUT 地形；实体、粒子和透明流体的**几何**仍由原版绘制，并未因此进入 RT 几何场景。
+
+最小入口是内部固有发光探针：仅在受控查询作用域内屏蔽基类环境亮度，保留 renderer/particle 的实际固有发光 override；退出作用域恢复。正常游戏的亮度查询不变，普通受照实体和 Glowing 轮廓不被当作光源。发光图层另读其原始纹理及 alpha；不需要修改 RTAPI 或维护全类型的强度白名单。
+
+原版发光字段没有精确发射 RGB。色度来自资源图像的高亮像素近似；sprite 直接借用 MC 已解码的 CPU 原图，不读回 GPU atlas，也不假设 atlas 名字就是资源路径。粒子再乘自身 tint/alpha，信标直接采用真实光柱分段颜色。实体眼睛的亮度、长光束的空间采样、月相强度及原版画面上的光照增益均属于风格化近似，不是辐射度测量或物理完整光输运。自定义 shader-only 发光需要通过 `lighting.LightSources.register` 注册来源；不能承诺自动解析任意第三方 shader。
+
+逐帧 binding 33 为稀疏 RGB 方块表，34 为地形可见性，35 为亚方块位置/RGB/半径动态光源和月光。没有最近 N 灯截断。动态光没有原版 lightmap 贡献时也能照亮地形，遮挡由硬件射线求解。RGBA8 采用分段 RGB 增益编码（128 精确表示1），在 GPU 上复制并逐原生像素采样原版颜色再合成，保留原版纹理、AO、原生分辨率和天空；阴影重建仍独立于原生颜色分辨率。颜色快照随窗口尺寸重建、退出关闭；2560×1600 RGBA8 约15.6 MiB，不涉及 CPU 全帧回读。
+
+**本版不实现材质反光性、镜面反射、粗糙度、反射射线、折射、多次反弹或 PT。** 第三版已验收的性能证据原样保存在 `validation/v3-0.3.1/`，第四版只做功能与必要回归，不开展额外性能优化，也不把第三版成绩冒充第四版测量。
+
+人眼验收存档由开发测试生成，普通客户端打开后不含 GameTest、自动相机或自动退出逻辑：
+
+```text
+gradlew.bat runClientGameTest -PbuildLightGallery
+gradlew.bat runClient -PmanualPlay -PquickPlayWorld=RT-V4-Light-Gallery
+```
+
+生成器导出到 `run/saves/RT-V4-Light-Gallery`（若已存在则创建带时间后缀的新目录，见 `build/v4-gallery-path.txt`），不改玩家原有存档。初始共245场景：109种注册发光方块的各个非零亮度、28种实际发光的 simple particle 实现，以及动态/特殊来源。**场景存在不等于该场景已通过人眼验收。** 普通交互保持鼠标/WASD/E/Esc；正面左按钮上一项，中按钮下一项，右按钮熄灭/恢复来源。也可在聊天输入：
+
+```text
+/function mcv4:next
+/function mcv4:prev
+/function mcv4:toggle
+/function mcv4:home
+/function mcv4:blocks
+/function mcv4:particles
+/function mcv4:entities
+/function mcv4:beacons
+/function mcv4:sun
+/function mcv4:moon
+/function mcv4:moving
+```
+
+`build/v4-gallery-scenes.txt` 为完整顺序。场景编号从1显示，直接跳转 `/function mcv4:scene/N` 的 N 从0开始。部分实体/光源有原生激活条件；状态不发光时应保持熄灭，不用测试代码伪造。正式 JAR 不包含场景生成器和数据包。
+
+验收存档禁用方块/实体/生物的自然掉落，切换场景和熄灭来源时先清旧来源，重置方块后再清房间内无标签的掉落物，避免拆除支撑生成额外光源。专用掉落物场景显式召唤带 `mcv4` 标签的物品，仍可正常发光与移动；加载清理不会误删该来源。此策略仅属于验收数据包，不改变普通游戏的掉落或光源采集。正在运行的验收窗口输入 `/reload` 后加载数据包修补，无需重启。
+
+功能验证：`gradlew.bat runClientGameTest -Pv4LightTest`。普通测试和真实 GPU 测试分别通过12项、3项，隔离暗室验证了掉落物彩色增亮与移除、双手/装备、燃烧/固有发光实体、动态发光层、粒子、展示实体、信标和满月输入；证据见 `VALIDATION.md`。本轮不将自动测试替代用户的人眼验收。
+
+## 第三版：已验收的历史基线
 
 2026-10-26，第三版功能、地下火把遮挡逻辑和当前性能已由用户验收，性能优化停止。最终移动采样为 286.35 FPS、P99 12.675 ms、P99.9 18.976 ms、最长 30.523 ms；配置、原始数据和限制见 [VALIDATION.md](VALIDATION.md)。这份数据作为后续版本的固定基线保留，不因开始新版本而覆盖。
 
@@ -69,7 +110,7 @@ gradlew.bat runClient -PmanualPlay -PlowLatencyGc
 gradlew.bat runClient -PmanualPlay
 ```
 
-将 `build/libs/mcvulkanrt-0.3.1.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
+将 `build/libs/mcvulkanrt-0.4.0.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
 
 需要测试 MC Vulkan 显示时可以加 `-PmcBackend=VULKAN`。本机该后端在 RT 从未开启的对照中仍出现窗口切换后的 `VK_ERROR_DEVICE_LOST`；0.3.1 推荐 OpenGL 显示以避开这条已知失败路径，硬件 RT 本身不受这个选择影响。
 
@@ -91,7 +132,7 @@ gradlew.bat runClient -PmanualPlay
 
 开发任务可用 `-PlowLatencyGc` 选用 Java 25 ZGC；普通安装需在启动器自行使用 `-XX:+UseZGC`，模组本身不能切换正在运行的 JVM 收集器。它保留客户端3GiB堆上限，可减少GC暂停，但会改变CPU与内存行为，并不能消除同步场景更新的慢帧。当前默认收集器保持不变。
 
-## 当前范围
+## 第三版范围与延续的几何限制
 
 0.3.1 是混合渲染的地形太阳与方块光源阴影版本。实体、粒子、水、透明体继续由 MC 绘制，尚未进入 RT 阴影场景；没有 GI、光追反射、折射、多次反弹或路径追踪。补齐对象只是增加场景覆盖，PT 还需要光能路径积分、材质/光源采样等逻辑。
 

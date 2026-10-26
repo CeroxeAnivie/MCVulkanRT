@@ -26,6 +26,25 @@ public final class ClientBlockLights {
     private ClientBlockLights() {}
     public static BlockLightIndex index() { return INDEX; }
     public static int pendingChunks() { return pending.size(); }
+    public static void captureBeams(DynamicLightBuffer buffer, BlockLightIndex.SectionRange range) {
+        if(range==null) return;
+        for(var chunk:chunks.values()) for(var entity:chunk.getBlockEntities().values()) {
+            if(!(entity instanceof net.minecraft.world.level.block.entity.BeaconBeamOwner owner)) continue;
+            var pos=entity.getBlockPos();
+            if(pos.getX()/16.0<range.minX()-1 || pos.getX()/16.0>range.maxX()+1
+                    || pos.getZ()/16.0<range.minZ()-1 || pos.getZ()/16.0>range.maxZ()+1) continue;
+            var sections=owner.getBeamSections();
+            int bottom=pos.getY();
+            for(int i=0;i<sections.size();i++) {
+                var section=sections.get(i);
+                int top=bottom+(i==sections.size()-1 ? 2048 : section.getHeight());
+                // Sample long self-lit volumes, clipped to receiver bounds rather than a light-count cap.
+                int low=Math.max(bottom,range.minY()*16), high=Math.min(top,(range.maxY()+1)*16);
+                for(int y=low;y<high;y+=2) buffer.addObserved(entity,pos.getX()+.5,y+.5,pos.getZ()+.5,15,section.getColor(),.25f);
+                bottom=top;
+            }
+        }
+    }
 
     public static void register() {
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
@@ -42,11 +61,19 @@ public final class ClientBlockLights {
         ClientTickEvents.END_CLIENT_TICK.register(client -> scanPending());
     }
 
-    public static void changed(ClientLevel level, BlockPos position, int emission) {
-        if (level == world) INDEX.set(position.getX(), position.getY(), position.getZ(), emission);
+    public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
+        if (level == world) {
+            var emission = EmissionMaterials.block(state);
+            INDEX.set(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb());
+        }
     }
 
     private static void scanPending() {
+        if(world==null) return;
+        if (EmissionMaterials.pollReload()) {
+            INDEX.clear(); pending.clear();
+            for (var chunk : chunks.values()) pending.addLast(new Scan(chunk));
+        }
         if (pending.isEmpty()) return;
         try (var phase = new RenderPhaseEvent("light-capture")) {
             long deadline = System.nanoTime() + 2_000_000L;
@@ -56,13 +83,17 @@ public final class ClientBlockLights {
                 if (chunks.get(job.chunk.getPos()) != job.chunk) { pending.removeFirst(); continue; }
                 var section = job.chunk.getSection(job.section);
                 byte[] levels = null;
-                if (section.maybeHas(state -> state.getLightEmission() != 0)) {
+                int[] colors = null;
+                if (section.maybeHas(state -> EmissionMaterials.block(state).level() != 0)) {
                     levels = new byte[4096];
+                    colors = new int[4096];
                     for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                        levels[x | y << 4 | z << 8] = (byte)section.getBlockState(x, y, z).getLightEmission();
+                        var emission=EmissionMaterials.block(section.getBlockState(x,y,z));
+                        int local=x | y<<4 | z<<8;
+                        levels[local]=(byte)emission.level(); colors[local]=emission.rgb();
                     }
                 }
-                INDEX.replaceSection(job.chunk.getPos().x(), job.chunk.getSectionYFromSectionIndex(job.section), job.chunk.getPos().z(), levels);
+                INDEX.replaceSection(job.chunk.getPos().x(), job.chunk.getSectionYFromSectionIndex(job.section), job.chunk.getPos().z(), levels,colors);
                 if (++job.section == job.chunk.getSections().length) pending.removeFirst();
             } while (!pending.isEmpty() && ++scanned < 64 && System.nanoTime() < deadline);
         }

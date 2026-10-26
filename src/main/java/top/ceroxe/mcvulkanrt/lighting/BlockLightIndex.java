@@ -1,7 +1,7 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
-import it.unimi.dsi.fastutil.shorts.Short2ByteOpenHashMap;
-import it.unimi.dsi.fastutil.shorts.Short2ByteMaps;
+import it.unimi.dsi.fastutil.shorts.Short2IntOpenHashMap;
+import it.unimi.dsi.fastutil.shorts.Short2IntMaps;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
@@ -9,8 +9,8 @@ import java.util.Map;
 
 /** Sparse, client-owned native block emitters. No whitelist and no nearest-N truncation. */
 public final class BlockLightIndex {
-    public static final int MAGIC = 0x4d434c31;
-    private final Map<Section, Short2ByteOpenHashMap> sections = new HashMap<>();
+    public static final int MAGIC = 0x4d434c32;
+    private final Map<Section, Short2IntOpenHashMap> sections = new HashMap<>();
     private long revision;
     private int sources;
     public record Section(int x, int y, int z) {}
@@ -28,31 +28,39 @@ public final class BlockLightIndex {
     public int sectionCount() { return sections.size(); }
     public int level(int x, int y, int z) {
         var data = sections.get(new Section(x >> 4, y >> 4, z >> 4));
-        return data == null ? 0 : data.get((short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8)));
+        return data == null ? 0 : data.get((short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8))) & 15;
     }
 
     public void set(int x, int y, int z, int level) {
+        set(x,y,z,level,0xffffff);
+    }
+    public void set(int x, int y, int z, int level, int rgb) {
         if (level < 0 || level > 15) throw new IllegalArgumentException("Native emission must be 0..15");
         var key = new Section(x >> 4, y >> 4, z >> 4);
         var data = sections.get(key);
         short local = (short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8));
         int previous = data == null ? 0 : data.get(local);
-        if (previous == level) return;
-        if (data == null) { data = new Short2ByteOpenHashMap(); sections.put(key, data); }
+        int next = level == 0 ? 0 : level | ((rgb & 0xffffff) << 4);
+        if (previous == next) return;
+        if (data == null) { data = new Short2IntOpenHashMap(); sections.put(key, data); }
         if (level == 0) { data.remove(local); sources--; if (data.isEmpty()) sections.remove(key); }
-        else { data.put(local, (byte)level); if (previous == 0) sources++; }
+        else { data.put(local, next); if (previous == 0) sources++; }
         revision++;
     }
 
     public void replaceSection(int x, int y, int z, byte[] levels) {
+        replaceSection(x,y,z,levels,null);
+    }
+    public void replaceSection(int x, int y, int z, byte[] levels, int[] colors) {
         var key = new Section(x, y, z);
-        var next = new Short2ByteOpenHashMap();
+        var next = new Short2IntOpenHashMap();
         if (levels != null) {
             if (levels.length != 4096) throw new IllegalArgumentException("Section must contain 4096 levels");
+            if (colors != null && colors.length != 4096) throw new IllegalArgumentException("Section must contain 4096 colors");
             for (int i = 0; i < levels.length; i++) {
                 int level = levels[i];
                 if (level < 0 || level > 15) throw new IllegalArgumentException("Native emission must be 0..15");
-                if (level != 0) next.put((short)i, (byte)level);
+                if (level != 0) next.put((short)i, level | (((colors == null ? 0xffffff : colors[i]) & 0xffffff)<<4));
             }
         }
         var previous = sections.get(key);
@@ -91,7 +99,7 @@ public final class BlockLightIndex {
         }
         int buckets = 2;
         while (buckets < selectedSections * 2L) buckets = Math.multiplyExact(buckets, 2);
-        int words = Math.addExact(Math.addExact(4, Math.multiplyExact(buckets, 8)), selectedSources);
+        int words = Math.addExact(Math.addExact(4, Math.multiplyExact(buckets, 8)), Math.multiplyExact(selectedSources,2));
         byte[] bytes = new byte[Math.multiplyExact(words, 4)];
         var output = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         output.putInt(0, MAGIC).putInt(4, buckets - 1).putInt(8, selectedSources).putInt(12, selectedSections);
@@ -106,10 +114,11 @@ public final class BlockLightIndex {
             output.putInt(base + 12, cursor).putInt(base + 16, entry.getValue().size());
             int maximum = 0;
             // Reuse the primitive entry cursor instead of allocating one wrapper per emitter.
-            for (var lights = Short2ByteMaps.fastIterator(entry.getValue()); lights.hasNext();) {
+            for (var lights = Short2IntMaps.fastIterator(entry.getValue()); lights.hasNext();) {
                 var light = lights.next();
-                int level = light.getByteValue(); maximum = Math.max(maximum, level);
+                int level = light.getIntValue() & 15; maximum = Math.max(maximum, level);
                 output.putInt(cursor++ * 4, Short.toUnsignedInt(light.getShortKey()) | (level << 12));
+                output.putInt(cursor++ * 4, light.getIntValue() >>> 4);
             }
             output.putInt(base + 20, maximum);
         }

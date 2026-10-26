@@ -54,7 +54,7 @@ final class ShadowVisualChecks {
                 }
             }
             if (expectShadow && darkened < 40) throw new AssertionError("No visible geometric shadow: " + darkened);
-            if (!expectShadow && darkened > 10) throw new AssertionError("Sun shadow remained at night: " + darkened);
+            if (!expectShadow && darkened > 10) throw new AssertionError("Unexpected shadow with all celestial direct light absent: " + darkened);
             if (brightened > 10) throw new AssertionError("Native colors were brightened: " + brightened);
             MCVulkanRTClient.LOG.info("RT_VISUAL_CONTRACT_OK: sunlight={}, darkened={}, unchanged={}, brightened={}, native sky exact",
                     expectShadow, darkened, unchanged, brightened);

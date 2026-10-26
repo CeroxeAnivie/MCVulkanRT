@@ -56,6 +56,8 @@ loom.runs.configureEach {
         }
         if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
         if (project.hasProperty('localLightTest')) vmArg '-Dmcvulkanrt.localLightTest=true'
+        if (project.hasProperty('v4LightTest')) vmArg '-Dmcvulkanrt.v4LightTest=true'
+        if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
         if (project.hasProperty('nativeResizeControl')) {

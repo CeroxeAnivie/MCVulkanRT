@@ -47,6 +47,11 @@ public final class TerrainBridge {
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))
                 .ambientIntensity(.25f).sunDirection((float)Math.sin(angle), -(float)Math.cos(angle), 0)
                 .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).build();
+        float moonAngle=sky.moonAngle;
+        float phase=(1f+(float)Math.cos(sky.moonPhase.index()*Math.PI/4))*.5f;
+        float moonlight=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
+                ? Math.max(0,(float)Math.cos(moonAngle))*sky.rainBrightness*phase : 0;
+        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.moon(-(float)Math.sin(moonAngle),(float)Math.cos(moonAngle),0,moonlight);
         var f = state.cameraRenderState.fogData;
         fog = DistanceFogState.builder().color(clamp(f.color.x), clamp(f.color.y), clamp(f.color.z))
                 .opacity(clamp(f.color.w)).sphericalRange(f.environmentalStart, f.environmentalEnd)

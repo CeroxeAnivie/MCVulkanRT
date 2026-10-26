@@ -74,9 +74,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var environment = TerrainBridge.environment();
         var fog = TerrainBridge.fog();
         var lights = lights();
+        var dynamic = top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.capture(receiverLightRange).finish(receiverLightRange);
         var surfaceData = surfaces.finish();
-        if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData) {
-            frameData = java.util.List.of(lights.getFirst(), surfaceData);
+        if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData || frameData.get(2) != dynamic) {
+            frameData = java.util.List.of(lights.getFirst(), surfaceData, dynamic);
         }
         // Exact inputs only. Native color/depth still render every frame; no stale camera or light approximation.
         if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && camera.sameView(lastCamera)

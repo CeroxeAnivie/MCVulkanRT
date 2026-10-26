@@ -15,6 +15,8 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.buildLightGallery")) { LightGalleryGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.v4LightTest")) { ColoredLightGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.localLightTest")) {
             LocalLightGameTest.run(context);
             return;
@@ -117,7 +119,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
                 System.setProperty("mcvulkanrt.disabled", "true");
                 context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 60);
                 var nightNative = context.takeScreenshot("mcvulkanrt-night-native");
-                ShadowVisualChecks.compare(nightNative, nightRt, false);
+                ShadowVisualChecks.compare(nightNative, nightRt, top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.moonIntensity()>0);
                 world.getServer().runCommand("time set 9000");
                 System.clearProperty("mcvulkanrt.disabled");
                 waitForDelivery(context, 960, 540);

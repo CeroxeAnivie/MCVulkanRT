@@ -15,9 +15,9 @@ abstract class BlockEmissionMixin {
     @Inject(method = "setBlockState", at = @At("RETURN"))
     private void emissionChanged(BlockPos position, BlockState state, int flags, CallbackInfoReturnable<BlockState> ci) {
         BlockState previous = ci.getReturnValue();
-        if (previous != null && previous.getLightEmission() != state.getLightEmission()
+        if (previous != null && previous != state
                 && ((LevelChunk)(Object)this).getLevel() instanceof ClientLevel level) {
-            ClientBlockLights.changed(level, position, state.getLightEmission());
+            ClientBlockLights.changed(level, position, state);
         }
     }
 }

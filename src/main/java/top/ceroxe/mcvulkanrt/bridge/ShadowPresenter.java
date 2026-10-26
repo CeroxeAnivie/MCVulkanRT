@@ -5,10 +5,8 @@ import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.BindGroupLayout;
-import com.mojang.blaze3d.pipeline.BlendFunction;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.platform.BlendFactor;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
@@ -28,13 +26,14 @@ public final class ShadowPresenter implements AutoCloseable {
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"))
             .withVertexShader("core/screenquad")
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
-            .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").build())
-            .withColorTargetState(new ColorTargetState(Optional.of(new BlendFunction(
-                    BlendFactor.ZERO, BlendFactor.SRC_COLOR, BlendFactor.ZERO, BlendFactor.ONE)),
+            .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler").build())
+            .withColorTargetState(new ColorTargetState(Optional.empty(),
                     GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
     private GpuTexture mask;
     private GpuTextureView maskView;
+    private GpuTexture nativeColor;
+    private GpuTextureView nativeView;
     private GpuFrameCopy gpu;
 
     public RendererGpuDevice enableGpu() {
@@ -107,11 +106,20 @@ public final class ShadowPresenter implements AutoCloseable {
     private boolean composite() {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
-        try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain shadows", target.getColorTextureView(), Optional.empty())) {
+        if (nativeColor == null || nativeColor.getWidth(0) != target.width || nativeColor.getHeight(0) != target.height) {
+            closeNative();
+            nativeColor = RenderSystem.getDevice().createTexture(() -> "MCVulkanRT native color snapshot",
+                    GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM,
+                    target.width, target.height, 1, 1);
+            nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
+        }
+        encoder.copyTextureToTexture(target.getColorTexture(), nativeColor, 0, 0, 0, 0, 0, target.width, target.height);
+        try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain direct light", target.getColorTextureView(), Optional.empty())) {
             pass.setPipeline(PIPELINE);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
+            pass.bindTexture("NativeSampler", nativeView, sampler);
             pass.draw(3, 1, 0, 0);
         }
         return true;
@@ -120,6 +128,12 @@ public final class ShadowPresenter implements AutoCloseable {
     @Override public void close() {
         if (gpu != null) { gpu.close(); gpu = null; }
         closeMask();
+        closeNative();
+    }
+
+    private void closeNative() {
+        if (nativeView != null) { nativeView.close(); nativeView = null; }
+        if (nativeColor != null) { nativeColor.close(); nativeColor = null; }
     }
 
     private void closeMask() {

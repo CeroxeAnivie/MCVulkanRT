@@ -13,6 +13,6 @@ public final class RenderStatus {
     public static void disabled() { current = new Snapshot(Mode.DISABLED, "已禁用", 0, 0); }
     public static void failed() { current = new Snapshot(Mode.FALLBACK, "故障回退，详见日志", 0, 0); }
     public static void active(int sections, double milliseconds) {
-        current = new Snapshot(Mode.ACTIVE, "硬件光追阴影 · 原版画面", sections, milliseconds);
+        current = new Snapshot(Mode.ACTIVE, "硬件光追彩色直接光 · 原版画面", sections, milliseconds);
     }
 }

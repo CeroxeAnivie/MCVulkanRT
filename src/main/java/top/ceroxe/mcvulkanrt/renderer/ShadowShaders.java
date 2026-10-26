@@ -15,7 +15,7 @@ public final class ShadowShaders {
                 .shader(ShaderStage.RAY_MISS, read("terrain_shadow.rmiss"))
                 .shader(ShaderStage.RAY_CLOSEST_HIT, read("terrain_shadow.rchit"))
                 .shader(ShaderStage.RAY_ANY_HIT, read("terrain_shadow.rahit"))
-                .dataBindingCount(2).build();
+                .dataBindingCount(3).build();
     }
     private static String read(String name) {
         String path = "assets/mcvulkanrt/rt/" + name;

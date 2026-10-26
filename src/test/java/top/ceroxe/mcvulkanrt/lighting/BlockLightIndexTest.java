@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlockLightIndexTest {
+    @Test void rgbUpdatesInvalidateDataWithoutChangingTheSourceCount() {
+        var lights=new BlockLightIndex(); lights.set(-1,5,16,15,0x01acfe);
+        long revision=lights.revision();
+        lights.set(-1,5,16,15,0xfe1201);
+        assertEquals(revision+1,lights.revision()); assertEquals(1,lights.sourceCount());
+        var b=ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN);
+        boolean found=false;
+        for(int bucket=0;bucket<=b.getInt(4);bucket++) {
+            int record=(4+bucket*8)*4;
+            if(b.getInt(record+16)==0) continue;
+            int offset=b.getInt(record+12)*4;
+            assertEquals(0xfe1201,b.getInt(offset+4)); found=true;
+        }
+        assertTrue(found);
+    }
     @Test void uploadRangeKeepsAllInRangeSourcesAndPreservesTheFullIndex() {
         var index = new BlockLightIndex();
         index.set(-17, -17, -17, 14); index.set(-16, -16, -16, 15);
@@ -93,7 +108,7 @@ class BlockLightIndexTest {
             int x = data.getInt(base) * 16, y = data.getInt(base + 4) * 16, z = data.getInt(base + 8) * 16;
             int offset = data.getInt(base + 12) * 4;
             for (int i = 0; i < count; i++) {
-                int source = data.getInt(offset + i * 4);
+                int source = data.getInt(offset + i * 8);
                 assertNull(result.put((x + (source & 15)) + "," + (y + ((source >> 4) & 15)) + "," + (z + ((source >> 8) & 15)), source >> 12));
             }
         }
