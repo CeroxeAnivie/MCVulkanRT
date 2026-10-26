@@ -9,6 +9,7 @@ import com.mojang.blaze3d.vertex.MeshData;
 /** An owned CPU copy; no MeshData, native memory or GPU resource escapes compilation. */
 public final class TerrainMesh {
     private static final AtomicLong NEXT_ID = new AtomicLong();
+    private static final int[] QUAD_INDICES = {0, 1, 2, 2, 3, 0};
     public final long id = NEXT_ID.incrementAndGet();
     private final byte[] vertices;
     private final int[] indices;
@@ -35,13 +36,9 @@ public final class TerrainMesh {
         ByteBuffer source = mesh.vertexBuffer().duplicate();
         if (source.remaining() != vertices.length) throw new IllegalArgumentException("Invalid vertex byte count");
         source.get(vertices);
-        int[] indices = new int[state.indexCount()];
-        if (mesh.indexBuffer() == null) {
-            for (int q = 0, i = 0; q < count; q += 4) {
-                indices[i++] = q; indices[i++] = q + 1; indices[i++] = q + 2;
-                indices[i++] = q + 2; indices[i++] = q + 3; indices[i++] = q;
-            }
-        } else {
+        int[] indices = null;
+        if (mesh.indexBuffer() != null) {
+            indices = new int[state.indexCount()];
             ByteBuffer ib = mesh.indexBuffer().duplicate().order(ByteOrder.nativeOrder());
             for (int i = 0; i < indices.length; i++) {
                 indices[i] = state.indexType().bytes == 2 ? Short.toUnsignedInt(ib.getShort()) : ib.getInt();
@@ -52,6 +49,11 @@ public final class TerrainMesh {
     }
 
     public ByteBuffer vertices() { return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); }
-    public int indexCount() { return indices.length; }
-    public int index(int i) { return indices[i]; }
+    public int indexCount() { return vertexCount / 4 * 6; }
+    public int index(int i) {
+        java.util.Objects.checkIndex(i, indexCount());
+        return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
+    }
+    /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
+    public long ownedArrayBytes() { return vertices.length + (indices == null ? 0L : indices.length * 4L); }
 }

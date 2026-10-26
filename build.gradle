@@ -8,18 +8,18 @@ loom {
     runs {
         client {
             vmArg '-Xmx3G'
+            programArgs '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
             if (project.hasProperty('manualPlay')) {
                 vmArg '-Dmcvulkanrt.manualProbe=true'
-                programArgs '--width', '1280', '--height', '720', '--offlineDeveloperMode',
-                        '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+                programArgs '--width', (project.findProperty('clientWidth') ?: '2560'),
+                        '--height', (project.findProperty('clientHeight') ?: '1600'), '--offlineDeveloperMode'
                 if (project.hasProperty('quickPlayWorld')) {
                     programArgs '--quickPlaySingleplayer', project.property('quickPlayWorld').toString()
                 }
             }
             if (project.hasProperty('clientSmoke')) {
                 vmArg '-Dmcvulkanrt.verifyMixins=true'
-                programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode',
-                        '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+                programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode'
             }
         }
     }

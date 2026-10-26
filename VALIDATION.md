@@ -1,4 +1,28 @@
-# 0.2.0 第二版验收
+# 0.3.0 第三版首轮验收
+
+2026-10-26，继承第二版渲染算法，API 仍为发布版 4.2.2，开发入口 OpenGL + Vulkan RT，均已核对 RTX 5080。
+
+- 普通 runClient 使用原版输入和 GUI；生产安装包不包含自动巡航或固定相机代码。自由操作必须在普通客户端验收，不能由 GameTest 的自动相机代替。
+- QUADS 源快照通过隐式拓扑减少索引数组，8 顶点测试验证三角形顺序、缓冲释放后顶点仍有效、越界检查与实际 ownedArrayBytes。此部分源数组节省 17.6%，不是总堆节省比例。
+- 驻留 mesh 复用不可变实例和 transform；JFR 静态窗口中未采样到 PrimitiveInstance/AffineTransform 分配，两个 GC 暂停约 3.4/3.3ms。采样没有出现某类对象不等于严格零分配。
+- 单元测试、真实 GPU nativeSmoke、完整 Amplified 动态基准通过。
+- 日间/夜间、天空精确一致、2.5K 缩放及资源重载视觉契约再次通过，与 V2 同一静态测试的像素统计一致。
+
+| 2560×1600 场景 | RT FPS | P95 ms | P99 ms | 最大 ms | >50ms |
+|---|---:|---:|---:|---:|---:|
+| 山谷，8秒 | 97.12 | 11.718 | 12.765 | 14.381 | 0 |
+| 山脊，8秒 | 120.82 | 9.772 | 10.691 | 14.594 | 0 |
+| 移动236格/转向72°，15秒 | 85.18 | 19.147 | 26.438 | 40.713 | 0 |
+
+本轮移动存在4帧 WAITING、0 FALLBACK，结束时637区块到达、missingViewChunks=0、hasRenderedAllSections=true、捕获 complete=true。数字来自当前本机/负载，短时差异不能全部归因于代码，也不构成长时间无卡顿承诺。
+
+普通互动演示使用独立的 RT-V3-Interactive 存档副本；开发画质 profile 与原始设置已备份，生产模组不强制切换玩家模式或设置。普通会话日志记录了 mouseGrabbed=true 下的位置/朝向变化，以及 ChatScreen、CreativeModeInventoryScreen 切换，RT 均为 ACTIVE；用户随后明确确认“鼠标、移动和菜单均正常”。实际普通窗口颜色附件为2560×1570，窗口边框占用屏幕高度，没有把它误记为1600高全屏。
+
+互动期间观察到 JVM 堆约0.9–2.0GiB波动、进程工作集约3.5GiB；这只是若干时点，不是完整峰值或长期泄漏检查。3GiB是开发客户端堆上限，不是整个进程内存上限，后者还包含直接缓冲、Vulkan/OpenGL驱动及映射。继续优化应先区分这些来源，不应只缩小堆造成更频繁GC。
+
+第三版证据保存在 <local-root>\artifacts\MCVulkanRT\0.3.0；第二版独立交付和提交5422de79仍保留。
+
+# 第二版保留基线
 
 2026-10-25 至 2026-10-26，Windows 10.0.26300.9711，Java 25，Minecraft 26.2，Fabric Loader 0.20.1，Fabric API 0.161.0+26.2，发布版 RTRendererAPI 4.2.2，MC 自带 LWJGL 3.4.1。RT GPU 为 RTX 5080 Laptop GPU；最终已确认 OpenGL 显示端也使用同一独显。
 
