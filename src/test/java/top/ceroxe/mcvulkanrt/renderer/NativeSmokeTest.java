@@ -34,6 +34,20 @@ class NativeSmokeTest {
             var pixels = frame.pixelsRgba8();
             assertTrue(Byte.toUnsignedInt(pixels.get(center)) > 150);
             assertTrue(Byte.toUnsignedInt(pixels.get(center + 1)) < 40);
+            // Consume repeated slots before retirement, without a public immutable frame snapshot.
+            for (long sequence = 2; sequence <= 4; sequence++) {
+                var next = RenderFrameRequest.builder(sequence, 32, 32, CameraState.exactProjection(exact))
+                        .minimumSceneRevision(revision).primitiveBatch(request.primitiveBatch()).build();
+                assertTrue(FrameDelivery.present(renderer, next, Duration.ofSeconds(20), (view, width, height) -> {
+                    assertTrue(view.isDirect());
+                    assertTrue(view.isReadOnly());
+                    assertEquals(32, width); assertEquals(32, height);
+                    assertEquals(pixels.remaining(), view.remaining());
+                    assertEquals(pixels, view);
+                    return true;
+                }));
+                assertTrue(renderer.pollLatestCpuFrame().isEmpty(), "Scoped upload must consume its completion");
+            }
             System.out.println("Published 4.2.2 native RT frame verified with Minecraft runtime: " + renderer.health());
         }
     }

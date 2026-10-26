@@ -1,32 +1,40 @@
-# 0.1.0 首轮验证
+# 0.2.0 第二版验收
 
-2026-10-25，Windows 10.0.26300.9711，Java 25，Minecraft 26.2，Fabric Loader 0.20.1，Fabric API 0.161.0+26.2，MC Vulkan 后端；NVIDIA GeForce RTX 5080 Laptop GPU，驱动 616.92。使用 Maven Central 发布的 RTRendererAPI 4.2.2，复用 MC 自带 LWJGL 3.4.1。
+2026-10-25 至 2026-10-26，Windows 10.0.26300.9711，Java 25，Minecraft 26.2，Fabric Loader 0.20.1，Fabric API 0.161.0+26.2，发布版 RTRendererAPI 4.2.2，MC 自带 LWJGL 3.4.1。RT GPU 为 RTX 5080 Laptop GPU；最终已确认 OpenGL 显示端也使用同一独显。
 
-## 已完成
+## 功能和画面
 
-- `build`：构建、三个普通测试通过，覆盖 BLOCK 顶点布局和颜色通道、带位置偏移的图像翻转、包含视角晃动和远坐标的精确相机转换。
-- `nativeSmoke`：真实 GPU 创建 renderer，使用精确相机与帧实例提交，验证返回帧的序号、场景版本及中心像素。
-- `runClient -PclientSmoke`：四个 Mixin 目标在真实 Fabric 客户端中变换成功。
-- `build runClientGameTest`：最新执行 26 秒成功。独立平坦测试世界中放置石柱、镂空树叶，转动相机六次，测试正午和 9000 tick 光照、禁用及恢复接管、正常保存退出。
+- 实现硬件 RT 地形太阳阴影，保留原版纹理、AO/lightmap、天空、雾、实体和 HUD。这不是完整场景 RT，也不是 PT。
+- 单元测试和真实 GPU nativeSmoke 通过；后者还验证了连续三帧借用缓冲的像素等价性及完成帧消费。
+- 原版/RT 静态图像对照通过：日间出现几何阴影，夜间阴影消失，没有亮化像素，所选天空区域逐像素一致。
+- 960×540 → 1920×1080 → 2560×1600 → 960×540 缩放和资源重载通过。2.5K 图像对照记录 darkened=104253、brightened=0；重载后阴影和天空契约仍通过。
+- 用户已确认最大化画面清晰、窗口放大正常，以及可见自动巡航确实移动。
 
-最新游戏日志在 19:59:41 记录：实际交付 1494 帧，HUD/MC FPS 340，状态 ACTIVE，52 个地形层网格，单帧接入段耗时 2.7407 ms。960×540、1 SPP，测试选项关闭 VSync 并设置游戏无限帧率。截图可见石柱和树叶在地面产生方向性阴影，手部及 HUD 继续由 MC 绘制。
+## JFR 定位和修复
 
-这里的“区块”HUD 数量实际是选中的区块层网格数，一个区块可包含 SOLID 和 CUTOUT 两层。接入段耗时包括场景同步、API 交付等待和 CPU 上传，不是单独的 GPU 时间。上述 FPS 来自短时简单测试世界，不是复杂世界基准，也不是 API 上限。关闭 RT 的参考截图只等待状态切换，FPS 的一秒统计尚未刷新，不能拿它作为原版性能基线。
+相同 Amplified 种子 20261025、视距 12、模拟距离 5、原生 2560×1600、16×各向异性过滤。用户可同时运行其他 GPU 工作，以下是本机各轮观测，并非硬件或 API 上限。网格数量随原版区块编译时序有小幅变化。
 
-## 退出等待的定位
+| 阶段 | RT FPS | P95 ms | P99 ms | 最大 ms | 采样 |
+|---|---:|---:|---:|---:|---|
+| 整 atlas 回读与 CPU 快照 | 27.57 | 29.475 | 424.759 | 497.017 | 8 秒 |
+| 改为 sprite 小块 | 40.61 | 29.865 | 84.853 | 90.298 | 8 秒 |
+| 借用回读，shader 翻转，显示端仍为核显 | 90.23 | 13.942 | 15.581 | 21.553 | 8 秒 |
+| 显示端切换 RTX 5080 | 93.10 | 12.434 | 14.013 | 25.969 | 8 秒 |
 
-首次完整 GameTest 在退出世界时曾挂起。线程栈显示 render thread 等待 `IntegratedServer.halt -> executeBlocking`，server thread 与 test thread 停在 Fabric GameTest 的 Phaser 阶段屏障；该线程栈中的等待不在 RT 帧交付中。测试已改为在服务端线程先调用 `halt(false)`，再由测试上下文断开连接，并在 `finally` 中执行，以覆盖断言和截图失败时的退出。后续完整测试正常保存并退出。
+JFR 发现原先每秒整图 map-alpha 会占用渲染线程约 270–309ms；每帧 readBytes + CpuFrame 防御性 clone 又产生两份全屏数组，8 秒采样估算 byte[] 分配约 10.9GB，伴随约 60ms GC。修复后的相应窗口不再出现这些全屏分配栈，只记录一次约 3.1ms GC。分配量是 JFR 采样权重估算，不是精确内存计数。
 
-启动日志中的 OSHI/Perflib 计数器异常和测试选项的各向异性数值警告仍存在，未阻止本次构建及游戏验证；未修改系统注册表。
+最终独显静态对照：原版 912.40 FPS，RT 93.10 FPS，709 层 mesh、542152 三角形；8 秒没有 >33ms 帧、WAITING 或 FALLBACK。该结果也说明 RT 接入仍有明显成本，不能声称达到性能上限。
 
-## 交付与限制
+## 动态加载
 
-安装包：`build/libs/mcvulkanrt-0.1.0.jar`。
+独显 60 秒可见巡航：1200 tick，累计转向约 288°，起终点直线距离 252 格（不是实际总路程），5052 帧，平均 83.81 FPS，P95 21.332ms、P99 34.509ms、最大 89.992ms；18 帧 >50ms，12 帧 WAITING，0 FALLBACK。动态加载仍有偶发长帧，不能称为全程无卡顿。
 
-SHA256：`129F946A1A8453CF0846AF3C6CCC632DF097C74613E2E5F68EBC65D5F03D21D7`。
+移除 HUD/天空的画面检查中，633287/660240 个采样像素发生明显变化，排除了只有 HUD 更新而世界静止的情况。结束后视距内 missingViewChunks=0、hasRenderedAllSections=true，捕获快照 complete=true，637 区块到达。complete 仅表示本帧 MC 选中的 SOLID/CUTOUT 网格捕获完整，不代表整个世界或全部离屏遮挡物已加入 RT。
 
-安装包仅嵌套 renderer-api、renderer-core、renderer-nvidia 三个 4.2.2 模块，不含 GameTest、普通测试或重复 LWJGL 类。安装时仍需 Fabric API。
+## 交付边界
 
-当前是硬件 RT 地形混合渲染首版。CPU 往返、原版地形深度绘制、仅使用可见区块、天空替换和简化材质/光照均为明确边界，详见 README。尚未验证复杂世界、长时间运行、分辨率切换、资源包重载及其他 GPU/MC 图形后端。
+安装包仅嵌套 API/core/nvidia 三个 4.2.2 模块，不应包含测试代码或重复 LWJGL/JOML/fastutil；仍需 Fabric API。最终包、源码、校验值与证据保存于 `<local-root>\artifacts\MCVulkanRT\0.2.0`。
 
-安装包、源码包、校验值、最新游戏日志和三张对应截图另存于项目外的 `<local-root>\artifacts\MCVulkanRT\0.1.0`；实现思路与执行日志持续记录在桌面 `1.txt`。
+实体、粒子、液体和透明体继续由 MC 原版绘制，尚未成为 RT 阴影对象；离屏遮挡覆盖有限，没有 GI、反射、折射或多次反弹。本机 MC Vulkan 显示后端在 RT 从未启动的控制中也曾发生缩放后 device lost，因此采用 OpenGL 显示、Vulkan RT 的组合。尚未覆盖其他 GPU/驱动、长时间生存游玩及所有资源包。
+
+自动巡航属于单独的 GameTest 模组，正式模组不包含巡航和固定视角代码。普通游戏入口保留 Minecraft 输入系统。

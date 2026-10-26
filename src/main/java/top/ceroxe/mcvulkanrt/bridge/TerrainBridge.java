@@ -40,11 +40,12 @@ public final class TerrainBridge {
         var sky = state.skyRenderState;
         int color = sky.skyColor;
         float angle = sky.sunAngle;
-        float daylight = Math.max(0, (float)Math.cos(angle));
+        float daylight = sky.skybox == net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
+                ? Math.max(0, (float)Math.cos(angle)) * sky.rainBrightness : 0;
         environment = EnvironmentState.builder()
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))
                 .ambientIntensity(.25f).sunDirection((float)Math.sin(angle), -(float)Math.cos(angle), 0)
-                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight * 1.5f).build();
+                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).build();
         var f = state.cameraRenderState.fogData;
         fog = DistanceFogState.builder().color(clamp(f.color.x), clamp(f.color.y), clamp(f.color.z))
                 .opacity(clamp(f.color.w)).sphericalRange(f.environmentalStart, f.environmentalEnd)
@@ -54,6 +55,8 @@ public final class TerrainBridge {
     private static float linear(int value) { float s = value / 255f; return s <= .04045f ? s / 12.92f : (float)Math.pow((s + .055f) / 1.055f, 2.4); }
     public static EnvironmentState environment() { return environment; }
     public static DistanceFogState fog() { return fog; }
+    /** Render-thread snapshot for diagnostics; the frame and mesh data are immutable. */
+    public static TerrainFrame snapshot() { return frame; }
     public static void camera(CameraRenderState state) {
         try {
             var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();

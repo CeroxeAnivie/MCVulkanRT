@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
-import java.nio.ByteBuffer;
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
 import org.joml.Vector4d;
@@ -8,14 +7,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BridgeTest {
-    @Test void rowCopyRespectsInputPositionAndPreservesRgba() {
-        ByteBuffer source = ByteBuffer.wrap(new byte[]{99, 1, 2, 3, 4, 5, 6, 7, 8, 88});
-        source.position(1).limit(9);
-        ByteBuffer destination = ByteBuffer.allocate(8);
-        CpuPresenter.copyFlipped(source, destination, 1, 2);
-        assertArrayEquals(new byte[]{5, 6, 7, 8, 1, 2, 3, 4}, destination.array());
-        assertEquals(1, source.position());
-    }
     @Test void effectiveEyeRebasePreservesWorldToClipIncludingBobAndLargeCoordinates() {
         // Reverse depth perspective with translation and roll folded into the projection.
         Matrix4f p = new Matrix4f().setPerspective((float)Math.toRadians(70), 1.7f, 1200f, .05f, true)
