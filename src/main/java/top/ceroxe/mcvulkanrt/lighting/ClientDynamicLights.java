@@ -46,23 +46,21 @@ public final class ClientDynamicLights {
             try (var probe = IntrinsicLightProbe.open()) {
                 level = ((EntityLightAccess)renderer).mcvulkanrt$intrinsicLight(entity, BlockPos.containing(entity.getLightProbePosition(partial)));
             }
-            if (level > 0) {
+            {
                 int color = 0xffffff;
                 if (entity.isOnFire()) color=EmissionMaterials.block(Blocks.FIRE.defaultBlockState()).rgb();
-                else if (renderer instanceof LivingEntityRenderer living) {
+                else if (level>0 && renderer instanceof LivingEntityRenderer living) {
                     var state=(LivingEntityRenderState)living.createRenderState(entity, partial);
                     color=EmissionColors.texture(living.getTextureLocation(state));
                 }
-                if (buffer.addObserved(entity,position.x(), position.y()+entity.getBbHeight()*.55, position.z(), Math.clamp(level,0,15),color,.12f)) entities++;
+                if (buffer.addChanging(entity,position.x(), position.y()+entity.getBbHeight()*.55, position.z(), Math.clamp(level,0,15),color,.12f)) entities++;
             }
             if(renderer instanceof LivingEntityRenderer living) {
                 LivingEntityRenderState state=null;
                 for(var layer:((LivingLayersAccess)living).mcvulkanrt$layers()) if(layer instanceof EmissionLayer light) {
                     if(state==null) state=(LivingEntityRenderState)living.createRenderState(entity,partial);
                     var emission=light.mcvulkanrt$emission(state);
-                    if(emission.level()!=0) {
-                        if (buffer.addObserved(layer,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f)) layers++;
-                    }
+                    if (buffer.addChanging(new DynamicLightBuffer.Source(entity,layer),position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f,emission.power())) layers++;
                 }
             }
             if(entity instanceof LightningBolt && ((LightningAccess)entity).mcvulkanrt$flashLife()>=0) {
@@ -88,15 +86,15 @@ public final class ClientDynamicLights {
             if (entity instanceof LivingEntity living) {
                 for (var slot : EQUIPMENT) {
                     var stack=living.getItemBySlot(slot);
-                    if (!stack.isEmpty()) addItem(stack,entity,position.x(),position.y()+living.getBbHeight()*.65,position.z());
+                    addItem(stack,entity,slot,position.x(),position.y()+living.getBbHeight()*.65,position.z());
                 }
-            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,position.x(),position.y()+.15,position.z());
-            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,position.x(),position.y(),position.z());
+            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,ItemEntity.class,position.x(),position.y()+.15,position.z());
+            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,ItemFrame.class,position.x(),position.y(),position.z());
             else if (entity instanceof Display.ItemDisplay display && display.itemRenderState()!=null)
-                addItem(display.itemRenderState().itemStack(),entity,position.x(),position.y(),position.z());
+                addItem(display.itemRenderState().itemStack(),entity,Display.ItemDisplay.class,position.x(),position.y(),position.z());
             else if (entity instanceof Display.BlockDisplay display && display.blockRenderState()!=null) {
                 var emission=EmissionMaterials.block(display.blockRenderState().blockState());
-                buffer.addObserved(entity,position.x()+.5,position.y()+.5,position.z()+.5,emission.level(),emission.rgb(),.25f);
+                buffer.addChanging(new DynamicLightBuffer.Source(entity,Display.BlockDisplay.class),position.x()+.5,position.y()+.5,position.z()+.5,emission.level(),emission.rgb(),.25f);
             }
         }
         // The first-person camera entity is not necessarily in the render iteration in every backend.
@@ -116,9 +114,8 @@ public final class ClientDynamicLights {
         LightSources.capture(client.level,partial,buffer);
         return buffer;
     }
-    private static void addItem(ItemStack stack, Entity owner, double x, double y, double z) {
+    private static void addItem(ItemStack stack, Entity owner, Object channel, double x, double y, double z) {
         var emission=EmissionMaterials.item(stack,owner);
-        if(emission.level()==0) return;
-        if (buffer.addObserved(owner,x,y,z,emission.level(),emission.rgb(),.08f)) items++;
+        if (buffer.addChanging(new DynamicLightBuffer.Source(owner,channel),x,y,z,emission.level(),emission.rgb(),.08f)) items++;
     }
 }

@@ -17,7 +17,7 @@ class BlockLightIndexTest {
         var b=ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN);
         boolean found=false;
         for(int bucket=0;bucket<=b.getInt(4);bucket++) {
-            int record=(4+bucket*8)*4;
+            int record=(BlockLightIndex.HEADER_WORDS+bucket*8)*4;
             if(b.getInt(record+16)==0) continue;
             int offset=b.getInt(record+12)*4;
             assertEquals(0xfe1201,b.getInt(offset+4)); found=true;
@@ -85,7 +85,7 @@ class BlockLightIndexTest {
             int x = Integer.parseInt(coordinates[0]) >> 4, y = Integer.parseInt(coordinates[1]) >> 4, z = Integer.parseInt(coordinates[2]) >> 4;
             int bucket = BlockLightIndex.hash(x, y, z) & mask;
             while (true) {
-                int base = (4 + bucket * 8) * 4;
+                int base = (BlockLightIndex.HEADER_WORDS + bucket * 8) * 4;
                 assertNotEquals(0, data.getInt(base + 16), "Shader probe must not encounter an empty slot");
                 if (data.getInt(base) == x && data.getInt(base + 4) == y && data.getInt(base + 8) == z) break;
                 bucket = (bucket + 1) & mask;
@@ -102,13 +102,13 @@ class BlockLightIndexTest {
         Map<String, Integer> result = new HashMap<>();
         int foundSections = 0;
         for (int bucket = 0; bucket <= mask; bucket++) {
-            int base = (4 + bucket * 8) * 4, count = data.getInt(base + 16);
+            int base = (BlockLightIndex.HEADER_WORDS + bucket * 8) * 4, count = data.getInt(base + 16);
             if (count == 0) continue;
             foundSections++;
             int x = data.getInt(base) * 16, y = data.getInt(base + 4) * 16, z = data.getInt(base + 8) * 16;
             int offset = data.getInt(base + 12) * 4;
             for (int i = 0; i < count; i++) {
-                int source = data.getInt(offset + i * 8);
+                int source = data.getInt(offset + i * BlockLightIndex.STRIDE * 4);
                 assertNull(result.put((x + (source & 15)) + "," + (y + ((source >> 4) & 15)) + "," + (z + ((source >> 8) & 15)), source >> 12));
             }
         }

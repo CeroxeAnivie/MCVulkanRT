@@ -11,6 +11,8 @@ import top.ceroxe.mcvulkanrt.lighting.*;
 @Mixin(Particle.class)
 abstract class ParticleLightMixin implements ParticleEmitter {
     @Shadow protected double x, y, z, xo, yo, zo;
+    @Shadow protected int age, lifetime;
+    @Shadow protected float bbWidth;
     @Shadow protected abstract int getLightCoords(float partialTick);
     @Shadow public abstract boolean isAlive();
     @Inject(method="getLightCoords", at=@At("HEAD"), cancellable=true)
@@ -19,10 +21,14 @@ abstract class ParticleLightMixin implements ParticleEmitter {
     }
     @Override public void mcvulkanrt$capture(DynamicLightBuffer target, float partialTick) {
         if (!isAlive()) return;
-        float level = ParticleEmission.blockLevel(getLightCoords(partialTick));
-        if (level <= 0) return;
         int color = 0xffffff;
-        if ((Object)this instanceof ParticleColorAccess colored) color = colored.mcvulkanrt$emissionColor();
-        target.addObserved(this, xo+(x-xo)*partialTick, yo+(y-yo)*partialTick, zo+(z-zo)*partialTick, level, color, .03f);
+        float halfSize=bbWidth*.5f,alpha=1;
+        if ((Object)this instanceof ParticleColorAccess colored) {
+            color = colored.mcvulkanrt$emissionColor();
+            halfSize=colored.mcvulkanrt$emissionHalfSize(partialTick); alpha=colored.mcvulkanrt$emissionAlpha();
+        }
+        float power=ParticleEmission.power(getLightCoords(partialTick),halfSize,alpha,age,lifetime,partialTick);
+        if(power<=0) return;
+        target.addObserved(this, xo+(x-xo)*partialTick, yo+(y-yo)*partialTick, zo+(z-zo)*partialTick, 15, color, .03f,power);
     }
 }

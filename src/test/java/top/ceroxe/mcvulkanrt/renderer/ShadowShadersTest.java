@@ -45,7 +45,7 @@ class ShadowShadersTest {
                 // Phase 3 moves the light away without a scene revision; 4 retires it.
                 if(phase==3) { dynamic.begin(); dynamic.add(-300,.5,2,15,0xff0000,.1f); }
                 var request=RenderFrameRequest.builder(phase+1,32,32,CameraState.exactProjection(projection)).minimumSceneRevision(revision)
-                        .shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null))).build();
+                        .shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null),LightingOptions.directOnly())).build();
                 var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));
                 double red=gain(frame,0),green=gain(frame,1),blue=gain(frame,2);
                 if(phase==1 || phase>=5) { assertTrue(red>5,"New light must illuminate a receiver with zero native block light"); assertEquals(1,blue,.01); }
@@ -64,10 +64,10 @@ class ShadowShadersTest {
                     .upsert(SceneInstance.builder(2,2).visibilityMask(3).build()).build()).acceptedSceneRevision();
             dynamic.begin();dynamic.moon(-.83205f,0,.5547f,1);
             var moonFrame=FrameDelivery.render(renderer,RenderFrameRequest.builder(9,32,32,CameraState.exactProjection(projection))
-                    .minimumSceneRevision(revision).shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null))).build(),Duration.ofSeconds(30));
+                    .minimumSceneRevision(revision).shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null),LightingOptions.directOnly())).build(),Duration.ofSeconds(30));
             assertTrue(gain(moonFrame,2)<.9,"Lunar direct light must trace the actual blocker");
             assertTrue(gain(moonFrame,0)>gain(moonFrame,2),"Lunar obstruction must retain its blue spectral weighting");
-            System.out.println("V4_GPU_COLOR_DYNAMIC_OCCLUSION_MOVE_RETIRE_OK");
+            System.out.println("GPU_COLOR_DYNAMIC_OCCLUSION_MOVE_RETIRE_OK");
         }
     }
     @Test void publishedProgramTracesLocalOcclusionAndReceivesUpdatedData() throws Exception {
@@ -86,7 +86,8 @@ class ShadowShadersTest {
                     .upsert(SceneInstance.builder(1, 1).visibilityMask(3)
                             .renderState(InstanceRenderState.builder().objectMask(1).build()).build())
                     .upsert(SceneInstance.builder(2, 2).visibilityMask(3).build())
-                    .upsert(SceneInstance.builder(3, 3).visibilityMask(1).build()).build()).acceptedSceneRevision();
+                    .upsert(SceneInstance.builder(3, 3).visibilityMask(1)
+                            .renderState(InstanceRenderState.builder().objectMask(1).build()).build()).build()).acceptedSceneRevision();
             var camera = CameraFrame.create(1, 32, 32,
                     new Matrix4f().setPerspective((float)Math.toRadians(65), 1, 1000, .05f, true),
                     new Matrix4f(), 0, 0, 4);
@@ -106,7 +107,7 @@ class ShadowShadersTest {
                 if (i == 2) lights.clear();
                 var data = new ResourceData(ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
                 var request = RenderFrameRequest.builder(i + 1, 32, 32, CameraState.exactProjection(projection))
-                        .minimumSceneRevision(revision).shaderData(List.of(data, surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty())).build();
+                        .minimumSceneRevision(revision).shaderData(List.of(data, surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(),LightingOptions.directOnly())).build();
                 var frame = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
                 assertEquals(revision, frame.renderedSceneRevision());
                 center[i] = decoded(frame);
@@ -120,7 +121,7 @@ class ShadowShadersTest {
                 if (i == 0) surfaces.select(receiverKey, .5f);
                 var selection = RenderFrameRequest.builder(4 + i, 32, 32, CameraState.exactProjection(projection))
                         .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
-                                ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaces.finish(), top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty())).build();
+                                ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaces.finish(), top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(),LightingOptions.directOnly())).build();
                 var frame = FrameDelivery.render(renderer, selection, Duration.ofSeconds(30));
                 int value = decoded(frame);
                 assertEquals(revision, frame.renderedSceneRevision(), "Selection/fade must not revise scene geometry");
@@ -136,7 +137,7 @@ class ShadowShadersTest {
                         .build()).acceptedSceneRevision();
                 var replacement = RenderFrameRequest.builder(6 + i, 32, 32, CameraState.exactProjection(projection))
                         .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
-                                ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty())).build();
+                                ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(),LightingOptions.directOnly())).build();
                 var updated = FrameDelivery.render(renderer, replacement, Duration.ofSeconds(30));
                 int value = decoded(updated);
                 assertEquals(revision, updated.renderedSceneRevision());
@@ -146,11 +147,55 @@ class ShadowShadersTest {
             revision = renderer.apply(SceneTransaction.builder(4).removeInstance(2).removeMesh(2).build()).acceptedSceneRevision();
             var request = RenderFrameRequest.builder(8, 32, 32, CameraState.exactProjection(projection))
                     .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
-                            ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty())).build();
+                            ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(),LightingOptions.directOnly())).build();
             var unblocked = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
             assertTrue(decoded(unblocked) > 150,
                     "Removing the actual blocker must restore direct local illumination");
             System.out.println("PUBLIC_SCENE_LOCAL_OCCLUSION_OK: " + java.util.Arrays.toString(center));
+        }
+    }
+
+    @Test void translucentMaterialsTransmitDirectLightWhileOpaqueMaterialsBlockIt() throws Exception {
+        try(var renderer=Renderer.open(TerrainRenderer.configuration())) {
+            var receiver=MeshAsset.triangles(1,new float[]{-5,-5,0,5,-5,0,5,5,0,-5,5,0},
+                    new int[]{0,1,2,2,3,0},1);
+            var pane=MeshAsset.triangles(2,new float[]{-1.8f,-2,1,-.4f,-2,1,-.4f,2,1,-1.8f,2,1},
+                    new int[]{0,1,2,2,3,0},2);
+            var transparent=MaterialAsset.builder(2).doubleSided(true)
+                    .blendMode(MaterialAsset.BlendMode.TRANSLUCENT).transmission(.7f).build();
+            long revision=renderer.apply(SceneTransaction.builder(1)
+                    .upsert(MaterialAsset.builder(1).doubleSided(true).build()).upsert(transparent).upsert(receiver)
+                    .upsert(SceneInstance.builder(1,1).visibilityMask(3).build()).build()).acceptedSceneRevision();
+            var camera=CameraFrame.create(1,32,32,new Matrix4f().setPerspective((float)Math.toRadians(65),1,1000,.05f,true),new Matrix4f(),0,0,4);
+            var projection=ExactProjectionState.builder(32,32).matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
+                    .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
+                    .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE).cameraToWorld(camera.cameraToWorld())
+                    .clipFromView(camera.projection()).build();
+            var dynamic=new top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer();
+            dynamic.begin();dynamic.add(-3,.5,2,15,0xffffff,.1f);
+            var shaderData=List.of(new ResourceData(ByteBuffer.wrap(new BlockLightIndex().pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)),
+                    SurfaceVisibility.defaults(),dynamic.finish(null),LightingOptions.directOnly());
+            var request=RenderFrameRequest.builder(1,32,32,CameraState.exactProjection(projection)).minimumSceneRevision(revision)
+                    .shaderData(shaderData).build();
+            double unblocked=gain(FrameDelivery.render(renderer,request,Duration.ofSeconds(30)),0);
+
+            revision=renderer.apply(SceneTransaction.builder(2).upsert(pane)
+                    .upsert(SceneInstance.builder(2,2).visibilityMask(3).build()).build()).acceptedSceneRevision();
+            var throughPane=FrameDelivery.render(renderer,RenderFrameRequest.builder(2,32,32,CameraState.exactProjection(projection))
+                    .minimumSceneRevision(revision).shaderData(shaderData).build(),Duration.ofSeconds(30));
+            double transmitted=gain(throughPane,0);
+
+            revision=renderer.apply(SceneTransaction.builder(3)
+                    .upsert(MaterialAsset.builder(2).doubleSided(true).build()).build()).acceptedSceneRevision();
+            var blocked=FrameDelivery.render(renderer,RenderFrameRequest.builder(3,32,32,CameraState.exactProjection(projection))
+                    .minimumSceneRevision(revision).shaderData(shaderData).build(),Duration.ofSeconds(30));
+            double opaque=gain(blocked,0);
+
+            assertTrue(unblocked>transmitted,"Translucent material must attenuate direct light");
+            assertTrue(transmitted>opaque+0.1,"Translucent material must transmit more than an opaque blocker");
+            assertEquals(1,opaque,.02,"Opaque material must continue to block direct light");
+            System.out.printf(java.util.Locale.ROOT,"MATERIAL_TRANSMISSION_GPU_OK: clear=%.3f, glass=%.3f, opaque=%.3f%n",
+                    unblocked,transmitted,opaque);
         }
     }
 }

@@ -1,6 +1,7 @@
 .gradle/
 build/
 run/
+run-client/
 out/
 .idea/
 *.iml

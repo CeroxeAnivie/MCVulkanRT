@@ -28,7 +28,12 @@ abstract class TerrainSelectionMixin {
     private void camera(GraphicsResourceAllocator allocator, DeltaTracker delta, boolean outline, CameraRenderState camera,
             Matrix4fc view, GpuBufferSlice fog, Vector4f color, boolean sky, CallbackInfo ci) {
         TerrainBridge.camera(camera); TerrainBridge.lighting(levelRenderState);
+        top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.begin(camera);
+        top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta);
     }
+
+    @Inject(method = "render", at = @At("RETURN"))
+    private void endWorldFrame(CallbackInfo ci) { top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end(); }
 
     @Inject(method = "prepareChunkRenders", at = @At("HEAD"))
     private void begin(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) { TerrainBridge.beginSelection(); }

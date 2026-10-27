@@ -92,7 +92,7 @@ public final class ShadowPresenter implements AutoCloseable {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         var texture = target.getColorTexture();
         if (texture == null || texture.isClosed() || texture.getFormat() != GpuFormat.RGBA8_UNORM
-                || width <= 0 || height <= 0 || width > texture.getWidth(0) || height > texture.getHeight(0)
+                || width <= 0 || height <= 0 || width > texture.getWidth(0)*4 || height > texture.getHeight(0)
                 || target.getDepthTextureView() == null) return false;
         if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height) {
             closeMask();

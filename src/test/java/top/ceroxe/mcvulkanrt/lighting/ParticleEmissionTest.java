@@ -9,11 +9,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ParticleEmissionTest {
     @Test void emissiveLayersRetainContinuousIntensityWithoutIntegerStepsOrMinimumFlash() {
-        assertEquals(0, EmissionLayer.Emission.alpha(0, 0xffffff).level());
-        assertEquals(.015f, EmissionLayer.Emission.alpha(.001f, 0xffffff).level(), .000001);
-        assertEquals(7.5f, EmissionLayer.Emission.alpha(.5f, 0xffffff).level());
-        assertEquals(7.515f, EmissionLayer.Emission.alpha(.501f, 0xffffff).level(), .000001);
+        assertEquals(0, EmissionLayer.Emission.alpha(0, 0xffffff).power());
+        assertEquals(.001f, EmissionLayer.Emission.alpha(.001f, 0xffffff).power(), .000001);
+        assertEquals(.5f, EmissionLayer.Emission.alpha(.5f, 0xffffff).power());
+        assertEquals(.501f, EmissionLayer.Emission.alpha(.501f, 0xffffff).power(), .000001);
         assertEquals(15, EmissionLayer.Emission.alpha(2, 0xffffff).level());
+        assertEquals(1, EmissionLayer.Emission.alpha(2, 0xffffff).power());
+        assertEquals(15, EmissionLayer.Emission.alpha(.001f,0xffffff).level(),"Alpha changes energy, never the emitter's reach");
+    }
+
+    @Test void selfBrightnessCannotPromoteATinyParticleToABlockSizedLamp() {
+        assertEquals(.04f,ParticleEmission.power(240,.1f,1,5,40,0),.000001);
+        assertEquals(.01f,ParticleEmission.power(240,.05f,1,5,40,0),.000001);
+        assertEquals(.02f,ParticleEmission.power(240,.1f,.5f,5,40,0),.000001);
+        assertEquals(.02f,ParticleEmission.power(120,.1f,1,5,40,0),.000001);
+        assertEquals(0,ParticleEmission.power(240,0,1,5,40,0));
+        assertEquals(0,ParticleEmission.power(240,.1f,0,5,40,0));
+        assertEquals(0,ParticleEmission.power(0xf00000,.1f,1,5,40,0));
+        assertEquals(0,ParticleEmission.power(240,Float.NaN,1,5,40,0));
+        assertEquals(0,ParticleEmission.power(240,.1f,Float.NaN,5,40,0));
+        assertEquals(1,ParticleEmission.power(255,100,2,5,40,0));
     }
     @Test void everyNativeByteIsBoundedMonotonicAndIndependentOfSkyLight() {
         var target = new DynamicLightBuffer();

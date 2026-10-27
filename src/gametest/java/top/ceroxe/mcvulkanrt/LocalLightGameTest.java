@@ -94,9 +94,9 @@ final class LocalLightGameTest {
                                 ClientBlockLights.index().sourceCount(), lit, maximum, terrain.complete());
                     });
                     System.setProperty("mcvulkanrt.localLightsDisabled", "true"); waitFrames(context);
-                    Path nativeImage = context.takeScreenshot("v3-" + names[i] + "-native-lighting");
+                    Path nativeImage = context.takeScreenshot("lighting-" + names[i] + "-native-lighting");
                     System.clearProperty("mcvulkanrt.localLightsDisabled"); waitFrames(context);
-                    Path tracedImage = context.takeScreenshot("v3-" + names[i] + "-rt-occlusion");
+                    Path tracedImage = context.takeScreenshot("lighting-" + names[i] + "-rt-occlusion");
                     compare(nativeImage, tracedImage, names[i]);
                     MCVulkanRTClient.LOG.info("LOCAL_LIGHT_SOURCE_OK: type={}, level={}, captured={}, pending={}", names[i],
                             state.getLightEmission(), ClientBlockLights.index().sourceCount(), ClientBlockLights.pendingChunks());

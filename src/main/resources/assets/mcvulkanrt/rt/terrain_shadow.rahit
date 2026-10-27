@@ -4,6 +4,7 @@
 #include "gpuscene_common.glsl"
 #include "terrain_payload.glsl"
 #include "terrain_surfaces.glsl"
+#include "terrain_options.glsl"
 
 layout(location = 0) rayPayloadInEXT TerrainPayload payload;
 hitAttributeEXT vec2 hitAttributes;
@@ -12,20 +13,27 @@ void main() {
     // Match Minecraft's raster culling for the visible receiver. Occlusion rays
     // remain double-sided, including walls whose opposite face was mesh-culled.
     bool shadow = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u;
-    if (!shadow && terrainVisibility(gl_InstanceCustomIndexEXT) < 0.0) {
-        ignoreIntersectionEXT;
-        return;
-    }
-    if (!shadow && gl_HitKindEXT == gl_HitKindBackFacingTriangleEXT) {
+    if (!shadow && payload.kind == 0u && terrainVisibility(gl_InstanceCustomIndexEXT) < 0.0) {
         ignoreIntersectionEXT;
         return;
     }
     uint mesh = gsMeshBase(gsInstanceMeshSlot(gl_InstanceCustomIndexEXT));
     uint material = gsTriangleMaterialSlot(mesh, gl_PrimitiveID) * GPU_SCENE_MATERIAL_RECORD_WORDS;
     uint flags = gsMaterials.words[material + GPU_SCENE_MATERIAL_FLAGS_WORD];
+    if (!shadow && gl_HitKindEXT == gl_HitKindBackFacingTriangleEXT
+            && ((payload.kind == 0u && gsInstanceObjectMask(gl_InstanceCustomIndexEXT) != 0u) || (flags & GPU_SCENE_FLAG_DOUBLE_SIDED) == 0u)) {
+        ignoreIntersectionEXT;
+        return;
+    }
     if ((flags & GPU_SCENE_FLAG_ACTIVE) == 0u) { ignoreIntersectionEXT; return; }
     uint blend = (flags >> 1u) & 0x7u;
-    if (blend == GPU_SCENE_BLEND_MASKED) {
+    if((payload.kind==3u || payload.kind==5u) && gsInstanceObjectMask(gl_InstanceCustomIndexEXT)!=0u
+            && uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_TRANSMISSION_WORD])>0.0) {
+        // The corresponding closed physical volume owns bulk absorption and its interfaces.
+        ignoreIntersectionEXT;return;
+    }
+    vec4 surfaceColor = gsUnpackRgba8(gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_WORD]);
+    if (blend != GPU_SCENE_BLEND_OPAQUE) {
         uvec3 indices = gsTriangleIndices(mesh, gl_PrimitiveID);
         vec3 barycentrics = gsBarycentrics(hitAttributes);
         vec2 uv = gsTriangleTexcoord(mesh, indices, barycentrics);
@@ -33,17 +41,33 @@ void main() {
         vec3 p1 = gl_ObjectToWorldEXT * vec4(gsPosition(mesh, indices.y), 1.0);
         vec3 p2 = gl_ObjectToWorldEXT * vec4(gsPosition(mesh, indices.z), 1.0);
         vec4 footprint = gsTriangleTextureFootprint(mesh, indices, barycentrics, p0, p1, p2,
-                gl_WorldRayOriginEXT, uvec4(gl_LaunchIDEXT.xy, gl_LaunchSizeEXT.xy), gl_InstanceCustomIndexEXT);
-        float alpha = gsUnpackRgba8(gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_WORD]).a;
+                gl_WorldRayOriginEXT, uvec4(gl_LaunchIDEXT.xy, lightingExtent(ivec2(gl_LaunchSizeEXT.xy))), gl_InstanceCustomIndexEXT);
+        surfaceColor *= gsTriangleColor(mesh,indices,barycentrics);
         uint textureSlot = gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
-        if (textureSlot != GS_INVALID_SLOT) alpha *= gsSampleTextureFootprint(textureSlot, uv, footprint.xy, footprint.zw).a;
-        if (alpha < uintBitsToFloat(gsMaterials.words[material + GPU_SCENE_MATERIAL_ALPHA_CUTOFF_WORD])) {
+        if (textureSlot != GS_INVALID_SLOT) surfaceColor *= gsSampleTextureFootprint(textureSlot, uv, footprint.xy, footprint.zw);
+        if (blend == GPU_SCENE_BLEND_MASKED
+                && surfaceColor.a < uintBitsToFloat(gsMaterials.words[material + GPU_SCENE_MATERIAL_ALPHA_CUTOFF_WORD])) {
             ignoreIntersectionEXT;
             return;
         }
     }
     if (shadow) {
+        if (blend == GPU_SCENE_BLEND_TRANSLUCENT) {
+            float transmission = uintBitsToFloat(gsMaterials.words[material + GPU_SCENE_MATERIAL_TRANSMISSION_WORD]);
+            payload.transmission *= mix(vec3(1.0),clamp(surfaceColor.rgb,vec3(0.0),vec3(1.0))*transmission,clamp(surfaceColor.a,0.0,1.0));
+            if (max(payload.transmission.r, max(payload.transmission.g, payload.transmission.b)) <= 0.001) {
+                payload.instance = 0u;
+                terminateRayEXT;
+                return;
+            }
+            ignoreIntersectionEXT;
+            return;
+        }
         payload.instance = 0u;
         terminateRayEXT;
+        return;
+    }
+    if (blend == GPU_SCENE_BLEND_TRANSLUCENT && gsInstanceObjectMask(gl_InstanceCustomIndexEXT)!=0u) {
+        ignoreIntersectionEXT;
     }
 }

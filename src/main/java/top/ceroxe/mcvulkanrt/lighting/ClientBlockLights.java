@@ -29,10 +29,11 @@ public final class ClientBlockLights {
     public static void captureBeams(DynamicLightBuffer buffer, BlockLightIndex.SectionRange range) {
         if(range==null) return;
         for(var chunk:chunks.values()) for(var entity:chunk.getBlockEntities().values()) {
-            if(!(entity instanceof net.minecraft.world.level.block.entity.BeaconBeamOwner owner)) continue;
             var pos=entity.getBlockPos();
             if(pos.getX()/16.0<range.minX()-1 || pos.getX()/16.0>range.maxX()+1
                     || pos.getZ()/16.0<range.minZ()-1 || pos.getZ()/16.0>range.maxZ()+1) continue;
+            if(entity instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign) SignLights.capture(sign,buffer);
+            if(!(entity instanceof net.minecraft.world.level.block.entity.BeaconBeamOwner owner)) continue;
             var sections=owner.getBeamSections();
             int bottom=pos.getY();
             for(int i=0;i<sections.size();i++) {
@@ -62,9 +63,10 @@ public final class ClientBlockLights {
     }
 
     public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
+        top.ceroxe.mcvulkanrt.renderer.MediumScene.changed(position);
         if (level == world) {
             var emission = EmissionMaterials.block(state);
-            INDEX.set(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb());
+            INDEX.setSmooth(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb(), System.nanoTime());
         }
     }
 
@@ -99,5 +101,5 @@ public final class ClientBlockLights {
         }
     }
 
-    public static void reset() { world = null; chunks.clear(); pending.clear(); INDEX.clear(); }
+    public static void reset() { world = null; chunks.clear(); pending.clear(); INDEX.clear(); top.ceroxe.mcvulkanrt.renderer.MediumScene.clearChanges(); }
 }
