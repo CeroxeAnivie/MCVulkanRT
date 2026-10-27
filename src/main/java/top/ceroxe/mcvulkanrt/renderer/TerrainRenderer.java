@@ -45,9 +45,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final LongOpenHashSet wanted = new LongOpenHashSet();
     private final SurfaceVisibility surfaces = new SurfaceVisibility();
     private final FeatureScene features = new FeatureScene();
-    private final MediumScene media=new MediumScene();
-    private static volatile int mediumVolumes;
-    public static int mediumVolumes() {return mediumVolumes;}
     private final FeatureScene hands = new FeatureScene(1L<<49,1L<<45);
     private FeatureGeometry.Frame handFrame,worldFeatureFrame;
     private static volatile int handParts;
@@ -118,7 +115,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var quality = LightingQuality.current();
         var qualityData = LightingOptions.production(quality,handFrame!=null);
         int width = ShadowSampling.extent(camera.width,quality), height = ShadowSampling.extent(camera.height,quality);
-        int outputWidth = Math.multiplyExact(width,4);
+        int outputWidth = Math.multiplyExact(width,3);
         shadowWidth = width; shadowHeight = height;
         presenter.prepareFrame(outputWidth, height);
         try (var phase = new RenderPhaseEvent("scene-sync")) { synchronize(terrain, featureFrame, phase); }
@@ -150,7 +147,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         long currentSequence = ++sequence;
         var request = RenderFrameRequest.builder(currentSequence, outputWidth, height,
                 CameraState.exactProjection(projection)).minimumSceneRevision(revision)
-                .clock(FrameClock.system()).environment(environment).fog(fog).lightmap(nativeLightmap).mediumTransport(quality.mediumTransport()).shaderData(frameData).build();
+                .clock(FrameClock.system()).environment(environment).fog(fog).lightmap(nativeLightmap).shaderData(frameData).build();
         try {
             boolean presented = interop == null ? FrameDelivery.present(renderer, request, timeout, presenter::present)
                     : FrameDelivery.presentGpu(renderer, interop, request, timeout, presenter::present, presenter::retire);
@@ -278,7 +275,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             resident.clear(); locations.clear(); wanted.clear();
             surfaces.reset();
             features.reset();
-            media.reset();
             hands.reset();
             transaction.upsert(MaterialAsset.builder(1).doubleSided(true)
                     .shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).build());
@@ -377,7 +373,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
         }
         changed |= features.synchronize(featureFrame, transaction, atlas);
-        if(handFrame==null) {changed |= media.synchronize(terrain,transaction);mediumVolumes=media.count();}
         if(handFrame!=null) changed |= hands.synchronize(handFrame,transaction,atlas);
         handParts=handFrame==null?0:hands.count();
         featureParts=features.count();
@@ -476,7 +471,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         receiverLightRange = null; uploadedLightRange = null;
         surfaces.reset(); frameData = java.util.List.of();
         features.reset(); featureParts=0;
-        media.reset();mediumVolumes=0;
         hands.reset();handFrame=null;worldFeatureFrame=null;handParts=0;
         featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
         atlas.close(); resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false; rendererOpenFailure = null;

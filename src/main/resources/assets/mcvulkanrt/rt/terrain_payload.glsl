@@ -6,5 +6,4 @@ struct TerrainPayload {
     float distance;
     uint kind; // 0: visible receiver; 1: diffuse bounce; 2: direct-light visibility query.
     vec3 transmission;
-    uint backFace;
 };

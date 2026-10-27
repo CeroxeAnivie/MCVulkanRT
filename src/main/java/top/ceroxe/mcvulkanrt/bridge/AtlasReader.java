@@ -127,8 +127,7 @@ public final class AtlasReader implements AutoCloseable {
                     ||name.matches("[a-z_]+_stained_glass(?:_pane_top)?"))
                 return new MaterialProfile(.045f,0,.94f,1.52f);
             if(name.equals("ice")||name.matches("frosted_ice_[0-3]")) return new MaterialProfile(.09f,0,.78f,1.31f);
-            // These are opaque blocks. A substring classification made their native
-            // surfaces disappear from optical queries despite having no physical volume.
+            // These native blocks are opaque despite containing "ice" in their names.
             if(name.equals("packed_ice")||name.equals("blue_ice")) return new MaterialProfile(.12f,0,0,1.31f);
         }
         if(path.endsWith("_block") && (path.contains("iron") || path.contains("gold")

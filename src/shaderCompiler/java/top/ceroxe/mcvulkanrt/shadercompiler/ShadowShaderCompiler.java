@@ -22,30 +22,22 @@ public final class ShadowShaderCompiler {
 
     public static void main(String[] args) throws Exception {
         var compiler = new ShadowShaderCompiler(Path.of(args[0]));
-        Path root = Path.of(args[1]).resolve("assets/mcvulkanrt/rt/spv");
+        Path output = Path.of(args[1]).resolve("assets/mcvulkanrt/rt/spv");
         String[] stages = {"rgen", "rmiss", "rchit", "rahit"};
         int[] kinds = {Shaderc.shaderc_raygen_shader, Shaderc.shaderc_miss_shader,
                 Shaderc.shaderc_closesthit_shader, Shaderc.shaderc_anyhit_shader};
-        for (boolean noMedia : new boolean[]{false,true}) {
-        Path output=noMedia?root.resolve("no-media"):root;
         Files.createDirectories(output);
         StringBuilder manifest = new StringBuilder();
         for (int i = 0; i < stages.length; i++) {
             String name = "terrain_shadow." + stages[i];
             String glsl = compiler.expand(name, new HashSet<>());
-            if(noMedia) {
-                if(!glsl.startsWith("#version ")) throw new IOException("Missing shader version: "+name);
-                int versionEnd=glsl.indexOf('\n')+1;
-                glsl=glsl.substring(0,versionEnd)+"#define MCVULKANRT_DISABLE_MEDIA 1\n"+glsl.substring(versionEnd);
-            }
             byte[] binary = compile(glsl, name, kinds[i]);
             Files.write(output.resolve(name + ".spv"), binary);
             manifest.append(name).append(" source=").append(hash(glsl.getBytes(StandardCharsets.UTF_8)))
                     .append(" spirv=").append(hash(binary)).append('\n');
-            System.out.println((noMedia?"no-media/":"") + name + ": " + binary.length + " bytes");
+            System.out.println(name + ": " + binary.length + " bytes");
         }
         Files.writeString(output.resolve("manifest.sha256"), manifest, StandardCharsets.UTF_8);
-        }
     }
 
     private String expand(String name, Set<String> active) throws IOException {

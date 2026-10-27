@@ -331,9 +331,7 @@ final class ComplexTerrainBenchmark {
             vertices += section.mesh().vertexCount;
         }
         return "complete=" + terrain.complete() + ", meshes=" + terrain.sections().size()
-                + ", triangles=" + triangles + ", vertices=" + vertices
-                + ", mediaDisabled=" + top.ceroxe.mcvulkanrt.renderer.ShadowShaders.mediaDisabled()
-                + ", mediumVolumes=" + top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.mediumVolumes();
+                + ", triangles=" + triangles + ", vertices=" + vertices;
     }
     private static void waitSeconds(ClientGameTestContext context, int seconds) {
         RealtimeWindow.waitFor(java.time.Duration.ofSeconds(seconds));
