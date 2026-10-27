@@ -51,8 +51,8 @@ public final class EmissionMaterials {
             var fluidModel = Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(fluid);
             color = EmissionColors.sprite(fluidModel.stillMaterial().sprite());
         }
-        if(level>0 && Boolean.getBoolean("mcvulkanrt.v4LightTest"))
-            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("V4_EMISSION_MODEL: state={}, parts={}, sprite={}, rgb={}",state,parts.size(),selected==null?"particle":selected.contents().name(),Integer.toHexString(color));
+        if(level>0 && Boolean.getBoolean("mcvulkanrt.coloredLightTest"))
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("EMISSION_MODEL: state={}, parts={}, sprite={}, rgb={}",state,parts.size(),selected==null?"particle":selected.contents().name(),Integer.toHexString(color));
         return level == 0 ? NONE : new Emission(level, color);
     }
     public static Emission item(ItemStack stack, net.minecraft.world.entity.Entity owner) {

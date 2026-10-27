@@ -48,7 +48,7 @@ class NativeSmokeTest {
                 }));
                 assertTrue(renderer.pollFrame().isEmpty(), "Scoped upload must consume its completion");
             }
-            System.out.println("Published 5.0.0 native RT frame verified with Minecraft runtime: " + renderer.health());
+            System.out.println("Local renderer native RT frame verified with Minecraft runtime: " + renderer.health());
         }
     }
 }

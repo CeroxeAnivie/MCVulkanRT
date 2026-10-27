@@ -6,7 +6,11 @@
     "CompiledTerrainMixin",
     "TerrainSelectionMixin",
     "ProjectionMixin",
-    "TerrainPassMixin",
+    "FeatureGroupMixin",
+    "FeatureDrawMixin",
+    "WorldSolidMixin",
+    "LightmapMixin",
+    "NativeOpaqueInstanceMixin",
     "FrameTimingsMixin",
     "TextureAtlasAccessor",
     "BlockEmissionMixin",
@@ -24,8 +28,13 @@
     "EyesEmissionMixin",
     "LivingEmissionMixin",
     "BreezeEmissionMixin",
+    "EnergyEmissionMixin",
+    "DynamicTextureMixin",
     "LightningAccess",
-    "SpriteImageAccess"
+    "SpriteImageAccess",
+    "SpriteAnimationClock",
+    "SpriteAnimationFrame",
+    "SpriteAnimationMixin"
   ],
   "injectors": {
     "defaultRequire": 1

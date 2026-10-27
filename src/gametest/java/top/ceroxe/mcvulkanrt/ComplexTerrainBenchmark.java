@@ -27,7 +27,7 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 final class ComplexTerrainBenchmark {
     private static final Path OUTPUT = Path.of("benchmark");
     private static final boolean VISIBLE_MOTION = Boolean.getBoolean("mcvulkanrt.visibleMotionDemo");
-    private static final int MOTION_TICKS = VISIBLE_MOTION ? 1200 : 300;
+    private static final int MOTION_TICKS = Integer.getInteger("mcvulkanrt.benchmarkTicks",VISIBLE_MOTION ? 1200 : 300);
     private static volatile boolean motionRunning;
     private static int motionTicks;
 
@@ -68,8 +68,26 @@ final class ComplexTerrainBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if(Boolean.getBoolean("mcvulkanrt.mixedLoadOnly")) {
+                    LoadStressChecks.run(context,world);
+                    return;
+                }
+                if(Boolean.getBoolean("mcvulkanrt.lightingArtifactCheck")) {
+                    LightingArtifactChecks.run(context);
+                    for(var point:new double[][]{{-55.87,81,6.48,171,38},{338.66,79,-116.44,339,38}}) {
+                        System.setProperty("mcvulkanrt.disabled","true");
+                        world.getServer().runOnServer(server->{
+                            var player=server.getPlayerList().getPlayers().getFirst();
+                            player.teleportTo(server.overworld(),point[0],point[1],point[2],Set.of(),(float)point[3],(float)point[4],true);
+                        });
+                        awaitStable(context,"lighting-route",3,2400);
+                        LightingArtifactChecks.run(context,point[0]<0 ? "cliff" : "shore");
+                    }
+                    return;
+                }
                 if (Boolean.getBoolean("mcvulkanrt.motionProbe")) {
                     measureMotionPair(context, world);
+                    if(Boolean.getBoolean("mcvulkanrt.loadStress")) LoadStressChecks.run(context,world);
                     MCVulkanRTClient.LOG.info("MCVULKANRT_MOTION_PROBE_OK");
                     return;
                 }
@@ -131,7 +149,7 @@ final class ComplexTerrainBenchmark {
         awaitStable(context, name, 5, 2400);
     }
 
-    private static void awaitStable(ClientGameTestContext context, String name, int seconds, int timeoutTicks) {
+    static void awaitStable(ClientGameTestContext context, String name, int seconds, int timeoutTicks) {
         int[] previousChunks = {-1};
         long[] stableSince = {System.nanoTime()};
         context.waitFor(client -> {

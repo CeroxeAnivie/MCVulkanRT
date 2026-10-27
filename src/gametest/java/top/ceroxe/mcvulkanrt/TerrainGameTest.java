@@ -15,8 +15,11 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.playerLightingTest")) { PlayerLightingChecks.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.mediumLightingTest")) { MediumLightingChecks.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.sceneGeometryTest")) { SceneGeometryChecks.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.buildLightGallery")) { LightGalleryGameTest.run(context); return; }
-        if (Boolean.getBoolean("mcvulkanrt.v4LightTest")) { ColoredLightGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.coloredLightTest")) { ColoredLightGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.localLightTest")) {
             LocalLightGameTest.run(context);
             return;

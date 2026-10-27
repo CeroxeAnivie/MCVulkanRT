@@ -19,7 +19,7 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 import top.ceroxe.mcvulkanrt.lighting.*;
 
-/** Isolated functional evidence; this does not replace or rerun the accepted v3 performance baseline. */
+/** Isolated functional evidence; this does not replace or rerun the accepted performance baseline. */
 final class ColoredLightGameTest {
     private ColoredLightGameTest() {}
     static void run(ClientGameTestContext context) {
@@ -66,63 +66,63 @@ final class ColoredLightGameTest {
                 context.runOnClient(client->{
                     int warm=EmissionMaterials.block(Blocks.TORCH.defaultBlockState()).rgb();
                     int cool=EmissionMaterials.block(Blocks.SOUL_TORCH.defaultBlockState()).rgb();
-                    MCVulkanRTClient.LOG.info("V4_COLOR_DIAGNOSTIC: modelTorch={}, rawTorch={}, modelSoul={}, rawSoul={}",
+                    MCVulkanRTClient.LOG.info("COLOR_DIAGNOSTIC: modelTorch={}, rawTorch={}, modelSoul={}, rawSoul={}",
                             Integer.toHexString(warm), Integer.toHexString(EmissionColors.texture(net.minecraft.resources.Identifier.withDefaultNamespace("textures/block/torch.png"))),
                             Integer.toHexString(cool), Integer.toHexString(EmissionColors.texture(net.minecraft.resources.Identifier.withDefaultNamespace("textures/block/soul_torch.png"))));
                     if((warm>>>16 &255)<=(warm&255) || (cool&255)<=(cool>>>16&255)) throw new AssertionError("Authored torch chromaticities lost: "+Integer.toHexString(warm)+", "+Integer.toHexString(cool));
                     if(IntrinsicLightProbe.active()) throw new AssertionError("Probe leaked into normal rendering");
-                    MCVulkanRTClient.LOG.info("V4_RESOURCE_COLORS_OK: torch={}, soulTorch={}",Integer.toHexString(warm),Integer.toHexString(cool));
+                    MCVulkanRTClient.LOG.info("RESOURCE_COLORS_OK: torch={}, soulTorch={}",Integer.toHexString(warm),Integer.toHexString(cool));
                 });
                 // A real dropped luminous item has no native terrain lightmap contribution.
-                world.getServer().runCommand("summon minecraft:item "+(x+7.5)+" "+(y+1.5)+" "+(z+11.5)+" {Tags:[\"v4source\"],Item:{id:\"minecraft:soul_torch\",count:1},NoGravity:1b,PickupDelay:32767}");
+                world.getServer().runCommand("summon minecraft:item "+(x+7.5)+" "+(y+1.5)+" "+(z+11.5)+" {Tags:[\"lightingSource\"],Item:{id:\"minecraft:soul_torch\",count:1},NoGravity:1b,PickupDelay:32767}");
                 context.waitFor(client->ClientDynamicLights.itemSources()>0,200);
                 context.waitTicks(20);
                 world.getServer().runCommand("tick freeze");
                 System.setProperty("mcvulkanrt.dynamicLightsDisabled","true");waitFrames(context);
-                Path nativeImage=context.takeScreenshot("v4-dark-room-dynamic-disabled");
+                Path nativeImage=context.takeScreenshot("lighting-dark-room-dynamic-disabled");
                 System.clearProperty("mcvulkanrt.dynamicLightsDisabled");waitFrames(context);
-                Path colored=context.takeScreenshot("v4-soul-torch-dropped-colored-rt");
+                Path colored=context.takeScreenshot("lighting-soul-torch-dropped-colored-rt");
                 compareAddedLight(nativeImage,colored,true);
-                world.getServer().runCommand("tp @e[tag=v4source] "+(x+15.5)+" "+(y+1.5)+" "+(z+11.5));
+                world.getServer().runCommand("tp @e[tag=lightingSource] "+(x+15.5)+" "+(y+1.5)+" "+(z+11.5));
                 context.waitTicks(20);waitFrames(context);
-                context.takeScreenshot("v4-soul-torch-dropped-moved");
-                world.getServer().runCommand("kill @e[tag=v4source]");
+                context.takeScreenshot("lighting-soul-torch-dropped-moved");
+                world.getServer().runCommand("kill @e[tag=lightingSource]");
                 context.waitFor(client->ClientDynamicLights.itemSources()==0,200);waitFrames(context);
-                Path removed=context.takeScreenshot("v4-dropped-source-removed");
+                Path removed=context.takeScreenshot("lighting-dropped-source-removed");
                 compareAddedLight(nativeImage,removed,false);
-                MCVulkanRTClient.LOG.info("V4_DROPPED_COLOR_MOVE_RETIRE_OK");
+                MCVulkanRTClient.LOG.info("DROPPED_COLOR_MOVE_RETIRE_OK");
                 // Both hands and equipment use the same authored item/block emission.
                 for(var slot:new EquipmentSlot[]{EquipmentSlot.MAINHAND,EquipmentSlot.OFFHAND,EquipmentSlot.HEAD}) {
                     world.getServer().runOnServer(server->server.getPlayerList().getPlayers().getFirst().setItemSlot(slot,new ItemStack(Items.SOUL_TORCH)));
                     context.waitFor(client->ClientDynamicLights.itemSources()>0,200);
                     waitFrames(context);
-                    context.takeScreenshot("v4-equipment-"+slot.getName());
+                    context.takeScreenshot("lighting-equipment-"+slot.getName());
                     world.getServer().runOnServer(server->server.getPlayerList().getPlayers().getFirst().setItemSlot(slot,ItemStack.EMPTY));
                     context.waitFor(client->ClientDynamicLights.itemSources()==0,200);
                 }
-                MCVulkanRTClient.LOG.info("V4_BOTH_HANDS_EQUIPMENT_OK");
+                MCVulkanRTClient.LOG.info("BOTH_HANDS_EQUIPMENT_OK");
                 world.getServer().runCommand("tick unfreeze");
-                world.getServer().runCommand("summon minecraft:pig "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
+                world.getServer().runCommand("summon minecraft:pig "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"lightingSource\"],NoAI:1b,NoGravity:1b}");
                 context.waitTicks(10);waitFrames(context);
                 context.runOnClient(client->{if(ClientDynamicLights.entitySources()!=0) throw new AssertionError("Ordinary lit mob became an emitter");});
                 world.getServer().runOnServer(server->{
                     var level=server.overworld();
-                    for(var entity:level.getAllEntities()) if(entity.entityTags().contains("v4source")) {
+                    for(var entity:level.getAllEntities()) if(entity.entityTags().contains("lightingSource")) {
                         entity.setRemainingFireTicks(100); entity.setSharedFlagOnFire(true);
                     }
                 });
                 context.waitFor(client->ClientDynamicLights.entitySources()>0,200);
-                context.takeScreenshot("v4-burning-entity");
-                world.getServer().runCommand("kill @e[tag=v4source]");
-                world.getServer().runCommand("summon minecraft:glow_squid "+(x+7)+" "+(y+2)+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
+                context.takeScreenshot("lighting-burning-entity");
+                world.getServer().runCommand("kill @e[tag=lightingSource]");
+                world.getServer().runCommand("summon minecraft:glow_squid "+(x+7)+" "+(y+2)+" "+(z+12)+" {Tags:[\"lightingSource\"],NoAI:1b,NoGravity:1b}");
                 context.waitFor(client->ClientDynamicLights.entitySources()>0,200);
-                context.takeScreenshot("v4-glow-squid");
-                world.getServer().runCommand("kill @e[tag=v4source]");
-                world.getServer().runCommand("summon minecraft:warden "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
+                context.takeScreenshot("lighting-glow-squid");
+                world.getServer().runCommand("kill @e[tag=lightingSource]");
+                world.getServer().runCommand("summon minecraft:warden "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"lightingSource\"],NoAI:1b,NoGravity:1b}");
                 context.waitFor(client->ClientDynamicLights.layerSources()>0,200);
-                context.takeScreenshot("v4-emissive-layers-warden");
-                world.getServer().runCommand("kill @e[tag=v4source]");
-                MCVulkanRTClient.LOG.info("V4_INTRINSIC_ENTITY_FIRE_LAYERS_AND_AMBIENT_REJECTION_OK");
+                context.takeScreenshot("lighting-emissive-layers-warden");
+                world.getServer().runCommand("kill @e[tag=lightingSource]");
+                MCVulkanRTClient.LOG.info("INTRINSIC_ENTITY_FIRE_LAYERS_AND_AMBIENT_REJECTION_OK");
                 world.getServer().runCommand("tick unfreeze");
                 context.runOnClient(client->{
                     client.particleEngine.clearParticles();
@@ -131,15 +131,15 @@ final class ColoredLightGameTest {
                     particle.setLifetime(200);
                 });
                 context.waitFor(client->ClientDynamicLights.particleSources()>0,200);
-                context.takeScreenshot("v4-emissive-particle");
+                context.takeScreenshot("lighting-emissive-particle");
                 context.runOnClient(client->client.particleEngine.clearParticles());
                 context.waitFor(client->ClientDynamicLights.particleSources()==0,200);
-                MCVulkanRTClient.LOG.info("V4_PARTICLE_EMISSION_AND_RETIRE_OK");
+                MCVulkanRTClient.LOG.info("PARTICLE_EMISSION_AND_RETIRE_OK");
                 // Authored display state, not a hard-coded entity-type intensity table.
-                world.getServer().runCommand("summon minecraft:block_display "+(x+7)+" "+(y+2)+" "+(z+12)+" {Tags:[\"v4source\"],block_state:{Name:\"minecraft:sea_lantern\"}}");
+                world.getServer().runCommand("summon minecraft:block_display "+(x+7)+" "+(y+2)+" "+(z+12)+" {Tags:[\"lightingSource\"],block_state:{Name:\"minecraft:sea_lantern\"}}");
                 context.waitFor(client->ClientDynamicLights.capture(null).sourceCount()>0,200);
-                context.takeScreenshot("v4-emitting-display");
-                world.getServer().runCommand("kill @e[tag=v4source]");
+                context.takeScreenshot("lighting-emitting-display");
+                world.getServer().runCommand("kill @e[tag=lightingSource]");
                 // Open-air beacon outside the test room, with an actual colored beam segment.
                 world.getServer().runOnServer(server->{
                     var level=server.overworld();
@@ -151,8 +151,8 @@ final class ColoredLightGameTest {
                 var beamRange=new BlockLightIndex.SectionRange((x+24)>>4,(y-1)>>4,(z+8)>>4,(x+28)>>4,(y+16)>>4,(z+12)>>4);
                 context.waitFor(client->{ClientDynamicLights.capture(beamRange);return ClientDynamicLights.beamSources()>0;},400);
                 context.runOnClient(client->{if(ClientDynamicLights.moonIntensity()<=0) throw new AssertionError("Full moon missing");});
-                MCVulkanRTClient.LOG.info("V4_COLORED_BEACON_AND_MOON_OK");
-                MCVulkanRTClient.LOG.info("V4_FUNCTIONAL_ACCEPTANCE_OK: RT={}, delivered={}, nativeColorPreserved=true, materialReflections=false",RenderStatus.current(),TerrainRenderer.deliveredFrames());
+                MCVulkanRTClient.LOG.info("COLORED_BEACON_AND_MOON_OK");
+                MCVulkanRTClient.LOG.info("FUNCTIONAL_ACCEPTANCE_OK: RT={}, delivered={}, nativeColorPreserved=true, materialReflections=false",RenderStatus.current(),TerrainRenderer.deliveredFrames());
             } finally {
                 System.clearProperty("mcvulkanrt.dynamicLightsDisabled");
                 world.getServer().runOnServer(server->server.halt(false));
@@ -180,7 +180,7 @@ final class ColoredLightGameTest {
             }
             if(expected && (bright<300 || cool<100)) throw new AssertionError("No colored dynamic illumination: bright="+bright+", cool="+cool);
             if(!expected && bright>30) throw new AssertionError("Retired light survived: "+bright);
-            MCVulkanRTClient.LOG.info("V4_COLOR_FLOOR_PIXELS_OK: expected={}, bright={}, blueDominant={}, before={}, after={}",expected,bright,cool,before,after);
+            MCVulkanRTClient.LOG.info("COLOR_FLOOR_PIXELS_OK: expected={}, bright={}, blueDominant={}, before={}, after={}",expected,bright,cool,before,after);
         }catch(java.io.IOException failure){throw new IllegalStateException(failure);}
     }
 }

@@ -3,6 +3,10 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.time.Duration;
 import java.lang.ref.WeakReference;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
@@ -16,6 +20,16 @@ import top.ceroxe.rt.renderer.api.interop.vulkan.VulkanFrameInterop;
 
 /** Persistent terrain instances; synchronous delivery keeps camera and native depth coherent. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
+    /**
+     * Vulkan device and pipeline construction is independent of Minecraft's render
+     * thread. Keep it serialized so a world transition cannot start two native
+     * bootstraps against the same driver at once.
+     */
+    private static final ExecutorService RENDERER_INIT = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "MCVulkanRT-renderer-init");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static volatile long deliveredFrames;
     private static volatile long tracedFrames, reusedFrames;
     private static volatile int shadowWidth, shadowHeight;
@@ -30,21 +44,41 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final Map<MeshLocation, ResidentMesh> locations = new java.util.HashMap<>();
     private final LongOpenHashSet wanted = new LongOpenHashSet();
     private final SurfaceVisibility surfaces = new SurfaceVisibility();
+    private final FeatureScene features = new FeatureScene();
+    private final MediumScene media=new MediumScene();
+    private static volatile int mediumVolumes;
+    public static int mediumVolumes() {return mediumVolumes;}
+    private final FeatureScene hands = new FeatureScene(1L<<49,1L<<45);
+    private FeatureGeometry.Frame handFrame,worldFeatureFrame;
+    private static volatile int handParts;
+    public static int handParts() {return handParts;}
+    private final top.ceroxe.mcvulkanrt.lighting.BlockLightTimeline lightTimeline = new top.ceroxe.mcvulkanrt.lighting.BlockLightTimeline();
+    private static volatile int featureParts;
+    public static int featureParts() { return featureParts; }
+    public record FeatureBounds(int parts, int vertices, double minX,double minY,double minZ,double maxX,double maxY,double maxZ,long geometryHash) {}
+    private static volatile FeatureBounds featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
+    public static FeatureBounds featureBounds() { return featureBounds; }
     private java.util.List<ResourceData> frameData = java.util.List.of();
     private final long offscreenCacheBytes = Math.clamp(Long.getLong("mcvulkanrt.offscreenCacheMiB", 16L), 0L, 128L) * 1024 * 1024;
     private static final long CACHE_GRACE_NS = 3_000_000_000L;
     private Renderer renderer;
     private VulkanFrameInterop interop;
+    private CompletableFuture<Renderer> rendererOpening;
+    private RendererOpening rendererOpeningGate;
+    private Throwable rendererOpenFailure;
+    private long rendererOpenStarted;
     private long revision, sequence, atlasRevision = -1;
     private long lightRevision = -1;
     private java.util.List<ResourceData> lightData = java.util.List.of();
     private BlockLightIndex.SectionRange receiverLightRange, uploadedLightRange;
     private boolean lightsDisabled;
+    private boolean lightCaptureComplete;
     private boolean reported;
     private CameraFrame lastCamera;
     private long lastRevision = -1;
     private EnvironmentState lastEnvironment;
     private DistanceFogState lastFog;
+    private LightmapState lastLightmap;
     private java.util.List<ResourceData> lastLights;
     private final Duration timeout = Duration.ofMillis(Math.clamp(Long.getLong("mcvulkanrt.timeoutMs", 2000L), 50L, 30_000L));
 
@@ -54,49 +88,65 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     }
 
     @Override public void render(TerrainFrame terrain, CameraFrame camera) {
+        try(var owned=NativeTraversalScope.open()) { renderOwned(terrain,camera); }
+    }
+    @Override public void renderHands(TerrainFrame terrain,CameraFrame camera,FeatureGeometry.Frame frame) {
+        if(frame.parts().isEmpty() || worldFeatureFrame==null) return;
+        handFrame=frame;
+        try(var owned=NativeTraversalScope.open()) {renderOwned(terrain,camera);}
+        finally {handFrame=null;}
+    }
+    private void renderOwned(TerrainFrame terrain,CameraFrame camera) {
         presenter.retire();
         if (Boolean.getBoolean("mcvulkanrt.disabled")) { RenderStatus.disabled(); return; }
         if (terrain.sections().isEmpty()) { RenderStatus.waiting("等待地形网格"); return; }
-        if (!atlas.poll(terrain)) { RenderStatus.waiting("等待透明纹理"); return; }
-        long started = System.nanoTime();
-        if (renderer == null) {
-            var gpuDevice = presenter.enableGpu();
-            renderer = Renderer.open(gpuDevice == null ? configuration() : configuration().copyBuilder()
-                    .gpuDevice(gpuDevice).cpuFrameReadbackEnabled(false).build());
-            interop = presenter.gpuDelivery() ? renderer.extension(VulkanFrameInterop.class).orElseThrow() : null;
-            MCVulkanRTClient.LOG.info("RTRendererAPI 5.0.0 opened: delivery={}, {}",
-                    interop == null ? "CPU scoped" : "GPU external image", renderer.health());
+        var featureFrame=handFrame==null?FeatureGeometry.snapshot():worldFeatureFrame;
+        if(handFrame==null) worldFeatureFrame=featureFrame;
+        if (!featureFrame.complete()) { RenderStatus.waiting("等待完整实体网格"); return; }
+        var atlasFrame=featureFrame;
+        if(handFrame!=null) {
+            var combined=new java.util.ArrayList<>(featureFrame.parts());combined.addAll(handFrame.parts());
+            atlasFrame=new FeatureGeometry.Frame(featureFrame.x(),featureFrame.y(),featureFrame.z(),combined,featureFrame.complete()&&handFrame.complete());
         }
-        int width = ShadowSampling.extent(camera.width), height = ShadowSampling.extent(camera.height);
+        if (!atlas.poll(terrain,atlasFrame)) { RenderStatus.waiting("等待透明纹理"); return; }
+        long started = System.nanoTime();
+        if (!ensureRenderer()) return;
+        var quality = LightingQuality.current();
+        var qualityData = LightingOptions.production(quality,handFrame!=null);
+        int width = ShadowSampling.extent(camera.width,quality), height = ShadowSampling.extent(camera.height,quality);
+        int outputWidth = Math.multiplyExact(width,4);
         shadowWidth = width; shadowHeight = height;
-        presenter.prepareFrame(width, height);
-        try (var phase = new RenderPhaseEvent("scene-sync")) { synchronize(terrain, phase); }
+        presenter.prepareFrame(outputWidth, height);
+        try (var phase = new RenderPhaseEvent("scene-sync")) { synchronize(terrain, featureFrame, phase); }
         var environment = TerrainBridge.environment();
         var fog = TerrainBridge.fog();
+        var nativeLightmap=NativeLightmap.current();
         var lights = lights();
         var dynamic = top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.capture(receiverLightRange).finish(receiverLightRange);
         var surfaceData = surfaces.finish();
-        if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData || frameData.get(2) != dynamic) {
-            frameData = java.util.List.of(lights.getFirst(), surfaceData, dynamic);
+        if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData || frameData.get(2) != dynamic
+                || frameData.get(3)!=qualityData) {
+            frameData = java.util.List.of(lights.getFirst(), surfaceData, dynamic, qualityData);
         }
         // Exact inputs only. Native color/depth still render every frame; no stale camera or light approximation.
-        if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && camera.sameView(lastCamera)
+        if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && !ClientBlockLights.index().transitioning() && camera.sameView(lastCamera)
                 && revision == lastRevision && environment.equals(lastEnvironment) && fog.equals(lastFog)
-                && frameData == lastLights && presenter.presentCached(width, height)) {
+                && nativeLightmap==lastLightmap
+                && frameData == lastLights && presenter.presentCached(outputWidth, height)) {
             reusedFrames++; deliveredFrames++;
             RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
             return;
         }
         lastCamera = null;
-        var projection = ExactProjectionState.builder(width, height)
+        var projection = ExactProjectionState.builder(outputWidth, height)
                 .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
                 .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
                 .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
                 .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
         long currentSequence = ++sequence;
-        var request = RenderFrameRequest.builder(currentSequence, width, height,
+        var request = RenderFrameRequest.builder(currentSequence, outputWidth, height,
                 CameraState.exactProjection(projection)).minimumSceneRevision(revision)
-                .environment(environment).fog(fog).shaderData(frameData).build();
+                .clock(FrameClock.system()).environment(environment).fog(fog).lightmap(nativeLightmap).mediumTransport(quality.mediumTransport()).shaderData(frameData).build();
         try {
             boolean presented = interop == null ? FrameDelivery.present(renderer, request, timeout, presenter::present)
                     : FrameDelivery.presentGpu(renderer, interop, request, timeout, presenter::present, presenter::retire);
@@ -107,7 +157,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             deliveredFrames++;
             tracedFrames++;
             if ((currentSequence & 63L) == 0) top.ceroxe.mcvulkanrt.RenderGpuTimingEvent.record(renderer, currentSequence);
-            lastCamera = camera; lastRevision = revision; lastEnvironment = environment; lastFog = fog; lastLights = frameData;
+            lastCamera = camera; lastRevision = revision; lastEnvironment = environment; lastFog = fog; lastLightmap=nativeLightmap;lastLights = frameData;
             RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
             if (!reported) {
                 MCVulkanRTClient.LOG.info("First RT terrain delivered: sequence={}, revision={}, sections={}, native={}x{}, shadow={}x{}",
@@ -119,18 +169,117 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
     }
 
-    private void synchronize(TerrainFrame terrain, RenderPhaseEvent phase) {
+    /**
+     * Starts native renderer construction once and polls it without blocking the
+     * Minecraft render thread. All renderer calls after publication remain on the
+     * render thread, preserving the existing frame ordering and presentation path.
+     */
+    private boolean ensureRenderer() {
+        if (renderer != null) return true;
+        if (rendererOpenFailure != null) {
+            RenderStatus.failed();
+            return false;
+        }
+        if (rendererOpening == null) {
+            var gpuDevice = presenter.enableGpu();
+            var config = gpuDevice == null ? configuration() : configuration().copyBuilder()
+                    .gpuDevice(gpuDevice).cpuFrameReadbackEnabled(false).build();
+            var classLoader = Thread.currentThread().getContextClassLoader();
+            var gate = new RendererOpening();
+            rendererOpeningGate = gate;
+            rendererOpenStarted = System.nanoTime();
+            final long openStarted = rendererOpenStarted;
+            MCVulkanRTClient.LOG.info("RTRendererAPI initialization started asynchronously (GPU delivery={})",
+                    presenter.gpuDelivery());
+            rendererOpening = CompletableFuture.supplyAsync(() -> {
+                var thread = Thread.currentThread();
+                var previous = thread.getContextClassLoader();
+                if (classLoader != null) thread.setContextClassLoader(classLoader);
+                try {
+                    return gate.publish(Renderer.open(config));
+                } finally {
+                    thread.setContextClassLoader(previous);
+                }
+            }, RENDERER_INIT).whenComplete((opened, failure) -> {
+                if (failure != null) {
+                    var cause = failure instanceof CompletionException && failure.getCause() != null
+                            ? failure.getCause() : failure;
+                    MCVulkanRTClient.LOG.error("RTRendererAPI asynchronous initialization failed", cause);
+                } else if (opened != null) {
+                    MCVulkanRTClient.LOG.info("RTRendererAPI initialization completed in {} ms",
+                            (System.nanoTime() - openStarted) / 1_000_000.0);
+                }
+            });
+            RenderStatus.waiting("初始化光追管线");
+            return false;
+        }
+        if (!rendererOpening.isDone()) {
+            RenderStatus.waiting("初始化光追管线");
+            return false;
+        }
+        try {
+            var opened = rendererOpening.join();
+            rendererOpening = null;
+            rendererOpeningGate = null;
+            if (opened == null) {
+                RenderStatus.waiting("等待光追管线");
+                return false;
+            }
+            renderer = opened;
+            interop = presenter.gpuDelivery() ? renderer.extension(VulkanFrameInterop.class).orElseThrow() : null;
+            MCVulkanRTClient.LOG.info("RTRendererAPI opened: delivery={}, {}",
+                    interop == null ? "CPU scoped" : "GPU external image", renderer.health());
+            return true;
+        } catch (CompletionException failure) {
+            rendererOpening = null;
+            rendererOpeningGate = null;
+            rendererOpenFailure = failure.getCause() == null ? failure : failure.getCause();
+            RenderStatus.failed();
+            return false;
+        }
+    }
+
+    private static final class RendererOpening {
+        private boolean invalidated;
+        private Renderer published;
+
+        synchronized Renderer publish(Renderer candidate) {
+            if (invalidated) {
+                closeQuietly(candidate);
+                return null;
+            }
+            published = candidate;
+            return candidate;
+        }
+
+        synchronized void invalidate() {
+            invalidated = true;
+            if (published != null) {
+                closeQuietly(published);
+                published = null;
+            }
+        }
+
+        private static void closeQuietly(Renderer candidate) {
+            if (candidate == null) return;
+            try { candidate.close(); } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void synchronize(TerrainFrame terrain, FeatureGeometry.Frame featureFrame, RenderPhaseEvent phase) {
         var transaction = SceneTransaction.builder(revision + 1);
         boolean changed = false;
         if (atlasRevision != atlas.generation()) {
             transaction.resetScene();
             resident.clear(); locations.clear(); wanted.clear();
             surfaces.reset();
+            features.reset();
+            media.reset();
+            hands.reset();
             transaction.upsert(MaterialAsset.builder(1).doubleSided(true)
                     .shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).build());
             changed = true;
         }
-        changed |= atlas.publish(transaction);
         wanted.clear();
         surfaces.begin();
         int lightMinX = Integer.MAX_VALUE, lightMinY = lightMinX, lightMinZ = lightMinX;
@@ -140,8 +289,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             if (!wanted.add(s.mesh().id)) continue;
             ResidentMesh retained = resident.getAndMoveToLast(s.mesh().id);
             if (retained == null) {
-                var previous = locations.get(new MeshLocation(s.x(), s.y(), s.z(), s.mesh().cutout));
-                retained = new ResidentMesh(s, previous, previous == null ? surfaces.allocate() : previous.surfaceKey);
+                var previous = locations.get(new MeshLocation(s.x(), s.y(), s.z(), s.mesh().layer));
+                retained = new ResidentMesh(s, previous, previous == null ? surfaces.allocate() : previous.surfaceKey,
+                        MeshConverter.opaque(s.mesh(),atlas) ? 0x85 : 3);
                 // A native recompile replaces content, not the section's renderer identity.
                 // Stable IDs let the API reuse unchanged geometry/BLAS and upload only dirty attributes.
                 transaction.upsert(MeshConverter.convert(s.mesh(), atlas, retained.id));
@@ -161,7 +311,33 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             lightMinZ = Math.min(lightMinZ, bounds.minZ()); lightMaxX = Math.max(lightMaxX, bounds.maxX());
             lightMaxY = Math.max(lightMaxY, bounds.maxY()); lightMaxZ = Math.max(lightMaxZ, bounds.maxZ());
         }
-        receiverLightRange = new BlockLightIndex.SectionRange(lightMinX, lightMinY, lightMinZ, lightMaxX, lightMaxY, lightMaxZ);
+        int featureVertices=0; long featureHash=1;
+        double minFeatureX=Double.POSITIVE_INFINITY,minFeatureY=minFeatureX,minFeatureZ=minFeatureX;
+        double maxFeatureX=Double.NEGATIVE_INFINITY,maxFeatureY=maxFeatureX,maxFeatureZ=maxFeatureX;
+        for(var part:featureFrame.parts()) {
+            float[] points=part.vertices().positions();
+            featureVertices+=points.length/3;
+            for(int i=0;i<points.length;i+=3) {
+                double px=featureFrame.x()+(double)points[i],py=featureFrame.y()+(double)points[i+1],pz=featureFrame.z()+(double)points[i+2];
+                minFeatureX=Math.min(minFeatureX,px); maxFeatureX=Math.max(maxFeatureX,px);
+                minFeatureY=Math.min(minFeatureY,py); maxFeatureY=Math.max(maxFeatureY,py);
+                minFeatureZ=Math.min(minFeatureZ,pz); maxFeatureZ=Math.max(maxFeatureZ,pz);
+                featureHash=31*featureHash+Float.floatToIntBits(points[i]);
+                featureHash=31*featureHash+Float.floatToIntBits(points[i+1]);
+                featureHash=31*featureHash+Float.floatToIntBits(points[i+2]);
+                int x=(int)Math.floor((featureFrame.x()+(double)points[i])/16);
+                int y=(int)Math.floor((featureFrame.y()+(double)points[i+1])/16);
+                int z=(int)Math.floor((featureFrame.z()+(double)points[i+2])/16);
+                lightMinX=Math.min(lightMinX,x-1); lightMaxX=Math.max(lightMaxX,x+1);
+                lightMinY=Math.min(lightMinY,y-1); lightMaxY=Math.max(lightMaxY,y+1);
+                lightMinZ=Math.min(lightMinZ,z-1); lightMaxZ=Math.max(lightMaxZ,z+1);
+            }
+        }
+        featureBounds=featureVertices==0 ? new FeatureBounds(0,0,0,0,0,0,0,0,0)
+                : new FeatureBounds(featureFrame.parts().size(),featureVertices,minFeatureX,minFeatureY,minFeatureZ,maxFeatureX,maxFeatureY,maxFeatureZ,featureHash);
+        // A bounce can cross a section boundary before querying its own +/- one-section light range.
+        receiverLightRange = new BlockLightIndex.SectionRange(expand(lightMinX,-1),expand(lightMinY,-1),expand(lightMinZ,-1),
+                expand(lightMaxX,1),expand(lightMaxY,1),expand(lightMaxZ,1));
         long offscreenBytes = 0;
         var expired = resident.long2ObjectEntrySet().fastIterator();
         while (expired.hasNext()) {
@@ -196,6 +372,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 phase.newInstances++; changed = true;
             }
         }
+        changed |= features.synchronize(featureFrame, transaction, atlas);
+        if(handFrame==null) {changed |= media.synchronize(terrain,transaction);mediumVolumes=media.count();}
+        if(handFrame!=null) changed |= hands.synchronize(handFrame,transaction,atlas);
+        handParts=handFrame==null?0:hands.count();
+        featureParts=features.count();
+        changed |= atlas.publish(transaction);
         if (changed) {
             phase.sceneApplied = true;
             revision = renderer.apply(transaction.build()).acceptedSceneRevision();
@@ -203,20 +385,26 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             atlas.accepted();
         }
     }
+    private static int expand(int section,int margin) { return (int)Math.clamp((long)section+margin,Integer.MIN_VALUE,Integer.MAX_VALUE); }
 
     private java.util.List<ResourceData> lights() {
         var index = ClientBlockLights.index();
+        index.advance(System.nanoTime());
         boolean disabled = Boolean.getBoolean("mcvulkanrt.localLightsDisabled");
-        if (lightRevision != index.revision() || lightsDisabled != disabled
-                || !java.util.Objects.equals(receiverLightRange, uploadedLightRange)) {
+        boolean complete = !disabled && ClientBlockLights.pendingChunks() == 0;
+        var uploadRange=LightUploadRange.retain(receiverLightRange,uploadedLightRange);
+        int reason=(lightRevision!=index.revision()?1:0) | (!java.util.Objects.equals(uploadRange,uploadedLightRange)?2:0)
+                | (lightsDisabled!=disabled || lightCaptureComplete!=complete?8:0);
+        if (reason!=0) {
             try (var phase = new RenderPhaseEvent("light-upload-build")) {
-                var packed = (disabled ? new BlockLightIndex() : index).pack(receiverLightRange);
-                lightData = java.util.List.of(new ResourceData(java.nio.ByteBuffer.wrap(packed.bytes())
-                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)));
+                phase.reasonMask=reason;
+                var packed = lightTimeline.capture(disabled ? new BlockLightIndex() : index,uploadRange,System.nanoTime(),complete);
+                lightData = java.util.List.of(packed.data());
                 lightRevision = index.revision();
                 lightsDisabled = disabled;
-                uploadedLightRange = receiverLightRange;
-                phase.payloadBytes = packed.bytes().length;
+                lightCaptureComplete = complete;
+                uploadedLightRange = uploadRange;
+                phase.payloadBytes = packed.changedBytes();
                 phase.selectedLights = packed.sources(); phase.indexedLights = index.sourceCount();
             }
         }
@@ -226,6 +414,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private static final class ResidentMesh {
         final long id, sourceId;
         final int surfaceKey;
+        final int visibilityMask;
         final MeshLocation location;
         final WeakReference<TerrainMesh> source;
         final long estimatedBytes;
@@ -233,15 +422,16 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         final BlockLightIndex.SectionRange lightRange;
         SceneInstance instance;
         long lastSeen;
-        ResidentMesh(TerrainFrame.Section section, ResidentMesh previous, int surfaceKey) {
+        ResidentMesh(TerrainFrame.Section section, ResidentMesh previous, int surfaceKey, int visibilityMask) {
             TerrainMesh mesh = section.mesh();
             this.surfaceKey = surfaceKey;
+            this.visibilityMask = visibilityMask;
             sourceId = mesh.id;
             id = previous == null ? sourceId : previous.id;
-            if (previous != null) {
+            if (previous != null && previous.visibilityMask == visibilityMask) {
                 instance = previous.instance;
             }
-            location = new MeshLocation(section.x(), section.y(), section.z(), mesh.cutout);
+            location = new MeshLocation(section.x(), section.y(), section.z(), mesh.layer);
             transform = new AffineTransform(new float[]{1, 0, 0, location.x, 0, 1, 0, location.y, 0, 0, 1, location.z});
             source = new WeakReference<>(mesh);
             // Match the shader's +/- one-section query around every possible hit position.
@@ -256,7 +446,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         SceneInstance instance() {
             if (instance == null) {
-                instance = SceneInstance.builder(id, id).transform(transform).visibilityMask(3)
+                instance = SceneInstance.builder(id, id).transform(transform).visibilityMask(visibilityMask)
                         .renderState(InstanceRenderState.builder().objectMask(surfaceKey).build()).build();
             }
             return instance;
@@ -268,15 +458,23 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         double section = Math.floor((origin + (double)local + margin * .01) / 16.0) + margin;
         return (int)Math.clamp(section, (double)Integer.MIN_VALUE, (double)Integer.MAX_VALUE);
     }
-    private record MeshLocation(int x, int y, int z, boolean cutout) {}
+    private record MeshLocation(int x, int y, int z, net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {}
 
     @Override public void close() {
+        var opening = rendererOpeningGate;
+        if (opening != null) opening.invalidate();
+        rendererOpening = null;
+        rendererOpeningGate = null;
         presenter.close();
         if (renderer != null) { renderer.close(); renderer = null; }
         interop = null;
-        lastCamera = null; lastLights = null; lastEnvironment = null; lastFog = null; lastRevision = -1;
+        lastCamera = null; lastLights = null; lastEnvironment = null; lastFog = null;lastLightmap=null; lastRevision = -1;
         receiverLightRange = null; uploadedLightRange = null;
         surfaces.reset(); frameData = java.util.List.of();
-        atlas.close(); resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false;
+        features.reset(); featureParts=0;
+        media.reset();mediumVolumes=0;
+        hands.reset();handFrame=null;worldFeatureFrame=null;handParts=0;
+        featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
+        atlas.close(); resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false; rendererOpenFailure = null;
     }
 }

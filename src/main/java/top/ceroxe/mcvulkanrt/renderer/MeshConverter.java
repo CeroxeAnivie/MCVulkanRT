@@ -8,6 +8,13 @@ import top.ceroxe.rt.renderer.api.MeshAsset;
 
 public final class MeshConverter {
     private MeshConverter() {}
+    public static boolean opaque(TerrainMesh mesh, AtlasReader atlas) {
+        if (mesh.layer.translucent()) return false;
+        for (var tile:atlas.mapping(mesh)) if (!tile.opaque) return false;
+        var vertices=mesh.vertices();
+        for (int i=0;i<mesh.vertexCount;i++) if ((vertices.getInt(i*28+12) >>> 24) != 255) return false;
+        return true;
+    }
     public static MeshAsset convert(TerrainMesh mesh) {
         return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, mesh.cutout ? 2 : 1);
     }
@@ -16,7 +23,7 @@ public final class MeshConverter {
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas, long residentId) {
         return decode(residentId, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
-                mesh.cutout ? atlas.mapping(mesh) : null, false);
+                atlas.mapping(mesh), true, mesh.layer);
     }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
@@ -24,6 +31,12 @@ public final class MeshConverter {
     }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes) {
+        return decode(id,v,count,indexCount,index,material,tiles,fullAttributes,
+                net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID);
+    }
+    static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
+            java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
+            net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {
         // Native Minecraft owns color. Shadow geometry needs UVs only for alpha-tested sprites.
         float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0], light = new float[count * 2];
         int[] colors = new int[fullAttributes ? count : 0], indices = new int[indexCount];
@@ -49,9 +62,17 @@ public final class MeshConverter {
             if (indices[t * 3 + 1] / 4 != quad || indices[t * 3 + 2] / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
-            materials[t] = tiles[quad].id;
+            var role = meshBlend(layer, tiles[quad]);
+            materials[t] = tiles[quad].materialId(role);
         }
         return MeshAsset.builder(id, positions, indices, materials)
                 .textureCoordinates(uv).lightmapCoordinates(light).vertexColorsRgba8(colors).build();
+    }
+    private static top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode meshBlend(
+            net.minecraft.client.renderer.chunk.ChunkSectionLayer layer, AtlasReader.Tile tile) {
+        if (layer.translucent()) return top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.TRANSLUCENT;
+        return layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT || !tile.opaque
+                ? top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.MASKED
+                : top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.OPAQUE;
     }
 }

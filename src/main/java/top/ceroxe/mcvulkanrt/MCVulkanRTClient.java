@@ -48,20 +48,23 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                             "net.minecraft.client.renderer.chunk.CompiledSectionMesh",
                             "net.minecraft.client.renderer.chunk.ChunkSectionsToRender",
                             "net.minecraft.client.renderer.LevelRenderer",
-                            "net.minecraft.client.renderer.GameRenderer"}) {
+                            "net.minecraft.client.renderer.GameRenderer",
+                            "net.minecraft.client.renderer.StagedVertexBuffer$Draw",
+                            "net.minecraft.client.renderer.feature.RenderTypeFeatureRenderer$Group",
+                            "net.minecraft.client.renderer.feature.FeatureRenderDispatcher$PreparedFrame"}) {
                         Class.forName(target, false, getClass().getClassLoader());
                     }
                     if (!top.ceroxe.mcvulkanrt.bridge.CompiledTerrain.class.isAssignableFrom(
                             net.minecraft.client.renderer.chunk.CompiledSectionMesh.class)) {
                         throw new IllegalStateException("Terrain mixin was not applied");
                     }
-                    LOG.info("MCVULKANRT_MIXIN_SMOKE_OK: all four targets transformed in real Fabric client");
+                    LOG.info("MCVULKANRT_MIXIN_SMOKE_OK: all capture targets transformed in real Fabric client");
                 } catch (ClassNotFoundException failure) { throw new IllegalStateException(failure); }
                 finally { client.stop(); }
             });
         }
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
                 com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
-        LOG.info("MCVulkanRT: native Minecraft controls with colored hardware-RT terrain direct light (Minecraft 26.2)");
+        LOG.info("MCVulkanRT: native Minecraft controls with hardware-RT world lighting and one diffuse bounce (Minecraft 26.2)");
     }
 }

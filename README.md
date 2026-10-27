@@ -1,141 +1,101 @@
-# MCVulkanRT 0.4.0
+# MCVulkanRT 0.6.0
 
-Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形增加彩色硬件光追直接光与遮挡。
+Minecraft 26.2 客户端 Fabric Mod，通过本地 RTRendererAPI 6.0.0 增加硬件光追直接光、遮挡与一跳漫反射间接光。普通画面、输入、菜单和动态区块选择仍由 Minecraft 负责。
 
-## 第四版：彩色直接光（等待人眼验收）
+当前第七版介质功能仍在开发，尚未通过画面及人工验收。水、玻璃、冰、浸水形状和嵌套介质已接入闭合体积、吸收/散射、Snell/Fresnel/全反射路径；旧介质截图存在明显错误，不能据 `ACTIVE` 或生命周期测试成功宣告画面正确。折射区域的原版纹理、天空、透明叠层与移动清晰度仍需配对图及人工确认。
 
-0.4.0 将方块状态/模型发光、双手与装备、掉落物、展示实体、原版 renderer 固有发光、发光眼睛/动态发光图层、已接纳的发光粒子、彩色信标和特殊光束、太阳与月光统一送入真实硬件遮挡查询。受光及遮挡几何仍是 SOLID/CUTOUT 地形；实体、粒子和透明流体的**几何**仍由原版绘制，并未因此进入 RT 几何场景。
+## 功能范围
 
-最小入口是内部固有发光探针：仅在受控查询作用域内屏蔽基类环境亮度，保留 renderer/particle 的实际固有发光 override；退出作用域恢复。正常游戏的亮度查询不变，普通受照实体和 Glowing 轮廓不被当作光源。发光图层另读其原始纹理及 alpha；不需要修改 RTAPI 或维护全类型的强度白名单。
+- SOLID/CUTOUT 地形及世界实心实体、方块实体的最终姿态网格参与 RT 受光和遮挡。在原版 CPU 网格释放前按语义读取位置、UV、lightmap、法线和顶点色，不维护第二套模型或动画系统。
+- 复用原版方块、箱子、招牌等图集、普通资源和动态皮肤。只复制使用到的 sprite；动画借用原版已验证的帧序列、帧时长及当前时钟，不回读 GPU 图集或独立计时。
+- 方块状态/模型、双手与装备、掉落物/展示实体、renderer 固有发光、发光眼睛/动态层、已接纳的发光粒子、彩色信标/特殊光束、太阳/月光继续参与真实硬件遮挡；增加带电能量层和前后荧光招牌颜色。普通受照物和 Glowing 轮廓不自动变成光源。
+- 一跳漫反射使用命中面的实际纹理、顶点色和法线，再查询反弹点光源及硬件可见性。默认两条确定性半球样本、六格查询距离、0.35风格标定强度，没有逐帧随机累积。它是有限采样的近似 GI，不是完整物理 PT。
+- 方块及持续存在的动态光源强度/颜色变化采用100ms有限过渡，快速切换从当前值继续；位置不延迟，卸载和消失对象立即退场。粒子按原生自亮曲线、实际quad面积、alpha及出生/结束包络决定功率；自亮不再等同房间级点灯。图层alpha只调能量，动态RGB以浮点功率上传，避免低亮度取整台阶。完整捕获无候选灯时不误用旧 lightmap。
+- 第三版性能证据保留在 [validation/v3-0.3.1](validation/v3-0.3.1)，当前性能工作尚未达到同场景原版两倍以内，不把旧数字当作当前测量。
 
-原版发光字段没有精确发射 RGB。色度来自资源图像的高亮像素近似；sprite 直接借用 MC 已解码的 CPU 原图，不读回 GPU atlas，也不假设 atlas 名字就是资源路径。粒子再乘自身 tint/alpha，信标直接采用真实光柱分段颜色。实体眼睛的亮度、长光束的空间采样、月相强度及原版画面上的光照增益均属于风格化近似，不是辐射度测量或物理完整光输运。自定义 shader-only 发光需要通过 `lighting.LightSources.register` 注册来源；不能承诺自动解析任意第三方 shader。
+**既有人工验收存档不代表第七版已通过。** 原版仍绘制粒子、透明流体及混合层；正在开发的物理介质路径另取真实 block/fluid 状态构造闭合体积，不能把开放区块表面当成封闭介质。
 
-逐帧 binding 33 为稀疏 RGB 方块表，34 为地形可见性，35 为亚方块位置/RGB/半径动态光源和月光。没有最近 N 灯截断。动态光没有原版 lightmap 贡献时也能照亮地形，遮挡由硬件射线求解。RGBA8 采用分段 RGB 增益编码（128 精确表示1），在 GPU 上复制并逐原生像素采样原版颜色再合成，保留原版纹理、AO、原生分辨率和天空；阴影重建仍独立于原生颜色分辨率。颜色快照随窗口尺寸重建、退出关闭；2560×1600 RGBA8 约15.6 MiB，不涉及 CPU 全帧回读。
+## 人工验收
 
-**本版不实现材质反光性、镜面反射、粗糙度、反射射线、折射、多次反弹或 PT。** 第三版已验收的性能证据原样保存在 `validation/v3-0.3.1/`，第四版只做功能与必要回归，不开展额外性能优化，也不把第三版成绩冒充第四版测量。
+导出的普通客户端没有 GameTest 握手、自动相机、自动退出或输入拦截；鼠标、WASD、E、Esc 保持原版行为。
 
-人眼验收存档由开发测试生成，普通客户端打开后不含 GameTest、自动相机或自动退出逻辑：
-
-```text
+~~~text
 gradlew.bat runClientGameTest -PbuildLightGallery
-gradlew.bat runClient -PmanualPlay -PquickPlayWorld=RT-V4-Light-Gallery
-```
+gradlew.bat runClient -PmanualPlay -PquickPlayWorld=RT-Acceptance
+~~~
 
-生成器导出到 `run/saves/RT-V4-Light-Gallery`（若已存在则创建带时间后缀的新目录，见 `build/v4-gallery-path.txt`），不改玩家原有存档。初始共245场景：109种注册发光方块的各个非零亮度、28种实际发光的 simple particle 实现，以及动态/特殊来源。**场景存在不等于该场景已通过人眼验收。** 普通交互保持鼠标/WASD/E/Esc；正面左按钮上一项，中按钮下一项，右按钮熄灭/恢复来源。也可在聊天输入：
+导出到 run-client/saves/RT-Acceptance；已存在时创建带时间后缀的目录，实际路径见 build/lighting-gallery-path.txt。本轮259项：109种注册发光方块的非零亮度状态、32种实际发光 simple particle，以及动态/特殊来源。完整列表见 build/lighting-gallery-scenes.txt。
 
-```text
-/function mcv4:next
-/function mcv4:prev
-/function mcv4:toggle
-/function mcv4:home
-/function mcv4:blocks
-/function mcv4:particles
-/function mcv4:entities
-/function mcv4:beacons
-/function mcv4:sun
-/function mcv4:moon
-/function mcv4:moving
-```
+最前六项依次为红蓝漫反射、移动实体、箱子开合与材质、彩色荧光招牌、重生锚充能循环、红石灯开关。观察颜色反弹、实体受光/遮挡、姿态同步、状态切换是否白闪/跳亮及关闭后有无残留。自动运行通过不代替人眼验收。
 
-`build/v4-gallery-scenes.txt` 为完整顺序。场景编号从1显示，直接跳转 `/function mcv4:scene/N` 的 N 从0开始。部分实体/光源有原生激活条件；状态不发光时应保持熄灭，不用测试代码伪造。正式 JAR 不包含场景生成器和数据包。
+home进入第7项固定灵魂火把，随后为固定四格重生锚、固定暖火把、独立粒子。把原生纹理动画/微弱光照波动与整片接收面跳亮区分；充能循环另列，不能把它的有意状态变化当随机闪烁。铁傀儡使用中央空跑道，两端停留3秒、各10秒缓慢往返；没有穿过石柱或瞬移回起点。
 
-验收存档禁用方块/实体/生物的自然掉落，切换场景和熄灭来源时先清旧来源，重置方块后再清房间内无标签的掉落物，避免拆除支撑生成额外光源。专用掉落物场景显式召唤带 `mcv4` 标签的物品，仍可正常发光与移动；加载清理不会误删该来源。此策略仅属于验收数据包，不改变普通游戏的掉落或光源采集。正在运行的验收窗口输入 `/reload` 后加载数据包修补，无需重启。
+面前左按钮上一项、中按钮下一项、右按钮切换来源；也可输入：
 
-功能验证：`gradlew.bat runClientGameTest -Pv4LightTest`。普通测试和真实 GPU 测试分别通过12项、3项，隔离暗室验证了掉落物彩色增亮与移除、双手/装备、燃烧/固有发光实体、动态发光层、粒子、展示实体、信标和满月输入；证据见 `VALIDATION.md`。本轮不将自动测试替代用户的人眼验收。
+~~~text
+/function mcrt:home
+/function mcrt:next
+/function mcrt:prev
+/function mcrt:toggle
+/function mcrt:blocks
+/function mcrt:particles
+/function mcrt:entities
+/function mcrt:beacons
+/function mcrt:sun
+/function mcrt:moon
+/function mcrt:moving
+/function mcrt:steady_soul
+/function mcrt:steady_anchor
+/function mcrt:steady_torch
+/function mcrt:particle_energy
+/function mcrt:state_changes
+/function mcrt:golem
+/function mcrt:golem_pause
+/function mcrt:golem_resume
+~~~
 
-## 第三版：已验收的历史基线
+直接跳转为 /function mcrt:scene/N，N从0开始。验收包禁用自然掉落，切换后清理意外掉落；专用带标签掉落物仍参与测试。这只影响验收存档。光源遵守原生激活条件；正式模组不包含生成器和数据包。
 
-2026-10-26，第三版功能、地下火把遮挡逻辑和当前性能已由用户验收，性能优化停止。最终移动采样为 286.35 FPS、P99 12.675 ms、P99.9 18.976 ms、最长 30.523 ms；配置、原始数据和限制见 [VALIDATION.md](VALIDATION.md)。这份数据作为后续版本的固定基线保留，不因开始新版本而覆盖。
+## 实现与边界
 
-第三版保留第二版的硬件遮挡算法、原版纹理和交互，直接使用 Minecraft 普通客户端输入：鼠标视角、WASD、跳跃/飞行、物品栏、菜单、游戏模式、FOV、视距和其他设置由 MC 处理。阴影采样独立于原版画面，见下方说明。正式安装包没有 GameTest、自动巡航、固定相机或输入拦截。开发入口默认 OpenGL；不会强制改变玩家的游戏模式、存档或画质设置。
+原生输出保持原生尺寸。RT采样默认宽高各除以2，通过实际 RT receiver 与原版深度配对重建直接光增益和间接光。当前四面板传递直接光/大气透射、线性间接光、receiver 深度和光学传输；GI只在线性空间相加。光学面板的整像素合成仍有正确性和清晰度待验收，不能将原生输出尺寸等同于所有折射细节保持原版。
 
-规则 QUADS 的 CPU 源网格不再保存可推导的索引数组，按需生成相同三角形拓扑；每四个顶点从 136 字节源数组降至 112 字节，节省约 17.6%。这仅指该源快照，不是整个进程内存。同位置同层重编译保留 RT 对象身份；可见性和淡入通过公开 shaderData binding 34 的逐帧表传递，避免仅改变显示状态也更新场景实例。离屏驻留地形仍参与遮挡，表槽位随网格回收复用。HUD 显示实际显示 GPU，避免只核对 RT GPU。
+使用公开 SceneShaderProgram、SceneTransaction、shaderData 和 VulkanFrameInterop，不修改API发布物；使用一个绑定API 5.0.0内部TLAS实例编码入口的Mixin，按拥有线程作用域和专用mask标记，只为跨全部动画帧证明不透明的实例设置硬件FORCE_OPAQUE。主视线仍强制执行可见性/裁切判断。升级API前必须重跑该入口的真实客户端回归。Windows OpenGL主路径匹配显示/RT GPU UUID，通过external memory/semaphore与GPU copy交付；CPU交付作为能力不足时降级。校验帧sequence、修订和尺寸；退出先退休consumer lease，再关闭renderer。输入不完整时保留原版帧，故障明确显示回退。
 
-普通游玩入口：
+逐帧binding33为稀疏RGB方块表，34为地形可见性，35为动态源/月光，36为间接光选项。没有最近N灯截断。范围覆盖接收几何及反弹邻区，完整世界索引不因上传范围而丢弃来源。
 
-```text
-gradlew.bat runClient -PmanualPlay
-gradlew.bat runClient -PmanualPlay -PquickPlayWorld=RT-V3-Interactive
-```
+RT地形来自原版选中区块和有限离屏缓存；实体来自本帧实心绘制。未捕获或已回收的离屏物体无法正确遮挡，complete不代表整个世界进入RT。额外离屏mesh缓存估算默认16MiB/3秒；实体CPU副本默认32MiB预算，退出和资源重载清理自有数据。预算不是进程或GPU总内存上限。
 
-第二条需要开发运行目录已有对应存档。`manualPlay` 只增加每五秒的只读诊断日志，没有自动按键或转向；退出和保存由玩家控制。开发窗口默认 2560×1600，可以通过 `-PclientWidth=1920 -PclientHeight=1080` 调整。自动巡航属于独立 GameTest 任务，不要用它验收自由操作。
+没有按生物类型限制实心网格；实际已提交的玩家/生物/盔甲/实心层均走同一入口。第一人称补交原版省略的玩家身体作为遮挡，手臂/手持采用独立投影与可见性通道；第三人称沿用最终原生姿态。离屏实体使用受控距离的原生模型补交入口。这些路径已有有限客户端检查，仍需第一/第三人称人工画面验收，透明/混合层不能据此视为全量覆盖。
 
-## 渲染方式与独立阴影采样
+原版没有物理发射RGB和辐射功率；颜色由资源高亮推导，粒子乘原生tint/alpha，信标采用真实分段色。荧光招牌8级为显式视觉标定。AO、lightmap、雾和增益保留原版风格；第三方shader-only发光需通过 lighting.LightSources.register 接入，无法自动推断任意shader语义。
 
-Minecraft 继续绘制原版地形颜色、纹理、AO/lightmap、天空、日月、雾、实体和 HUD。RTAPI 管理地形 mesh、BLAS/TLAS、Vulkan ray tracing、帧同步和结果回传。第三版通过公开 SceneShaderProgram 提交四个配套的 raygen、miss、closest-hit 和 any-hit：主射线定位与原版面剔除一致的地形表面，太阳与方块光源射线计算几何遮挡，输出阴影 mask。命中 payload 只传实例/三角形编号、重心坐标和距离（五个32位量），利用本适配器地形实例只有平移的条件，在 raygen 重建表面；主射线使用硬件 HitKind 判断背面，不透明候选面不重复读取三角形顶点。透明裁切仍使用真实 sprite alpha 与采样足迹。MC 自己的 GPU render pass 将 mask 乘到原版颜色上，原版深度为零的天空不参与合成；遮挡射线保持双面。
+## 构建与运行
 
-与首版替换整帧 RT 颜色相比，这条路径保留原版画面，只增加追踪得到的地形光源遮挡。阴影强度用太阳亮度、sky/block lightmap、区块淡入和雾权重混合，属于保留原版风格的光照近似；几何遮挡本身由硬件光追计算。
+Java25、Fabric Loader0.20.1、Fabric API0.161.0+26.2。Gradle单worker/1GiB堆，开发客户端3GiB上限。安装 build/libs/mcvulkanrt-0.6.0.jar 和Fabric API。嵌套api/core/nvidia三个6.0.0模块，LWJGL/JOML/fastutil复用Minecraft版本。
 
-原版颜色、纹理、深度和输出始终使用原生尺寸；默认阴影遮罩宽高各采样一半，例如原生2560×1600对应1280×800、约四分之一射线和遮罩像素。合成时用原版深度对附近四个阴影样本加权，减少跨物体边缘混合；从未缩放原版颜色。它会减少细小阴影的细节，不等价于逐像素阴影，也不是时域复用或插帧。`-Dmcvulkanrt.shadowScale=1` 可恢复原生逐像素阴影，范围1–4；开发任务可用 `-PshadowScale=1`。HUD明确同时显示原生画面与阴影尺寸。尺寸用向上取整覆盖奇数宽高的窗口边界。
+6.0.0 从本地 Maven 仓库解析，不上传 Central。也可为 MC 命令追加 `-PrendererRepository=<仓库目录或file URI>`，消费 API 已发布到本地的独立仓库。本地仓库只接管 `top.ceroxe.rt`，机器路径不写入项目。`renderer_version` 统一控制编译、运行与嵌套模块版本；`verifyRendererRuntime` 记录三个模块的实际版本、路径及 SHA，进行版本对照时保留各自制品。
 
-编译区块时复制 CPU mesh；绘制时取 MC 实际选择的 SOLID/CUTOUT 区块层、最终投影与相机。mesh/BLAS 保留，实例按帧更新。离屏 cache 默认额外预算 16 MiB、最多保留 3 秒，减少转镜头时重复上传。这个预算是估算值，不是整个 RT 场景的内存上限；可见场景仍必须完整驻留。
-
-透明材质只读取实际使用的原版 sprite 小块，静态纹理只读一次，动画透明度按秒检查，避免整张 4096² atlas 回读；每个 mesh 缓存去重后的 sprite 集合，避免逐帧重复扫描每个 quad。
-
-Windows OpenGL 主路径通过公开 VulkanFrameInterop 导入 Win32 external memory，严格匹配 GL/Vulkan device UUID，关闭 API 的 CPU 帧回读。GL semaphore 完成布局交接，在 GPU 上复制到 MC 自有 mask，再异步用 GL fence 确认完成、归还 producer lease。每个 lease 都物化内存句柄以执行 provider 的 external ownership release；缩放先退休旧尺寸 lease/import，退出先关闭 consumer 再关闭 renderer。CPU 只观察完成和管理资源，不传输全屏像素。frame ring 为两个 slot，mask 上下翻转在合成 shader 中完成。
-
-不具备互操作能力时使用公开 renderer.readFrame 作为 CPU 降级路径，在作用域回调内复制到 MC staging，不保留借用指针或构造全屏 byte[]。它仍有 CPU 像素传输成本。
-
-尺寸、完整相机/投影、场景修订、环境、雾和光源数据完全相同时复用上一张相同采样设置的 mask；任何输入改变均重新追踪。原版颜色、深度和交互每帧照常更新，不降低原版输出尺寸。基准分别报告 traced/reused，静止缓存成绩不能代表持续移动性能。
-
-帧交付校验 sequence、scene revision 和尺寸，GPU 导入额外核对格式、布局、分配与 completion 合约，避免旧图覆盖新深度。退出世界关闭资源；缺少完整输入、颜色附件尺寸不符或 RT 失败时保留原版画面。自定义 shader、应用数据与交付均使用 API 5.0.0 的公开接口，不对 API 内部类使用 Mixin、反射或私有 ABI 指纹。CPU 回读还验证 RGBA8_UNORM、TOP_LEFT 和 row stride。
-
-## 方块光源
-
-直接读取方块状态的原版发光强度（0–15），不维护火把白名单。区块加载分时扫描 palette 与发光状态；实际 setBlockState 变更捕获开关、放置和移除；卸载/断开清理索引。初次扫描每 tick 预算约 2 ms（单个 section 扫描可能跨越该软预算）。GPU 使用稀疏 section 哈希，仅查询原版发光范围内的邻区，不按最近 N 个截断来源。
-
-不可变 ResourceData 通过 shaderData 提交至公开 binding 33，光源与上传范围未变则复用同一实例，不借 emissiveTexture/像素通道，不因光源数据变化提交地形事务。完整世界索引保留全部已捕获来源；上传只选择当前受光地形实际顶点包围盒覆盖的 section，并向各轴外扩一个 section，保守覆盖 shader 的邻区查询。越出原生16格 section 的自定义模型也参与边界计算，不用相机距离或灯数截断。打包用 fastutil primitive cursor，驻留表使用原生整数键，减少移动时的临时对象；这些改动不能单独保证没有慢帧。
-
-追踪每个候选发光方块的直接可见性，并对原版 block light 贡献应用遮挡，保留原版光色、环境与亮度风格。这不是重新计算完整辐射能量，也没有间接反弹。发光实体、粒子、手持动态光和透明液体遮挡几何尚未接入；太阳以外的天空光仍沿用原版。
-
-隔离验证（测试世界，不修改玩家存档）：
-
-```text
-gradlew.bat runClientGameTest -PlocalLightTest
-```
-
-## 构建与安装
-
-Java 25、Fabric Loader 0.20.1、Fabric API 0.161.0+26.2。Gradle 使用单 worker、1 GiB 堆；开发客户端上限 3 GiB。推荐 MC 使用 OpenGL 显示后端，RTAPI 独立使用 Vulkan 硬件光追；开发任务默认使用这个组合。安装模组后保留 MC 的 OpenGL 设置即可，模组不强制更改用户图形选项。
-
-```text
+~~~text
 gradlew.bat build
 gradlew.bat nativeSmoke
-gradlew.bat runClientGameTest -PlifecycleStress -PresourceReload
-gradlew.bat runClientGameTest -PterrainBenchmark -PvalidateResize
-gradlew.bat runClientGameTest -PvisibleMotionDemo -PbenchmarkWidth=2560 -PbenchmarkHeight=1600
-gradlew.bat runClientGameTest -PperformanceProbe -PbenchmarkWidth=2560 -PbenchmarkHeight=1600 -PjfrProfile=profile
-gradlew.bat runClientGameTest -PmotionProbe -PbenchmarkWidth=2560 -PbenchmarkHeight=1600 -PjfrProfile=motion
-gradlew.bat runClient -PmanualPlay -PlowLatencyGc
+gradlew.bat runClientGameTest -PsceneGeometryTest
+gradlew.bat runClientGameTest -PmediumLightingTest
 gradlew.bat runClient -PmanualPlay
-```
+~~~
 
-将 `build/libs/mcvulkanrt-0.4.0.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
+开发默认OpenGL显示、Vulkan硬件RT；不强制修改玩家图形设置。混合显卡需核对HUD显示GPU和RT设备。普通开发窗口默认2560×1600，可用 -PclientWidth/-PclientHeight 调整。遵循原版FPS/VSync设置；精确输入相同时可复用mask，任何几何、姿态、相机、颜色或灯光变化重新追踪。
 
-需要测试 MC Vulkan 显示时可以加 `-PmcBackend=VULKAN`。本机该后端在 RT 从未开启的对照中仍出现窗口切换后的 `VK_ERROR_DEVICE_LOST`；0.3.1 推荐 OpenGL 显示以避开这条已知失败路径，硬件 RT 本身不受这个选择影响。
+JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认16）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
 
-混合显卡电脑需要同时核对 MC 显示 GPU 与 API RT GPU。Windows 图形设置应把实际启动 Minecraft 的 Java 可执行文件设为高性能；只选择 Vulkan RT 独显不足以保证 OpenGL 也在独显上。本机已为当前 Java 配置应用级独显优先，并由 MC 日志确认显示端切换至 RTX 5080。此配置不写死在模组中。
+`LightingQuality.current/set/update` 提供线程安全的运行时质量快照，可供后续 UI 调节阴影精度、GI 样本/距离/强度、完整 `MediumTransportOptions` 和离屏实体距离。默认 `BALANCED` 为阴影宽高各除2、GI 2样本/6格/0.35、API平衡介质选项和32格实体距离；改值后下一帧接收新快照。
 
-可选 JVM 参数：
+HUD显示接管状态、MC实际FPS、RT接入耗时、原生/采样尺寸、近期慢帧及区块队列。RT耗时包含同步和交付，不能当作纯GPU时间；暂停菜单或静止成绩不能代表移动性能。测试结论与失败留痕见 [VALIDATION.md](VALIDATION.md)。
 
-- `-Dmcvulkanrt.disabled=true`：禁用 RT。
-- `-Dmcvulkanrt.timeoutMs=2000`：每帧提交和回传的总等待上限，范围 50–30000 ms。
-- `-Dmcvulkanrt.offscreenCacheMiB=16`：额外离屏 mesh cache 的估算预算，范围 0–128 MiB。
-- `-Dmcvulkanrt.cpuDelivery=true`：诊断时强制使用 CPU 帧交付。
-- `-Dmcvulkanrt.disableMaskReuse=true`：诊断时每帧重新追踪，不复用静止 mask。
-- `-Dmcvulkanrt.shadowScale=2`：仅阴影宽高的采样除数，范围1–4；1为原生阴影采样。
-- `-Dmcvulkanrt.spinWaitMicros=1500`：GPU等待和场景提交各自的短自旋预算，范围0–5000微秒，0关闭。预算耗尽即恢复退避休眠；不创建额外线程，但会增加渲染线程的CPU占用。
+## 性能与画质回归
 
-左上角 HUD 显示接管状态、MC 实测 FPS、RT 接入段耗时、阴影与原生尺寸、最近 240 帧的 P95/峰值/超过 50 ms 的数量，以及已加载区块数和渲染队列状态。文字和统计格式化每 250ms 刷新。RT 毫秒包括场景更新、交付等待、复制与合成提交，不能当作纯 GPU 时间。JFR 的 mcvulkanrt.GpuTiming 定期记录 API 公开的累计 GPU timestamp，供区分 GPU 追踪与 CPU 交付成本。模组不额外限制 FPS，遵循游戏帧率/VSync 设置。
+`runClientGameTest -PmotionProbe -PbenchmarkWidth=2560 -PbenchmarkHeight=1600` 保留逐帧移动对照；`-PloadStress` 为长路线及实体/光源/粒子混合压力，未完成或失败时不算通过。`-PlightingArtifactCheck` 在三个自然地形视角隔离原版、完整照明、参考遍历、直接光和间接光，诊断GPU回读只存在于测试源码。
 
-慢帧验收使用移动对照的 P99/P99.9、最慢帧、>16.7/25/33.3/50ms 次数和最长连续慢帧数。测试专用 `mcvulkanrt.SlowFrame` JFR 事件只记录超过8ms的真实帧间隔，直接与阶段事件、GC及执行栈对齐，不从帧时间中扣除加载或GC。15秒、约16格/秒的路线不等于长期高速飞行或冷区块生成验收。
+原版方块光已包含在lightmap里；其RT颜色/遮挡只校正已有贡献，额外的暗处增益仅用于新增动态发光，避免水边和阴暗角落因估算差异变成纯白。GI仍保留相同样本、距离和强度。
 
-开发任务可用 `-PlowLatencyGc` 选用 Java 25 ZGC；普通安装需在启动器自行使用 `-XX:+UseZGC`，模组本身不能切换正在运行的 JVM 收集器。它保留客户端3GiB堆上限，可减少GC暂停，但会改变CPU与内存行为，并不能消除同步场景更新的慢帧。当前默认收集器保持不变。
-
-## 第三版范围与延续的几何限制
-
-0.3.1 是混合渲染的地形太阳与方块光源阴影版本。实体、粒子、水、透明体继续由 MC 绘制，尚未进入 RT 阴影场景；没有 GI、光追反射、折射、多次反弹或路径追踪。补齐对象只是增加场景覆盖，PT 还需要光能路径积分、材质/光源采样等逻辑。
-
-光追几何来自当前可见区块和短时离屏 cache；从未进入视野或已回收的遮挡物无法产生正确离屏阴影。`complete=true` 表示 MC 本次选中的地形网格均被完整捕获，不代表整个世界已进入 RT 场景。动态加载验收同时核对视距范围内的区块到达与 MC 渲染队列收敛。
-
-GPU 主路径消除了全屏 CPU 像素往返，但仍有逐帧相机对齐等待、external ownership 交接与 GPU 图像复制，不是无成本的共享采样。测试基准在采样期间暂停 Fabric GameTest 的确定性线程握手，结束后恢复，避免把测试框架的 Phaser 等待误报为普通游戏卡顿；这段控制仅存在于测试模组。持续移动性能仍需独立验收，不声称已达到相对原版两倍以内、API 理论上限或所有情况下无长帧。测试结论、截图、性能数据和已知兼容性问题见 [VALIDATION.md](VALIDATION.md)。
+新生成图库使用`mcrt`命名空间；已保存的旧图库数据包及其原有命令不会被运行时代码改写。

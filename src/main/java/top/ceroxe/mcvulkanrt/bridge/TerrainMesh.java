@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicLong;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.vertex.MeshData;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 
 /** An owned CPU copy; no MeshData, native memory or GPU resource escapes compilation. */
 public final class TerrainMesh {
@@ -15,15 +16,17 @@ public final class TerrainMesh {
     private final int[] indices;
     public final int vertexCount;
     public final boolean cutout;
+    public final ChunkSectionLayer layer;
     public final float minX, minY, minZ, maxX, maxY, maxZ;
     // Render-thread caches live with the immutable source, avoiding a global map retaining chunks.
     private TerrainFrame.Section selected, fading;
 
-    private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, boolean cutout) {
+    private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, ChunkSectionLayer layer) {
         this.vertices = vertices;
         this.indices = indices;
         this.vertexCount = vertexCount;
-        this.cutout = cutout;
+        this.layer = java.util.Objects.requireNonNull(layer);
+        this.cutout = layer == ChunkSectionLayer.CUTOUT;
         var data = ByteBuffer.wrap(vertices).order(ByteOrder.LITTLE_ENDIAN);
         float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0;
         float x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
@@ -36,7 +39,7 @@ public final class TerrainMesh {
         minX = x0; minY = y0; minZ = z0; maxX = x1; maxY = y1; maxZ = z1;
     }
 
-    public static TerrainMesh copy(MeshData mesh, boolean cutout) {
+    public static TerrainMesh copy(MeshData mesh, ChunkSectionLayer layer) {
         var state = mesh.drawState();
         if (state.format().getVertexSize() != 28 || state.primitiveTopology() != PrimitiveTopology.QUADS) {
             throw new IllegalArgumentException("Unsupported terrain vertex layout/topology");
@@ -58,7 +61,10 @@ public final class TerrainMesh {
                 if (indices[i] < 0 || indices[i] >= count) throw new IllegalArgumentException("Invalid terrain index");
             }
         }
-        return new TerrainMesh(vertices, indices, count, cutout);
+        return new TerrainMesh(vertices, indices, count, layer);
+    }
+    public static TerrainMesh copy(MeshData mesh, boolean cutout) {
+        return copy(mesh, cutout ? ChunkSectionLayer.CUTOUT : ChunkSectionLayer.SOLID);
     }
 
     public ByteBuffer vertices() { return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); }

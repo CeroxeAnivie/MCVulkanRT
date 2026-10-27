@@ -13,6 +13,6 @@ abstract class LivingEmissionMixin implements EmissionLayer {
     @Override public EmissionLayer.Emission mcvulkanrt$emission(LivingEntityRenderState state) {
         if(state.isInvisible && !alwaysVisible) return EmissionLayer.Emission.NONE;
         float alpha=alphaFunction.apply(state,state.ageInTicks);
-        return alpha<=0 ? EmissionLayer.Emission.NONE : EmissionLayer.Emission.alpha(alpha,EmissionColors.texture(textureProvider.apply(state)));
+        return EmissionLayer.Emission.alpha(alpha,alpha<=0 ? 0xffffff : EmissionColors.texture(textureProvider.apply(state)));
     }
 }
