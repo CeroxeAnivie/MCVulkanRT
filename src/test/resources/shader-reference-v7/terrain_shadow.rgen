@@ -1,0 +1,496 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "gpuscene_common.glsl"
+#include "gpuscene_medium.glsl"
+#include "terrain_payload.glsl"
+#include "terrain_surfaces.glsl"
+#include "terrain_options.glsl"
+
+layout(set = 0, binding = GPU_SCENE_BINDING_TLAS) uniform accelerationStructureEXT sceneTlas;
+layout(set = 0, binding = GPU_SCENE_BINDING_OUTPUT_IMAGE, rgba8) uniform writeonly image2D outputImage;
+layout(location = 0) rayPayloadEXT TerrainPayload payload;
+layout(set = 0, binding = 33, std430) readonly buffer BlockLightWords { uint words[]; } blockLights;
+layout(set = 0, binding = 35, std430) readonly buffer DynamicLightWords { uint words[]; } dynamicLights;
+
+bool referenceTraversal() { return (lightingOptions.words[0]&2u)!=0u; }
+GsMediumPath lightingMediumPath;
+bool lightingMediumValid=false;
+vec3 terrainMediumVisibility(vec3 origin,vec3 direction,float maximumDistance);
+GsMediumPath terrainPathTo(vec3 position);
+
+vec3 lightVisibility(vec3 origin,vec3 direction,float end) {
+    if(lightingMediumValid && (gsFrame.words[GPU_SCENE_FRAME_MEDIUM_BOUNDARY_COUNT_WORD]>0u
+            || uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_DENSITY_WORD])>0.0))
+        return terrainMediumVisibility(origin,direction,end);
+    payload.kind=2u;
+    payload.transmission=vec3(1.0);
+    if(referenceTraversal()) {
+        payload.instance=0xffffffffu;
+        traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsNoOpaqueEXT,0x6,0,0,0,origin,.001,direction,end,0);
+        return payload.instance==0xffffffffu ? payload.transmission : vec3(0.0);
+    }
+    if((lightingOptions.words[0]&4u)!=0u) {
+        payload.instance=0u;
+        traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,
+                0x6,0,0,0,origin,.001,direction,end,0);
+        return payload.instance!=0xffffffffu ? vec3(0.0) : payload.transmission;
+    }
+    // Bit 4 contains only geometry proven opaque across every texture animation frame.
+    // ForceOpaque bypasses any-hit even though the generic API conservatively builds nonopaque BLAS.
+    // A miss sets INVALID; an accepted hit keeps the initial zero with no closest-hit shader.
+    payload.instance=0u;
+    traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsOpaqueEXT|gl_RayFlagsSkipClosestHitShaderEXT,
+            0x4,0,0,0,origin,.001,direction,end,0);
+    if(payload.instance!=0xffffffffu) return vec3(0.0);
+    payload.instance=0xffffffffu;
+    traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,
+            0x2,0,0,0,origin,.001,direction,end,0);
+    return payload.instance!=0xffffffffu ? vec3(0.0) : payload.transmission;
+}
+
+void traceBounce(vec3 origin,vec3 direction,float end) {
+    payload.instance=0xffffffffu;
+    if(referenceTraversal()) {
+        traceRayEXT(sceneTlas,gl_RayFlagsNoOpaqueEXT,0x6,0,0,0,origin,.001,direction,end,0);
+        return;
+    }
+    if((lightingOptions.words[0]&4u)!=0u) {
+        traceRayEXT(sceneTlas,0u,0x6,0,0,0,origin,.001,direction,end,0);
+        return;
+    }
+    traceRayEXT(sceneTlas,gl_RayFlagsOpaqueEXT,0x4,0,0,0,origin,.001,direction,end,0);
+    TerrainPayload opaque=payload;
+    float limit=opaque.instance==0xffffffffu ? end : opaque.distance;
+    payload.instance=0xffffffffu;
+    traceRayEXT(sceneTlas,gl_RayFlagsNoOpaqueEXT,0x2,0,0,0,origin,.001,direction,limit,0);
+    if(payload.instance==0xffffffffu) payload=opaque;
+}
+
+float fogAmount(float distance, uint startWord, uint endWord) {
+    float start = uintBitsToFloat(gsFrame.words[startWord]);
+    float end = uintBitsToFloat(gsFrame.words[endWord]);
+    return distance <= start ? 0.0 : distance >= end ? 1.0 : (distance - start) / (end - start);
+}
+
+uint lightHash(ivec3 section) {
+    uint value = uint(section.x) * 73856093u ^ uint(section.y) * 19349663u ^ uint(section.z) * 83492791u;
+    return value ^ (value >> 16u);
+}
+
+// Immutable application data uses the public per-frame storage buffer binding.
+uint lightSection(uint data, uint mask, ivec3 section) {
+    uint bucket = lightHash(section) & mask;
+    for (uint probe = 0u; probe <= mask; ++probe) {
+        uint record = data + 16u + bucket * 8u;
+        if (blockLights.words[record + 4u] == 0u && blockLights.words[record + 7u] == 0u) return 0u;
+        ivec3 key = ivec3(blockLights.words[record], blockLights.words[record + 1u], blockLights.words[record + 2u]);
+        if (all(equal(key, section))) return record;
+        bucket = (bucket + 1u) & mask;
+    }
+    return 0u;
+}
+
+float nativeLightStrength(float level, vec3 distanceToCenter) {
+    // Native Minecraft combines block sources by maximum level, not by adding radiance.
+    // Distance to the emitting unit cell gives a conservative straight-line upper bound.
+    return max(0.0, level - dot(max(abs(distanceToCenter) - vec3(0.5), vec3(0.0)), vec3(1.0))) / 15.0;
+}
+
+uint blockLightStride() { return blockLights.words[0] == 0x4d434c37u ? 8u : 6u; }
+
+vec4 blockLightSample(uint base) {
+    vec4 from = vec4(uintBitsToFloat(blockLights.words[base+2u]),uintBitsToFloat(blockLights.words[base+3u]),
+            uintBitsToFloat(blockLights.words[base+4u]),uintBitsToFloat(blockLights.words[base+5u]));
+    if (blockLights.words[0] != 0x4d434c37u) return from;
+    uint packed = blockLights.words[base+1u];
+    vec4 target = vec4(float((blockLights.words[base] >> 12u) & 15u),
+            float((packed >> 16u) & 255u)/255.0,float((packed >> 8u) & 255u)/255.0,float(packed & 255u)/255.0);
+    if (all(equal(from,target))) return from;
+    if (from.x == 0.0) from.yzw = target.yzw;
+    if (target.x == 0.0) target.yzw = from.yzw;
+    uint64_t start = gsU64(blockLights.words[base+6u],blockLights.words[base+7u]);
+    float t = clamp(gsFrameSecondsSince(start) * 10.0,0.0,1.0);
+    t = t*t*(3.0-2.0*t);
+    return mix(from,target,t);
+}
+
+void gatherBlockRecord(uint record,vec3 position,vec3 normal,inout vec3 visible,inout bool candidate) {
+    vec3 low=vec3(ivec3(blockLights.words[record],blockLights.words[record+1u],blockLights.words[record+2u]))*16.0;
+    vec3 distanceToSection=max(max(low-position,position-(low+vec3(16))),vec3(0));
+    float upper=max(0.0,float(blockLights.words[record+5u])-dot(distanceToSection,vec3(1)))/15.0;
+    if(all(lessThanEqual(vec3(upper),visible))) return;
+    uint offset=blockLights.words[record+3u],count=blockLights.words[record+4u];
+    for(uint i=0u;i<count;++i) {
+        uint base=offset+i*blockLightStride(),source=blockLights.words[base];
+        vec4 lightSample=blockLightSample(base);
+        float level=lightSample.x;
+        vec3 color=lightSample.yzw;
+        vec3 lightPosition=low+vec3(float(source&15u),float((source>>4u)&15u),float((source>>8u)&15u))+vec3(.5);
+        vec3 delta=lightPosition-position;
+        float strength=nativeLightStrength(level,delta);
+        if(strength<=0.0 || all(lessThanEqual(color*strength,visible))) continue;
+        candidate=true;
+        if(max(abs(delta.x),max(abs(delta.y),abs(delta.z)))<=.505) {visible=max(visible,color*strength);continue;}
+        float distance=length(delta);vec3 direction=delta/distance;
+        if(dot(normal,direction)<=.0001) continue;
+        float end=distance-.5/max(abs(direction.x),max(abs(direction.y),abs(direction.z)))-.004;
+        if(end<=.005) visible=max(visible,color*strength);
+        else visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,end));
+    }
+}
+
+vec3 localLighting(vec3 position, vec3 normal, float nativeLevel) {
+    uint data = 0u;
+    if (blockLights.words[data] != 0x4d434c36u && blockLights.words[data] != 0x4d434c37u) return vec3(nativeLevel);
+    float fallback = blockLights.words[4u] == 0u ? nativeLevel : 0.0;
+    if (blockLights.words[data + 2u] == 0u) return vec3(fallback);
+    uint mask = blockLights.words[data + 1u];
+    ivec3 center = ivec3(floor(position / 16.0));
+    if(!referenceTraversal()) {
+        uint record=lightSection(blockLights.words[5]-16u,blockLights.words[6],center);
+        vec3 linkedVisible=vec3(0);bool linkedCandidate=false;
+        if(record!=0u) {
+            uint count=blockLights.words[record+4u],offset=blockLights.words[record+3u];
+            for(uint i=0u;i<count;++i) gatherBlockRecord(blockLights.words[offset+i],position,normal,linkedVisible,linkedCandidate);
+        }
+        return linkedCandidate ? linkedVisible : vec3(fallback);
+    }
+    ivec3 lowOffset=ivec3(-1),highOffset=ivec3(1);
+    if(!referenceTraversal()) {
+        lowOffset=max(lowOffset,ivec3(blockLights.words[8],blockLights.words[9],blockLights.words[10])-center);
+        highOffset=min(highOffset,ivec3(blockLights.words[11],blockLights.words[12],blockLights.words[13])-center);
+        if(any(greaterThan(lowOffset,highOffset))) return vec3(fallback);
+    }
+    vec3 visible = vec3(0.0);
+    bool candidate = false;
+    // Nearby native sources only. All sources in range are eligible; no fixed light-count cap.
+    // Once a visible source supplies the native brightness, weaker sources cannot change the mask.
+    for (int shell = 0; shell <= 1; ++shell) {
+        for (int y=max(-shell,lowOffset.y);y<=min(shell,highOffset.y);++y)
+        for (int z=max(-shell,lowOffset.z);z<=min(shell,highOffset.z);++z)
+        for (int x=max(-shell,lowOffset.x);x<=min(shell,highOffset.x);++x) {
+            if (max(abs(x), max(abs(y), abs(z))) != shell) continue;
+            ivec3 section = center + ivec3(x, y, z);
+            uint record = lightSection(data, mask, section);
+            if (record == 0u) continue;
+            vec3 low = vec3(section) * 16.0;
+            vec3 distanceToSection = max(max(low - position, position - (low + vec3(16.0))), vec3(0.0));
+            float upper = max(0.0, float(blockLights.words[record + 5u]) - dot(distanceToSection, vec3(1.0))) / 15.0;
+            if (all(lessThanEqual(vec3(upper), visible))) continue;
+            uint offset = data + blockLights.words[record + 3u], count = blockLights.words[record + 4u];
+            for (uint i = 0u; i < count; ++i) {
+                uint base = offset + i * blockLightStride();
+                uint source = blockLights.words[base];
+                vec4 lightSample = blockLightSample(base);
+                float level = lightSample.x;
+                vec3 color = lightSample.yzw;
+                vec3 lightPosition = low + vec3(float(source & 15u), float((source >> 4u) & 15u), float((source >> 8u) & 15u)) + vec3(0.5);
+                vec3 delta = lightPosition - position;
+                float strength = nativeLightStrength(level, delta);
+                if (strength <= 0.0 || all(lessThanEqual(color * strength, visible))) continue;
+                candidate = true;
+                if (max(abs(delta.x), max(abs(delta.y), abs(delta.z))) <= 0.505) { visible = max(visible, color * strength); continue; }
+                float distance = length(delta);
+                vec3 direction = delta / distance;
+                if (dot(normal, direction) <= 0.0001) continue;
+                // Stop at the light block's near surface, so opaque glowstone can illuminate.
+                float end = distance - 0.5 / max(abs(direction.x), max(abs(direction.y), abs(direction.z))) - 0.004;
+                vec3 transmission=end<=0.005 ? vec3(1.0) : lightVisibility(position + normal * .003,direction,end);
+                visible = max(visible, color * strength * transmission);
+            }
+        }
+    }
+    // A missing source (e.g. initial chunk capture still pending) must preserve native lighting.
+    return candidate ? visible : vec3(fallback);
+}
+
+uint dynamicSection(uint start,uint mask,ivec3 section) {
+    uint bucket=lightHash(section)&mask;
+    for(uint probe=0u;probe<=mask;++probe) {
+        uint record=start+bucket*8u;
+        if(dynamicLights.words[record+4u]==0u) return 0u;
+        if(all(equal(ivec3(dynamicLights.words[record],dynamicLights.words[record+1u],dynamicLights.words[record+2u]),section))) return record;
+        bucket=(bucket+1u)&mask;
+    }
+    return 0u;
+}
+
+void gatherDynamicRecord(uint record,vec3 position,vec3 normal,inout vec3 visible) {
+    vec3 upper=vec3(uintBitsToFloat(dynamicLights.words[record+5u]),uintBitsToFloat(dynamicLights.words[record+6u]),uintBitsToFloat(dynamicLights.words[record+7u]));
+    if(all(lessThanEqual(upper,visible))) return;
+    vec3 section=vec3(ivec3(dynamicLights.words[record],dynamicLights.words[record+1u],dynamicLights.words[record+2u]))*16.0;
+    uint count=dynamicLights.words[record+4u],offset=dynamicLights.words[record+3u];
+    for(uint i=0u;i<count;++i) {
+        uint base=offset+i*8u;
+        vec3 source=vec3(uintBitsToFloat(dynamicLights.words[base]),uintBitsToFloat(dynamicLights.words[base+1u]),uintBitsToFloat(dynamicLights.words[base+2u]))+section;
+        float level=uintBitsToFloat(dynamicLights.words[base+3u]),radius=uintBitsToFloat(dynamicLights.words[base+7u]);
+        vec3 color=vec3(uintBitsToFloat(dynamicLights.words[base+4u]),uintBitsToFloat(dynamicLights.words[base+5u]),uintBitsToFloat(dynamicLights.words[base+6u]));
+        vec3 delta=source-position;
+        float strength=max(0.0,level-dot(max(abs(delta)-vec3(radius),vec3(0)),vec3(1)))/15.0;
+        if(strength<=0.0 || all(lessThanEqual(color*strength,visible))) continue;
+        float distance=length(delta);
+        if(distance<=radius+.005) {visible=max(visible,color*strength);continue;}
+        vec3 direction=delta/distance;
+        if(dot(normal,direction)<=.0001) continue;
+        visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,max(.002,distance-radius-.004)));
+    }
+}
+
+vec3 dynamicLighting(vec3 position, vec3 normal) {
+    if (dynamicLights.words[0] != 0x4d434432u || dynamicLights.words[2] == 0u) return vec3(0.0);
+    uint mask = dynamicLights.words[1];
+    ivec3 center = ivec3(floor(position / 16.0));
+    vec3 visible = vec3(0.0);
+    if(!referenceTraversal()) {
+        uint record=dynamicSection(dynamicLights.words[14],dynamicLights.words[15],center);
+        if(record!=0u) {
+            uint count=dynamicLights.words[record+4u],offset=dynamicLights.words[record+3u];
+            for(uint i=0u;i<count;++i) gatherDynamicRecord(dynamicLights.words[offset+i],position,normal,visible);
+        }
+        return visible;
+    }
+    ivec3 low=ivec3(-1),high=ivec3(1);
+    if(!referenceTraversal()) {
+        low=max(low,ivec3(dynamicLights.words[8],dynamicLights.words[9],dynamicLights.words[10])-center);
+        high=min(high,ivec3(dynamicLights.words[11],dynamicLights.words[12],dynamicLights.words[13])-center);
+    }
+    for (int y=low.y; y<=high.y; ++y) for (int z=low.z; z<=high.z; ++z) for (int x=low.x; x<=high.x; ++x) {
+        ivec3 section = center + ivec3(x,y,z);
+        uint bucket = lightHash(section) & mask;
+        uint record = 0u;
+        for (uint probe=0u; probe<=mask; ++probe) {
+            uint next = 16u + bucket * 8u;
+            if (dynamicLights.words[next+4u] == 0u) break;
+            ivec3 key = ivec3(dynamicLights.words[next], dynamicLights.words[next+1u], dynamicLights.words[next+2u]);
+            if (all(equal(key,section))) { record=next; break; }
+            bucket=(bucket+1u)&mask;
+        }
+        if (record==0u) continue;
+        if(!referenceTraversal()) {
+            vec3 upper=vec3(uintBitsToFloat(dynamicLights.words[record+5u]),uintBitsToFloat(dynamicLights.words[record+6u]),uintBitsToFloat(dynamicLights.words[record+7u]));
+            if(all(lessThanEqual(upper,visible))) continue;
+        }
+        uint count=dynamicLights.words[record+4u], offset=dynamicLights.words[record+3u];
+        for (uint i=0u; i<count; ++i) {
+            uint base=offset+i*8u;
+            vec3 source=vec3(uintBitsToFloat(dynamicLights.words[base]),uintBitsToFloat(dynamicLights.words[base+1u]),uintBitsToFloat(dynamicLights.words[base+2u]))+vec3(section)*16.0;
+            float level=uintBitsToFloat(dynamicLights.words[base+3u]);
+            vec3 color=vec3(uintBitsToFloat(dynamicLights.words[base+4u]),uintBitsToFloat(dynamicLights.words[base+5u]),uintBitsToFloat(dynamicLights.words[base+6u]));
+            float radius=uintBitsToFloat(dynamicLights.words[base+7u]);
+            vec3 delta=source-position;
+            float strength=max(0.0,level-dot(max(abs(delta)-vec3(radius),vec3(0.0)),vec3(1.0)))/15.0;
+            if (strength<=0.0 || all(lessThanEqual(color*strength,visible))) continue;
+            float distance=length(delta);
+            if (distance<=radius+.005) { visible=max(visible,color*strength); continue; }
+            vec3 direction=delta/distance;
+            if (dot(normal,direction)<=.0001) continue;
+            visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,max(.002,distance-radius-.004)));
+        }
+    }
+    return visible;
+}
+
+// Exact byte 128 means gain 1. The high half carries up to 15.65x without an HDR interop image.
+vec3 encodeGain(vec3 gain) {
+    gain=clamp(gain,vec3(0.0),vec3(15.65));
+    return mix(gain*128.0,128.0+32.0*log2(max(gain,vec3(1.0))),greaterThan(gain,vec3(1.0)))/255.0;
+}
+
+struct Surface {
+    vec3 position;
+    vec3 normal;
+    vec3 geometricNormal;
+    vec3 albedo;
+    float diffuseWeight;
+    float opacity;
+};
+
+vec3 terrainWorldPoint(uint instance,vec3 point) {
+    uint t=GPU_SCENE_INSTANCE_TRANSFORM_WORD;
+    return vec3(dot(vec4(point,1.0),vec4(
+            uintBitsToFloat(gsInstanceWord(instance,t)),uintBitsToFloat(gsInstanceWord(instance,t+1u)),uintBitsToFloat(gsInstanceWord(instance,t+2u)),uintBitsToFloat(gsInstanceWord(instance,t+3u)))),
+        dot(vec4(point,1.0),vec4(uintBitsToFloat(gsInstanceWord(instance,t+4u)),uintBitsToFloat(gsInstanceWord(instance,t+5u)),uintBitsToFloat(gsInstanceWord(instance,t+6u)),uintBitsToFloat(gsInstanceWord(instance,t+7u)))),
+        dot(vec4(point,1.0),vec4(uintBitsToFloat(gsInstanceWord(instance,t+8u)),uintBitsToFloat(gsInstanceWord(instance,t+9u)),uintBitsToFloat(gsInstanceWord(instance,t+10u)),uintBitsToFloat(gsInstanceWord(instance,t+11u)))));
+}
+
+Surface hitSurface(vec3 origin,vec3 direction) {
+    uint instance=payload.instance,mesh=gsMeshBase(gsInstanceMeshSlot(instance));
+    uvec3 indices=gsTriangleIndices(mesh,payload.primitive);
+    vec3 b=gsBarycentrics(payload.attributes);
+    vec3 p0=terrainWorldPoint(instance,gsPosition(mesh,indices.x)),p1=terrainWorldPoint(instance,gsPosition(mesh,indices.y)),p2=terrainWorldPoint(instance,gsPosition(mesh,indices.z));
+    vec3 geometric=normalize(cross(p1-p0,p2-p0));
+    if(dot(geometric,direction)>0.0) geometric=-geometric;
+    vec3 normal=geometric;
+    if(gsOptionalOffsetPresent(mesh,GPU_SCENE_MESH_NORMAL_OFFSET_WORD)) {
+        vec3 smoothNormal=gsNormal(mesh,indices.x)*b.x+gsNormal(mesh,indices.y)*b.y+gsNormal(mesh,indices.z)*b.z;
+        if(dot(smoothNormal,smoothNormal)>1.0e-8) {
+            normal=normalize(smoothNormal);
+            if(dot(normal,geometric)<0.0) normal=-normal;
+            if(dot(normal,direction)>0.0) normal=geometric;
+        }
+    }
+    uint material=gsTriangleMaterialSlot(mesh,payload.primitive)*GPU_SCENE_MATERIAL_RECORD_WORDS;
+    vec4 color=gsUnpackRgba8(gsMaterials.words[material+GPU_SCENE_MATERIAL_BASE_COLOR_WORD])*gsTriangleColor(mesh,indices,b);
+    uint textureSlot=gsMaterials.words[material+GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
+    if(textureSlot!=GS_INVALID_SLOT) color*=gsSampleTexture(textureSlot,gsTriangleTexcoord(mesh,indices,b));
+    float metallic=uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_METALLIC_WORD]);
+    float transmission=uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_TRANSMISSION_WORD]);
+    float diffuseWeight=(1.0-clamp(metallic,0.0,1.0))*(1.0-clamp(transmission,0.0,1.0));
+    return Surface(origin+direction*payload.distance,normal,geometric,clamp(color.rgb,0.0,1.0),diffuseWeight,clamp(color.a,0.0,1.0));
+}
+
+vec3 incidentDiffuse(Surface surface) {
+    if(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_BOUNDARY_COUNT_WORD]>0u) {
+        lightingMediumPath=terrainPathTo(surface.position);lightingMediumValid=true;
+    }
+    vec3 energy=max(localLighting(surface.position,surface.normal,0.0),dynamicLighting(surface.position,surface.normal));
+    float daylight=clamp(uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_SUN_INTENSITY_WORD]),0.0,1.0);
+    vec3 sun=-normalize(gsFrameVec3(GPU_SCENE_FRAME_SUN_DIRECTION_WORD));
+    float cosine=max(0.0,dot(surface.normal,sun));
+    if(daylight*cosine>.001) {
+        energy+=gsFrameVec3(GPU_SCENE_FRAME_SUN_COLOR_WORD)*daylight*cosine
+                *lightVisibility(surface.position+surface.geometricNormal*.003,sun,1.0e20);
+    }
+    return energy;
+}
+
+vec3 indirectDiffuse(Surface receiver) {
+    uint count=min(lightingOptions.words[1],8u);
+    if(!dualPanelOutput() || count==0u || receiver.diffuseWeight<=.001) return vec3(0.0);
+    vec3 axis=abs(receiver.normal.y)<.999 ? vec3(0,1,0) : vec3(1,0,0);
+    vec3 tangent=normalize(cross(axis,receiver.normal)),bitangent=cross(receiver.normal,tangent);
+    vec3 sum=vec3(0.0);
+    for(uint i=0u;i<count;++i) {
+        // A fixed cosine-weighted sequence: no frame-random seed, image accumulation or ghost history.
+        float radius=sqrt((float(i)+.5)/float(count)),angle=(float(i)+.5)*2.39996323;
+        vec3 direction=tangent*(radius*cos(angle))+bitangent*(radius*sin(angle))
+                +receiver.normal*sqrt(max(0.0,1.0-radius*radius));
+        payload.kind=1u; payload.instance=0xffffffffu;
+        vec3 origin=receiver.position+receiver.geometricNormal*.004;
+        traceBounce(origin,direction,uintBitsToFloat(lightingOptions.words[2]));
+        if(payload.instance!=0xffffffffu) {
+            Surface bounce=hitSurface(origin,direction);
+            sum+=bounce.albedo*bounce.diffuseWeight*incidentDiffuse(bounce);
+        }
+    }
+    return receiver.albedo*receiver.diffuseWeight*sum*(uintBitsToFloat(lightingOptions.words[3])/float(count));
+}
+
+#include "terrain_transport.glsl"
+
+void main() {
+    ivec2 pixel = ivec2(gl_LaunchIDEXT.xy), extent = lightingExtent(imageSize(outputImage));
+    if (any(greaterThanEqual(pixel, extent))) return;
+    float daylight = clamp(uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_SUN_INTENSITY_WORD]), 0.0, 1.0);
+    vec3 factor = vec3(1.0);
+    vec3 indirect=vec3(0.0);
+    float receiverDepth=0.0;
+    float atmosphereTransmittance=1.0;
+    bool nativeDielectricDecoration=false;
+    lightingMediumPath=gsCameraMediumPath();
+    lightingMediumValid=true;
+    {
+        vec3 origin = gsFrameCameraPosition();
+        vec3 direction = gsRayDirectionAtSample(vec2(pixel) + vec2(0.5), extent);
+        payload.instance = 0xffffffffu;
+        payload.kind = 0u;
+        traceRayEXT(sceneTlas, gl_RayFlagsNoOpaqueEXT, (lightingOptions.words[0]&64u)!=0u?0x10:0x1, 0, 0, 0, origin, 0.001, direction, 1.0e20, 0);
+        if (payload.instance != 0xffffffffu) {
+            TerrainPayload receiverHit=payload;
+            Surface receiver=hitSurface(origin,direction);
+            if(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_BOUNDARY_COUNT_WORD]>0u) {
+                lightingMediumPath=terrainPathTo(receiver.position);lightingMediumValid=true;payload=receiverHit;
+            }
+            if(geometryGuideOutput()) {
+                uint c=GPU_SCENE_FRAME_EXACT_CAMERA_TO_WORLD_WORD;
+                mat3 rotation=mat3(gsFrameVec3(c),gsFrameVec3(c+4u),gsFrameVec3(c+8u));
+                vec3 view=rotation*(receiver.position-origin);
+                uint p=GPU_SCENE_FRAME_EXACT_INVERSE_CLIP_FROM_VIEW_WORD;
+                mat4 inverseClip=transpose(mat4(
+                    vec4(gsFrameVec3(p),uintBitsToFloat(gsFrame.words[p+3u])),
+                    vec4(gsFrameVec3(p+4u),uintBitsToFloat(gsFrame.words[p+7u])),
+                    vec4(gsFrameVec3(p+8u),uintBitsToFloat(gsFrame.words[p+11u])),
+                    vec4(gsFrameVec3(p+12u),uintBitsToFloat(gsFrame.words[p+15u]))));
+                vec4 clip=inverse(inverseClip)*vec4(view,1.0);
+                receiverDepth=clamp(1.0-clip.z/clip.w,0.0,1.0);
+            }
+            uint instance = payload.instance;
+            uint mesh = gsMeshBase(gsInstanceMeshSlot(instance));
+            uint receiverMaterial=gsTriangleMaterialSlot(mesh,payload.primitive)*GPU_SCENE_MATERIAL_RECORD_WORDS;
+            uint receiverBlend=(gsMaterials.words[receiverMaterial+GPU_SCENE_MATERIAL_FLAGS_WORD]>>1u)&7u;
+            nativeDielectricDecoration=receiverBlend==GPU_SCENE_BLEND_MASKED
+                &&uintBitsToFloat(gsMaterials.words[receiverMaterial+GPU_SCENE_MATERIAL_TRANSMISSION_WORD])>0.0;
+            uvec3 indices = gsTriangleIndices(mesh, payload.primitive);
+            vec3 b = gsBarycentrics(payload.attributes);
+            // Captured terrain instances have identity rotation/scale and section-origin translation.
+            uint t = GPU_SCENE_INSTANCE_TRANSFORM_WORD;
+            vec3 translation = vec3(uintBitsToFloat(gsInstanceWord(instance, t + 3u)),
+                                    uintBitsToFloat(gsInstanceWord(instance, t + 7u)),
+                                    uintBitsToFloat(gsInstanceWord(instance, t + 11u)));
+            vec3 p0 = gsPosition(mesh, indices.x) + translation;
+            vec3 p1 = gsPosition(mesh, indices.y) + translation;
+            vec3 p2 = gsPosition(mesh, indices.z) + translation;
+            vec3 position = origin + direction * payload.distance;
+            vec3 normal = receiver.normal;
+            vec2 light = clamp(gsLightmapCoordinate(mesh, indices.x) * b.x
+                + gsLightmapCoordinate(mesh, indices.y) * b.y + gsLightmapCoordinate(mesh, indices.z) * b.z, 0.0, 1.0);
+            vec3 d0 = p0 - origin, d1 = p1 - origin, d2 = p2 - origin;
+            float spherical = dot(vec3(length(d0), length(d1), length(d2)), b);
+            float cylindrical = dot(vec3(max(length(d0.xz), abs(d0.y)), max(length(d1.xz), abs(d1.y)),
+                                         max(length(d2.xz), abs(d2.y))), b);
+            vec3 toSun = -normalize(gsFrameVec3(GPU_SCENE_FRAME_SUN_DIRECTION_WORD));
+            float blockLight = light.x, skyLight = light.y;
+            float visibility = max(0.0, terrainVisibility(instance));
+            float fog = max(fogAmount(spherical, GPU_SCENE_FRAME_FOG_SPHERICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_SPHERICAL_END_WORD),
+                            fogAmount(cylindrical, GPU_SCENE_FRAME_FOG_CYLINDRICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_CYLINDRICAL_END_WORD));
+            fog *= uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 3u]);
+            vec3 local = localLighting(position, normal, blockLight);
+            vec3 dynamic = dynamicLighting(position,normal);
+            vec3 directLocal=max(local,dynamic);
+            float influence=visibility*(1.0-fog);
+            // Keep native AO and shading. Replace its achromatic local contribution, then
+            // amplify native texture color for genuinely new illumination (held items, particles).
+            factor -= .75 * (vec3(blockLight)-min(directLocal,vec3(blockLight))) * influence;
+            // Native block light is already baked into the raster lightmap. Its straight-line
+            // RT bound can exceed that lightmap (water, corners, interpolation); treating the
+            // difference as a new lamp produces clipped white terrain. Only genuinely added
+            // dynamic emission uses the native-darkness amplification path.
+            factor += 12.0 * max(dynamic-vec3(blockLight),vec3(0.0)) * (1.0-blockLight) * influence;
+            // Preserve local block lighting and existing ambient/AO; replace only part of the direct sky contribution.
+            float direct = 0.55 * daylight * skyLight * (1.0 - blockLight) * visibility * (1.0 - fog);
+            if (direct > 0.001 && dot(normal, toSun) > 0.001) {
+                factor-=vec3(direct)*(vec3(1.0)-lightVisibility(position+normal*.003,toSun,1.0e20));
+            }
+            vec3 moon=vec3(uintBitsToFloat(dynamicLights.words[4]),uintBitsToFloat(dynamicLights.words[5]),uintBitsToFloat(dynamicLights.words[6]));
+            float moonlight=uintBitsToFloat(dynamicLights.words[7])*.18*skyLight*(1.0-blockLight)*influence;
+            if(moonlight>.001 && dot(normal,moon)>.001) {
+                factor-=vec3(moonlight)*vec3(.8,.9,1.0)*(vec3(1.0)-lightVisibility(position+normal*.003,moon,1.0e20));
+            }
+            indirect=indirectDiffuse(receiver)*influence;
+        }
+    }
+    vec4 optical=vec4(0);
+    if(opticalOutput()&&(lightingOptions.words[0]&64u)==0u) {
+        optical=terrainOptics(gsFrameCameraPosition(),gsRayDirectionAtSample(vec2(pixel)+vec2(.5),extent),uvec2(pixel));
+        // Cutout glass paint/frames are native foreground decoration, not a second
+        // opaque dielectric surface to shade over the original pixel artwork.
+        if(nativeDielectricDecoration) optical.a=0.0;
+        if(uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_DENSITY_WORD])>0.0) {
+            atmosphereTransmittance=cameraMediumTransmittance.r;
+            indirect=indirect*atmosphereTransmittance+cameraMediumSource;
+        }
+    }
+    if((lightingOptions.words[0]&16u)!=0u) factor=vec3(1.0);
+    imageStore(outputImage, pixel, vec4(encodeGain(factor), atmosphereTransmittance));
+    if(dualPanelOutput()) imageStore(outputImage,pixel+ivec2(extent.x,0),vec4(sqrt(clamp(indirect,0.0,1.0)),1.0));
+    if(geometryGuideOutput()) {
+        uint code=floatBitsToUint(receiverDepth);
+        imageStore(outputImage,pixel+ivec2(extent.x*2,0),vec4(uvec4(code,code>>8u,code>>16u,code>>24u)&255u)/255.0);
+    }
+    if(opticalOutput()) {
+        imageStore(outputImage,pixel+ivec2(extent.x*3,0),optical);
+    }
+}

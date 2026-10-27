@@ -16,6 +16,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            if (!Boolean.getBoolean("mcvulkanrt.verifyMixins") && !Boolean.getBoolean("mcvulkanrt.nativeResizeControl"))
+                TerrainBridge.prepare();
+        });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
             TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();

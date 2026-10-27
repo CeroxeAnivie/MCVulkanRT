@@ -87,6 +87,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 .temporalRendering(TemporalRenderingOptions.disabled()).build();
     }
 
+    @Override public void prepare() {
+        if (!Boolean.getBoolean("mcvulkanrt.disabled")) ensureRenderer();
+    }
+
     @Override public void render(TerrainFrame terrain, CameraFrame camera) {
         try(var owned=NativeTraversalScope.open()) { renderOwned(terrain,camera); }
     }
@@ -156,7 +160,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             deliveredFrames++;
             tracedFrames++;
-            if ((currentSequence & 63L) == 0) top.ceroxe.mcvulkanrt.RenderGpuTimingEvent.record(renderer, currentSequence);
+            if (currentSequence <= 8 || (currentSequence & 63L) == 0) top.ceroxe.mcvulkanrt.RenderGpuTimingEvent.record(renderer, currentSequence);
             lastCamera = camera; lastRevision = revision; lastEnvironment = environment; lastFog = fog; lastLightmap=nativeLightmap;lastLights = frameData;
             RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
             if (!reported) {

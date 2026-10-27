@@ -86,6 +86,7 @@ loom.runs.configureEach {
         if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
+        if (project.hasProperty('rtOnly')) vmArg '-Dmcvulkanrt.rtOnly=true'
         if (project.hasProperty('nativeResizeControl')) {
             vmArg '-Dmcvulkanrt.nativeResizeControl=true'
             vmArg '-Dmcvulkanrt.disabled=true'
@@ -136,6 +137,43 @@ tasks.register('nativeSmoke', Test) {
     maxHeapSize = '768m'
     useJUnitPlatform { includeTags 'native' }
     testLogging { events 'passed', 'failed'; showStandardStreams = true }
+}
+
+// Compile the mod's own shaders with Minecraft's shaderc during the build. The
+// compiler has no dependency on main output, so processResources stays acyclic.
+sourceSets {
+    shaderCompiler {
+        compileClasspath = configurations.compileClasspath
+        runtimeClasspath = output + configurations.runtimeClasspath
+    }
+}
+def shadowShaderOutput = layout.buildDirectory.dir('generated/shadowShaders')
+tasks.register('generateShadowShaders', JavaExec) {
+    dependsOn tasks.named('compileShaderCompilerJava')
+    classpath = sourceSets.shaderCompiler.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.shadercompiler.ShadowShaderCompiler'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+    inputs.dir('src/main/resources/assets/mcvulkanrt/rt')
+    inputs.files(configurations.runtimeClasspath)
+    outputs.dir(shadowShaderOutput)
+    args file('src/main/resources/assets/mcvulkanrt/rt').absolutePath,
+            shadowShaderOutput.get().asFile.absolutePath
+}
+sourceSets.main.resources.srcDir(shadowShaderOutput)
+tasks.named('processResources') { dependsOn tasks.named('generateShadowShaders') }
+tasks.named('sourcesJar') { dependsOn tasks.named('generateShadowShaders') }
+
+tasks.register('rendererStartupProbe', JavaExec) {
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererStartupProbe'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+tasks.register('terrainShaderCostProbe', JavaExec) {
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'top.ceroxe.mcvulkanrt.renderer.TerrainShaderCostProbe'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
 tasks.register('verifyRendererRuntime') {
