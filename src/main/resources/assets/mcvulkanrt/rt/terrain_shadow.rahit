@@ -27,11 +27,13 @@ void main() {
     }
     if ((flags & GPU_SCENE_FLAG_ACTIVE) == 0u) { ignoreIntersectionEXT; return; }
     uint blend = (flags >> 1u) & 0x7u;
+#ifndef MCVULKANRT_DISABLE_MEDIA
     if((payload.kind==3u || payload.kind==5u) && gsInstanceObjectMask(gl_InstanceCustomIndexEXT)!=0u
             && uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_TRANSMISSION_WORD])>0.0) {
         // The corresponding closed physical volume owns bulk absorption and its interfaces.
         ignoreIntersectionEXT;return;
     }
+#endif
     vec4 surfaceColor = gsUnpackRgba8(gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_WORD]);
     if (blend != GPU_SCENE_BLEND_OPAQUE) {
         uvec3 indices = gsTriangleIndices(mesh, gl_PrimitiveID);

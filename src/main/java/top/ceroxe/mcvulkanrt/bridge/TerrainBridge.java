@@ -59,7 +59,7 @@ public final class TerrainBridge {
         float daylight = sky.skybox == net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
                 ? Math.max(0, (float)Math.cos(angle)) * sky.rainBrightness : 0;
         float rain=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD?clamp(1-sky.rainBrightness):0;
-        var atmosphere=EnvironmentState.Medium.builder().extinction(.003f,.003f,.003f)
+        var atmosphere=top.ceroxe.mcvulkanrt.renderer.ShadowShaders.mediaDisabled()?EnvironmentState.Medium.vacuum():EnvironmentState.Medium.builder().extinction(.003f,.003f,.003f)
                 .scattering(.0027f,.0027f,.0027f).phaseAnisotropy(.55f).density(rain).build();
         environment = EnvironmentState.builder()
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))

@@ -44,6 +44,7 @@ public final class MediumScene {
     private int count;
     int count() {return count;}
     boolean synchronize(TerrainFrame frame,SceneTransaction.Builder transaction) {
+        if(ShadowShaders.mediaDisabled()) return false;
         var level=Minecraft.getInstance().level;
         if(level==null) return false;
         if(retained.isEmpty()) waterDefinition=waterDefinition(frame);

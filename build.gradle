@@ -49,6 +49,7 @@ fabricApi.configureTests {
     clearRunDirectory = false
 }
 loom.runs.configureEach {
+    if (project.hasProperty('disableMedia')) vmArg '-Dmcvulkanrt.mediaDisabled=true'
     if (project.hasProperty('referenceTraversal')) vmArg '-Dmcvulkanrt.referenceTraversal=true'
     vmArg "-Dmcvulkanrt.projectDir=${projectDir.absolutePath}"
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'

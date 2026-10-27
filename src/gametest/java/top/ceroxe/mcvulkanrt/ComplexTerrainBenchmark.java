@@ -194,6 +194,10 @@ final class ComplexTerrainBenchmark {
     }
 
     private static void measureMotionPair(ClientGameTestContext context, TestSingleplayerContext world) {
+        if (Boolean.getBoolean("mcvulkanrt.rtOnly")) {
+            measureMotion(context,true);
+            return;
+        }
         Position origin = context.computeOnClient(ComplexTerrainBenchmark::position);
         measureMotion(context, false);
         world.getServer().runOnServer(server -> {
@@ -327,7 +331,9 @@ final class ComplexTerrainBenchmark {
             vertices += section.mesh().vertexCount;
         }
         return "complete=" + terrain.complete() + ", meshes=" + terrain.sections().size()
-                + ", triangles=" + triangles + ", vertices=" + vertices;
+                + ", triangles=" + triangles + ", vertices=" + vertices
+                + ", mediaDisabled=" + top.ceroxe.mcvulkanrt.renderer.ShadowShaders.mediaDisabled()
+                + ", mediumVolumes=" + top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.mediumVolumes();
     }
     private static void waitSeconds(ClientGameTestContext context, int seconds) {
         RealtimeWindow.waitFor(java.time.Duration.ofSeconds(seconds));
