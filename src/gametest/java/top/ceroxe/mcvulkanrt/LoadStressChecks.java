@@ -51,7 +51,7 @@ final class LoadStressChecks {
         context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE && TerrainRenderer.featureParts()>0,1200);
         RealtimeWindow.waitFor(Duration.ofSeconds(5));
         checkPixels(context);
-        for(boolean rt:new boolean[]{false,true}) {
+        for(boolean rt:Boolean.getBoolean("mcvulkanrt.rtOnly")?new boolean[]{true}:new boolean[]{false,true}) {
             System.setProperty("mcvulkanrt.disabled",Boolean.toString(!rt));
             context.waitFor(client->RenderStatus.current().mode()==(rt?RenderStatus.Mode.ACTIVE:RenderStatus.Mode.DISABLED),600);
             context.runOnClient(client->{ticks=0;heapPeak=0;particlesPeak=0;partsPeak=0;running=true;FrameProbe.start(rt,true);});

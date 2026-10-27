@@ -35,7 +35,8 @@ GsMediumPath terrainPathTo(vec3 position) {
     vec3 direction=delta/remaining;
     [[dont_unroll]] for(uint event=0u;event<32u&&remaining>.003;event++) {
         payload.kind=6u;payload.instance=GS_INVALID_SLOT;
-        traceRayEXT(sceneTlas,gl_RayFlagsNoOpaqueEXT,8,0,0,0,origin,.001,direction,remaining-.002,0);
+        // Closed medium volumes have active, double-sided, untextured boundaries.
+        traceRayEXT(sceneTlas,gl_RayFlagsOpaqueEXT,8,0,0,0,origin,.001,direction,remaining-.002,0);
         if(payload.instance==GS_INVALID_SLOT) break;
         path=gsCrossMediumBoundary(path,terrainMediumHit());
         if(path.depth>GS_MEDIUM_PATH_CAPACITY) break;
@@ -44,6 +45,17 @@ GsMediumPath terrainPathTo(vec3 position) {
     return path;
 }
 vec3 terrainMediumVisibility(vec3 origin,vec3 direction,float maximumDistance) {
+    uint queryMask=0xeu;
+    if(!referenceTraversal()) {
+        // Mask 4 contains only surfaces proven opaque over every animation frame.
+        // Such a blocker makes the complete medium/translucency product zero,
+        // regardless of intersection order; reject it before building a path.
+        payload.instance=0u;payload.kind=5u;
+        traceRayEXT(sceneTlas,gl_RayFlagsOpaqueEXT|gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,
+                4,0,0,0,origin,.001,direction,max(maximumDistance,.0011),0);
+        if(payload.instance!=GS_INVALID_SLOT) return vec3(0);
+        queryMask=0xau;
+    }
     GsMediumPath path=lightingMediumPath;
     vec3 transmission=vec3(1);
     float remaining=maximumDistance;
@@ -52,7 +64,7 @@ vec3 terrainMediumVisibility(vec3 origin,vec3 direction,float maximumDistance) {
     uint events=clamp(gsFrame.words[GPU_SCENE_FRAME_OPTICAL_MAX_EVENTS_WORD],1u,32u);
     [[dont_unroll]] for(uint event=0u;event<events;event++) {
         payload.kind=5u;payload.instance=GS_INVALID_SLOT;
-        traceRayEXT(sceneTlas,gl_RayFlagsNoOpaqueEXT,0xe,0,0,0,origin,.001,direction,max(remaining,.0011),0);
+        traceRayEXT(sceneTlas,gl_RayFlagsNoOpaqueEXT,queryMask,0,0,0,origin,.001,direction,max(remaining,.0011),0);
         TerrainPayload hit=payload;
         float distance=hit.instance==GS_INVALID_SLOT?remaining:hit.distance;
         GsMediumCoefficients medium=gsCurrentMedium(path);
@@ -98,8 +110,8 @@ vec3 terrainMediumSource(GsMediumPath path,vec3 origin,vec3 direction,float dist
             float daylight=uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_SUN_INTENSITY_WORD]);
             if(daylight>.001) incident+=gsFrameVec3(GPU_SCENE_FRAME_SUN_COLOR_WORD)*daylight*terrainPhase(dot(sun,-direction),medium.g)
                     *lightVisibility(position,sun,uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_MAX_DISTANCE_WORD]));
-            incident+=max(localLighting(position,direction,0.0),localLighting(position,-direction,0.0))/(4.0*GS_PI);
-            incident+=max(dynamicLighting(position,direction),dynamicLighting(position,-direction))/(4.0*GS_PI);
+            incident+=localLighting(position,direction,0.0,true)/(4.0*GS_PI);
+            incident+=dynamicLighting(position,direction,true)/(4.0*GS_PI);
             integrated+=exp(-extinction*t)*scattering*incident*interval;
         }
         vec3 emissionIntegral=mix(vec3(distance),(vec3(1)-exp(-extinction*distance))/max(extinction,vec3(1e-8)),greaterThan(extinction,vec3(1e-8)));
@@ -160,7 +172,11 @@ vec3 terrainOpticalPath(vec3 origin,vec3 direction,GsMediumPath path,uvec2 pixel
         if(hit.instance==GS_INVALID_SLOT) {
             radiance+=throughput*gsFrameVec3(GPU_SCENE_FRAME_SKY_COLOR_WORD)*(split?1.0:.5);break;
         }
-        payload=hit;Surface surface=hitSurface(origin,direction);GpuScenePayload boundary=terrainMediumHit();
+        payload=hit;GpuScenePayload boundary=terrainMediumHit();
+        // This contribution is discarded unless an actual interface participated.
+        // Keep the camera-medium integral above, avoid unused surface/GI work.
+        if(!participated && boundary.mediumBoundary.w==0u) break;
+        Surface surface=hitSurface(origin,direction);
         if(boundary.mediumBoundary.w==0u) {
             lightingMediumPath=path;lightingMediumValid=true;
             radiance+=throughput*terrainOpticalSurface(surface,hit.instance,hit.primitive,hit.attributes)*(split?1.0:.5);break;
@@ -224,6 +240,7 @@ vec4 terrainOptics(vec3 origin,vec3 direction,uvec2 pixel) {
             bool participated;
             vec3 contribution=terrainOpticalPath(origin,direction,gsCameraMediumPath(),pixel,sampleIndex,branch,participated);
             if(participated) {sum+=contribution;anyMedium=true;}
+            else if(sampleIndex==0u && branch==0u) return vec4(0);
         }
     }
     return anyMedium?vec4(terrainLinearToSrgb(clamp(sum/float(samples),vec3(0),vec3(1))),1):vec4(0);
