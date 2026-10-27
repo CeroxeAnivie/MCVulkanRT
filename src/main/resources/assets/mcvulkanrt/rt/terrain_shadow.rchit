@@ -10,5 +10,4 @@ void main() {
     payload.primitive = gl_PrimitiveID;
     payload.attributes = hitAttributes;
     payload.distance = gl_HitTEXT;
-    payload.backFace=gl_HitKindEXT==gl_HitKindBackFacingTriangleEXT?1u:0u;
 }

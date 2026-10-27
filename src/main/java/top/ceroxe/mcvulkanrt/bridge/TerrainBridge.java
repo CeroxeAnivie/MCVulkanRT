@@ -58,13 +58,10 @@ public final class TerrainBridge {
         float angle = sky.sunAngle;
         float daylight = sky.skybox == net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
                 ? Math.max(0, (float)Math.cos(angle)) * sky.rainBrightness : 0;
-        float rain=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD?clamp(1-sky.rainBrightness):0;
-        var atmosphere=top.ceroxe.mcvulkanrt.renderer.ShadowShaders.mediaDisabled()?EnvironmentState.Medium.vacuum():EnvironmentState.Medium.builder().extinction(.003f,.003f,.003f)
-                .scattering(.0027f,.0027f,.0027f).phaseAnisotropy(.55f).density(rain).build();
         environment = EnvironmentState.builder()
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))
                 .ambientIntensity(.25f).sunDirection((float)Math.sin(angle), -(float)Math.cos(angle), 0)
-                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).cameraMedium(atmosphere).build();
+                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).build();
         float moonAngle=sky.moonAngle;
         float phase=(1f+(float)Math.cos(sky.moonPhase.index()*Math.PI/4))*.5f;
         float moonlight=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD

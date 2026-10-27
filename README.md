@@ -1,8 +1,10 @@
+> 当前为 V8 介质重写前的删除检查点：旧 RT 介质模块已移除，新实现尚未加入。V7 完整代码和删除前诊断代码均保存在 Git；下文 V7 验收记录是历史结果。本次是唯一一次整体删除，后续禁止再次删掉重来。范围与验证见 [删除检查点](validation/v8-medium-removal.md)。
+
 # MCVulkanRT 0.8.0 development
 
 Minecraft 26.2 客户端 Fabric Mod，通过本地 RTRendererAPI 6.0.4 增加硬件光追直接光、遮挡与一跳漫反射间接光。普通画面、输入、菜单和动态区块选择仍由 Minecraft 负责。
 
-V7 已完成人工功能验收，完整源码保存在提交 `b0c9634e`。V8 只推进性能优化，当前先解决初始化：自定义 RT 着色器在构建时编译并打包，窗口就绪后预初始化。材质、光照和介质 GLSL 保持 V7 算法；同场景原版两倍以内的帧耗时目标尚未完成。详见 [启动检查点](validation/v8-startup.md)。
+V7 已完成人工功能验收，完整源码保存在提交 `b0c9634e`。删除前诊断状态保存在 `3d852069`。当前按用户要求移除了旧 RT 介质实现，尚未加入新实现；普通照明链路继续保留。同场景原版两倍以内的帧耗时目标尚未完成。此前启动工作见 [启动检查点](validation/v8-startup.md)。
 
 ## 功能范围
 
@@ -13,7 +15,7 @@ V7 已完成人工功能验收，完整源码保存在提交 `b0c9634e`。V8 只
 - 方块及持续存在的动态光源强度/颜色变化采用100ms有限过渡，快速切换从当前值继续；位置不延迟，卸载和消失对象立即退场。粒子按原生自亮曲线、实际quad面积、alpha及出生/结束包络决定功率；自亮不再等同房间级点灯。图层alpha只调能量，动态RGB以浮点功率上传，避免低亮度取整台阶。完整捕获无候选灯时不误用旧 lightmap。
 - 第三版性能证据保留在 [validation/v3-0.3.1](validation/v3-0.3.1)，当前性能工作尚未达到同场景原版两倍以内，不把旧数字当作当前测量。
 
-原版仍绘制粒子、透明流体及混合层；物理介质路径另取真实 block/fluid 状态构造闭合体积，不能把开放区块表面当成封闭介质。V8 最终人工验收场景将在性能收口后重新构建。
+原版仍绘制粒子、透明流体及混合层。当前没有额外 RT 介质体积、折射或体积散射。已有人工场景数据保留作为后续覆盖清单，当前不能用于宣称介质功能通过验收。
 
 ## 人工验收
 
@@ -58,7 +60,7 @@ home进入第7项固定灵魂火把，随后为固定四格重生锚、固定暖
 
 ## 实现与边界
 
-原生输出保持原生尺寸。RT采样默认宽高各除以2，通过实际 RT receiver 与原版深度配对重建直接光增益和间接光。当前四面板传递直接光/大气透射、线性间接光、receiver 深度和光学传输；GI只在线性空间相加。光学面板的整像素合成仍有正确性和清晰度待验收，不能将原生输出尺寸等同于所有折射细节保持原版。
+原生输出保持原生尺寸。RT采样默认宽高各除以2，通过实际 RT receiver 与原版深度配对重建直接光增益和间接光。当前三个面板传递直接光增益、线性间接光和 receiver 深度；GI只在线性空间相加。
 
 使用公开 SceneShaderProgram、SceneTransaction、shaderData 和 VulkanFrameInterop，不修改API发布物；使用一个绑定API 5.0.0内部TLAS实例编码入口的Mixin，按拥有线程作用域和专用mask标记，只为跨全部动画帧证明不透明的实例设置硬件FORCE_OPAQUE。主视线仍强制执行可见性/裁切判断。升级API前必须重跑该入口的真实客户端回归。Windows OpenGL主路径匹配显示/RT GPU UUID，通过external memory/semaphore与GPU copy交付；CPU交付作为能力不足时降级。校验帧sequence、修订和尺寸；退出先退休consumer lease，再关闭renderer。输入不完整时保留原版帧，故障明确显示回退。
 
@@ -80,7 +82,6 @@ Java25、Fabric Loader0.20.1、Fabric API0.161.0+26.2。Gradle单worker/1GiB堆�
 gradlew.bat build
 gradlew.bat nativeSmoke
 gradlew.bat runClientGameTest -PsceneGeometryTest
-gradlew.bat runClientGameTest -PmediumLightingTest
 gradlew.bat runClient -PmanualPlay
 ~~~
 
@@ -88,7 +89,7 @@ gradlew.bat runClient -PmanualPlay
 
 JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认16）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
 
-`LightingQuality.current/set/update` 提供线程安全的运行时质量快照，可供后续 UI 调节阴影精度、GI 样本/距离/强度、完整 `MediumTransportOptions` 和离屏实体距离。默认 `BALANCED` 为阴影宽高各除2、GI 2样本/6格/0.35、API平衡介质选项和32格实体距离；改值后下一帧接收新快照。
+`LightingQuality.current/set/update` 提供线程安全的运行时质量快照，可供后续 UI 调节阴影精度、GI 样本/距离/强度 和离屏实体距离。默认 `BALANCED` 为阴影宽高各除2、GI 2样本/6格/0.35和32格实体距离；改值后下一帧接收新快照。
 
 HUD显示接管状态、MC实际FPS、RT接入耗时、原生/采样尺寸、近期慢帧及区块队列。RT耗时包含同步和交付，不能当作纯GPU时间；暂停菜单或静止成绩不能代表移动性能。测试结论与失败留痕见 [VALIDATION.md](VALIDATION.md)。
 

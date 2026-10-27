@@ -63,7 +63,6 @@ public final class ClientBlockLights {
     }
 
     public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
-        top.ceroxe.mcvulkanrt.renderer.MediumScene.changed(position);
         if (level == world) {
             var emission = EmissionMaterials.block(state);
             INDEX.setSmooth(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb(), System.nanoTime());
@@ -101,5 +100,5 @@ public final class ClientBlockLights {
         }
     }
 
-    public static void reset() { world = null; chunks.clear(); pending.clear(); INDEX.clear(); top.ceroxe.mcvulkanrt.renderer.MediumScene.clearChanges(); }
+    public static void reset() { world = null; chunks.clear(); pending.clear(); INDEX.clear(); }
 }
