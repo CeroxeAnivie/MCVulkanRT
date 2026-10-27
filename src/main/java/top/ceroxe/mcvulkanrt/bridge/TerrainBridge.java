@@ -33,12 +33,15 @@ public final class TerrainBridge {
     private static DistanceFogState fog = DistanceFogState.disabled();
 
     public interface Sink extends AutoCloseable {
+        default void prepare() {}
         void render(TerrainFrame terrain, CameraFrame camera);
         void renderHands(TerrainFrame terrain, CameraFrame camera, FeatureGeometry.Frame hands);
         @Override void close();
     }
     private TerrainBridge() {}
     public static void install(Sink value) { close(); sink = value; }
+    /** Called after the native window/context exists, before a world needs RT. */
+    public static void prepare() { if (sink != null) sink.prepare(); }
     public static void projection(Matrix4fc value) { finalProjection = new Matrix4f(value); projectionSequence++; }
     public static void handProjection(Matrix4fc value) { handProjection=new Matrix4f(value); }
     public static void beginHand(CameraRenderState state) {
@@ -110,7 +113,12 @@ public final class TerrainBridge {
     public static void endSelection() { frame = new TerrainFrame(++frameSequence, complete, selected); }
     public static void afterOpaque() {
         var client = Minecraft.getInstance();
-        if (client.level != world) { world = client.level; frame = null; if (sink != null) sink.close(); }
+        if (client.level != world) {
+            // The initial null -> world transition has no old scene to retire.
+            // Keep the renderer already prepared while the main menu/world loaded.
+            if (world != null && sink != null) sink.close();
+            world = client.level; frame = null;
+        }
         if (sink == null) return;
         if (frame == null || !frame.complete() || camera == null || client.level == null) {
             RenderStatus.waiting("等待完整场景"); return;

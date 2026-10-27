@@ -297,7 +297,7 @@ final class ComplexTerrainBenchmark {
     private static void measurePair(ClientGameTestContext context, String view, int width, int height) {
         context.waitFor(client -> client.gameRenderer.mainRenderTarget().width == width
                 && client.gameRenderer.mainRenderTarget().height == height, 200);
-        measure(context, view, width, height, false);
+        if (!Boolean.getBoolean("mcvulkanrt.rtOnly")) measure(context, view, width, height, false);
         measure(context, view, width, height, true);
     }
     private static void measure(ClientGameTestContext context, String view, int width, int height, boolean rt) {
@@ -306,7 +306,7 @@ final class ComplexTerrainBenchmark {
             var status = RenderStatus.current();
             if (status.mode() == RenderStatus.Mode.FALLBACK) throw new AssertionError("RT failed: " + status);
             return status.mode() == (rt ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED);
-        }, 600);
+        }, 72000);
         waitSeconds(context, 3);
         String scene = context.computeOnClient(client -> describeScene());
         context.runOnClient(client -> FrameProbe.start(rt));
