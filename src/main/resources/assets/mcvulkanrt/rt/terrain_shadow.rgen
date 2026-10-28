@@ -485,5 +485,5 @@ void main() {
         uint code=floatBitsToUint(receiverDepth);
         imageStore(outputImage,pixel+ivec2(extent.x*2,0),vec4(uvec4(code,code>>8u,code>>16u,code>>24u)&255u)/255.0);
     }
-    if(mediumOutput()) imageStore(outputImage,pixel+ivec2(extent.x*3,0),optical);
+    if(opticalPanelOutput()) imageStore(outputImage,pixel+ivec2(extent.x*3,0),optical);
 }

@@ -54,7 +54,26 @@ final class LightingQualityTest {
         assertSame(world,LightingOptions.production(base,false));assertSame(hand,LightingOptions.production(base,true));
         assertSame(worldData,scene.options(world,base.mediumTransport()));assertSame(handData,scene.options(hand,base.mediumTransport()));
         var changed=base.withMediumTransport(base.mediumTransport().withOpticalSamples(3).withScatteringSteps(12).withMaxInterfaceEvents(24));
-        var data=scene.options(LightingOptions.production(changed),changed.mediumTransport()).bytes();
+        var data=top.ceroxe.mcvulkanrt.medium.MediumScene.pack(LightingOptions.production(changed),changed.mediumTransport(),
+                java.util.List.of(top.ceroxe.mcvulkanrt.medium.MediumProfile.AIR),0).bytes();
         assertEquals(24,data.getInt(24));assertEquals(12,data.getInt(28));assertEquals(3,data.getInt(36));
+    }
+    @Test void disabledMediaKeepsLatestPanelLayoutWithoutCaptureOrSceneUploads() {
+        if (top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled()) return;
+        var world=LightingOptions.production(LightingQuality.BALANCED,false);
+        var hand=LightingOptions.production(LightingQuality.BALANCED,true);
+        var scene=new top.ceroxe.mcvulkanrt.medium.MediumScene();
+        assertEquals(0,world.bytes().getInt(0)&128);
+        assertEquals(2048,world.bytes().getInt(0)&2048);
+        assertEquals(64,hand.bytes().getInt(0)&64);
+        assertSame(world,scene.options(world,LightingQuality.BALANCED.mediumTransport()));
+        assertSame(hand,scene.options(hand,LightingQuality.BALANCED.mediumTransport()));
+        top.ceroxe.mcvulkanrt.medium.MediumWorld.register();
+        top.ceroxe.mcvulkanrt.medium.MediumWorld.prepareFrame();
+        assertTrue(top.ceroxe.mcvulkanrt.medium.MediumWorld.hasSnapshot());
+        assertTrue(top.ceroxe.mcvulkanrt.medium.MediumWorld.ready());
+        assertEquals(0,top.ceroxe.mcvulkanrt.medium.MediumWorld.pending());
+        assertEquals(0,top.ceroxe.mcvulkanrt.medium.MediumWorld.statistics().triangles());
+        assertFalse(scene.synchronize(top.ceroxe.rt.renderer.api.SceneTransaction.builder(1)));
     }
 }

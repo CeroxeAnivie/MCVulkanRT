@@ -15,6 +15,7 @@ public final class MediumScene {
     private final Options[] options=new Options[2];
     public int count() {return resident.size();}
     public boolean synchronize(SceneTransaction.Builder transaction) {
+        if (!MediumWorld.enabled()) return false;
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.MEDIUM_SYNC)) {
         if(seen==MediumWorld.revision()) return false;
         var current=MediumWorld.meshes();boolean changed=false;
@@ -39,6 +40,7 @@ public final class MediumScene {
         }
     }
     public ResourceData options(ResourceData lighting,MediumTransportOptions quality) {
+        if (!MediumWorld.enabled()) return lighting;
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.OPTIONS)) {
         int slot=(lighting.bytes().getInt(0)&64)!=0?1:0;var previous=options[slot];
         if(previous!=null&&previous.lighting==lighting&&previous.quality.equals(quality)&&previous.revision==seen) return previous.packed;

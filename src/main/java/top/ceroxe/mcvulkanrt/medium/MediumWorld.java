@@ -20,6 +20,10 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Client-thread capture; unchanged sections never rescan. Work is queued and budgeted, including meshes. */
 public final class MediumWorld {
+    // This acceptance branch keeps the complete implementation but starts without medium transport.
+    private static final boolean ENABLED = !Boolean.parseBoolean(System.getProperty(
+            "mcvulkanrt.disableMedia", "true"));
+    public static boolean enabled() { return ENABLED; }
     private static final Long2ObjectOpenHashMap<LevelChunk> chunks=new Long2ObjectOpenHashMap<>();
     private static final Long2ObjectOpenHashMap<Section> sections=new Long2ObjectOpenHashMap<>();
     private static final Long2ObjectOpenHashMap<MediumGeometry.Geometry> meshes=new Long2ObjectOpenHashMap<>();
@@ -51,7 +55,7 @@ public final class MediumWorld {
     public static long revision() {return revision;}
     public static boolean ready() {return scans.isEmpty()&&captures.isEmpty()&&rebuilds.isEmpty()&&meshing==null;}
     public static int pending() {return scans.size()+captures.size()+rebuilds.size()+(meshing==null?0:1);}
-    public static boolean hasSnapshot() {return published;}
+    public static boolean hasSnapshot() {return !ENABLED || published;}
     public static Map<Long,MediumGeometry.Geometry> meshes() {return publishedMeshes;}
     public static List<MediumProfile> profiles() {return publishedProfiles;}
     public record Statistics(int sections,int interfaces,long triangles,int profiles,int cachedCells,int pending,long ownedArrayBytes) {}
@@ -62,6 +66,7 @@ public final class MediumWorld {
         return new Statistics(sections.size(),publishedMeshes.size(),triangles,publishedProfiles.size(),cells.size(),pending(),bytes);
     }
     public static void register() {
+        if (!ENABLED) return;
         ClientChunkEvents.CHUNK_LOAD.register((level,chunk)->{
             if(world!=level) {reset();world=level;}
             chunks.put(chunkKey(chunk.getPos().x(),chunk.getPos().z()),chunk);
@@ -84,6 +89,7 @@ public final class MediumWorld {
         ClientPlayConnectionEvents.DISCONNECT.register((handler,client)->reset());
     }
     public static void changed(ClientLevel level,BlockPos pos) {
+        if (!ENABLED) return;
         if(level!=world) return;
         for(int x=(pos.getX()-1)>>4;x<=(pos.getX()+1)>>4;x++)
             for(int y=(pos.getY()-1)>>4;y<=(pos.getY()+1)>>4;y++)
@@ -103,7 +109,7 @@ public final class MediumWorld {
         rebuilds.add(SectionPos.asLong(x,y,z-1));rebuilds.add(SectionPos.asLong(x,y,z+1));
     }
     /** Render-thread capture only; immutable CPU geometry jobs never touch the live Minecraft world. */
-    public static void prepareFrame() {advance(published?250_000:1_000_000);}
+    public static void prepareFrame() {if (ENABLED) advance(published?250_000:1_000_000);}
     private static void advance(long budget) {
         if(world==null||ready()) return;
         try(var phase=new RenderPhaseEvent("medium-capture")) {
