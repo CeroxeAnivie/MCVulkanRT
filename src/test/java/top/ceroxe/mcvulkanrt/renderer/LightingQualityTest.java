@@ -46,4 +46,15 @@ final class LightingQualityTest {
         assertThrows(NullPointerException.class, () -> LightingQuality.update(value -> null));
         assertNotNull(LightingQuality.current());
     }
+    @Test void opticalControlsAreDynamicAndWorldAndHandOptionsRetainSeparateSnapshots() {
+        var scene=new top.ceroxe.mcvulkanrt.medium.MediumScene();
+        var base=LightingQuality.BALANCED;
+        var world=LightingOptions.production(base,false);var hand=LightingOptions.production(base,true);
+        var worldData=scene.options(world,base.mediumTransport());var handData=scene.options(hand,base.mediumTransport());
+        assertSame(world,LightingOptions.production(base,false));assertSame(hand,LightingOptions.production(base,true));
+        assertSame(worldData,scene.options(world,base.mediumTransport()));assertSame(handData,scene.options(hand,base.mediumTransport()));
+        var changed=base.withMediumTransport(base.mediumTransport().withOpticalSamples(3).withScatteringSteps(12).withMaxInterfaceEvents(24));
+        var data=scene.options(LightingOptions.production(changed),changed.mediumTransport()).bytes();
+        assertEquals(24,data.getInt(24));assertEquals(12,data.getInt(28));assertEquals(3,data.getInt(36));
+    }
 }

@@ -48,8 +48,9 @@ public final class GpuFrameCopy implements AutoCloseable {
     }
 
     public void copy(GpuFrameLease lease, int destination) {
+        top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.imports(imports.size(),pending.size());
         boolean queued = false;
-        try (var stack = MemoryStack.stackPush()) {
+        try (var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.EXTERNAL_COPY);var gpuDiagnostic=top.ceroxe.mcvulkanrt.diagnostics.GlCosts.begin(2);var stack = MemoryStack.stackPush()) {
             var d = lease.descriptor();
             if (d.width() != width || d.height() != height || d.format().value() != VK10.VK_FORMAT_R8G8B8A8_UNORM
                     || d.imageType().value() != VK10.VK_IMAGE_TYPE_2D || d.imageTiling().value() != VK10.VK_IMAGE_TILING_OPTIMAL
@@ -115,6 +116,7 @@ public final class GpuFrameCopy implements AutoCloseable {
 
     private static Imported importImage(GpuFrameLease.FrameDescriptor d, long handle,
             GpuFrameLease.ExportedNativeHandle<GpuFrameLease.VulkanMemoryHandleType> owner) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.IMAGE_IMPORT)) {
         int memory = glCreateMemoryObjectsEXT(), texture = 0;
         try {
             glMemoryObjectParameteriEXT(memory, GL_DEDICATED_MEMORY_OBJECT_EXT, d.dedicatedAllocation() ? GL_TRUE : GL_FALSE);
@@ -131,6 +133,8 @@ public final class GpuFrameCopy implements AutoCloseable {
             if (texture != 0) glDeleteTextures(texture);
             glDeleteMemoryObjectsEXT(memory);
             throw failure;
+        }
+
         }
     }
 

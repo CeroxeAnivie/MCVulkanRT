@@ -9,8 +9,15 @@ import top.ceroxe.mcvulkanrt.FrameTimings;
 
 @Mixin(Minecraft.class)
 abstract class FrameTimingsMixin {
+    @Inject(method = "runTick", at = @At("HEAD"))
+    private void costFrameBegin(boolean advanceGameTime, CallbackInfo ci) {
+        if(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.AVAILABLE)
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.beginFrame();
+    }
     @Inject(method = "runTick", at = @At("RETURN"))
     private void frameCompleted(boolean advanceGameTime, CallbackInfo ci) {
+        if(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.AVAILABLE)
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.endFrame();
         if (Minecraft.getInstance().level == null) FrameTimings.reset();
         else FrameTimings.completed();
     }

@@ -58,10 +58,13 @@ public final class TerrainBridge {
         float angle = sky.sunAngle;
         float daylight = sky.skybox == net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
                 ? Math.max(0, (float)Math.cos(angle)) * sky.rainBrightness : 0;
+        float rain=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD?clamp(1-sky.rainBrightness):0;
+        var atmosphere=EnvironmentState.Medium.builder().extinction(.003f,.003f,.003f)
+                .scattering(.0027f,.0027f,.0027f).density(rain).phaseAnisotropy(.55f).build();
         environment = EnvironmentState.builder()
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))
                 .ambientIntensity(.25f).sunDirection((float)Math.sin(angle), -(float)Math.cos(angle), 0)
-                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).build();
+                .sunRadiance(1f, .95f, .85f).sunIntensity(daylight).cameraMedium(atmosphere).build();
         float moonAngle=sky.moonAngle;
         float phase=(1f+(float)Math.cos(sky.moonPhase.index()*Math.PI/4))*.5f;
         float moonlight=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
@@ -109,6 +112,7 @@ public final class TerrainBridge {
     }
     public static void endSelection() { frame = new TerrainFrame(++frameSequence, complete, selected); }
     public static void afterOpaque() {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.BRIDGE)) {
         var client = Minecraft.getInstance();
         if (client.level != world) {
             // The initial null -> world transition has no old scene to retire.
@@ -117,16 +121,19 @@ public final class TerrainBridge {
             world = client.level; frame = null;
         }
         if (sink == null) return;
-        if (frame == null || !frame.complete() || camera == null || client.level == null) {
-            RenderStatus.waiting("等待完整场景"); return;
-        }
         try {
+            if(!handPass) top.ceroxe.mcvulkanrt.medium.MediumWorld.prepareFrame();
+            if (frame == null || !frame.complete() || camera == null || client.level == null) {
+                RenderStatus.waiting("等待完整场景"); return;
+            }
             if(handPass) sink.renderHands(frame,camera,FeatureGeometry.snapshot());
             else sink.render(frame, camera);
         }
         catch (RuntimeException | LinkageError failure) {
             MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure); close();
             RenderStatus.failed();
+        }
+
         }
     }
     public static void reset() {

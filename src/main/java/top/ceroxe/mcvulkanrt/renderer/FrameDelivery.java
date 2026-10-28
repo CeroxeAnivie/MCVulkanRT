@@ -58,6 +58,7 @@ public final class FrameDelivery {
             long retryNanos = 50_000L;
             long spinUntil = System.nanoTime() + SPIN_BUDGET_NANOS;
             while (System.nanoTime() < deadline) {
+                top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.completionPoll();
                 retire.run();
                 if (interop.pollLatestFrame() instanceof VulkanFrameInterop.FrameAvailable available) {
                     var lease = available.lease();
@@ -116,6 +117,7 @@ public final class FrameDelivery {
         long retryNanos = 50_000L;
         long spinUntil = System.nanoTime() + SPIN_BUDGET_NANOS;
         while (true) {
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.admissionPoll();
             retire.run();
             var attempt = renderer.trySubmit(request);
             if (attempt instanceof Renderer.FrameSubmitted submitted) return submitted.submission();
@@ -130,7 +132,9 @@ public final class FrameDelivery {
     private static void pause(long nanos) throws InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException("RT delivery interrupted");
         // Each provider poll also advances residency/retirement. Avoid rescanning the scene at 20kHz.
+        long diagnosticStart=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.sampled()?System.nanoTime():0;
         java.util.concurrent.locks.LockSupport.parkNanos(nanos);
+        if(diagnosticStart!=0) top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.pause(System.nanoTime()-diagnosticStart,false);
     }
     private static void pause(long nanos, long spinUntil) throws InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException("RT delivery interrupted");
@@ -138,5 +142,6 @@ public final class FrameDelivery {
         if (now >= spinUntil) { pause(nanos); return; }
         long until = Math.min(spinUntil, now + nanos);
         do { Thread.onSpinWait(); } while (System.nanoTime() < until);
+        top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.pause(System.nanoTime()-now,true);
     }
 }

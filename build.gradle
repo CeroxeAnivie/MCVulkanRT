@@ -49,6 +49,12 @@ fabricApi.configureTests {
     clearRunDirectory = false
 }
 loom.runs.configureEach {
+    // Development clients capture diagnostics on their next launch. Distributed mod stays opt-in.
+    if (!project.hasProperty('disableRenderDiagnostics')) {
+        vmArg '-Dmcvulkanrt.costDiagnostics=true'
+        vmArg "-Dmcvulkanrt.costSampleStride=${project.findProperty('costSampleStride') ?: '16'}"
+        vmArg '-Dtop.ceroxe.rt.takeoverFlightRecorder.enabled=true'
+    }
     if (project.hasProperty('referenceTraversal')) vmArg '-Dmcvulkanrt.referenceTraversal=true'
     vmArg "-Dmcvulkanrt.projectDir=${projectDir.absolutePath}"
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
@@ -82,6 +88,9 @@ loom.runs.configureEach {
         if (project.hasProperty('coloredLightTest')) vmArg '-Dmcvulkanrt.coloredLightTest=true'
         if (project.hasProperty('sceneGeometryTest')) vmArg '-Dmcvulkanrt.sceneGeometryTest=true'
         if (project.hasProperty('playerLightingTest')) vmArg '-Dmcvulkanrt.playerLightingTest=true'
+        if (project.hasProperty('labelledMediumTest')) vmArg '-Dmcvulkanrt.labelledMediumTest=true'
+        if (project.hasProperty('mediumCostProfile')) vmArg '-Dmcvulkanrt.mediumCostProfile=true'
+        if (project.hasProperty('opticalSegmentProfile')) vmArg '-Dmcvulkanrt.opticalSegmentProfile=true'
         if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
@@ -141,9 +150,20 @@ tasks.register('nativeSmoke', Test) {
 // Compile the mod's own shaders with Minecraft's shaderc during the build. The
 // compiler has no dependency on main output, so processResources stays acyclic.
 sourceSets {
+    costTools { }
     shaderCompiler {
         compileClasspath = configurations.compileClasspath
         runtimeClasspath = output + configurations.runtimeClasspath
+    }
+}
+tasks.register('renderCostReport', JavaExec) {
+    description = 'Stream bounded render-cost JFR evidence into sorted CPU/GPU/state reports without expanding the recording to JSON.'
+    dependsOn tasks.named('compileCostToolsJava')
+    classpath = sourceSets.costTools.runtimeClasspath
+    mainClass = 'RenderCostReport'
+    doFirst {
+        if (!project.hasProperty('costRecording')) throw new GradleException('Pass -PcostRecording=<diagnostic folder or render-cost.jfr>')
+        args project.property('costRecording').toString()
     }
 }
 def shadowShaderOutput = layout.buildDirectory.dir('generated/shadowShaders')

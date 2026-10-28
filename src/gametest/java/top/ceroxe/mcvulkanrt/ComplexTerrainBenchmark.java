@@ -36,7 +36,7 @@ final class ComplexTerrainBenchmark {
     }
     static void run(ClientGameTestContext context) {
         String previousDisabled = System.getProperty("mcvulkanrt.disabled");
-        System.setProperty("mcvulkanrt.disabled", "true");
+        System.setProperty("mcvulkanrt.disabled", Boolean.toString(!Boolean.getBoolean("mcvulkanrt.rtOnly")));
         context.runOnClient(client -> {
             if (VISIBLE_MOTION) {
                 org.lwjgl.glfw.GLFW.glfwShowWindow(client.getWindow().handle());
@@ -68,6 +68,12 @@ final class ComplexTerrainBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if(Boolean.getBoolean("mcvulkanrt.mediumCostProfile")) {
+                    profileMediumCost(context);return;
+                }
+                if(Boolean.getBoolean("mcvulkanrt.opticalSegmentProfile")) {
+                    profileOpticalSegments(context);return;
+                }
                 if(Boolean.getBoolean("mcvulkanrt.mixedLoadOnly")) {
                     LoadStressChecks.run(context,world);
                     return;
@@ -122,7 +128,6 @@ final class ComplexTerrainBenchmark {
                 RenderStatus.demonstration(null);
                 if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
                 else System.setProperty("mcvulkanrt.disabled", previousDisabled);
-                world.getServer().runOnServer(server -> server.halt(false));
             }
         }
     }
@@ -304,12 +309,58 @@ final class ComplexTerrainBenchmark {
         if (!Boolean.getBoolean("mcvulkanrt.rtOnly")) measure(context, view, width, height, false);
         measure(context, view, width, height, true);
     }
+    /** Same-process full-quality comparison; no reused frames or lower-quality lanes. */
+    private static void profileOpticalSegments(ClientGameTestContext context) {
+        String reuse=System.getProperty("mcvulkanrt.disableMaskReuse"),unbounded=System.getProperty("mcvulkanrt.unboundedOpticalSegments"),
+                reference=System.getProperty("mcvulkanrt.referenceOpticalTraversal");
+        int width=Integer.getInteger("mcvulkanrt.benchmarkWidth",1920),height=Integer.getInteger("mcvulkanrt.benchmarkHeight",1080);
+        try {
+            System.setProperty("mcvulkanrt.disableMaskReuse","true");
+            context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE&&top.ceroxe.mcvulkanrt.medium.MediumWorld.ready(),72000);
+            boolean equivalent=context.computeOnClient(client->OpticalSegmentChecks.runFrozen());
+            for(String lane:new String[]{"unbounded-a","bounded-a","hardware-a","unbounded-b","bounded-b","hardware-b"}) {
+                System.setProperty("mcvulkanrt.unboundedOpticalSegments",Boolean.toString(lane.startsWith("unbounded")));
+                System.setProperty("mcvulkanrt.referenceOpticalTraversal",Boolean.toString(!lane.startsWith("hardware")));
+                MCVulkanRTClient.LOG.info("OPTICAL_SEGMENT_DIAGNOSTIC: lane={}, settings={}, everyFrameFresh=true",lane,
+                        top.ceroxe.mcvulkanrt.renderer.LightingQuality.current());
+                measure(context,"optical-segment-"+lane,width,height,true);
+            }
+            if(!equivalent) throw new AssertionError("Optical performance data was collected, but image equivalence failed; do not accept this candidate");
+        } finally {
+            context.runOnClient(client -> {});
+            if(reuse==null) System.clearProperty("mcvulkanrt.disableMaskReuse");else System.setProperty("mcvulkanrt.disableMaskReuse",reuse);
+            if(unbounded==null) System.clearProperty("mcvulkanrt.unboundedOpticalSegments");else System.setProperty("mcvulkanrt.unboundedOpticalSegments",unbounded);
+            if(reference==null) System.clearProperty("mcvulkanrt.referenceOpticalTraversal");else System.setProperty("mcvulkanrt.referenceOpticalTraversal",reference);
+        }
+    }
+    /** Diagnostic ablation only: reduced lanes are never acceptance/default performance results. */
+    private static void profileMediumCost(ClientGameTestContext context) {
+        var original=top.ceroxe.mcvulkanrt.renderer.LightingQuality.current();
+        String reuse=System.getProperty("mcvulkanrt.disableMaskReuse");
+        int width=Integer.getInteger("mcvulkanrt.benchmarkWidth",1920),height=Integer.getInteger("mcvulkanrt.benchmarkHeight",1080);
+        try {
+            System.setProperty("mcvulkanrt.disableMaskReuse","true");
+            for(String lane:new String[]{"full","gi-zero","scatter-one","gi-zero-scatter-one"}) {
+                var quality=original;
+                if(lane.startsWith("gi-zero")) quality=quality.withIndirectSamples(0);
+                if(lane.contains("scatter-one")) quality=quality.withMediumTransport(quality.mediumTransport().withScatteringSteps(1));
+                var settings=quality;
+                context.runOnClient(client->top.ceroxe.mcvulkanrt.renderer.LightingQuality.set(settings));
+                MCVulkanRTClient.LOG.info("MEDIUM_COST_DIAGNOSTIC: lane={}, settings={}, defaultAcceptance=false, everyFrameFresh=true",lane,settings);
+                measure(context,"medium-profile-"+lane,width,height,true);
+            }
+        } finally {
+            context.runOnClient(client->top.ceroxe.mcvulkanrt.renderer.LightingQuality.set(original));
+            if(reuse==null) System.clearProperty("mcvulkanrt.disableMaskReuse");else System.setProperty("mcvulkanrt.disableMaskReuse",reuse);
+        }
+    }
     private static void measure(ClientGameTestContext context, String view, int width, int height, boolean rt) {
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!rt));
         context.waitFor(client -> {
             var status = RenderStatus.current();
             if (status.mode() == RenderStatus.Mode.FALLBACK) throw new AssertionError("RT failed: " + status);
-            return status.mode() == (rt ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED);
+            return status.mode() == (rt ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED)
+                    &&(!rt||top.ceroxe.mcvulkanrt.medium.MediumWorld.ready());
         }, 72000);
         waitSeconds(context, 3);
         String scene = context.computeOnClient(client -> describeScene());
@@ -331,7 +382,8 @@ final class ComplexTerrainBenchmark {
             vertices += section.mesh().vertexCount;
         }
         return "complete=" + terrain.complete() + ", meshes=" + terrain.sections().size()
-                + ", triangles=" + triangles + ", vertices=" + vertices;
+                + ", triangles=" + triangles + ", vertices=" + vertices+", media="+top.ceroxe.mcvulkanrt.medium.MediumWorld.statistics()
+;
     }
     private static void waitSeconds(ClientGameTestContext context, int seconds) {
         RealtimeWindow.waitFor(java.time.Duration.ofSeconds(seconds));

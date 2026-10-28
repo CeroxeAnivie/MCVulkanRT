@@ -23,6 +23,7 @@ final class FeatureScene {
     private record Entry(FeatureGeometry.Part part, int x, int y, int z, long material) {}
     int count() { return entries.size(); }
     boolean synchronize(FeatureGeometry.Frame frame, SceneTransaction.Builder transaction, AtlasReader atlas) {
+        try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.FEATURE_SYNC)) {
         if (!frame.complete()) throw new IllegalStateException("Incomplete world feature capture");
         boolean changed = false;
         usedMaterials.clear();
@@ -109,6 +110,8 @@ final class FeatureScene {
             iterator.remove(); changed=true;
         }
         return changed;
+
+        }
     }
     private static Image read(FeatureGeometry.Material source,Object nativeTexture) {
         if(source.texture()==null) return new Image(null,1,1);

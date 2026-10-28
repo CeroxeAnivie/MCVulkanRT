@@ -10,6 +10,12 @@ layout(location = 0) rayPayloadInEXT TerrainPayload payload;
 hitAttributeEXT vec2 hitAttributes;
 
 void main() {
+    if(payload.kind==4u) {
+        // Physical interfaces own dielectric transport; native cutout paint remains a foreground receiver.
+        uint mesh=gsMeshBase(gsInstanceMeshSlot(gl_InstanceCustomIndexEXT));
+        uint material=gsTriangleMaterialSlot(mesh,gl_PrimitiveID)*GPU_SCENE_MATERIAL_RECORD_WORDS;
+        if(uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_TRANSMISSION_WORD])>0.0) {ignoreIntersectionEXT;return;}
+    }
     // Match Minecraft's raster culling for the visible receiver. Occlusion rays
     // remain double-sided, including walls whose opposite face was mesh-culled.
     bool shadow = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u;
@@ -27,6 +33,13 @@ void main() {
     }
     if ((flags & GPU_SCENE_FLAG_ACTIVE) == 0u) { ignoreIntersectionEXT; return; }
     uint blend = (flags >> 1u) & 0x7u;
+    if(blend==GPU_SCENE_BLEND_TRANSLUCENT && gsInstanceObjectMask(gl_InstanceCustomIndexEXT)!=0u
+            &&(!shadow||((lightingOptions.words[0]&128u)!=0u
+                &&uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_TRANSMISSION_WORD])>.7))) {
+        // These intersections are unconditionally ignored below. Skip derivatives and texture filtering too.
+        // Labelled bulk transport still evaluates their Beer absorption and Fresnel transmission.
+        ignoreIntersectionEXT;return;
+    }
     vec4 surfaceColor = gsUnpackRgba8(gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_WORD]);
     if (blend != GPU_SCENE_BLEND_OPAQUE) {
         uvec3 indices = gsTriangleIndices(mesh, gl_PrimitiveID);
@@ -61,8 +74,5 @@ void main() {
         payload.instance = 0u;
         terminateRayEXT;
         return;
-    }
-    if (blend == GPU_SCENE_BLEND_TRANSLUCENT && gsInstanceObjectMask(gl_InstanceCustomIndexEXT)!=0u) {
-        ignoreIntersectionEXT;
     }
 }

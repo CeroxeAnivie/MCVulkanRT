@@ -13,8 +13,9 @@ layout(set = 0, binding = 33, std430) readonly buffer BlockLightWords { uint wor
 layout(set = 0, binding = 35, std430) readonly buffer DynamicLightWords { uint words[]; } dynamicLights;
 
 bool referenceTraversal() { return (lightingOptions.words[0]&2u)!=0u; }
+#include "terrain_medium.glsl"
 
-vec3 lightVisibility(vec3 origin,vec3 direction,float end) {
+vec3 surfaceVisibility(vec3 origin,vec3 direction,float end) {
     payload.kind=2u;
     payload.transmission=vec3(1.0);
     if(referenceTraversal()) {
@@ -39,6 +40,11 @@ vec3 lightVisibility(vec3 origin,vec3 direction,float end) {
     traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,
             0x2,0,0,0,origin,.001,direction,end,0);
     return payload.instance!=0xffffffffu ? vec3(0.0) : payload.transmission;
+}
+
+vec3 lightVisibility(vec3 origin,vec3 direction,float end) {
+    vec3 visible=surfaceVisibility(origin,direction,end);
+    return max(visible.r,max(visible.g,visible.b))<=0.0?visible:visible*mediumVisibility(origin,direction,end);
 }
 
 void traceBounce(vec3 origin,vec3 direction,float end) {
@@ -125,7 +131,7 @@ void gatherBlockRecord(uint record,vec3 position,vec3 normal,inout vec3 visible,
         candidate=true;
         if(max(abs(delta.x),max(abs(delta.y),abs(delta.z)))<=.505) {visible=max(visible,color*strength);continue;}
         float distance=length(delta);vec3 direction=delta/distance;
-        if(dot(normal,direction)<=.0001) continue;
+        if(dot(normal,normal)>.5&&dot(normal,direction)<=.0001) continue;
         float end=distance-.5/max(abs(direction.x),max(abs(direction.y),abs(direction.z)))-.004;
         if(end<=.005) visible=max(visible,color*strength);
         else visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,end));
@@ -185,7 +191,7 @@ vec3 localLighting(vec3 position, vec3 normal, float nativeLevel) {
                 if (max(abs(delta.x), max(abs(delta.y), abs(delta.z))) <= 0.505) { visible = max(visible, color * strength); continue; }
                 float distance = length(delta);
                 vec3 direction = delta / distance;
-                if(dot(normal,direction)<=.0001) continue;
+                if(dot(normal,normal)>.5&&dot(normal,direction)<=.0001) continue;
                 // Stop at the light block's near surface, so opaque glowstone can illuminate.
                 float end = distance - 0.5 / max(abs(direction.x), max(abs(direction.y), abs(direction.z))) - 0.004;
                 vec3 transmission=end<=0.005 ? vec3(1.0) : lightVisibility(position + normal * .003,direction,end);
@@ -224,7 +230,7 @@ void gatherDynamicRecord(uint record,vec3 position,vec3 normal,inout vec3 visibl
         float distance=length(delta);
         if(distance<=radius+.005) {visible=max(visible,color*strength);continue;}
         vec3 direction=delta/distance;
-        if(dot(normal,direction)<=.0001) continue;
+        if(dot(normal,normal)>.5&&dot(normal,direction)<=.0001) continue;
         visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,max(.002,distance-radius-.004)));
     }
 }
@@ -276,7 +282,7 @@ vec3 dynamicLighting(vec3 position, vec3 normal) {
             float distance=length(delta);
             if (distance<=radius+.005) { visible=max(visible,color*strength); continue; }
             vec3 direction=delta/distance;
-            if(dot(normal,direction)<=.0001) continue;
+            if(dot(normal,normal)>.5&&dot(normal,direction)<=.0001) continue;
             visible=max(visible,color*strength*lightVisibility(position+normal*.003,direction,max(.002,distance-radius-.004)));
         }
     }
@@ -360,12 +366,19 @@ vec3 indirectDiffuse(Surface receiver) {
         traceBounce(origin,direction,uintBitsToFloat(lightingOptions.words[2]));
         if(payload.instance!=0xffffffffu) {
             Surface bounce=hitSurface(origin,direction);
-            sum+=bounce.albedo*bounce.diffuseWeight*incidentDiffuse(bounce);
+            float distance=payload.distance;
+            uint receiverMedium=lightingMedium,bounceMedium=receiverMedium;
+            vec3 transmission=mediumSegment(origin,direction,distance,bounceMedium);
+            lightingMedium=bounceMedium;
+            sum+=bounce.albedo*bounce.diffuseWeight*incidentDiffuse(bounce)*transmission;
+            lightingMedium=receiverMedium;
         }
     }
     return receiver.albedo*receiver.diffuseWeight*sum*(uintBitsToFloat(lightingOptions.words[3])/float(count));
 }
 
+
+#include "terrain_optics.glsl"
 
 void main() {
     ivec2 pixel = ivec2(gl_LaunchIDEXT.xy), extent = lightingExtent(imageSize(outputImage));
@@ -374,6 +387,11 @@ void main() {
     vec3 factor = vec3(1.0);
     vec3 indirect=vec3(0.0);
     float receiverDepth=0.0;
+    float receiverDistance=1e20;
+    vec3 viewOrigin=gsFrameCameraPosition(),viewDirection=gsRayDirectionAtSample(vec2(pixel)+vec2(.5),extent);
+    MediumInterface first=MediumInterface(1e20,vec3(0,1,0),0u,0u,false);
+    if(mediumOutput()&&(lightingOptions.words[0]&64u)==0u) first=mediumInterface(viewOrigin,viewDirection);
+    lightingMedium=first.incident;
     {
         vec3 origin = gsFrameCameraPosition();
         vec3 direction = gsRayDirectionAtSample(vec2(pixel) + vec2(0.5), extent);
@@ -382,6 +400,7 @@ void main() {
         traceRayEXT(sceneTlas, gl_RayFlagsNoOpaqueEXT, (lightingOptions.words[0]&64u)!=0u?0x10:0x1, 0, 0, 0, origin, 0.001, direction, 1.0e20, 0);
         if (payload.instance != 0xffffffffu) {
             Surface receiver=hitSurface(origin,direction);
+            receiverDistance=payload.distance;
             if(geometryGuideOutput()) {
                 uint c=GPU_SCENE_FRAME_EXACT_CAMERA_TO_WORLD_WORD;
                 mat3 rotation=mat3(gsFrameVec3(c),gsFrameVec3(c+4u),gsFrameVec3(c+8u));
@@ -395,6 +414,8 @@ void main() {
                 vec4 clip=inverse(inverseClip)*vec4(view,1.0);
                 receiverDepth=clamp(1.0-clip.z/clip.w,0.0,1.0);
             }
+            // Optical pixels have their own complete lighting path. Do not shade an opaque receiver twice.
+            if(!opticalReceiver(first,receiverDistance)) {
             uint instance = payload.instance;
             uint mesh = gsMeshBase(gsInstanceMeshSlot(instance));
             uvec3 indices = gsTriangleIndices(mesh, payload.primitive);
@@ -446,13 +467,23 @@ void main() {
                 factor-=vec3(moonlight)*vec3(.8,.9,1.0)*(vec3(1.0)-lightVisibility(position+normal*.003,moon,1.0e20));
             }
             indirect=indirectDiffuse(receiver)*influence;
+            }
         }
     }
     if((lightingOptions.words[0]&16u)!=0u) factor=vec3(1.0);
-    imageStore(outputImage, pixel, vec4(encodeGain(factor), 1.0));
+    vec4 optical=opticalRadiance(viewOrigin,viewDirection,receiverDistance,first,uvec2(pixel));
+    float atmosphereT=1.0;
+    if(mediumOutput()&&(lightingOptions.words[0]&64u)==0u) {
+        MediumCoefficients atmosphere=mediumCoefficients(0u);
+        float distance=min(receiverDistance,uintBitsToFloat(lightingOptions.words[8]));
+        atmosphereT=mediumBeer(atmosphere,distance).r;
+        indirect=indirect*atmosphereT+(optical.a<.5?optical.rgb*optical.rgb*16.0:vec3(0));
+    }
+    imageStore(outputImage, pixel, vec4(encodeGain(factor), atmosphereT));
     if(dualPanelOutput()) imageStore(outputImage,pixel+ivec2(extent.x,0),vec4(sqrt(clamp(indirect,0.0,1.0)),1.0));
     if(geometryGuideOutput()) {
         uint code=floatBitsToUint(receiverDepth);
         imageStore(outputImage,pixel+ivec2(extent.x*2,0),vec4(uvec4(code,code>>8u,code>>16u,code>>24u)&255u)/255.0);
     }
+    if(mediumOutput()) imageStore(outputImage,pixel+ivec2(extent.x*3,0),optical);
 }
