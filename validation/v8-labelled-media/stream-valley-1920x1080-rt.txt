@@ -1,0 +1,3 @@
+valley-1920x1080-rt
+complete=true, meshes=1021, triangles=730566, vertices=1461132, media=Statistics[sections=2770, interfaces=2770, triangles=1309448, profiles=3, cachedCells=1141, pending=0, ownedArrayBytes=98071396]
+frames=872, seconds=7.981, FPS=109.26, meanMs=9.152, p50Ms=1.596, p95Ms=39.952, p99Ms=42.587, p999Ms=45.068, maxMs=45.068, RTms=7.851, active=872, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1021..1021, >16.7ms=177, >25ms=177, >33ms=177, >50ms=0, longestSlowRun=10, unexpectedFrames=0, traced=178, reused=695

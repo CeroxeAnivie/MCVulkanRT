@@ -1,0 +1,3 @@
+medium-profile-gi-zero-scatter-one-1920x1080-rt
+complete=true, meshes=1024, triangles=732034, vertices=1464068, media=Statistics[sections=2771, interfaces=2771, triangles=1075881, profiles=3, cachedCells=1450, pending=0, ownedArrayBytes=81927264]
+frames=717, seconds=8.036, FPS=89.22, meanMs=11.208, p50Ms=11.039, p95Ms=13.341, p99Ms=14.415, p999Ms=16.076, maxMs=16.076, RTms=9.081, active=717, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1024..1024, >16.7ms=0, >25ms=0, >33ms=0, >50ms=0, longestSlowRun=0, unexpectedFrames=0, traced=718, reused=0

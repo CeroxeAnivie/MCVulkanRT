@@ -1,0 +1,40 @@
+WINDOW 2026-10-27T16:07:48.267659400Z .. 2026-10-27T16:07:56.296932400Z
+GPU fresh-window meanMs=34.3784 samples=128
+sampledAllocationMiB 156.6 other
+sampledAllocationMiB 44.5 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneResidency.markFrameRendered
+sampledAllocationMiB 27.7 top.ceroxe.mcvulkanrt.medium.ClippedMediumGeometry.append
+sampledAllocationMiB 23.9 top.ceroxe.rt.renderer.backend.vulkan.VulkanGpuSceneBuffers.state
+sampledAllocationMiB 20.4 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.replaceAssetState
+sampledAllocationMiB 17.0 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.nextMeshAssets
+sampledAllocationMiB 16.7 top.ceroxe.mcvulkanrt.medium.ClippedMediumGeometry.clipSolid
+sampledAllocationMiB 15.1 top.ceroxe.mcvulkanrt.medium.ClippedMediumGeometry.boxFaces
+WINDOW 2026-10-27T16:07:59.795967500Z .. 2026-10-27T16:08:07.841294700Z
+GPU fresh-window meanMs=29.0750 samples=192
+sampledAllocationMiB 126.1 other
+sampledAllocationMiB 50.2 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneResidency.markFrameRendered
+sampledAllocationMiB 23.4 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.nextMeshAssets
+sampledAllocationMiB 22.7 top.ceroxe.rt.renderer.backend.vulkan.VulkanGpuSceneBuffers.state
+sampledAllocationMiB 18.7 top.ceroxe.mcvulkanrt.medium.ClippedMediumGeometry.append
+sampledAllocationMiB 18.3 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.replaceAssetState
+sampledAllocationMiB 16.6 top.ceroxe.mcvulkanrt.bridge.TerrainBridge.select
+sampledAllocationMiB 10.0 top.ceroxe.mcvulkanrt.medium.MediumGeometry.build
+WINDOW 2026-10-27T16:08:11.293075Z .. 2026-10-27T16:08:19.341182800Z
+GPU fresh-window meanMs=14.7645 samples=384
+sampledAllocationMiB 179.3 other
+sampledAllocationMiB 60.6 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneResidency.markFrameRendered
+sampledAllocationMiB 31.7 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.replaceAssetState
+sampledAllocationMiB 28.5 top.ceroxe.mcvulkanrt.bridge.TerrainBridge.select
+sampledAllocationMiB 18.7 top.ceroxe.rt.renderer.backend.vulkan.VulkanGpuSceneBuffers.state
+sampledAllocationMiB 13.8 top.ceroxe.mcvulkanrt.StatusHud.lambda$register$0
+sampledAllocationMiB 10.6 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.nextMeshAssets
+sampledAllocationMiB 8.3 top.ceroxe.mcvulkanrt.medium.ClippedMediumGeometry.append
+WINDOW 2026-10-27T16:08:22.786573700Z .. 2026-10-27T16:08:30.834767500Z
+GPU fresh-window meanMs=7.3989 samples=640
+sampledAllocationMiB 234.9 other
+sampledAllocationMiB 159.1 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneResidency.markFrameRendered
+sampledAllocationMiB 29.3 top.ceroxe.rt.renderer.backend.vulkan.VulkanGpuSceneBuffers.state
+sampledAllocationMiB 26.6 top.ceroxe.mcvulkanrt.bridge.TerrainBridge.select
+sampledAllocationMiB 24.9 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.nextMeshAssets
+sampledAllocationMiB 22.4 top.ceroxe.rt.renderer.backend.vulkan.StableIdentitySlots.valuesSnapshot
+sampledAllocationMiB 16.0 top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneAcceleration.replaceAssetState
+sampledAllocationMiB 12.0 top.ceroxe.mcvulkanrt.StatusHud.lambda$register$0

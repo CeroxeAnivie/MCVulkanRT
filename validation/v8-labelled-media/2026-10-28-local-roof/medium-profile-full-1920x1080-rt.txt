@@ -1,0 +1,3 @@
+medium-profile-full-1920x1080-rt
+complete=true, meshes=1024, triangles=732034, vertices=1464068, media=Statistics[sections=2770, interfaces=2770, triangles=1075081, profiles=3, cachedCells=1370, pending=0, ownedArrayBytes=81871432]
+frames=199, seconds=7.986, FPS=24.92, meanMs=40.131, p50Ms=39.905, p95Ms=43.966, p99Ms=46.696, p999Ms=47.028, maxMs=47.028, RTms=36.979, active=199, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1024..1024, >16.7ms=199, >25ms=199, >33ms=199, >50ms=0, longestSlowRun=199, unexpectedFrames=0, traced=200, reused=0

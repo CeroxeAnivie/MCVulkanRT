@@ -1,0 +1,3 @@
+medium-profile-gi-zero-1920x1080-rt
+complete=true, meshes=1022, triangles=731060, vertices=1462120, media=Statistics[sections=2770, interfaces=2770, triangles=1314083, profiles=3, cachedCells=1172, pending=1, ownedArrayBytes=98363936]
+frames=229, seconds=7.993, FPS=28.65, meanMs=34.904, p50Ms=34.727, p95Ms=37.983, p99Ms=39.334, p999Ms=42.287, maxMs=42.287, RTms=31.298, active=229, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1022..1022, >16.7ms=229, >25ms=229, >33ms=191, >50ms=0, longestSlowRun=229, unexpectedFrames=0, traced=230, reused=0

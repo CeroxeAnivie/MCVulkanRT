@@ -44,6 +44,7 @@ public final class FeatureGeometry {
     /** A native model omitted from raster visibility can still cast RT shadows. */
     public static void captureShadow(RenderType type, MeshData mesh) { capture(type,mesh,2); }
     private static void capture(RenderType type, MeshData mesh, int visibilityMask) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.FEATURE_CAPTURE)) {
         if (!active || !complete || Boolean.getBoolean("mcvulkanrt.featureGeometryDisabled")) return;
         // Non-depth-writing overlays, outlines, text and blended volumes are still native draws.
         // Only solid-phase geometry can be paired with the native depth at this composition point.
@@ -72,6 +73,8 @@ public final class FeatureGeometry {
         } catch (RuntimeException failure) {
             complete = false; parts.clear();
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature capture incomplete; keep native frame", failure);
+        }
+
         }
     }
 }

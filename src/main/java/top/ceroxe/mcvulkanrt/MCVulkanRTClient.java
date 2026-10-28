@@ -13,14 +13,22 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
 
     @Override public void onInitializeClient() {
+        top.ceroxe.mcvulkanrt.diagnostics.CostRecording.start();
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
+        top.ceroxe.mcvulkanrt.medium.MediumWorld.register();
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             if (!Boolean.getBoolean("mcvulkanrt.verifyMixins") && !Boolean.getBoolean("mcvulkanrt.nativeResizeControl"))
                 TerrainBridge.prepare();
         });
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            TerrainBridge.close();
+            top.ceroxe.mcvulkanrt.diagnostics.GlCosts.close();
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.finish();
+            top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
+        });
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(TerrainBridge::prepare));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
             TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
         }));
@@ -32,7 +40,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 var terrain = TerrainBridge.snapshot();
                 long sourceBytes = terrain == null ? 0 : terrain.sections().stream()
                         .mapToLong(section -> section.mesh().ownedArrayBytes()).sum();
-                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}, particleLights={}, layerLights={}, rejectedLights={}",
+                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}, particleLights={}, layerLights={}, rejectedLights={}, media={}",
                         client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot(),
                         client.player.getXRot(), client.mouseHandler.isMouseGrabbed(),
                         client.gui.screen() == null ? "game" : client.gui.screen().getClass().getSimpleName(), client.isPaused(),
@@ -42,7 +50,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks(),
                         top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.particleSources(),
                         top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.layerSources(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.rejectedSources());
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.rejectedSources(),
+                        top.ceroxe.mcvulkanrt.medium.MediumWorld.statistics());
             });
         }
         if (Boolean.getBoolean("mcvulkanrt.verifyMixins")) {

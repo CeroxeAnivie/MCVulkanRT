@@ -45,6 +45,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final LongOpenHashSet wanted = new LongOpenHashSet();
     private final SurfaceVisibility surfaces = new SurfaceVisibility();
     private final FeatureScene features = new FeatureScene();
+    private final top.ceroxe.mcvulkanrt.medium.MediumScene media=new top.ceroxe.mcvulkanrt.medium.MediumScene();
     private final FeatureScene hands = new FeatureScene(1L<<49,1L<<45);
     private FeatureGeometry.Frame handFrame,worldFeatureFrame;
     private static volatile int handParts;
@@ -98,8 +99,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         finally {handFrame=null;}
     }
     private void renderOwned(TerrainFrame terrain,CameraFrame camera) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(handFrame==null?top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.WORLD_RT:top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.HAND_RT)) {
         presenter.retire();
         if (Boolean.getBoolean("mcvulkanrt.disabled")) { RenderStatus.disabled(); return; }
+        if (!ensureRenderer()) return;
         if (terrain.sections().isEmpty()) { RenderStatus.waiting("等待地形网格"); return; }
         var featureFrame=handFrame==null?FeatureGeometry.snapshot():worldFeatureFrame;
         if(handFrame==null) worldFeatureFrame=featureFrame;
@@ -111,43 +114,67 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         if (!atlas.poll(terrain,atlasFrame)) { RenderStatus.waiting("等待透明纹理"); return; }
         long started = System.nanoTime();
-        if (!ensureRenderer()) return;
+        if(!top.ceroxe.mcvulkanrt.medium.MediumWorld.hasSnapshot()) {RenderStatus.waiting("准备介质边界："+top.ceroxe.mcvulkanrt.medium.MediumWorld.pending());return;}
         var quality = LightingQuality.current();
-        var qualityData = LightingOptions.production(quality,handFrame!=null);
         int width = ShadowSampling.extent(camera.width,quality), height = ShadowSampling.extent(camera.height,quality);
-        int outputWidth = Math.multiplyExact(width,3);
+        int outputWidth = Math.multiplyExact(width,4);
         shadowWidth = width; shadowHeight = height;
         presenter.prepareFrame(outputWidth, height);
         try (var phase = new RenderPhaseEvent("scene-sync")) { synchronize(terrain, featureFrame, phase); }
+        var qualityData=media.options(LightingOptions.production(quality,handFrame!=null),quality.mediumTransport());
         var environment = TerrainBridge.environment();
         var fog = TerrainBridge.fog();
         var nativeLightmap=NativeLightmap.current();
+        top.ceroxe.mcvulkanrt.diagnostics.CostRecording.state(renderer,camera);
         var lights = lights();
-        var dynamic = top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.capture(receiverLightRange).finish(receiverLightRange);
-        var surfaceData = surfaces.finish();
+        ResourceData dynamic;
+        try(var diagnosticDynamic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.DYNAMIC_LIGHTS)) {dynamic=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.capture(receiverLightRange).finish(receiverLightRange);}
+        ResourceData surfaceData;
+        try(var diagnosticSurface=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.SURFACE_DATA)) {surfaceData=surfaces.finish();}
         if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData || frameData.get(2) != dynamic
                 || frameData.get(3)!=qualityData) {
             frameData = java.util.List.of(lights.getFirst(), surfaceData, dynamic, qualityData);
         }
+        int diagnosticReasons=0;
+        if(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.sampled()) {
+            diagnosticReasons=(Boolean.getBoolean("mcvulkanrt.disableMaskReuse")?1:0)
+                |(ClientBlockLights.index().transitioning()?2:0)|(!camera.sameView(lastCamera)?4:0)
+                |(revision!=lastRevision?8:0)|(!environment.equals(lastEnvironment)?16:0)|(!fog.equals(lastFog)?32:0)
+                |(nativeLightmap!=lastLightmap?64:0)|(frameData!=lastLights?128:0);
+            if(lastLights!=null&&lastLights.size()==4) {
+                diagnosticReasons|=(frameData.get(0)!=lastLights.get(0)?1024:0)
+                    |(frameData.get(1)!=lastLights.get(1)?2048:0)|(frameData.get(2)!=lastLights.get(2)?4096:0)
+                    |(frameData.get(3)!=lastLights.get(3)?8192:0);
+            }
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.state(terrain.sections().size(),resident.size(),featureParts,revision,top.ceroxe.mcvulkanrt.medium.MediumWorld.revision());
+        }
         // Exact inputs only. Native color/depth still render every frame; no stale camera or light approximation.
+        try(var diagnosticReuse=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.REUSE_CHECK)) {
         if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && !ClientBlockLights.index().transitioning() && camera.sameView(lastCamera)
                 && revision == lastRevision && environment.equals(lastEnvironment) && fog.equals(lastFog)
                 && nativeLightmap==lastLightmap
                 && frameData == lastLights && presenter.presentCached(outputWidth, height)) {
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.reuse(diagnosticReasons,true,handFrame!=null,revision,top.ceroxe.mcvulkanrt.medium.MediumWorld.revision());
             reusedFrames++; deliveredFrames++;
             RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
             return;
         }
+        }
+        top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.reuse(diagnosticReasons==0?256:diagnosticReasons,false,handFrame!=null,revision,top.ceroxe.mcvulkanrt.medium.MediumWorld.revision());
         lastCamera = null;
+        long currentSequence;
+        RenderFrameRequest request;
+        try(var diagnosticRequest=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.REQUEST_BUILD)) {
         var projection = ExactProjectionState.builder(outputWidth, height)
                 .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
                 .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
                 .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
                 .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
-        long currentSequence = ++sequence;
-        var request = RenderFrameRequest.builder(currentSequence, outputWidth, height,
+        currentSequence = ++sequence;
+        request = RenderFrameRequest.builder(currentSequence, outputWidth, height,
                 CameraState.exactProjection(projection)).minimumSceneRevision(revision)
                 .clock(FrameClock.system()).environment(environment).fog(fog).lightmap(nativeLightmap).shaderData(frameData).build();
+        }
         try {
             boolean presented = interop == null ? FrameDelivery.present(renderer, request, timeout, presenter::present)
                     : FrameDelivery.presentGpu(renderer, interop, request, timeout, presenter::present, presenter::retire);
@@ -168,6 +195,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt(); throw new IllegalStateException("RT frame interrupted", interrupted);
         }
+            }
     }
 
     /**
@@ -176,6 +204,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
      * render thread, preserving the existing frame ordering and presentation path.
      */
     private boolean ensureRenderer() {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.RENDERER_READY)) {
         if (renderer != null) return true;
         if (rendererOpenFailure != null) {
             RenderStatus.failed();
@@ -238,6 +267,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             RenderStatus.failed();
             return false;
         }
+
+        }
     }
 
     private static final class RendererOpening {
@@ -275,11 +306,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             resident.clear(); locations.clear(); wanted.clear();
             surfaces.reset();
             features.reset();
+            media.reset();
             hands.reset();
             transaction.upsert(MaterialAsset.builder(1).doubleSided(true)
                     .shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).build());
             changed = true;
         }
+        try(var diagnosticTerrain=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.TERRAIN_SYNC)) {
         wanted.clear();
         surfaces.begin();
         int lightMinX = Integer.MAX_VALUE, lightMinY = lightMinX, lightMinZ = lightMinX;
@@ -372,14 +405,16 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 phase.newInstances++; changed = true;
             }
         }
+        }
         changed |= features.synchronize(featureFrame, transaction, atlas);
-        if(handFrame!=null) changed |= hands.synchronize(handFrame,transaction,atlas);
+        if(handFrame==null) changed |= media.synchronize(transaction);
+        if(handFrame!=null) try(var diagnosticHands=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.HAND_SYNC)) {changed |= hands.synchronize(handFrame,transaction,atlas);}
         handParts=handFrame==null?0:hands.count();
         featureParts=features.count();
         changed |= atlas.publish(transaction);
         if (changed) {
             phase.sceneApplied = true;
-            revision = renderer.apply(transaction.build()).acceptedSceneRevision();
+            try(var diagnosticApply=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.SCENE_APPLY)) {revision = renderer.apply(transaction.build()).acceptedSceneRevision();}
             atlasRevision = atlas.generation();
             atlas.accepted();
         }
@@ -387,6 +422,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private static int expand(int section,int margin) { return (int)Math.clamp((long)section+margin,Integer.MIN_VALUE,Integer.MAX_VALUE); }
 
     private java.util.List<ResourceData> lights() {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.BLOCK_LIGHTS)) {
         var index = ClientBlockLights.index();
         index.advance(System.nanoTime());
         boolean disabled = Boolean.getBoolean("mcvulkanrt.localLightsDisabled");
@@ -408,6 +444,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
         }
         return lightData;
+
+        }
     }
 
     private static final class ResidentMesh {
@@ -471,6 +509,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         receiverLightRange = null; uploadedLightRange = null;
         surfaces.reset(); frameData = java.util.List.of();
         features.reset(); featureParts=0;
+        media.reset();
         hands.reset();handFrame=null;worldFeatureFrame=null;handParts=0;
         featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
         atlas.close(); resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false; rendererOpenFailure = null;

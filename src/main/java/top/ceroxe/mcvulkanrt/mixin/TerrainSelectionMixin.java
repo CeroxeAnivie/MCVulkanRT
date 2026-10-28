@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.state.level.LevelRenderState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -21,6 +22,7 @@ import org.joml.Vector4f;
 
 @Mixin(LevelRenderer.class)
 abstract class TerrainSelectionMixin {
+    @Unique private top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Scope mcvulkanrt$selectionCost;
     @Shadow private SectionRenderDispatcher sectionRenderDispatcher;
     @Shadow @Final private LevelRenderState levelRenderState;
 
@@ -36,7 +38,10 @@ abstract class TerrainSelectionMixin {
     private void endWorldFrame(CallbackInfo ci) { top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end(); }
 
     @Inject(method = "prepareChunkRenders", at = @At("HEAD"))
-    private void begin(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) { TerrainBridge.beginSelection(); }
+    private void begin(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+        mcvulkanrt$selectionCost=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.SELECTION);
+        TerrainBridge.beginSelection();
+    }
 
     @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;getSectionMesh()Lnet/minecraft/client/renderer/chunk/SectionMesh;"))
     private SectionMesh select(SectionRenderDispatcher.RenderSection section) {
@@ -49,5 +54,7 @@ abstract class TerrainSelectionMixin {
         float value = section.getVisibility(time); TerrainBridge.visibility(value); return value;
     }
     @Inject(method = "prepareChunkRenders", at = @At("RETURN"))
-    private void end(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) { TerrainBridge.endSelection(); }
+    private void end(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+        TerrainBridge.endSelection();mcvulkanrt$selectionCost.close();
+    }
 }

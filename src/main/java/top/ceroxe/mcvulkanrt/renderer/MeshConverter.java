@@ -16,7 +16,10 @@ public final class MeshConverter {
         return true;
     }
     public static MeshAsset convert(TerrainMesh mesh) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.MESH_CONVERT)) {
         return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, mesh.cutout ? 2 : 1);
+
+        }
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas) {
         return convert(mesh, atlas, mesh.id);

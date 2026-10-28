@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.renderer.LabelledMediumTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-10-27T14:56:54.379Z" hostname="test-host" time="1.029">
+  <properties/>
+  <testcase name="gpuUsesActualInsideOutsideLabelsAndBeerDistanceWithoutAContainmentStack()" classname="top.ceroxe.mcvulkanrt.renderer.LabelledMediumTest" time="0.628"/>
+  <testcase name="refractionMovesTheReceiverBySnellsLawAndInternalReflectionDoesNotLeakThroughTheSlab()" classname="top.ceroxe.mcvulkanrt.renderer.LabelledMediumTest" time="0.4"/>
+  <system-out><![CDATA[NEW_MEDIUM_PIPELINE_OPEN_MS=258.484
+LABELLED_MEDIUM_GPU_OK: beerRGB,insideCamera,waterVsGlass,nested,retirement; gpu=FrameGpuTiming[enabled=true, completedSamples=7, droppedSamples=0, failedSamples=0, averageTraceNanos=57508, averagePostTraceNanos=0, averageTotalNanos=57508, maxTotalNanos=77408]
+LABELLED_MEDIUM_COST: air gpuMs=0.5872, samples=8, extent=960x540, giSamples=2
+LABELLED_MEDIUM_COST: offscreen-water gpuMs=0.6131, samples=8, extent=960x540, giSamples=2
+LABELLED_MEDIUM_COST: visible-water gpuMs=0.9077, samples=8, extent=960x540, giSamples=2
+LABELLED_MEDIUM_COST: nested-water-glass gpuMs=1.2863, samples=8, extent=960x540, giSamples=2
+LABELLED_MEDIUM_COST: rain gpuMs=0.7952, samples=8, extent=960x540, giSamples=2
+LABELLED_MEDIUM_SNELL_AND_TIR_OK
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

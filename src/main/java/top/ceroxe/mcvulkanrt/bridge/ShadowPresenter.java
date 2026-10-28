@@ -62,8 +62,14 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     public boolean gpuDelivery() { return gpu != null; }
-    public void retire() { if (gpu != null) gpu.retire(false); }
-    public void prepareFrame(int width, int height) { if (gpu != null) gpu.prepare(width, height); }
+    public void retire() {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.RETIRE)) { if (gpu != null) gpu.retire(false);
+        }
+    }
+    public void prepareFrame(int width, int height) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.PRESENT_PREPARE)) { if (gpu != null) gpu.prepare(width, height);
+        }
+    }
     public boolean presentCached(int width, int height) {
         return mask != null && mask.getWidth(0) == width && mask.getHeight(0) == height
                 && prepareMask(width, height) && composite();
@@ -77,6 +83,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     public boolean present(ByteBuffer rgba, int width, int height) {
+        try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.CPU_UPLOAD)) {
         if (!prepareMask(width, height)) return false;
         int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
         if (rgba.remaining() != bytes) throw new IllegalArgumentException("Invalid RT frame size");
@@ -86,9 +93,12 @@ public final class ShadowPresenter implements AutoCloseable {
             encoder.copyBufferToTexture(mapped.slice(), 0, 0, width, height, mask, 0, 0, width, height, 0, 0);
         }
         return composite();
+
+        }
     }
 
     private boolean prepareMask(int width, int height) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.MASK_PREPARE)) {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         var texture = target.getColorTexture();
         if (texture == null || texture.isClosed() || texture.getFormat() != GpuFormat.RGBA8_UNORM
@@ -101,6 +111,8 @@ public final class ShadowPresenter implements AutoCloseable {
             maskView = RenderSystem.getDevice().createTextureView(mask);
         }
         return true;
+
+        }
     }
 
     private boolean composite() {
@@ -113,8 +125,10 @@ public final class ShadowPresenter implements AutoCloseable {
                     target.width, target.height, 1, 1);
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
-        encoder.copyTextureToTexture(target.getColorTexture(), nativeColor, 0, 0, 0, 0, 0, target.width, target.height);
-        try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain direct light", target.getColorTextureView(), Optional.empty())) {
+        try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.NATIVE_COPY);var gpuDiagnostic=top.ceroxe.mcvulkanrt.diagnostics.GlCosts.begin(3)) {
+            encoder.copyTextureToTexture(target.getColorTexture(), nativeColor, 0, 0, 0, 0, 0, target.width, target.height);
+        }
+        try (var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.COMPOSITE_DRAW);var gpuDiagnostic=top.ceroxe.mcvulkanrt.diagnostics.GlCosts.begin(4);var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain direct light", target.getColorTextureView(), Optional.empty())) {
             pass.setPipeline(PIPELINE);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("InSampler", maskView, sampler);

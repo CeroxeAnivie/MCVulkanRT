@@ -12,6 +12,7 @@
     "LightmapMixin",
     "NativeOpaqueInstanceMixin",
     "FrameTimingsMixin",
+    "RenderCostGameMixin",
     "TextureAtlasAccessor",
     "BlockEmissionMixin",
     "EntityLightAccess",

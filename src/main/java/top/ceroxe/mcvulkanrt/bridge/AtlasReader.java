@@ -22,6 +22,7 @@ public final class AtlasReader implements AutoCloseable {
     public long generation() { return epoch; }
 
     public boolean poll(TerrainFrame terrain,FeatureGeometry.Frame features) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.ATLAS)) {
         selected.clear();
         prepare(TextureAtlas.LOCATION_BLOCKS);
         // Observe resource replacement even for an atlas whose feature is temporarily invisible.
@@ -40,6 +41,8 @@ public final class AtlasReader implements AutoCloseable {
         }
         for(var tile:selected) update(tile);
         return true;
+
+        }
     }
 
     private Atlas prepare(Identifier location) {
@@ -93,6 +96,7 @@ public final class AtlasReader implements AutoCloseable {
         });
     }
     public boolean publish(SceneTransaction.Builder transaction) {
+        try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.ATLAS_PUBLISH)) {
         for(var tile:dirty) {
             transaction.upsert(TextureAsset.builder(tile.id,tile.width,tile.height)
                     .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST)
@@ -102,6 +106,8 @@ public final class AtlasReader implements AutoCloseable {
             publishMaterial(transaction,tile,MaterialAsset.BlendMode.TRANSLUCENT);
         }
         return !dirty.isEmpty();
+
+        }
     }
     private static void publishMaterial(SceneTransaction.Builder transaction,Tile tile,MaterialAsset.BlendMode mode) {
         transaction.upsert(material(tile.materialId(mode),tile.id,tile.profile,mode));

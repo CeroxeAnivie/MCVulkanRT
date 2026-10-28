@@ -10,19 +10,22 @@ public final class LightingOptions {
     public static ResourceData directOnly() { return Direct.DATA; }
     private static final class Direct { static final ResourceData DATA=create(false,0,6,.35f); }
     private record Published(LightingQuality.Settings quality, int flags, int samples, ResourceData data) {}
-    private static Published published;
+    private static final Published[] published=new Published[2];
     public static ResourceData production() { return production(LightingQuality.current()); }
     public static ResourceData production(LightingQuality.Settings quality) {return production(quality,false);}
     public static synchronized ResourceData production(LightingQuality.Settings quality,boolean handPass) {
         java.util.Objects.requireNonNull(quality);
         int flags=(Boolean.getBoolean("mcvulkanrt.referenceTraversal") ? 3 : 5)|32;
+        if(Boolean.getBoolean("mcvulkanrt.unboundedOpticalSegments")) flags|=256;
+        if(Boolean.getBoolean("mcvulkanrt.referenceOpticalTraversal")) flags|=1536;
         if(handPass) flags|=64;
         String diagnostic=System.getProperty("mcvulkanrt.lightingDiagnostic","");
         int samples=diagnostic.equals("direct") ? 0 : quality.indirectSamples();
         if(diagnostic.equals("indirect")) flags|=16;
-        if(published==null || !published.quality.equals(quality) || published.flags!=flags || published.samples!=samples)
-            published=new Published(quality,flags,samples,options(flags,samples,quality.indirectDistance(),quality.indirectStrength()));
-        return published.data;
+        int slot=handPass?1:0;var value=published[slot];
+        if(value==null || !value.quality.equals(quality) || value.flags!=flags || value.samples!=samples)
+            published[slot]=value=new Published(quality,flags,samples,options(flags,samples,quality.indirectDistance(),quality.indirectStrength()));
+        return value.data;
     }
     public static ResourceData create(boolean dualPanel,int samples,float distance,float strength) {
         if(samples<0 || samples>8 || !Float.isFinite(distance) || distance<=0 || distance>32

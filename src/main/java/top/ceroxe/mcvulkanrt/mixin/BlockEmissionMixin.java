@@ -18,6 +18,7 @@ abstract class BlockEmissionMixin {
         if (previous != null && previous != state
                 && ((LevelChunk)(Object)this).getLevel() instanceof ClientLevel level) {
             ClientBlockLights.changed(level, position, state);
+            top.ceroxe.mcvulkanrt.medium.MediumWorld.changed(level,position);
         }
     }
 }
