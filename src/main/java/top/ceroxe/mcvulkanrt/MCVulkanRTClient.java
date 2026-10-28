@@ -18,6 +18,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         top.ceroxe.mcvulkanrt.medium.MediumWorld.register();
+        LOG.info("MCVULKANRT_MEDIUM_MODE: enabled={}, latest labelled-medium implementation retained; four-panel delivery",
+                top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled());
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             if (!Boolean.getBoolean("mcvulkanrt.verifyMixins") && !Boolean.getBoolean("mcvulkanrt.nativeResizeControl"))
                 TerrainBridge.prepare();

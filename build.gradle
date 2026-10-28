@@ -49,6 +49,7 @@ fabricApi.configureTests {
     clearRunDirectory = false
 }
 loom.runs.configureEach {
+    if (project.hasProperty('enableMedia')) vmArg '-Dmcvulkanrt.disableMedia=false'
     // Development clients capture diagnostics on their next launch. Distributed mod stays opt-in.
     if (!project.hasProperty('disableRenderDiagnostics')) {
         vmArg '-Dmcvulkanrt.costDiagnostics=true'

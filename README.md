@@ -1,4 +1,4 @@
-> 当前为 V8 新介质实现与验证阶段：空间标签界面及光学输运已接入，正在验证真实地形、运动压力与画面。V7 验收属于历史结果，V8 两倍帧耗时目标尚未通过。旧介质只整体删除过一次，后续只做增量修复。见 [新介质记录](validation/v8-labelled-media.md) 和 [删除检查点](validation/v8-medium-removal.md)。
+> 当前分支 `codex/no-medium-acceptance` 基于最新完整代码 `1c3bb033`，默认关闭 RT 介质采集、边界上传、折射、吸收、散射和雨天大气介质。保留全部介质源码以及最新照明、玩家、手部、诊断和四面板图像协议；原版水、玻璃和距离雾继续绘制。普通开发客户端可用 `-PenableMedia` 重新启用，其他启动器可设 `-Dmcvulkanrt.disableMedia=false`。原分支保留完整含介质版本，V8 性能目标仍未验收。见 [新介质记录](validation/v8-labelled-media.md)。
 
 # MCVulkanRT 0.8.0 development
 
