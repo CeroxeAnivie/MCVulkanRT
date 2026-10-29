@@ -64,7 +64,7 @@ home进入第7项固定灵魂火把，随后为固定四格重生锚、固定暖
 
 原生输出保持原生尺寸。RT采样默认宽高各除以2，通过实际 RT receiver 与原版深度配对重建直接光增益和间接光。四个面板传递直接光增益/大气透射、线性间接光/散射、receiver 深度和光学辐亮度；GI只在线性空间相加。光学 RGB 使用 `sqrt(linear/16)` 编码到 RGBA8，合成时还原，具有范围和量化限制。
 
-使用公开 SceneShaderProgram、SceneTransaction、shaderData 和 VulkanFrameInterop，不修改API发布物；使用一个绑定API 5.0.0内部TLAS实例编码入口的Mixin，按拥有线程作用域和专用mask标记，只为跨全部动画帧证明不透明的实例设置硬件FORCE_OPAQUE。主视线仍强制执行可见性/裁切判断。升级API前必须重跑该入口的真实客户端回归。Windows OpenGL主路径匹配显示/RT GPU UUID，通过external memory/semaphore与GPU copy交付；CPU交付作为能力不足时降级。校验帧sequence、修订和尺寸；退出先退休consumer lease，再关闭renderer。输入不完整时保留原版帧，故障明确显示回退。
+使用公开 SceneShaderProgram、SceneTransaction、shaderData 和 VulkanFrameInterop，不修改API发布物，也不注入API内部实现。1.0.0移除了绑定旧API内部TLAS实例编码的Mixin，避免在Mixin/ASM初始化阶段触发JVM崩溃；主视线继续执行可见性/裁切判断。Windows OpenGL主路径匹配显示/RT GPU UUID，通过external memory/semaphore与GPU copy交付；CPU交付作为能力不足时降级。校验帧sequence、修订和尺寸；退出先退休consumer lease，再关闭renderer。输入不完整时保留原版帧，故障明确显示回退。
 
 逐帧binding33为稀疏RGB方块表，34为地形可见性，35为动态源/月光，36为照明选项与介质参数表。没有最近N灯截断。范围覆盖接收几何及反弹邻区，完整世界索引不因上传范围而丢弃来源。介质界面使用独立 mask `0x20`，不声明 API volume boundary，不触发 CPU 容积包含扫描。
 
