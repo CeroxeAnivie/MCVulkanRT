@@ -1,0 +1,3 @@
+dynamic-motion-rt
+start=Position[x=0.5, y=101.0, z=112.5, yaw=135.0, pitch=45.0], end=Position[x=-41.26771134806708, y=79.0, z=-120.2487253625197, yaw=207.00165, pitch=38.0], distanceBlocks=236
+frames=2657, seconds=14.972, FPS=177.46, meanMs=5.635, p50Ms=4.712, p95Ms=10.903, p99Ms=23.377, p999Ms=37.581, maxMs=45.742, RTms=4.215, active=2657, waiting=0, fallback=0, loadedChunks=596..637, RTSections=987..1318, >16.7ms=51, >25ms=19, >33ms=5, >50ms=0, longestSlowRun=3, unexpectedFrames=0, traced=2658, reused=0

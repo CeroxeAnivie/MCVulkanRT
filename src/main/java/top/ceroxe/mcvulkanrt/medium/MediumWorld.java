@@ -20,7 +20,7 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Client-thread capture; unchanged sections never rescan. Work is queued and budgeted, including meshes. */
 public final class MediumWorld {
-    // This acceptance branch keeps the complete implementation but starts without medium transport.
+    // V8 performance isolation only. Keep the complete transport implementation available for restoration.
     private static final boolean ENABLED = !Boolean.parseBoolean(System.getProperty(
             "mcvulkanrt.disableMedia", "true"));
     public static boolean enabled() { return ENABLED; }

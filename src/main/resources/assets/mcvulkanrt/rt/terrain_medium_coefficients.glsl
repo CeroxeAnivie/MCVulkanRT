@@ -1,6 +1,12 @@
 // Homogeneous coefficients and exact dielectric interface response.
 struct MediumCoefficients {vec3 extinction;vec3 scattering;vec3 emission;float ior;float roughness;float g;};
-bool mediumOutput() {return (lightingOptions.words[0]&128u)!=0u;}
+bool mediumOutput() {
+#ifdef MCVULKANRT_NO_MEDIA
+    return false;
+#else
+    return (lightingOptions.words[0]&128u)!=0u;
+#endif
+}
 MediumCoefficients mediumCoefficients(uint id) {
     if(id==0u) {
         float density=uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_MEDIUM_DENSITY_WORD]);

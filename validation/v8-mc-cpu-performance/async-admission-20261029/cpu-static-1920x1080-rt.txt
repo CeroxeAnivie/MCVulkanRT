@@ -1,0 +1,3 @@
+cpu-static-1920x1080-rt
+complete=true, meshes=1017, triangles=727878, vertices=1455756, media=Statistics[sections=0, interfaces=0, triangles=0, profiles=1, cachedCells=0, pending=0, ownedArrayBytes=0]
+frames=3945, seconds=8.033, FPS=491.10, meanMs=2.036, p50Ms=1.492, p95Ms=5.298, p99Ms=6.153, p999Ms=7.518, maxMs=12.820, RTms=0.821, active=3945, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1017..1017, >16.7ms=0, >25ms=0, >33ms=0, >50ms=0, longestSlowRun=0, unexpectedFrames=0, traced=760, reused=3186

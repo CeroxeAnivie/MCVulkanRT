@@ -16,26 +16,54 @@ public final class AtlasReader implements AutoCloseable {
     private static final AtomicLong NEXT_ID=new AtomicLong(2);
     public record MaterialProfile(float roughness,float metallic,float transmission,float indexOfRefraction) {}
     private final Map<Identifier,Atlas> atlases=new HashMap<>();
-    private final Map<TerrainMesh,Tile[]> meshTiles=new WeakHashMap<>(),meshUsedTiles=new WeakHashMap<>();
-    private final LinkedHashSet<Tile> selected=new LinkedHashSet<>(),dirty=new LinkedHashSet<>();
-    private long epoch;
+    private final ArrayList<Tile> selected=new ArrayList<>();
+    private final LinkedHashSet<Tile> dirty=new LinkedHashSet<>();
+    private long epoch, selectionEpoch;
+    private List<TerrainFrame.Section> previousSections;
+    private Tile[] terrainTiles=new Tile[0];
+    static final class MeshTiles {
+        final Object atlasToken;
+        final Tile[] mapping, used;
+        MeshTiles(Object token,Tile[] mapping) {
+            atlasToken=token;this.mapping=mapping;
+            used=new LinkedHashSet<>(Arrays.asList(mapping)).toArray(Tile[]::new);
+        }
+    }
     public long generation() { return epoch; }
+    /** Explicit client regression check; never used by the rendering hot path. */
+    public int validateLookup() {
+        int checked=0;
+        for(var atlas:atlases.values()) for(var tile:atlas.tiles) {
+            for(float x:new float[]{0,.25f,.5f,.75f,1}) for(float y:new float[]{0,.25f,.5f,.75f,1}) {
+                float u=tile.u0+(tile.u1-tile.u0)*x,v=tile.v0+(tile.v1-tile.v0)*y;
+                var expected=atlas.reference(u,v);
+                if(atlas.find(u,v)!=expected) throw new AssertionError("Atlas lookup changed at "+u+","+v+" for "+tile.name);
+                checked++;
+            }
+        }
+        return checked;
+    }
 
     public boolean poll(TerrainFrame terrain,FeatureGeometry.Frame features) {
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.ATLAS)) {
         selected.clear();
+        selectionEpoch++;
         prepare(TextureAtlas.LOCATION_BLOCKS);
         // Observe resource replacement even for an atlas whose feature is temporarily invisible.
         for(var location:List.copyOf(atlases.keySet())) prepare(location);
-        for(var section:terrain.sections()) Collections.addAll(selected,
-                meshUsedTiles.computeIfAbsent(section.mesh(),mesh->new LinkedHashSet<>(Arrays.asList(mapping(mesh))).toArray(Tile[]::new)));
+        if(previousSections==terrain.sections()) {
+            for(var tile:terrainTiles) select(tile);
+        } else {
+            for(var section:terrain.sections()) for(var tile:tiles(section.mesh()).used) select(tile);
+            terrainTiles=selected.toArray(Tile[]::new);previousSections=terrain.sections();
+        }
         for(var part:features.parts()) {
             var location=part.material().texture();
             if(location==null || !(Minecraft.getInstance().getTextureManager().getTexture(location) instanceof TextureAtlas)) continue;
             var atlas=prepare(location); var vertices=part.vertices();
             for(int i=0;i<vertices.indices().length;i+=3) {
                 int a=vertices.indices()[i]*2,b=vertices.indices()[i+1]*2,c=vertices.indices()[i+2]*2;
-                selected.add(atlas.find((vertices.uv()[a]+vertices.uv()[b]+vertices.uv()[c])/3,
+                select(atlas.find((vertices.uv()[a]+vertices.uv()[b]+vertices.uv()[c])/3,
                         (vertices.uv()[a+1]+vertices.uv()[b+1]+vertices.uv()[c+1])/3));
             }
         }
@@ -52,8 +80,10 @@ public final class AtlasReader implements AutoCloseable {
         var atlas=new Atlas(nativeAtlas); atlases.put(location,atlas);
         if(previous!=null) {
             // Scene reset retires old IDs atomically; surviving atlases must be republished too.
-            epoch++; dirty.clear(); meshTiles.clear(); meshUsedTiles.clear();
+            epoch++; dirty.clear();
+            previousSections=null;terrainTiles=new Tile[0];
             for(var retained:atlases.values()) for(var tile:retained.tiles) {
+                tile.materialsPublished=false;
                 if(tile.rgba!=null) dirty.add(tile);
             }
         }
@@ -81,19 +111,28 @@ public final class AtlasReader implements AutoCloseable {
     public boolean contains(Identifier location) { return atlases.containsKey(location); }
     public Tile tile(float u,float v) { return tile(TextureAtlas.LOCATION_BLOCKS,u,v); }
     public Tile tile(Identifier location,float u,float v) {
-        var tile=atlases.get(location).find(u,v); selected.add(tile); update(tile); return tile;
+        var tile=atlases.get(location).find(u,v); select(tile); update(tile); return tile;
+    }
+    private void select(Tile tile) {
+        if(tile.selectionEpoch==selectionEpoch) return;
+        tile.selectionEpoch=selectionEpoch;selected.add(tile);
     }
     public Tile[] mapping(TerrainMesh mesh) {
-        return meshTiles.computeIfAbsent(mesh,value->{
-            Tile[] result=new Tile[value.vertexCount/4]; ByteBuffer vertices=value.vertices();
-            var atlas=atlases.get(TextureAtlas.LOCATION_BLOCKS);
+        return tiles(mesh).mapping;
+    }
+    private MeshTiles tiles(TerrainMesh mesh) {
+        var atlas=atlases.get(TextureAtlas.LOCATION_BLOCKS);
+        var cached=mesh.atlasTiles;
+        if(cached==null||cached.atlasToken!=atlas.token) {
+            Tile[] result=new Tile[mesh.vertexCount/4]; ByteBuffer vertices=mesh.vertices();
             for(int q=0;q<result.length;q++) {
                 float u=0,v=0;
                 for(int i=0;i<4;i++) {int p=(q*4+i)*28;u+=vertices.getFloat(p+16);v+=vertices.getFloat(p+20);}
                 result[q]=atlas.find(u*.25f,v*.25f);
             }
-            return result;
-        });
+            mesh.atlasTiles=cached=new MeshTiles(atlas.token,result);
+        }
+        return cached;
     }
     public boolean publish(SceneTransaction.Builder transaction) {
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.ATLAS_PUBLISH)) {
@@ -101,9 +140,11 @@ public final class AtlasReader implements AutoCloseable {
             transaction.upsert(TextureAsset.builder(tile.id,tile.width,tile.height)
                     .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST)
                     .colorSpace(TextureAsset.ColorSpace.SRGB).pixelsRgba8(tile.rgba).build());
-            publishMaterial(transaction,tile,MaterialAsset.BlendMode.OPAQUE);
-            publishMaterial(transaction,tile,MaterialAsset.BlendMode.MASKED);
-            publishMaterial(transaction,tile,MaterialAsset.BlendMode.TRANSLUCENT);
+            if(!tile.materialsPublished) {
+                publishMaterial(transaction,tile,MaterialAsset.BlendMode.OPAQUE);
+                publishMaterial(transaction,tile,MaterialAsset.BlendMode.MASKED);
+                publishMaterial(transaction,tile,MaterialAsset.BlendMode.TRANSLUCENT);
+            }
         }
         return !dirty.isEmpty();
 
@@ -122,7 +163,7 @@ public final class AtlasReader implements AutoCloseable {
                 .indexOfRefraction(profile.indexOfRefraction());
         return builder.build();
     }
-    public void accepted() { dirty.clear(); }
+    public void accepted() {for(var tile:dirty) tile.materialsPublished=true;dirty.clear();}
     public static MaterialProfile profile(String spritePath) {
         String path=Objects.requireNonNull(spritePath).toLowerCase(Locale.ROOT);
         String name=path.substring(path.lastIndexOf('/')+1);
@@ -154,6 +195,8 @@ public final class AtlasReader implements AutoCloseable {
         private final SpritePixels image;
         private byte[] rgba;
         private long revision=Long.MIN_VALUE;
+        private long selectionEpoch=Long.MIN_VALUE;
+        private boolean materialsPublished;
         private Tile(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
             id=NEXT_ID.getAndIncrement();
             opaqueMaterialId=NEXT_ID.getAndIncrement();maskedMaterialId=NEXT_ID.getAndIncrement();translucentMaterialId=NEXT_ID.getAndIncrement();
@@ -173,27 +216,48 @@ public final class AtlasReader implements AutoCloseable {
         private boolean contains(float u,float v) { return u>=u0 && u<=u1 && v>=v0 && v<=v1; }
     }
     private static final class Atlas {
+        final Object token=new Object();
         final GpuTexture source;
         final int width,height,gridWidth;
         final List<Tile> tiles;
         final Tile[] grid;
+        final Tile[][] collisions;
         Atlas(TextureAtlas atlas) {
             source=atlas.getTexture();width=source.getWidth(0);height=source.getHeight(0);gridWidth=(width+15)/16;
-            grid=new Tile[Math.multiplyExact(gridWidth,(height+15)/16)]; var entries=new ArrayList<Tile>();
+            grid=new Tile[Math.multiplyExact(gridWidth,(height+15)/16)];
+            collisions=new Tile[grid.length][];var entries=new ArrayList<Tile>();
             for(var sprite:((TextureAtlasAccessor)atlas).mcvulkanrt$sprites()) {
                 var tile=new Tile(sprite);entries.add(tile);int sx=sprite.getX(),sy=sprite.getY();
-                for(int y=sy/16;y<=(sy+tile.height-1)/16;y++) for(int x=sx/16;x<=(sx+tile.width-1)/16;x++) grid[y*gridWidth+x]=tile;
+                for(int y=sy/16;y<=(sy+tile.height-1)/16;y++) for(int x=sx/16;x<=(sx+tile.width-1)/16;x++) {
+                    int cell=y*gridWidth+x;var previous=grid[cell];
+                    if(previous!=null) {
+                        var before=collisions[cell];
+                        if(before==null) collisions[cell]=new Tile[]{previous,tile};
+                        else {var next=Arrays.copyOf(before,before.length+1);next[before.length]=tile;collisions[cell]=next;}
+                    }
+                    grid[cell]=tile;
+                }
             }
             tiles=List.copyOf(entries);
         }
         Tile find(float u,float v) {
             int x=Math.clamp((int)(u*width)/16,0,gridWidth-1),y=Math.clamp((int)(v*height)/16,0,(height+15)/16-1);
             var tile=grid[y*gridWidth+x]; if(tile!=null && tile.contains(u,v)) return tile;
+            var candidates=collisions[y*gridWidth+x];
+            if(candidates!=null&&(u*width)%16!=0&&(v*height)%16!=0)
+                for(var candidate:candidates) if(candidate.contains(u,v)) return candidate;
+            // Preserve the previous inclusive-edge behavior for UVs exactly on another cell's border.
+            for(var candidate:tiles) if(candidate.contains(u,v)) return candidate;
+            throw new IllegalStateException("No native sprite covers atlas UV "+u+","+v);
+        }
+        private Tile reference(float u,float v) {
+            int x=Math.clamp((int)(u*width)/16,0,gridWidth-1),y=Math.clamp((int)(v*height)/16,0,(height+15)/16-1);
+            var tile=grid[y*gridWidth+x];if(tile!=null&&tile.contains(u,v)) return tile;
             for(var candidate:tiles) if(candidate.contains(u,v)) return candidate;
             throw new IllegalStateException("No native sprite covers atlas UV "+u+","+v);
         }
     }
     @Override public void close() {
-        epoch++;atlases.clear();meshTiles.clear();meshUsedTiles.clear();selected.clear();dirty.clear();
+        epoch++;atlases.clear();selected.clear();dirty.clear();previousSections=null;terrainTiles=new Tile[0];
     }
 }

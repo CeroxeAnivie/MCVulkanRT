@@ -1,0 +1,20 @@
+[
+    {
+        "module": "renderer-api",
+        "version": "6.0.4",
+        "path": "<local-root>\\code\\APIs\\RTRendererAPI\\build\\repository\\top\\ceroxe\\rt\\renderer-api\\6.0.4\\renderer-api-6.0.4.jar",
+        "sha256": "364c30857fa85277798ef5553abeb173950d75a980d01b088f681e0829f63ef3"
+    },
+    {
+        "module": "renderer-core",
+        "version": "6.0.4",
+        "path": "<local-root>\\code\\APIs\\RTRendererAPI\\build\\repository\\top\\ceroxe\\rt\\renderer-core\\6.0.4\\renderer-core-6.0.4.jar",
+        "sha256": "a05ec5fba75a4b87165269e03f60f017fb5806fc1463948d3fd804e9eff30d26"
+    },
+    {
+        "module": "renderer-nvidia",
+        "version": "6.0.4",
+        "path": "<local-root>\\code\\APIs\\RTRendererAPI\\build\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\6.0.4\\renderer-nvidia-6.0.4.jar",
+        "sha256": "acf504d2f102c1141d50836b33a86f736a801aae78fcb11611da5aec400281b9"
+    }
+]
