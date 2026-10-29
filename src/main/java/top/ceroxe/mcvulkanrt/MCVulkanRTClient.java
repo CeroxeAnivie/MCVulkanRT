@@ -11,6 +11,7 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
+    private static boolean releasePointer;
 
     @Override public void onInitializeClient() {
         top.ceroxe.mcvulkanrt.diagnostics.CostRecording.start();
@@ -37,8 +38,19 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 }
             }
         });
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(TerrainBridge::prepare));
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
+            TerrainBridge.prepare();
+            // Leave the cursor usable on entry. Minecraft keeps native ownership: clicking the
+            // game window grabs it again, and any screen still releases it as usual.
+            releasePointer = true;
+        }));
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (!releasePointer || client.level == null || client.gui.screen() != null) return;
+            if (client.mouseHandler.isMouseGrabbed()) client.mouseHandler.releaseMouse();
+            releasePointer = false;
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+            releasePointer = false;
             TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
         }));
         if (Boolean.getBoolean("mcvulkanrt.manualProbe")) {

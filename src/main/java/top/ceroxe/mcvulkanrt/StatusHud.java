@@ -7,6 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
 final class StatusHud {
+    private static final boolean DETAILED = Boolean.getBoolean("mcvulkanrt.debugHud");
     private static long refreshed;
     private static RenderStatus.Mode mode;
     private static String first = "", second = "", third = "", fourth = "", gpu = "";
@@ -26,13 +27,15 @@ final class StatusHud {
             };
             long now = System.nanoTime();
             if (now - refreshed >= 250_000_000L || mode != state.mode()) {
-                refresh(client,state,now);
+                if (DETAILED) refreshDetailed(client,state,now);
+                else refreshCompact(client,state,now);
             }
+            String demonstration = DETAILED ? RenderStatus.demonstration() : null;
             int width = contentWidth;
-            String demonstration = RenderStatus.demonstration();
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
-            graphics.fill(4, 4, width + 4, demonstration == null ? 63 : 74, 0xa010141c);
+            graphics.fill(4, 4, width + 4, DETAILED ? (demonstration == null ? 63 : 74) : 21, 0xa010141c);
             graphics.text(client.font, first, 10, 8, color, true);
+            if (!DETAILED) return;
             graphics.text(client.font, second, 10, 19, 0xffeeeeee, true);
             graphics.text(client.font, third, 10, 30, slow ? 0xffffd078 : 0xffeeeeee, true);
             graphics.text(client.font, fourth, 10, 41, 0xffeeeeee, true);
@@ -41,7 +44,18 @@ final class StatusHud {
         });
     }
 
-    private static void refresh(Minecraft client,RenderStatus.Snapshot state,long now) {
+    private static void refreshCompact(Minecraft client,RenderStatus.Snapshot state,long now) {
+        first = String.format(Locale.ROOT, "FPS %d | RT %s", client.getFps(), switch (state.mode()) {
+            case ACTIVE -> "已接管";
+            case WAITING -> "等待世界";
+            case DISABLED -> "未启用";
+            case FALLBACK -> "故障回退";
+        });
+        contentWidth = client.font.width(first) + 12;
+        refreshed = now; mode = state.mode();
+    }
+
+    private static void refreshDetailed(Minecraft client,RenderStatus.Snapshot state,long now) {
         first = "RT · " + state.detail();
         second = String.format(Locale.ROOT, "FPS %d | RT %.2f ms | 阴影 %d×%d",
                 client.getFps(), state.milliseconds(),

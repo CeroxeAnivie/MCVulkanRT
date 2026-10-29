@@ -330,8 +330,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             renderer = opened;
             interop = presenter.gpuDelivery() ? renderer.extension(VulkanFrameInterop.class).orElseThrow() : null;
-            if (interop != null && !Boolean.getBoolean("mcvulkanrt.completedFrameDelivery"))
-                FrameDelivery.enableQueuedDelivery(renderer);
             MCVulkanRTClient.LOG.info("RTRendererAPI opened: delivery={}, {}",
                     interop == null ? "CPU scoped" : "GPU external image", renderer.health());
             return true;

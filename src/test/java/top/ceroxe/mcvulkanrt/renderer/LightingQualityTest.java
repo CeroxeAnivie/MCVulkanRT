@@ -53,7 +53,7 @@ final class LightingQualityTest {
         var worldData=scene.options(world,base.mediumTransport());var handData=scene.options(hand,base.mediumTransport());
         assertSame(world,LightingOptions.production(base,false));assertSame(hand,LightingOptions.production(base,true));
         assertSame(worldData,scene.options(world,base.mediumTransport()));assertSame(handData,scene.options(hand,base.mediumTransport()));
-        var changed=base.withMediumTransport(base.mediumTransport().withOpticalSamples(3).withScatteringSteps(12).withMaxEvents(24));
+        var changed=base.withMediumTransport(base.mediumTransport().withOpticalSamples(3).withScatteringSteps(12).withMaxInterfaceEvents(24));
         var data=top.ceroxe.mcvulkanrt.medium.MediumScene.pack(LightingOptions.production(changed),changed.mediumTransport(),
                 java.util.List.of(top.ceroxe.mcvulkanrt.medium.MediumProfile.AIR),0).bytes();
         assertEquals(24,data.getInt(24));assertEquals(12,data.getInt(28));assertEquals(3,data.getInt(36));
