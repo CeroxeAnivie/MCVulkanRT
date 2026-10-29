@@ -56,7 +56,7 @@ API保持已发布5.0.0。本版加入最终姿态实心实体/方块实体几�
 - 场景污染修补：验收包设置 `block_drops/entity_drops/mob_drops=false`；切换/关闭先执行共同来源清理，拆方块后再清房间范围内无 `mcv4` 标签的物品。场景生成器和当前导出的245项均已同步；专用掉落物场景的显式召唤、移动、照明保持。`build/v4-gallery-drop-isolation-check.log`验证245项清理顺序、局部范围及专用掉落物未被清掉，`build/v4-gallery-drop-compile.log`编译通过。本轮未为此重启人工窗口，当前会话需要 `/reload` 才加载磁盘上的新函数；尚未把该数据包修补写成游戏内验证通过。
 
 - `build/v4-final-build.log`：12项普通测试、3项真实GPU测试与完整build通过。GPU测试包含静态遮挡/稳定ID替换、RGB动态光照亮零block-light接收面、实际blocker阻挡、换色、移动到范围外与移除归零；另包含月光遮挡和其颜色权重。
-- `build/v4-client-complete.log`：真实Fabric客户端，OpenGL显示与Vulkan RT均为RTX 5080 Laptop GPU，`delivery=GPU external image`。暖火把色度`ffd966`、灵魂火把`94fcff`；隔离暗室的掉落灵魂火把使100722个地面像素增亮，其中98787个为蓝色主导，移除后增亮0像素。双手/头部装备、燃烧实体、发光鱿鱼、监守者发光层、粒子与移除、展示实体、信标和满月输入检查通过。该轮颜色取样与后续借用sprite原图取样使用相同高亮像素算法；后者新增Mixin的普通客户端运行日志单独保留。
+- `build/v4-client-complete.log`：真实Fabric客户端，OpenGL显示与Vulkan RT均为<discrete GPU>，`delivery=GPU external image`。暖火把色度`ffd966`、灵魂火把`94fcff`；隔离暗室的掉落灵魂火把使100722个地面像素增亮，其中98787个为蓝色主导，移除后增亮0像素。双手/头部装备、燃烧实体、发光鱿鱼、监守者发光层、粒子与移除、展示实体、信标和满月输入检查通过。该轮颜色取样与后续借用sprite原图取样使用相同高亮像素算法；后者新增Mixin的普通客户端运行日志单独保留。
 - 该场景只证明上述功能，不是新性能基准，不代表所有实体和所有模组都已目视验证。源位置近似取实体中心/图层高度，光束采用空间离散源，颜色由资源高亮推导，仍为原版风格近似；几何可见性由真实硬件射线计算。
 - `build/v4-gallery-build.log`：生成245个人眼验收项，含109种发光方块的非零亮度状态、28种实际发光simple particle类型及其他来源。导出的普通世界只依赖原版数据包，不携带GameTest握手或自动退出。待用户逐项检查，不提前宣告人眼验收通过。
 - 失败留痕：最初错误使用展示方块模型导致火把返回白色，严格颜色断言阻止继续；改为地形真实模型后通过。测试冻结tick时服务器燃烧状态未同步，已修复测试时序。场景枚举器曾强行改变粒子寿命导致WakeParticle帧索引越界，已改为保留原寿命。粒子atlas重命名导致按路径查图失败，现改为借用已解码sprite原图。上述早期日志保留在build，不将测试构造失败当作已验证生产崩溃。
@@ -67,7 +67,7 @@ API保持已发布5.0.0。本版加入最终姿态实心实体/方块实体几�
 
 2026-10-26，用户确认当前性能达标、地下火把光源逻辑正确，授权第三版收尾并上传 GitHub。性能优化在此停止；下面固定保留最后一次移动数据，不再为收尾重跑性能测试。
 
-环境：Windows、RTX 5080 Laptop GPU，MC 26.2，Java 25，Fabric Loader 0.20.1 / API 0.161.0+26.2，RTRendererAPI 5.0.0；OpenGL 显示、Vulkan 硬件 RT。原生 2560×1600，阴影 1280×800，视距 12、模拟距离 5，Amplified seed 20261025，移动约 236 格、转向 72°，采样约 15 秒。
+环境：Windows、<discrete GPU>，MC 26.2，Java 25，Fabric Loader 0.20.1 / API 0.161.0+26.2，RTRendererAPI 5.0.0；OpenGL 显示、Vulkan 硬件 RT。原生 2560×1600，阴影 1280×800，视距 12、模拟距离 5，Amplified seed 20261025，移动约 236 格、转向 72°，采样约 15 秒。
 
 | 同轮配置 | FPS | P95 ms | P99 ms | P99.9 ms | 最大 ms | >16.7 / 25 / 33 / 50 ms |
 |---|---:|---:|---:|---:|---:|---|
@@ -114,7 +114,7 @@ JFR精确慢帧事件确认 `scene-sync`、`frame-admission` 与GC会叠加。�
 
 # 0.3.1 API 5.0.0 与 GPU 帧交付验收
 
-2026-10-26，继续当前 v3 分支，Minecraft/Fabric/Java 与下方 0.3.0 相同；嵌套模块升级为已发布的 RTRendererAPI 5.0.0。Windows OpenGL 显示与 Vulkan RT 均为 RTX 5080 Laptop GPU，驱动 616.92。生产模组使用公开 shader/data/interop 接口，删除旧 API 内部 Mixin、私有 ABI 校验与反射回读。
+2026-10-26，继续当前 v3 分支，Minecraft/Fabric/Java 与下方 0.3.0 相同；嵌套模块升级为已发布的 RTRendererAPI 5.0.0。Windows OpenGL 显示与 Vulkan RT 均为 <discrete GPU>，驱动 616.92。生产模组使用公开 shader/data/interop 接口，删除旧 API 内部 Mixin、私有 ABI 校验与反射回读。
 
 ## 已确认的功能
 
@@ -154,7 +154,7 @@ JFR精确慢帧事件确认 `scene-sync`、`frame-admission` 与GC会叠加。�
 
 ## 证据与失败留痕
 
-本轮 build 日志：`v3-api5-compact-native.log`、`v3-api5-compact-lights.log`、`v3-api5-compact-lifecycle.log`、`v3-api5-compact-performance.log`、`v3-api5-final-lights.log`、`v3-api5-trimmed-performance.log`、`v3-api5-hitrecord-lifecycle.log`、`v3-api5-hitrecord-performance.log`、`v3-api5-delivery-check.log`。录制为 `profile-v3-realtime.jfr`、`profile-v3-compact.jfr`、`profile-v3-trimmed.jfr`、`profile-v3-hitrecord.jfr`；JFR 摘要及原始 CSV 与截图一并保留。构建与最终证据归档至 `<local-root>\artifacts\MCVulkanRT\0.3.1\20261026-api5-gpu`，这是性能优化检查点，不表示动态两倍目标或完整场景 RT 已交付。
+本轮 build 日志：`v3-api5-compact-native.log`、`v3-api5-compact-lights.log`、`v3-api5-compact-lifecycle.log`、`v3-api5-compact-performance.log`、`v3-api5-final-lights.log`、`v3-api5-trimmed-performance.log`、`v3-api5-hitrecord-lifecycle.log`、`v3-api5-hitrecord-performance.log`、`v3-api5-delivery-check.log`。录制为 `profile-v3-realtime.jfr`、`profile-v3-compact.jfr`、`profile-v3-trimmed.jfr`、`profile-v3-hitrecord.jfr`；JFR 摘要及原始 CSV 与截图一并保留。构建与最终证据归档至 `<artifacts>/0.3.1\20261026-api5-gpu`，这是性能优化检查点，不表示动态两倍目标或完整场景 RT 已交付。
 
 早期 GPU 初始化/复制因 LWJGL null buffer 失败（lights2降级、lights3失败），随后改用显式 count/pointer 的原生 semaphore 调用；不删去失败日志。第一轮生命周期夜间严格图像断言被落叶粒子影响23像素，测试场景设置最少粒子后原阈值通过；没有放宽视觉阈值或改正式模组粒子选项。
 
@@ -180,11 +180,11 @@ JFR精确慢帧事件确认 `scene-sync`、`frame-admission` 与GC会叠加。�
 
 互动期间观察到 JVM 堆约0.9–2.0GiB波动、进程工作集约3.5GiB；这只是若干时点，不是完整峰值或长期泄漏检查。3GiB是开发客户端堆上限，不是整个进程内存上限，后者还包含直接缓冲、Vulkan/OpenGL驱动及映射。继续优化应先区分这些来源，不应只缩小堆造成更频繁GC。
 
-第三版证据保存在 <local-root>\artifacts\MCVulkanRT\0.3.0；第二版独立交付和提交5422de79仍保留。
+第三版证据保存在 <artifacts>/0.3.0；第二版独立交付和提交5422de79仍保留。
 
 # 第二版保留基线
 
-2026-10-25 至 2026-10-26，Windows 10.0.26300.9711，Java 25，Minecraft 26.2，Fabric Loader 0.20.1，Fabric API 0.161.0+26.2，发布版 RTRendererAPI 4.2.2，MC 自带 LWJGL 3.4.1。RT GPU 为 RTX 5080 Laptop GPU；最终已确认 OpenGL 显示端也使用同一独显。
+2026-10-25 至 2026-10-26，Windows 10.0.26300.9711，Java 25，Minecraft 26.2，Fabric Loader 0.20.1，Fabric API 0.161.0+26.2，发布版 RTRendererAPI 4.2.2，MC 自带 LWJGL 3.4.1。RT GPU 为 <discrete GPU>；最终已确认 OpenGL 显示端也使用同一独显。
 
 ## 功能和画面
 
@@ -217,7 +217,7 @@ JFR 发现原先每秒整图 map-alpha 会占用渲染线程约 270–309ms；�
 
 ## 交付边界
 
-安装包仅嵌套 API/core/nvidia 三个 4.2.2 模块，不应包含测试代码或重复 LWJGL/JOML/fastutil；仍需 Fabric API。最终包、源码、校验值与证据保存于 `<local-root>\artifacts\MCVulkanRT\0.2.0`。
+安装包仅嵌套 API/core/nvidia 三个 4.2.2 模块，不应包含测试代码或重复 LWJGL/JOML/fastutil；仍需 Fabric API。最终包、源码、校验值与证据保存于 `<artifacts>/0.2.0`。
 
 实体、粒子、液体和透明体继续由 MC 原版绘制，尚未成为 RT 阴影对象；离屏遮挡覆盖有限，没有 GI、反射、折射或多次反弹。本机 MC Vulkan 显示后端在 RT 从未启动的控制中也曾发生缩放后 device lost，因此采用 OpenGL 显示、Vulkan RT 的组合。尚未覆盖其他 GPU/驱动、长时间生存游玩及所有资源包。
 

@@ -285,8 +285,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if (rendererOpening == null) {
             var gpuDevice = presenter.enableGpu();
             var base=configuration(top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled());
-            var config = gpuDevice == null ? base : base.copyBuilder()
-                    .gpuDevice(gpuDevice).cpuFrameReadbackEnabled(false).build();
+            var selectedDevice=top.ceroxe.mcvulkanrt.bridge.GraphicsPreference.preferred();
+            var config = selectedDevice == null ? base : base.copyBuilder()
+                    .gpuDevice(selectedDevice).cpuFrameReadbackEnabled(gpuDevice == null).build();
             var classLoader = Thread.currentThread().getContextClassLoader();
             var gate = new RendererOpening();
             rendererOpeningGate = gate;
