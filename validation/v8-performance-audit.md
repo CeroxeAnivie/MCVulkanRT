@@ -25,7 +25,7 @@ distance 12 and 637 loaded chunks, the completed 8.037-second window reports:
   This is distinct from the amortized 1.311 ms RT admission/delivery figure and
   from game FPS; every game frame was not freshly traced.
 - All three resolved API module SHA256 hashes match the preceding 6.0.4 run.
-- Log: `C:/Temp/mc-v8-no-media-client.log`.
+- Log: `<temp>/mc-v8-no-media-client.log`.
 - JFR: `build/v8-no-media-client.jfr`.
 
 The historical full-medium run was about 2 FPS / 443 ms. These runs were not
@@ -120,10 +120,10 @@ Direct dynamic indexing, per-invocation indexed path pools, unoptimized monolith
 SPIR-V and `DontInline` hints did not make first native compilation acceptable.
 A single miss shader combining all lighting services produced a large stage and
 high compiler memory use; it was removed from the working source. Its source is
-archived in `C:/Temp/mc-v8-staged-lighting-rejected.zip` for diagnostic review.
+archived in `<temp>/mc-v8-staged-lighting-rejected.zip` for diagnostic review.
 No such candidate is included in the pushed startup checkpoint `17e61104`.
 
-Raw logs are in `C:/Temp/mc-v8-medium-feature-isolation.log`,
+Raw logs are in `<temp>/mc-v8-medium-feature-isolation.log`,
 `mc-v8-optical-admission-regression.log`, `mc-v8-staged-lighting-regression.log`,
 `mc-v8-staged-graph-regression.log`, and `mc-v8-vector-path-diagnostic.log`.
 Temporary classpath/include overrides are diagnostic candidates, not published

@@ -80,6 +80,8 @@ Java25、Fabric Loader0.20.1、Fabric API0.161.0+26.2。Gradle单worker/1GiB堆�
 
 6.0.4 从本地 Maven 仓库解析，不上传 Central。也可为 MC 命令追加 `-PrendererRepository=<仓库目录或file URI>`，消费 API 已发布到本地的独立仓库。本地仓库只接管 `top.ceroxe.rt`，机器路径不写入项目。`renderer_version` 统一控制编译、运行与嵌套模块版本；`verifyRendererRuntime` 记录三个模块的实际版本、路径及 SHA，进行版本对照时保留各自制品。
 
+内嵌模块及 NVIDIA/Streamline 原生库的许可与归属见 [第三方组件与许可说明](THIRD_PARTY_NOTICES.md)，原始许可文本随发布 JAR 一并保留。
+
 ~~~text
 gradlew.bat build
 gradlew.bat nativeSmoke
@@ -88,7 +90,7 @@ gradlew.bat runClientGameTest -PlabelledMediumTest
 gradlew.bat runClient -PmanualPlay
 ~~~
 
-开发默认OpenGL显示、Vulkan硬件RT；不强制修改玩家图形设置。混合显卡需核对HUD显示GPU和RT设备。普通开发窗口默认2560×1600，可用 -PclientWidth/-PclientHeight 调整。遵循原版FPS/VSync设置；精确输入相同时可复用mask，任何几何、姿态、相机、颜色或灯光变化重新追踪。
+开发默认OpenGL显示、Vulkan硬件RT；不强制修改玩家图形设置。自动枚举RT设备并优先选择独显；Windows同时请求高性能OpenGL适配器。GPU交付仍要求OpenGL/Vulkan设备匹配，不匹配时保留CPU交付回退，不把核显伪装为独显。普通开发窗口默认2560×1600，可用 -PclientWidth/-PclientHeight 调整。遵循原版FPS/VSync设置；精确输入相同时可复用mask，任何几何、姿态、相机、颜色或灯光变化重新追踪。
 
 默认HUD只显示FPS和RT接管状态。开发诊断可加 `-PdebugHud`（或 `-Dmcvulkanrt.debugHud=true`）恢复阴影尺寸、帧耗时、GPU、区块和慢帧等详细面板。
 

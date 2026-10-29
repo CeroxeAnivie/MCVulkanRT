@@ -68,7 +68,7 @@
 - 运行与测试日志：`mc-async-admission-performance.log`、`mc-async-admission-gate.log`、`mc-depth-optimization-gate.log`、`mc-final-acceptance-build.log`。
 - API 版本与产物哈希：`local-renderer-resolution.json`、`artifact-sha256.json`。
 - `costs.md` 含全运行及静态阶段抽样，不能将其全运行均值代替移动阶段数据。
-- 原始 JFR：`<local-root>/code/MCVulkanRT/run-client/clientGameTest/diagnostics/render-cost/20261029-115156/render-cost.jfr`，SHA256 `b0bb4e89ad9b7ee78c9568e50d9cd34065d53e4d1e0e17cfe5f0fa7653382b1c`。
-- 最终 JAR：`<local-root>/code/MCVulkanRT/build/libs/mcvulkanrt-0.8.0.jar`，SHA256 `3f36407400849ae00b1b310ba8cdfaa5cecc3b8fb6a7291acb01fab00cad1c3b`。
+- 原始 JFR：`<project>/run-client/clientGameTest/diagnostics/render-cost/20261029-115156/render-cost.jfr`，SHA256 `b0bb4e89ad9b7ee78c9568e50d9cd34065d53e4d1e0e17cfe5f0fa7653382b1c`。
+- 最终 JAR：`<project>/build/libs/mcvulkanrt-0.8.0.jar`，SHA256 `3f36407400849ae00b1b310ba8cdfaa5cecc3b8fb6a7291acb01fab00cad1c3b`。
 
 代码与本报告留在工作树，未提交、未推送。收尾仅整理现有证据，没有继续运行性能实验。

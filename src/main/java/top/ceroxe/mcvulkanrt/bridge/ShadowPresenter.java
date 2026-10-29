@@ -46,13 +46,14 @@ public final class ShadowPresenter implements AutoCloseable {
                 return null;
             }
             byte[] uuid = GpuFrameCopy.deviceUuid();
+            // Match the current GL context without publishing its hardware identifier.
             String identity = java.util.HexFormat.of().formatHex(uuid);
-            // The Vulkan provider's device UUID must exactly match the current GL context.
             var device = Renderer.devices().stream().filter(d -> d.stableId().equals(identity)).findFirst().orElse(null);
             if (device == null) {
-                MCVulkanRTClient.LOG.warn("GPU delivery unavailable: no renderer device matching GL UUID {}", identity);
+                MCVulkanRTClient.LOG.warn("GPU delivery unavailable: no renderer device matches the current GL adapter");
                 return null;
             }
+            MCVulkanRTClient.LOG.info("GPU external-image delivery: {}", device.name());
             gpu = new GpuFrameCopy(uuid);
             return device;
         } catch (RuntimeException unavailable) {
