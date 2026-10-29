@@ -31,7 +31,7 @@ class LabelledMediumTest {
                 .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
                 .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
                 .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
-        var options=MediumScene.pack(LightingOptions.production(new LightingQuality.Settings(1,gi,6,.35f)),MediumTransport.balanced(),profiles,boundaries?1:0);
+        var options=MediumScene.pack(LightingOptions.production(new LightingQuality.Settings(1,gi,6,.35f)),MediumTransportOptions.balanced(),profiles,boundaries?1:0);
         var lights=new ResourceData(ByteBuffer.wrap(new BlockLightIndex().pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
         return FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,w*4,h,CameraState.exactProjection(projection))
                 .minimumSceneRevision(revision).environment(environment)
@@ -54,7 +54,8 @@ class LabelledMediumTest {
             long revision=renderer.apply(SceneTransaction.builder(1).upsert(MaterialAsset.builder(1).doubleSided(true).build())
                     .upsert(MeshAsset.triangles(1,new float[]{-20,-20,-8,20,-20,-8,20,20,-8,-20,20,-8},indices,1))
                     .upsert(SceneInstance.builder(1,1).visibilityMask(3).build()).build()).acceptedSceneRevision();
-            var atmosphere=new Medium(new Rgb(.001f,.001f,.001f),new Rgb(.002f,.003f,.004f),Rgb.ZERO,1,1,.55f);
+            var atmosphere=EnvironmentState.Medium.builder().extinction(.003f,.004f,.005f).scattering(.002f,.003f,.004f)
+                    .density(1).phaseAnisotropy(.55f).build();
             var environment=EnvironmentState.builder().skyRadiance(.3f,.5f,.8f).sunDirection(0,-.70710677f,-.70710677f)
                     .sunIntensity(1).cameraMedium(atmosphere).build();
             int comparisons=0;
@@ -133,7 +134,8 @@ class LabelledMediumTest {
                                 new AffineTransform(new float[]{1,0,0,100,0,1,0,0,0,0,1,0}):AffineTransform.identity()).build());
                 if(needsMedium||mediumInstalled) revision=renderer.apply(transaction.build()).acceptedSceneRevision();
                 mediumInstalled=needsMedium;
-                var env=lane.equals("rain")?environment.toBuilder().cameraMedium(new Medium(new Rgb(.0003f,.0003f,.0003f),new Rgb(.0027f,.0027f,.0027f),Rgb.ZERO,1,1,0)).build():environment;
+                var env=lane.equals("rain")?environment.toBuilder().cameraMedium(EnvironmentState.Medium.builder()
+                        .extinction(.003f,.003f,.003f).scattering(.0027f,.0027f,.0027f).density(1).build()).build():environment;
                 render(renderer,revision,!lane.equals("air")&&!lane.equals("rain"),4,PROFILES,960,540,2,env);
                 var before=renderer.diagnostics().frameGpuTiming();
                 for(int i=0;i<8;i++) render(renderer,revision,!lane.equals("air")&&!lane.equals("rain"),4,PROFILES,960,540,2,env);
