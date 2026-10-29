@@ -1,4 +1,4 @@
-> 当前分支 `codex/no-medium-acceptance` 基于最新完整代码 `1c3bb033`，默认关闭 RT 介质采集、边界上传、折射、吸收、散射和雨天大气介质。保留全部介质源码以及最新照明、玩家、手部、诊断和四面板图像协议；原版水、玻璃和距离雾继续绘制。普通开发客户端可用 `-PenableMedia` 重新启用，其他启动器可设 `-Dmcvulkanrt.disableMedia=false`。原分支保留完整含介质版本，V8 性能目标仍未验收。见 [新介质记录](validation/v8-labelled-media.md)。
+> 当前分支 `codex/v8-render-performance` 基于最新完整代码 `1c3bb033`，用于 V8 渲染性能开发，后续继续接入介质。目前仅为隔离性能瓶颈而默认关闭 RT 介质采集、边界上传、折射、吸收、散射和雨天大气介质，保留全部介质源码以及最新照明、玩家、手部、诊断和四面板图像协议；原版水、玻璃和距离雾继续绘制。普通开发客户端可用 `-PenableMedia` 重新启用，其他启动器可设 `-Dmcvulkanrt.disableMedia=false`。API 保持本地 6.0.4；V8 性能目标仍未验收。见 [新介质记录](validation/v8-labelled-media.md)。
 
 # MCVulkanRT 0.8.0 development
 
@@ -68,7 +68,7 @@ home进入第7项固定灵魂火把，随后为固定四格重生锚、固定暖
 
 逐帧binding33为稀疏RGB方块表，34为地形可见性，35为动态源/月光，36为照明选项与介质参数表。没有最近N灯截断。范围覆盖接收几何及反弹邻区，完整世界索引不因上传范围而丢弃来源。介质界面使用独立 mask `0x20`，不声明 API volume boundary，不触发 CPU 容积包含扫描。
 
-RT地形来自原版选中区块和有限离屏缓存；实体来自本帧实心绘制。未捕获或已回收的离屏物体无法正确遮挡，complete不代表整个世界进入RT。额外离屏mesh缓存估算默认16MiB/3秒；实体CPU副本默认32MiB预算，退出和资源重载清理自有数据。预算不是进程或GPU总内存上限。
+RT地形来自原版选中区块和有限离屏缓存；实体来自本帧实心绘制。未捕获或已回收的离屏物体无法正确遮挡，complete不代表整个世界进入RT。额外离屏mesh缓存估算默认64MiB/3秒，以降低转身时的反复转换上传；实体CPU副本默认32MiB预算，退出和资源重载清理自有数据。预算不是进程或GPU总内存上限。
 
 没有按生物类型限制实心网格；实际已提交的玩家/生物/盔甲/实心层均走同一入口。第一人称补交原版省略的玩家身体作为遮挡，手臂/手持采用独立投影与可见性通道；第三人称沿用最终原生姿态。离屏实体使用受控距离的原生模型补交入口。这些路径已有有限客户端检查，仍需第一/第三人称人工画面验收，透明/混合层不能据此视为全量覆盖。
 
@@ -90,7 +90,7 @@ gradlew.bat runClient -PmanualPlay
 
 开发默认OpenGL显示、Vulkan硬件RT；不强制修改玩家图形设置。混合显卡需核对HUD显示GPU和RT设备。普通开发窗口默认2560×1600，可用 -PclientWidth/-PclientHeight 调整。遵循原版FPS/VSync设置；精确输入相同时可复用mask，任何几何、姿态、相机、颜色或灯光变化重新追踪。
 
-JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认16）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
+JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认64）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
 
 `LightingQuality.current/set/update` 提供线程安全的运行时质量快照，可供后续 UI 调节阴影精度、GI 样本/距离/强度、离屏实体距离及介质质量。默认 `BALANCED` 为阴影宽高各除2、GI 2样本/6格/0.35和32格实体距离；介质默认12个界面事件、1个光学样本、8个散射区间、512格最大距离，通过 `withMediumTransport(...)` 动态修改。世界与手部参数分别缓存，改值后下一帧接收新快照。
 

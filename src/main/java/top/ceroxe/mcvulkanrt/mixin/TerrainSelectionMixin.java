@@ -23,7 +23,7 @@ import org.joml.Vector4f;
 @Mixin(LevelRenderer.class)
 abstract class TerrainSelectionMixin {
     @Unique private top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Scope mcvulkanrt$selectionCost;
-    @Shadow private SectionRenderDispatcher sectionRenderDispatcher;
+    @Unique private SectionMesh.SectionDraw mcvulkanrt$nativeDraw;
     @Shadow @Final private LevelRenderState levelRenderState;
 
     @Inject(method = "render", at = @At("HEAD"))
@@ -46,8 +46,18 @@ abstract class TerrainSelectionMixin {
     @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;getSectionMesh()Lnet/minecraft/client/renderer/chunk/SectionMesh;"))
     private SectionMesh select(SectionRenderDispatcher.RenderSection section) {
         var mesh = section.getSectionMesh();
-        TerrainBridge.select(section, mesh, sectionRenderDispatcher);
+        TerrainBridge.beginSection(section);
         return mesh;
+    }
+    @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionMesh;getSectionDraw(Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionMesh$SectionDraw;"))
+    private SectionMesh.SectionDraw nativeDraw(SectionMesh mesh,ChunkSectionLayer layer) {
+        return mcvulkanrt$nativeDraw=mesh.getSectionDraw(layer);
+    }
+    @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher;getRenderSectionSlice(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;"))
+    private SectionRenderDispatcher.RenderSectionBufferSlice nativeSlice(SectionRenderDispatcher dispatcher,SectionMesh mesh,ChunkSectionLayer layer) {
+        var slice=dispatcher.getRenderSectionSlice(mesh,layer);
+        TerrainBridge.selectLayer(mesh,layer,mcvulkanrt$nativeDraw,slice);
+        return slice;
     }
     @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;getVisibility(J)F"))
     private float visibility(SectionRenderDispatcher.RenderSection section, long time) {

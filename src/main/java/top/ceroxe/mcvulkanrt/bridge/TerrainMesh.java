@@ -20,6 +20,7 @@ public final class TerrainMesh {
     public final float minX, minY, minZ, maxX, maxY, maxZ;
     // Render-thread caches live with the immutable source, avoiding a global map retaining chunks.
     private TerrainFrame.Section selected, fading;
+    AtlasReader.MeshTiles atlasTiles;
 
     private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, ChunkSectionLayer layer) {
         this.vertices = vertices;
@@ -68,6 +69,11 @@ public final class TerrainMesh {
     }
 
     public ByteBuffer vertices() { return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); }
+    /** Recompiling an unchanged native section must not create a second API upload/BLAS. */
+    public boolean sameContent(TerrainMesh other) {
+        return this==other || other!=null&&layer==other.layer&&vertexCount==other.vertexCount
+                &&java.util.Arrays.equals(vertices,other.vertices)&&java.util.Arrays.equals(indices,other.indices);
+    }
     public TerrainFrame.Section section(int x, int y, int z, float visibility) {
         var cached = visibility == 1f ? selected : fading;
         if (cached == null || cached.x() != x || cached.y() != y || cached.z() != z || cached.visibility() != visibility) {

@@ -15,7 +15,8 @@ abstract class NativeOpaqueInstanceMixin {
     @Inject(method="write",at=@At("RETURN"),remap=false)
     private static void provenOpaque(VkAccelerationStructureInstanceKHR target,@Coerce Object instance,CallbackInfo ci) {
         if(NativeTraversalScope.active() && target.mask()==0x85) {
-            target.flags(target.flags() | KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
+            target.flags((target.flags() | KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
+                    & ~KHRAccelerationStructure.VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
             NativeTraversalScope.encoded();
         }
     }

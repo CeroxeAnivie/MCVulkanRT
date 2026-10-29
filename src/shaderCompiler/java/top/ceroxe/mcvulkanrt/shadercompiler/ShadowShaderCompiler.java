@@ -36,6 +36,17 @@ public final class ShadowShaderCompiler {
             manifest.append(name).append(" source=").append(hash(glsl.getBytes(StandardCharsets.UTF_8)))
                     .append(" spirv=").append(hash(binary)).append('\n');
             System.out.println(name + ": " + binary.length + " bytes");
+            if (i == 0) {
+                // A disabled transport branch must not reserve the full optical path's
+                // registers/continuation stack. Both variants retain identical surface lighting.
+                String specialized = glsl.replace("#version 460", "#version 460\n#define MCVULKANRT_NO_MEDIA 1");
+                String variant = "terrain_shadow_nomedia.rgen";
+                byte[] surfaceBinary = compile(specialized, variant, kinds[i]);
+                Files.write(output.resolve(variant + ".spv"), surfaceBinary);
+                manifest.append(variant).append(" source=").append(hash(specialized.getBytes(StandardCharsets.UTF_8)))
+                        .append(" spirv=").append(hash(surfaceBinary)).append('\n');
+                System.out.println(variant + ": " + surfaceBinary.length + " bytes");
+            }
         }
         Files.writeString(output.resolve("manifest.sha256"), manifest, StandardCharsets.UTF_8);
     }

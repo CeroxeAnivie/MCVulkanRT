@@ -44,8 +44,11 @@ final class ComplexTerrainBenchmark {
                 client.getWindow().setTitle("MCVulkanRT · 正在加载动态移动演示，加载完成后自动巡航60秒");
                 RenderStatus.demonstration("动态演示：正在加载，尚未开始移动");
             }
-            client.options.framerateLimit().set(260);
+            int benchmarkFpsLimit=net.minecraft.client.Options.UNLIMITED_FRAMERATE_CUTOFF;
+            client.options.framerateLimit().set(benchmarkFpsLimit);
             client.options.enableVsync().set(false);
+            MCVulkanRTClient.LOG.info("BENCHMARK_FRAME_LIMIT: requested=unlimited, configured={}, vsync={}",
+                    client.options.framerateLimit().get(),client.options.enableVsync().get());
             client.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
             client.options.renderDistance().set(12);
             client.options.simulationDistance().set(5);
@@ -68,6 +71,25 @@ final class ComplexTerrainBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if(Boolean.getBoolean("mcvulkanrt.cpuPerformanceCheck")) {
+                    String codeSource=top.ceroxe.mcvulkanrt.bridge.AtlasReader.class.getProtectionDomain().getCodeSource().getLocation().toString();
+                    boolean baseline=Boolean.getBoolean("mcvulkanrt.cpuBaseline");
+                    MCVulkanRTClient.LOG.info("MC_CPU_CODE_SOURCE: baseline={}, source={}",baseline,codeSource);
+                    if(baseline&&!codeSource.contains("mc-cpu-baseline-05fa8c67.jar"))
+                        throw new AssertionError("Baseline must load the frozen pre-fix mod JAR: "+codeSource);
+                    if(!Boolean.getBoolean("mcvulkanrt.cpuBaseline")) context.runOnClient(client->{
+                        try(var atlas=new top.ceroxe.mcvulkanrt.bridge.AtlasReader()) {
+                            atlas.poll(TerrainBridge.snapshot(),new top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.Frame(0,0,0,java.util.List.of(),true));
+                            MCVulkanRTClient.LOG.info("MC_CPU_ATLAS_EQUIVALENCE_OK: checks={}",atlas.validateLookup());
+                        }
+                    });
+                    measure(context,"cpu-static",Integer.getInteger("mcvulkanrt.benchmarkWidth",1920),Integer.getInteger("mcvulkanrt.benchmarkHeight",1080),true);
+                    measureMotion(context,true);
+                    MCVulkanRTClient.LOG.info("MC_FRAME_PIPELINE: {}",top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.pipelineStatistics());
+                    if(Boolean.getBoolean("mcvulkanrt.cpuCorrectnessCheck")) LightingArtifactChecks.run(context,"cpu-optimized-route-end");
+                    top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
+                    MCVulkanRTClient.LOG.info("MC_CPU_PERFORMANCE_CHECK_OK");return;
+                }
                 if(Boolean.getBoolean("mcvulkanrt.mediumCostProfile")) {
                     profileMediumCost(context);return;
                 }
@@ -128,6 +150,9 @@ final class ComplexTerrainBenchmark {
                 RenderStatus.demonstration(null);
                 if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
                 else System.setProperty("mcvulkanrt.disabled", previousDisabled);
+                // Stop while Fabric can still service the server-thread barrier;
+                // disconnecting first can make IntegratedServer.halt wait on the test scheduler.
+                world.getServer().runOnServer(server->server.halt(false));
             }
         }
     }
