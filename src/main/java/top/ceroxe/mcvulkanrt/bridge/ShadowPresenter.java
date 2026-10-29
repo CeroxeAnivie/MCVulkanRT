@@ -71,8 +71,10 @@ public final class ShadowPresenter implements AutoCloseable {
         }
     }
     public boolean presentCached(int width, int height) {
-        return mask != null && mask.getWidth(0) == width && mask.getHeight(0) == height
-                && prepareMask(width, height) && composite();
+        return cachedAvailable(width,height) && composite();
+    }
+    public boolean cachedAvailable(int width,int height) {
+        return mask != null && mask.getWidth(0)==width && mask.getHeight(0)==height && prepareMask(width,height);
     }
 
     public boolean present(GpuFrameLease lease) {

@@ -15,7 +15,9 @@ import static org.junit.jupiter.api.Assertions.*;
 @Tag("native")
 class TraversalEquivalenceTest {
     @Test void hardwareOpaqueAndExactLightBoundsMatchReferenceAcrossColorsGiAndRetirement() throws Exception {
-        try(var renderer=Renderer.open(TerrainRenderer.configuration())) {
+        byte[][][] fullImages=new byte[4][2][];
+        for(boolean media:new boolean[]{true,false}) {
+        try(var renderer=Renderer.open(TerrainRenderer.configuration(media))) {
             int[] indices={0,1,2,2,3,0};
             long revision=renderer.apply(SceneTransaction.builder(1)
                     .upsert(MaterialAsset.builder(1).doubleSided(true).build())
@@ -50,10 +52,14 @@ class TraversalEquivalenceTest {
                     var frame=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,64,32,CameraState.exactProjection(projection))
                             .minimumSceneRevision(revision).shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null),new ResourceData(copy))).build(),Duration.ofSeconds(30));
                     images[reference]=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(images[reference]);
+                    if(media) fullImages[state][reference]=images[reference];
+                    else assertArrayEquals(fullImages[state][reference],images[reference],"Surface specialization changed lighting at state "+state);
                 }
                 assertArrayEquals(images[1],images[0],"Both lighting panels must be byte-identical at state "+state);
             }
-            System.out.println("EXACT_TRAVERSAL_EQUIVALENCE_OK: opaqueShadows,RGB,GI,denseParticles,negativeSections,retirement");
+            System.out.println("EXACT_TRAVERSAL_EQUIVALENCE_OK: mediaVariant="+media+", opaqueShadows,RGB,GI,denseParticles,negativeSections,retirement");
         }
+        }
+        FrameWait.closeCurrentThread();
     }
 }

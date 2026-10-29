@@ -10,6 +10,27 @@ import org.lwjgl.system.MemoryUtil;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainMeshTest {
+    @Test void recompilationDeduplicationIncludesEveryAttributeAndLayer() {
+        var original=quadSnapshot(0,-1,false);
+        var duplicate=quadSnapshot(0,-1,false);
+        assertNotEquals(original.id,duplicate.id);
+        assertTrue(original.sameContent(duplicate));
+        assertTrue(duplicate.sameContent(original));
+        assertFalse(original.sameContent(null));
+        for(int byteOffset:new int[]{0,12,16,24,26,27,111})
+            assertFalse(original.sameContent(quadSnapshot(0,byteOffset,false)),"Changed vertex byte "+byteOffset+" must be submitted");
+        assertFalse(original.sameContent(quadSnapshot(0,-1,true)),"Cutout and solid material roles differ");
+    }
+    private static TerrainMesh quadSnapshot(int fill,int changedByte,boolean cutout) {
+        try(var buffer=new ByteBufferBuilder(112)) {
+            long memory=buffer.reserve(112);MemoryUtil.memSet(memory,fill,112);
+            if(changedByte>=0) MemoryUtil.memPutByte(memory+changedByte,(byte)(fill+1));
+            try(var data=new MeshData(buffer.build(),new MeshData.DrawState(
+                    DefaultVertexFormat.BLOCK,4,6,PrimitiveTopology.QUADS,IndexType.SHORT))) {
+                return TerrainMesh.copy(data,cutout);
+            }
+        }
+    }
     @Test void receiverBoundsIncludeCustomVerticesOutsideTheirSection() {
         try (var buffer = new ByteBufferBuilder(112)) {
             long vertices = buffer.reserve(112);

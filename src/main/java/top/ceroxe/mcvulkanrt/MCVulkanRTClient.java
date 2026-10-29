@@ -25,10 +25,17 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 TerrainBridge.prepare();
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-            TerrainBridge.close();
-            top.ceroxe.mcvulkanrt.diagnostics.GlCosts.close();
-            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.finish();
-            top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
+            try {TerrainBridge.close();}
+            finally {
+                try {top.ceroxe.mcvulkanrt.diagnostics.GlCosts.close();}
+                finally {
+                    try {top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.finish();}
+                    finally {
+                        top.ceroxe.mcvulkanrt.renderer.FrameDelivery.shutdownCompletions();
+                        top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
+                    }
+                }
+            }
         });
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(TerrainBridge::prepare));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
