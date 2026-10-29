@@ -10,7 +10,6 @@
     "FeatureDrawMixin",
     "WorldSolidMixin",
     "LightmapMixin",
-    "NativeOpaqueInstanceMixin",
     "FrameTimingsMixin",
     "RenderCostGameMixin",
     "TextureAtlasAccessor",
