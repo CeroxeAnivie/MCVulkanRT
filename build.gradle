@@ -52,6 +52,7 @@ loom.runs.configureEach {
     if (project.hasProperty('cpuPerformanceCheck')) vmArg '-Dmcvulkanrt.cpuPerformanceCheck=true'
     if (project.hasProperty('cpuCorrectnessCheck')) vmArg '-Dmcvulkanrt.cpuCorrectnessCheck=true'
     if (project.hasProperty('enableMedia')) vmArg '-Dmcvulkanrt.disableMedia=false'
+    if (project.hasProperty('debugHud')) vmArg '-Dmcvulkanrt.debugHud=true'
     // Development clients capture diagnostics on their next launch. Distributed mod stays opt-in.
     if (!project.hasProperty('disableRenderDiagnostics')) {
         vmArg '-Dmcvulkanrt.costDiagnostics=true'

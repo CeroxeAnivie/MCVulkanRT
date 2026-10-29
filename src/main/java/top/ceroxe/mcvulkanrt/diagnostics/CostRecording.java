@@ -80,7 +80,7 @@ public final class CostRecording {
             e.rtWidth=TerrainRenderer.shadowWidth();e.rtHeight=TerrainRenderer.shadowHeight();
             var quality=top.ceroxe.mcvulkanrt.renderer.LightingQuality.current();
             e.giSamples=quality.indirectSamples();e.scatteringSteps=quality.mediumTransport().scatteringSteps();
-            e.interfaceLimit=quality.mediumTransport().maxEvents();e.opticalSamples=quality.mediumTransport().opticalSamples();
+            e.interfaceLimit=quality.mediumTransport().maxInterfaceEvents();e.opticalSamples=quality.mediumTransport().opticalSamples();
             e.loadedChunks=client.level==null?0:client.level.getChunkSource().getLoadedChunksCount();
             e.throttle=client.getFramerateLimitTracker().getThrottleReason().toString();
             e.focused=org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(client.getWindow().handle(),org.lwjgl.glfw.GLFW.GLFW_FOCUSED)!=0;
