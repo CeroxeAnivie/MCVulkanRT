@@ -14,6 +14,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     private static boolean releasePointer;
 
     @Override public void onInitializeClient() {
+        top.ceroxe.mcvulkanrt.bridge.GraphicsPreference.initialize();
         top.ceroxe.mcvulkanrt.diagnostics.CostRecording.start();
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();
