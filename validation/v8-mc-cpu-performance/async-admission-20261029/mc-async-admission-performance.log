@@ -1,4 +1,4 @@
-Picked up JAVA_TOOL_OPTIONS: -XX:-UseJVMCICompiler -Dfile.encoding=UTF-8 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=14455 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=14455
+Picked up JAVA_TOOL_OPTIONS: <redacted local JVM settings>
 To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.7.0/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
 Daemon will be stopped at the end of the build 
 
@@ -21,7 +21,7 @@ Fabric Loom: 1.18.4
 > Task :processGametestResources UP-TO-DATE
 > Task :gametestClasses UP-TO-DATE
 
-Picked up JAVA_TOOL_OPTIONS: -XX:-UseJVMCICompiler -Dfile.encoding=UTF-8 -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=14455 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=14455
+Picked up JAVA_TOOL_OPTIONS: <redacted local JVM settings>
 > Task :runClientGameTest
 [11:51:50] [main/INFO] (FabricLoader/GameProvider) Loading Minecraft 26.2 with Fabric Loader 0.20.1
 [11:51:50] [main/INFO] (FabricLoader/Mappings) Mappings not present!
@@ -79,7 +79,7 @@ Picked up JAVA_TOOL_OPTIONS: -XX:-UseJVMCICompiler -Dfile.encoding=UTF-8 -Dhttp.
 	- mcvulkanrt-tests 1.0.0
 	- minecraft 26.2
 	- mixinextras 0.5.5
-[11:51:50] [main/INFO] (FabricLoader/Mixin) SpongePowered MIXIN Subsystem Version=0.8.7 Source=file:/D:/.gradle/caches/modules-2/files-2.1/net.fabricmc/sponge-mixin/0.17.5+mixin.0.8.7/cef8519a91129d0c21fa03bb9378f0e8ca810e5/sponge-mixin-0.17.5+mixin.0.8.7.jar Service=Knot/Fabric Env=CLIENT
+[11:51:50] [main/INFO] (FabricLoader/Mixin) SpongePowered MIXIN Subsystem Version=0.8.7 Source=<gradle-cache>/sponge-mixin-0.17.5+mixin.0.8.7.jar Service=Knot/Fabric Env=CLIENT
 [11:51:51] [main/INFO] (FabricLoader/MixinExtras|Service) Initializing MixinExtras via com.llamalad7.mixinextras.service.MixinExtrasServiceImpl(version=0.5.5).
 [11:51:52] [Datafixer Bootstrap #0/INFO] (Minecraft) 295 Datafixer optimizations took 193 milliseconds
 [11:51:52] [main/ERROR] (HkeyPerformanceDataUtil) Unable to locate English counter names in registry Perflib 009. Counters may need to be rebuilt: 
@@ -168,23 +168,23 @@ java.lang.NullPointerException: Cannot invoke "oshi.software.os.OSProcess.getRes
 	at net.fabricmc.devlaunchinjector.Main.main(Main.java:86)
 [11:51:55] [main/INFO] (Minecraft) Completely ignored arguments: []
 [11:51:56] [Render thread/INFO] (Minecraft) Environment: Environment[sessionHost=https://sessionserver.mojang.com, servicesHost=https://api.minecraftservices.com, profilesHost=https://api.mojang.com, name=PROD]
-[11:51:56] [Render thread/INFO] (Minecraft) Setting user: Player0
+[11:51:56] [Render thread/INFO] (Minecraft) Setting user: <test-player>
 [11:51:56] [Render thread/INFO] (Indigo) [Indigo] Registering Indigo renderer!
-[11:51:56] [Render thread/INFO] (MCVulkanRT) RENDER_COST_JFR: <local-root>\code\MCVulkanRT\run-client\clientGameTest\diagnostics\render-cost\20261029-115156\render-cost.jfr, bounded=64MiB/10min; GPU dispatch and CPU/GC sampled separately
+[11:51:56] [Render thread/INFO] (MCVulkanRT) RENDER_COST_JFR: <project>/run-client\clientGameTest\diagnostics\render-cost\20261029-115156\render-cost.jfr, bounded=64MiB/10min; GPU dispatch and CPU/GC sampled separately
 [11:51:56] [Render thread/INFO] (MCVulkanRT) MCVULKANRT_MEDIUM_MODE: enabled=false, latest labelled-medium implementation retained; four-panel delivery
 [11:51:56] [Render thread/INFO] (MCVulkanRT) MCVulkanRT: native Minecraft controls with hardware-RT world lighting and one diffuse bounce (Minecraft 26.2)
 [11:51:56] [Render thread/ERROR] (Minecraft) Illegal option value 0 for Anisotropic Filtering
 [11:51:56] [Render thread/INFO] (Minecraft) Backend library: LWJGL version 3.4.1-snapshot
 [11:51:56] [Render thread/WARN] (Minecraft) Graphics backend forced to opengl by launch argument, in-game preferred graphics backend setting is ignored
 [11:51:57] [Render thread/INFO] (Minecraft) Using graphics backend OpenGL, using drivers: 3.3.0 NVIDIA 616.92
-[11:51:57] [Render thread/INFO] (Minecraft) Using graphics device: NVIDIA GeForce RTX 5080 Laptop GPU/PCIe/SSE2 (NVIDIA Corporation)
+[11:51:57] [Render thread/INFO] (Minecraft) Using graphics device: <discrete GPU> (<GPU vendor>)
 [11:51:57] [Render thread/INFO] (Minecraft) Using graphics device extensions: GL_ARB_multi_draw_indirect, GL_ARB_buffer_storage, GL_ARB_shader_draw_parameters, GL_ARB_base_instance, GL_KHR_debug, GL_ARB_draw_indirect, GL_ARB_clip_control, GL_ARB_vertex_attrib_binding, GL_ARB_direct_state_access, GL_EXT_texture_filter_anisotropic
 [11:51:57] [Render thread/INFO] (Minecraft) Reloading ResourceManager: vanilla, fabric-advancement-api-v1, fabric-api, fabric-api-base, fabric-api-lookup-api-v1, fabric-biome-api-v1, fabric-block-api-v1, fabric-block-getter-api-v2, fabric-client-gametest-api-v1, fabric-command-api-v2, fabric-content-registries-v0, fabric-convention-tags-v2, fabric-crash-report-info-v1, fabric-creative-tab-api-v1, fabric-data-attachment-api-v1, fabric-data-generation-api-v1, fabric-debug-api-v1, fabric-dimensions-v1, fabric-entity-events-v1, fabric-events-interaction-v0, fabric-game-rule-api-v1, fabric-gametest-api-v1, fabric-item-api-v1, fabric-key-mapping-api-v1, fabric-lifecycle-events-v1, fabric-loot-api-v3, fabric-menu-api-v1, fabric-message-api-v1, fabric-model-loading-api-v1, fabric-networking-api-v1, fabric-object-builder-api-v1, fabric-particles-v1, fabric-permission-api-v1, fabric-recipe-api-v1, fabric-registry-sync-v0, fabric-renderer-api-v1, fabric-renderer-indigo, fabric-rendering-fluids-v1, fabric-rendering-v1, fabric-resource-conditions-api-v1, fabric-resource-loader-v0, fabric-resource-loader-v1, fabric-screen-api-v1, fabric-serialization-api-v1, fabric-sound-api-v1, fabric-tag-api-v1, fabric-transfer-api-v1, fabric-transitive-access-wideners-v1, fabricloader, mcvulkanrt
 [11:51:57] [Worker-Main-18/INFO] (Minecraft) Found unifont_pua-17.0.01.hex, loading
 [11:51:57] [Worker-Main-1/INFO] (Minecraft) Found unifont_all_no_pua-17.0.01.hex, loading
 [11:51:57] [Worker-Main-3/INFO] (Minecraft) Found unifont_jp_patch-17.0.01.hex, loading
 [11:51:58] [Render thread/INFO] (MCVulkanRT) RTRendererAPI initialization started asynchronously (GPU delivery=true)
-[11:51:58] [Render thread/INFO] (MCVulkanRT) MCVULKANRT_DISPLAY: DeviceInfo[name=NVIDIA GeForce RTX 5080 Laptop GPU/PCIe/SSE2, vendorName=NVIDIA Corporation, driverInfo=3.3.0 NVIDIA 616.92, isZZeroToOne=true, backendName=OpenGL, timestampPeriod=1.0, limits=DeviceLimits[maxAnisotropy=16, minUniformOffsetAlignment=256, maxTextureSize=32768, maxMemoryAllocationSize=9223372036854775807, maxMultiDrawDirectInterleavedDrawCount=0, maxColorAttachments=8], features=DeviceFeatures[shaderDrawParameters=true, multiDrawDirectInterleaved=false, multiDrawDirectSeparate=true, multiDrawIndirect=true, drawIndirect=true, nonZeroFirstInstance=true, persistentMapping=true], underlyingExtensions=[GL_ARB_multi_draw_indirect, GL_ARB_buffer_storage, GL_ARB_shader_draw_parameters, GL_ARB_base_instance, GL_KHR_debug, GL_ARB_draw_indirect, GL_ARB_clip_control, GL_ARB_vertex_attrib_binding, GL_ARB_direct_state_access, GL_EXT_texture_filter_anisotropic], hintsAndWorkarounds=HintsAndWorkarounds[writeToBufferIsSlow=false, anisotropyHasKnownIssues=false], type=OTHER]
+[11:51:58] [Render thread/INFO] (MCVulkanRT) MCVULKANRT_DISPLAY: <redacted device details>
 libpng warning: iCCP: known incorrect sRGB profile
 libpng warning: iCCP: known incorrect sRGB profile
 libpng warning: iCCP: known incorrect sRGB profile
@@ -270,13 +270,13 @@ libpng warning: iCCP: known incorrect sRGB profile
 [11:52:07] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: null screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:07] [Server thread/INFO] (Minecraft) Time elapsed: 2752 ms
 [11:52:07] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: null screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
-[11:52:07] [Server thread/INFO] (Minecraft) Player0[local:E:012e37ca] logged in with entity id 1 at (0.5, 85.0, 112.5)
-[11:52:07] [Server thread/INFO] (Minecraft) Player0 joined the game
+[11:52:07] [Server thread/INFO] (Minecraft) <test-player>[local:<redacted>] logged in with entity id 1 at (0.5, 85.0, 112.5)
+[11:52:07] [Server thread/INFO] (Minecraft) <test-player> joined the game
 [11:52:07] [Server thread/INFO] (Minecraft) Changing view distance to 12, from 10
 [11:52:07] [Server thread/INFO] (Minecraft) Changing simulation distance to 5, from 0
 [11:52:07] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: null screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:07] [Render thread/INFO] (MCVulkanRT) RTRendererAPI opened: delivery=GPU external image, RendererHealth[status=READY, activeFailure=Optional.empty, obligations=ResourceObligations[outstandingGpuFrameLeases=0, nativeCleanupPending=false, deviceRecoveryPending=false]]
-[11:52:07] [Render thread/WARN] (Minecraft) Ignoring chat session from Player0 due to missing Services public key
+[11:52:07] [Render thread/WARN] (Minecraft) Ignoring chat session from <test-player> due to missing Services public key
 [11:52:07] [Render thread/INFO] (Minecraft) Loaded 2 advancements
 [11:52:07] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:07] [Render thread/INFO] (Minecraft) Resizing Dynamic Transforms UBO, capacity limit of 2 reached during a single frame. New capacity will be 4.
@@ -294,7 +294,7 @@ libpng warning: iCCP: known incorrect sRGB profile
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:08] [Render thread/INFO] (Minecraft) Resizing Chunk Sections UBO, capacity limit of 16 reached during a single frame. New capacity will be 32.
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
-[11:52:08] [Render thread/INFO] (MCVulkanRT) RENDER_COST_DIAGNOSTICS: path=<local-root>\code\MCVulkanRT\run-client\clientGameTest\diagnostics\render-cost\20261029-115156, CPU sample stride=16, bounded rows=256
+[11:52:08] [Render thread/INFO] (MCVulkanRT) RENDER_COST_DIAGNOSTICS: path=<project>/run-client\clientGameTest\diagnostics\render-cost\20261029-115156, CPU sample stride=16, bounded rows=256
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
@@ -305,7 +305,7 @@ libpng warning: iCCP: known incorrect sRGB profile
 [11:52:08] [Render thread/INFO] (Minecraft) Resizing Chunk Sections UBO, capacity limit of 32 reached during a single frame. New capacity will be 64.
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: net.minecraft.client.gui.screens.LevelLoadingScreen@47b81fd4
 [11:52:08] [Render thread/INFO] (fabric-client-gametest-api-v1) World loading finished: ClientLevel screen: null
-[11:52:08] [Server thread/INFO] (Minecraft) Set Player0's game mode to Spectator Mode
+[11:52:08] [Server thread/INFO] (Minecraft) Set <test-player>'s game mode to Spectator Mode
 [11:52:08] [Server thread/INFO] (Minecraft) Set minecraft:overworld to 9000 tick(s)
 [11:52:08] [Server thread/INFO] (Minecraft) Gamerule advance_time is now set to: false
 [11:52:08] [Server thread/INFO] (Minecraft) Gamerule advance_weather is now set to: false
@@ -315,7 +315,7 @@ libpng warning: iCCP: known incorrect sRGB profile
 [11:52:11] [Render thread/INFO] (Minecraft) Resizing Chunk Sections UBO, capacity limit of 128 reached during a single frame. New capacity will be 256.
 [11:52:16] [Render thread/INFO] (Minecraft) Resizing Chunk Sections UBO, capacity limit of 256 reached during a single frame. New capacity will be 512.
 [11:52:29] [Render thread/INFO] (MCVulkanRT) BENCHMARK_READY: view=valley, loadedChunks=637, renderDistance=12, hasRenderedAllSections=true, throttle=NONE, heapLimitMiB=3072, missingViewChunks=0
-[11:52:29] [Test thread/INFO] (MCVulkanRT) MC_CPU_CODE_SOURCE: baseline=false, source=file:/<local-root>/code/MCVulkanRT/build/classes/java/main/
+[11:52:29] [Test thread/INFO] (MCVulkanRT) MC_CPU_CODE_SOURCE: baseline=false, source=<project>/build/classes/java/main/
 [11:52:29] [Render thread/INFO] (MCVulkanRT) MC_CPU_ATLAS_EQUIVALENCE_OK: checks=31975
 [11:52:40] [Test thread/INFO] (MCVulkanRT) BENCHMARK_RESULT: cpu-static-1920x1080-rt, complete=true, meshes=1017, triangles=727878, vertices=1455756, media=Statistics[sections=0, interfaces=0, triangles=0, profiles=1, cachedCells=0, pending=0, ownedArrayBytes=0], frames=3945, seconds=8.033, FPS=491.10, meanMs=2.036, p50Ms=1.492, p95Ms=5.298, p99Ms=6.153, p999Ms=7.518, maxMs=12.820, RTms=0.821, active=3945, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1017..1017, >16.7ms=0, >25ms=0, >33ms=0, >50ms=0, longestSlowRun=0, unexpectedFrames=0, traced=760, reused=3186
 [11:52:40] [Render thread/INFO] (Minecraft) Resizing Chunk Sections UBO, capacity limit of 512 reached during a single frame. New capacity will be 1024.
@@ -331,15 +331,15 @@ libpng warning: iCCP: known incorrect sRGB profile
 [11:53:03] [Test thread/INFO] (MCVulkanRT) DYNAMIC_END_READY: loadedChunks=637, scene=complete=true, meshes=1090, triangles=687348, vertices=1374696, media=Statistics[sections=0, interfaces=0, triangles=0, profiles=1, cachedCells=0, pending=0, ownedArrayBytes=0]
 [11:53:04] [Test thread/INFO] (MCVulkanRT) MC_FRAME_PIPELINE: submitted=7716, presented=7716, discarded=0
 [11:53:06] [Server thread/WARN] (Minecraft) Can't keep up! Is the server overloaded? Running 2003ms or 40 ticks behind
-[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=full, newClippedPixels=0, screenshot=<local-root>\code\MCVulkanRT\run-client\clientGameTest\screenshots\0004_lighting-isolation-cpu-optimized-route-end-full.png
-[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=reference, newClippedPixels=0, screenshot=<local-root>\code\MCVulkanRT\run-client\clientGameTest\screenshots\0005_lighting-isolation-cpu-optimized-route-end-reference.png
-[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=direct, newClippedPixels=0, screenshot=<local-root>\code\MCVulkanRT\run-client\clientGameTest\screenshots\0006_lighting-isolation-cpu-optimized-route-end-direct.png
-[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=indirect, newClippedPixels=0, screenshot=<local-root>\code\MCVulkanRT\run-client\clientGameTest\screenshots\0007_lighting-isolation-cpu-optimized-route-end-indirect.png
+[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=full, newClippedPixels=0, screenshot=<project>/run-client\clientGameTest\screenshots\0004_lighting-isolation-cpu-optimized-route-end-full.png
+[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=reference, newClippedPixels=0, screenshot=<project>/run-client\clientGameTest\screenshots\0005_lighting-isolation-cpu-optimized-route-end-reference.png
+[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=direct, newClippedPixels=0, screenshot=<project>/run-client\clientGameTest\screenshots\0006_lighting-isolation-cpu-optimized-route-end-direct.png
+[11:53:07] [Test thread/INFO] (MCVulkanRT) LIGHTING_ISOLATION_RESULT: scene=cpu-optimized-route-end, mode=indirect, newClippedPixels=0, screenshot=<project>/run-client\clientGameTest\screenshots\0007_lighting-isolation-cpu-optimized-route-end-indirect.png
 [11:53:07] [Test thread/INFO] (MCVulkanRT) MC_CPU_PERFORMANCE_CHECK_OK
 [11:53:07] [Server thread/INFO] (Minecraft) Stopping server
 [11:53:07] [Server thread/INFO] (Minecraft) Saving players
-[11:53:07] [Server thread/INFO] (Minecraft) Player0 lost connection: Disconnected
-[11:53:07] [Server thread/INFO] (Minecraft) Player0 left the game
+[11:53:07] [Server thread/INFO] (Minecraft) <test-player> lost connection: Disconnected
+[11:53:07] [Server thread/INFO] (Minecraft) <test-player> left the game
 [11:53:07] [Server thread/INFO] (Minecraft) Stopping singleplayer server as player logged out
 [11:53:07] [Server thread/INFO] (Minecraft) Saving worlds
 [11:53:07] [Server thread/INFO] (Minecraft) Saving chunks for level 'ServerLevel[New World]'/minecraft:overworld

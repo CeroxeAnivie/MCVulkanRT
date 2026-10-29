@@ -81,7 +81,7 @@ traced/reused 是区间边界累计快照，其和可能比采样帧数多一。
 本轮 API 初始化 1,303.122 ms，未控制驱动缓存状态，不作为首次冷启动指标。
 
 原始帧汇总和逐帧时间保存在 [v8-medium-removal](v8-medium-removal/) 目录。
-完整本机日志：`C:/Temp/mc-v8-medium-removal-build.log`、`C:/Temp/mc-v8-medium-removal-client.log`。
+完整本机日志：`<temp>/mc-v8-medium-removal-build.log`、`<temp>/mc-v8-medium-removal-client.log`。
 JFR：`build/v8-medium-removal-client.jfr`。
 截图：`run-client/clientGameTest/screenshots/0000_complex-valley-1920x1080-rt.png`。
 

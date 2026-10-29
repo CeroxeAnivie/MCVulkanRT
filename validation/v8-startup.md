@@ -22,7 +22,7 @@ they reduced intermediate binary size but did not reduce native driver compilati
 
 ## Measurements on 2026-10-27
 
-RTX 5080 Laptop GPU, NVIDIA 616.92, Java 25, same local machine. Measurements use
+<discrete GPU>, NVIDIA 616.92, Java 25, same local machine. Measurements use
 process-local settings; no machine proxy/JVM workaround is committed.
 
 | Measurement | Renderer open |
@@ -55,9 +55,9 @@ measured 2.26 FPS. These short runs have different host load/section compilation
 timing; do not claim the small difference as an algorithmic gain. The checkpoint
 fixes startup and leaves the frame-time problem open.
 
-Local raw logs: `C:/Temp/mc-v7-original-performance-longwait.log`,
-`C:/Temp/mc-v8-accepted-graph-startup.log`, `C:/Temp/mc-v8-empty-cache-startup.log`,
-`C:/Temp/mc-v8-startup-regression.log`, and `C:/Temp/mc-v8-startup-final-client.log`.
+Local raw logs: `<temp>/mc-v7-original-performance-longwait.log`,
+`<temp>/mc-v8-accepted-graph-startup.log`, `<temp>/mc-v8-empty-cache-startup.log`,
+`<temp>/mc-v8-startup-regression.log`, and `<temp>/mc-v8-startup-final-client.log`.
 Startup can be measured without world generation with `rendererStartupProbe`;
 its optional argument selects an isolated API cache directory. Tests can reuse
 the disabled baseline with `-PrtOnly`.

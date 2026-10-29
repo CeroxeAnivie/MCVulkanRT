@@ -1,14 +1,14 @@
 [
   {
-    "path": "<local-root>\\code\\MCVulkanRT\\build\\libs\\mcvulkanrt-0.8.0.jar",
+    "path": "<project>/build\\libs\\mcvulkanrt-0.8.0.jar",
     "sha256": "3f36407400849ae00b1b310ba8cdfaa5cecc3b8fb6a7291acb01fab00cad1c3b"
   },
   {
-    "path": "<local-root>\\code\\MCVulkanRT\\build\\resources\\main\\assets\\mcvulkanrt\\rt\\spv\\terrain_shadow_nomedia.rgen.spv",
+    "path": "<project>/build\\resources\\main\\assets\\mcvulkanrt\\rt\\spv\\terrain_shadow_nomedia.rgen.spv",
     "sha256": "e49af2a74eef1c09ce5e30579ed996203cc4f8597cc524114cb157ebc2dd3ca2"
   },
   {
-    "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261029-115156\\render-cost.jfr",
+    "path": "<project>/run-client\\clientGameTest\\diagnostics\\render-cost\\20261029-115156\\render-cost.jfr",
     "sha256": "b0bb4e89ad9b7ee78c9568e50d9cd34065d53e4d1e0e17cfe5f0fa7653382b1c"
   }
 ]
