@@ -7,7 +7,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 import top.ceroxe.mcvulkanrt.RenderStatus;
@@ -32,6 +31,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     });
     private static volatile long deliveredFrames;
     private static volatile long tracedFrames, reusedFrames;
+    private static volatile long earlySubmittedFrames,earlyPresentedFrames,earlyDiscardedFrames;
+    public static String pipelineStatistics() {
+        return "submitted="+earlySubmittedFrames+", presented="+earlyPresentedFrames+", discarded="+earlyDiscardedFrames;
+    }
     private static volatile int shadowWidth, shadowHeight;
     public static long deliveredFrames() { return deliveredFrames; }
     public static long tracedFrames() { return tracedFrames; }
@@ -42,7 +45,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final ShadowPresenter presenter = new ShadowPresenter();
     private final Long2ObjectLinkedOpenHashMap<ResidentMesh> resident = new Long2ObjectLinkedOpenHashMap<>(1024);
     private final Map<MeshLocation, ResidentMesh> locations = new java.util.HashMap<>();
-    private final LongOpenHashSet wanted = new LongOpenHashSet();
+    private long selectionEpoch;
     private final SurfaceVisibility surfaces = new SurfaceVisibility();
     private final FeatureScene features = new FeatureScene();
     private final top.ceroxe.mcvulkanrt.medium.MediumScene media=new top.ceroxe.mcvulkanrt.medium.MediumScene();
@@ -57,6 +60,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private static volatile FeatureBounds featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
     public static FeatureBounds featureBounds() { return featureBounds; }
     private java.util.List<ResourceData> frameData = java.util.List.of();
+    // Keep recent turns resident instead of repeatedly converting/uploading entire cliff faces.
+    // Only EXTRA offscreen geometry uses this budget; required visible geometry is never dropped.
     private final long offscreenCacheBytes = Math.clamp(Long.getLong("mcvulkanrt.offscreenCacheMiB", 16L), 0L, 128L) * 1024 * 1024;
     private static final long CACHE_GRACE_NS = 3_000_000_000L;
     private Renderer renderer;
@@ -78,15 +83,33 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private DistanceFogState lastFog;
     private LightmapState lastLightmap;
     private java.util.List<ResourceData> lastLights;
+    private boolean preparingFrame;
+    private PendingGpu pendingGpu;
+    private record PendingGpu(FrameDelivery.SubmittedGpuFrame submitted,TerrainFrame terrain,CameraFrame camera,
+            FeatureGeometry.Frame features,LightingQuality.Settings quality,EnvironmentState environment,
+            DistanceFogState fog,LightmapState lightmap,java.util.List<ResourceData> lights,long revision,
+            long mediumRevision,long blockLightRevision,long started) {}
     private final Duration timeout = Duration.ofMillis(Math.clamp(Long.getLong("mcvulkanrt.timeoutMs", 2000L), 50L, 30_000L));
 
     public static RendererConfig configuration() {
-        return RendererConfig.builder().sceneShaders(ShadowShaders.program()).maxFramesInFlight(2)
+        return configuration(true);
+    }
+    static RendererConfig configuration(boolean media) {
+        return RendererConfig.builder().sceneShaders(ShadowShaders.program(media)).maxFramesInFlight(2)
                 .temporalRendering(TemporalRenderingOptions.disabled()).build();
     }
 
     @Override public void prepare() {
         if (!Boolean.getBoolean("mcvulkanrt.disabled")) ensureRenderer();
+    }
+
+    @Override public void prepareFrame(TerrainFrame terrain,CameraFrame camera) {
+        if(Boolean.getBoolean("mcvulkanrt.disabled")||Boolean.getBoolean("mcvulkanrt.serialFrameDelivery")) return;
+        preparingFrame=true;
+        try(var owned=NativeTraversalScope.open()) {
+            discardPending();
+            renderOwned(terrain,camera);
+        } finally {preparingFrame=false;}
     }
 
     @Override public void render(TerrainFrame terrain, CameraFrame camera) {
@@ -103,6 +126,39 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         presenter.retire();
         if (Boolean.getBoolean("mcvulkanrt.disabled")) { RenderStatus.disabled(); return; }
         if (!ensureRenderer()) return;
+        if(preparingFrame&&interop==null) return;
+        if(!preparingFrame&&pendingGpu!=null) {
+            var pending=pendingGpu;
+            var currentFeatures=FeatureGeometry.snapshot();
+            if(handFrame==null&&pending.terrain==terrain&&pending.camera.sameView(camera)
+                    &&pending.features.equals(currentFeatures)&&pending.quality.equals(LightingQuality.current())
+                    &&pending.environment.equals(TerrainBridge.environment())&&pending.fog.equals(TerrainBridge.fog())
+                    &&pending.lightmap==NativeLightmap.current()&&pending.mediumRevision==top.ceroxe.mcvulkanrt.medium.MediumWorld.revision()
+                    &&pending.blockLightRevision==ClientBlockLights.index().revision()) {
+                pendingGpu=null;
+                try {
+                    if(!FrameDelivery.presentGpu(interop,pending.submitted,presenter::present,presenter::retire)) {
+                        RenderStatus.waiting("等待窗口颜色附件就绪");return;
+                    }
+                    deliveredFrames++;tracedFrames++;
+                    earlyPresentedFrames++;
+                    long currentSequence=pending.submitted.accepted().frameSequence();
+                    if(currentSequence<=8||(currentSequence&63L)==0) top.ceroxe.mcvulkanrt.RenderGpuTimingEvent.record(renderer,currentSequence);
+                    lastCamera=camera;lastRevision=pending.revision;lastEnvironment=pending.environment;
+                    lastFog=pending.fog;lastLightmap=pending.lightmap;lastLights=pending.lights;
+                    RenderStatus.active(terrain.sections().size(),(System.nanoTime()-pending.started)/1e6);
+                    if(!reported) {
+                        MCVulkanRTClient.LOG.info("First RT terrain delivered: sequence={}, revision={}, sections={}, native={}x{}, shadow={}x{}, overlapped=true",
+                                currentSequence,revision,resident.size(),camera.width,camera.height,shadowWidth,shadowHeight);
+                        reported=true;
+                    }
+                    return;
+                } catch(InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();throw new IllegalStateException("RT frame interrupted",interrupted);
+                }
+            }
+            discardPending();
+        }
         if (terrain.sections().isEmpty()) { RenderStatus.waiting("等待地形网格"); return; }
         var featureFrame=handFrame==null?FeatureGeometry.snapshot():worldFeatureFrame;
         if(handFrame==null) worldFeatureFrame=featureFrame;
@@ -153,7 +209,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && !ClientBlockLights.index().transitioning() && camera.sameView(lastCamera)
                 && revision == lastRevision && environment.equals(lastEnvironment) && fog.equals(lastFog)
                 && nativeLightmap==lastLightmap
-                && frameData == lastLights && presenter.presentCached(outputWidth, height)) {
+                && frameData == lastLights && (preparingFrame?presenter.cachedAvailable(outputWidth,height):presenter.presentCached(outputWidth, height))) {
+            if(preparingFrame) return;
             top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.reuse(diagnosticReasons,true,handFrame!=null,revision,top.ceroxe.mcvulkanrt.medium.MediumWorld.revision());
             reusedFrames++; deliveredFrames++;
             RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
@@ -176,6 +233,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 .clock(FrameClock.system()).environment(environment).fog(fog).lightmap(nativeLightmap).shaderData(frameData).build();
         }
         try {
+            if(preparingFrame) {
+                var submitted=FrameDelivery.submitGpu(renderer,interop,request,timeout,presenter::retire);
+                pendingGpu=new PendingGpu(submitted,terrain,camera,featureFrame,quality,environment,fog,nativeLightmap,frameData,
+                        revision,top.ceroxe.mcvulkanrt.medium.MediumWorld.revision(),ClientBlockLights.index().revision(),started);
+                earlySubmittedFrames++;
+                return;
+            }
             boolean presented = interop == null ? FrameDelivery.present(renderer, request, timeout, presenter::present)
                     : FrameDelivery.presentGpu(renderer, interop, request, timeout, presenter::present, presenter::retire);
             if (!presented) {
@@ -198,6 +262,14 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
     }
 
+    private void discardPending() {
+        var pending=pendingGpu;pendingGpu=null;
+        if(pending==null||interop==null) return;
+        earlyDiscardedFrames++;
+        try {FrameDelivery.presentGpu(interop,pending.submitted,lease->{lease.close();return false;},presenter::retire);}
+        catch(InterruptedException interrupted) {Thread.currentThread().interrupt();throw new IllegalStateException("RT frame interrupted",interrupted);}
+    }
+
     /**
      * Starts native renderer construction once and polls it without blocking the
      * Minecraft render thread. All renderer calls after publication remain on the
@@ -212,7 +284,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         if (rendererOpening == null) {
             var gpuDevice = presenter.enableGpu();
-            var config = gpuDevice == null ? configuration() : configuration().copyBuilder()
+            var base=configuration(top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled());
+            var config = gpuDevice == null ? base : base.copyBuilder()
                     .gpuDevice(gpuDevice).cpuFrameReadbackEnabled(false).build();
             var classLoader = Thread.currentThread().getContextClassLoader();
             var gate = new RendererOpening();
@@ -257,6 +330,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             renderer = opened;
             interop = presenter.gpuDelivery() ? renderer.extension(VulkanFrameInterop.class).orElseThrow() : null;
+            if (interop != null && !Boolean.getBoolean("mcvulkanrt.completedFrameDelivery"))
+                FrameDelivery.enableQueuedDelivery(renderer);
             MCVulkanRTClient.LOG.info("RTRendererAPI opened: delivery={}, {}",
                     interop == null ? "CPU scoped" : "GPU external image", renderer.health());
             return true;
@@ -303,7 +378,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         boolean changed = false;
         if (atlasRevision != atlas.generation()) {
             transaction.resetScene();
-            resident.clear(); locations.clear(); wanted.clear();
+            resident.clear(); locations.clear();
             surfaces.reset();
             features.reset();
             media.reset();
@@ -313,30 +388,36 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             changed = true;
         }
         try(var diagnosticTerrain=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.TERRAIN_SYNC)) {
-        wanted.clear();
+        long selectedEpoch=++selectionEpoch;
         surfaces.begin();
         int lightMinX = Integer.MAX_VALUE, lightMinY = lightMinX, lightMinZ = lightMinX;
         int lightMaxX = Integer.MIN_VALUE, lightMaxY = lightMaxX, lightMaxZ = lightMaxX;
         long now = System.nanoTime();
         for (var s : terrain.sections()) {
-            if (!wanted.add(s.mesh().id)) continue;
             ResidentMesh retained = resident.getAndMoveToLast(s.mesh().id);
+            if(retained!=null&&retained.selectedEpoch==selectedEpoch) continue;
             if (retained == null) {
                 var previous = locations.get(new MeshLocation(s.x(), s.y(), s.z(), s.mesh().layer));
+                boolean identical=previous!=null&&s.mesh().sameContent(previous.source.get());
                 retained = new ResidentMesh(s, previous, previous == null ? surfaces.allocate() : previous.surfaceKey,
-                        MeshConverter.opaque(s.mesh(),atlas) ? 0x85 : 3);
+                        identical?previous.visibilityMask:MeshConverter.opaque(s.mesh(),atlas) ? 0x85 : 3);
                 // A native recompile replaces content, not the section's renderer identity.
                 // Stable IDs let the API reuse unchanged geometry/BLAS and upload only dirty attributes.
-                transaction.upsert(MeshConverter.convert(s.mesh(), atlas, retained.id));
-                phase.meshUploads++;
+                if(!identical) {
+                    transaction.upsert(MeshConverter.convert(s.mesh(), atlas, retained.id));
+                    phase.meshUploads++;changed=true;
+                }
                 if (previous != null) {
                     resident.remove(previous.sourceId);
                     phase.meshReplacements++;
                 }
                 locations.put(retained.location, retained);
                 resident.put(s.mesh().id, retained);
-                changed = true;
+                if(retained.instance==null) {
+                    transaction.upsert(retained.instance());phase.newInstances++;changed=true;
+                }
             }
+            retained.selectedEpoch=selectedEpoch;
             retained.lastSeen = now;
             surfaces.select(retained.surfaceKey, s.visibility());
             var bounds = retained.lightRange;
@@ -376,7 +457,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         while (expired.hasNext()) {
             var entry = expired.next();
             ResidentMesh retained = entry.getValue();
-            if (wanted.contains(entry.getLongKey())) continue;
+            if (retained.selectedEpoch==selectedEpoch) continue;
             if (retained.source.get() == null || now - retained.lastSeen > CACHE_GRACE_NS) {
                 transaction.removeInstance(retained.id).removeMesh(retained.id); expired.remove(); changed = true;
                 phase.meshRemovals++;
@@ -389,21 +470,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var oldest = resident.long2ObjectEntrySet().fastIterator();
         while (offscreenBytes > offscreenCacheBytes && oldest.hasNext()) {
             var entry = oldest.next();
-            if (wanted.contains(entry.getLongKey())) continue;
             ResidentMesh retained = entry.getValue();
+            if (retained.selectedEpoch==selectedEpoch) continue;
             offscreenBytes -= retained.estimatedBytes;
             locations.remove(retained.location, retained);
             transaction.removeInstance(retained.id).removeMesh(retained.id); oldest.remove(); changed = true;
             phase.meshRemovals++;
             surfaces.release(retained.surfaceKey);
-        }
-        for (var entries = resident.long2ObjectEntrySet().fastIterator(); entries.hasNext();) {
-            var entry = entries.next();
-            var retained = entry.getValue();
-            if (retained.instance == null) {
-                transaction.upsert(retained.instance());
-                phase.newInstances++; changed = true;
-            }
         }
         }
         changed |= features.synchronize(featureFrame, transaction, atlas);
@@ -458,7 +531,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         final AffineTransform transform;
         final BlockLightIndex.SectionRange lightRange;
         SceneInstance instance;
-        long lastSeen;
+        long lastSeen,selectedEpoch;
         ResidentMesh(TerrainFrame.Section section, ResidentMesh previous, int surfaceKey, int visibilityMask) {
             TerrainMesh mesh = section.mesh();
             this.surfaceKey = surfaceKey;
@@ -498,6 +571,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private record MeshLocation(int x, int y, int z, net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {}
 
     @Override public void close() {
+        if(pendingGpu!=null) FrameDelivery.abandon(pendingGpu.submitted);
+        pendingGpu=null;
+        FrameWait.closeCurrentThread();
         var opening = rendererOpeningGate;
         if (opening != null) opening.invalidate();
         rendererOpening = null;
@@ -512,6 +588,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         media.reset();
         hands.reset();handFrame=null;worldFeatureFrame=null;handParts=0;
         featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
-        atlas.close(); resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false; rendererOpenFailure = null;
+        atlas.close(); resident.clear(); locations.clear();selectionEpoch=0; revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false; rendererOpenFailure = null;
     }
 }

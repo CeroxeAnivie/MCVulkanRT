@@ -25,8 +25,10 @@ public final class TerrainBridge {
     private static TerrainFrame frame;
     private static Object world;
     private static final List<TerrainFrame.Section> selected = new ArrayList<>();
-    private static final ChunkSectionLayer[] CAPTURED_LAYERS = ChunkSectionLayer.values();
+    private static List<TerrainFrame.Section> previousSelection=List.of();
     private static int candidateStart;
+    private static int candidateX,candidateY,candidateZ;
+    private static float candidateVisibility;
     private static boolean complete;
     private static Sink sink;
     private static EnvironmentState environment = EnvironmentState.neutral();
@@ -34,6 +36,7 @@ public final class TerrainBridge {
 
     public interface Sink extends AutoCloseable {
         default void prepare() {}
+        default void prepareFrame(TerrainFrame terrain,CameraFrame camera) {}
         void render(TerrainFrame terrain, CameraFrame camera);
         void renderHands(TerrainFrame terrain, CameraFrame camera, FeatureGeometry.Frame hands);
         @Override void close();
@@ -60,9 +63,9 @@ public final class TerrainBridge {
                 ? Math.max(0, (float)Math.cos(angle)) * sky.rainBrightness : 0;
         float rain=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD?clamp(1-sky.rainBrightness):0;
         var atmosphere=top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled()
-                ? EnvironmentState.Medium.builder().extinction(.003f,.003f,.003f)
-                    .scattering(.0027f,.0027f,.0027f).density(rain).phaseAnisotropy(.55f).build()
-                : EnvironmentState.Medium.vacuum();
+                ? new top.ceroxe.rt.renderer.api.Medium(new top.ceroxe.rt.renderer.api.Rgb(.0003f,.0003f,.0003f),
+                    new top.ceroxe.rt.renderer.api.Rgb(.0027f,.0027f,.0027f),top.ceroxe.rt.renderer.api.Rgb.ZERO,rain,1,.55f)
+                : top.ceroxe.rt.renderer.api.Medium.vacuum();
         environment = EnvironmentState.builder()
                 .skyRadiance(linear((color >>> 16) & 255), linear((color >>> 8) & 255), linear(color & 255))
                 .ambientIntensity(.25f).sunDirection((float)Math.sin(angle), -(float)Math.cos(angle), 0)
@@ -92,36 +95,53 @@ public final class TerrainBridge {
         } catch (RuntimeException failure) { camera = null; }
     }
     public static void beginSelection() { selected.clear(); complete = true; frame = null; }
-    public static void select(SectionRenderDispatcher.RenderSection section, SectionMesh mesh, SectionRenderDispatcher dispatcher) {
+    public static void beginSection(SectionRenderDispatcher.RenderSection section) {
         candidateStart = selected.size();
         var origin = section.getRenderOrigin();
-        for (var layer : CAPTURED_LAYERS) {
-            var draw = mesh.getSectionDraw(layer);
-            var slice = dispatcher.getRenderSectionSlice(mesh, layer);
-            if (draw == null || slice == null || (draw.hasCustomIndexBuffer() && slice.indexBuffer() == null)) continue;
-            if (!(mesh instanceof CompiledTerrain terrain) || !terrain.mcvulkanrt$complete()) { complete = false; continue; }
-            TerrainMesh cpuMesh = terrain.mcvulkanrt$meshes().get(layer);
-            if (cpuMesh == null || cpuMesh.indexCount() != draw.indexCount()) { complete = false; continue; }
-            selected.add(cpuMesh.section(origin.getX(), origin.getY(), origin.getZ(), 1));
-        }
+        candidateX=origin.getX();candidateY=origin.getY();candidateZ=origin.getZ();candidateVisibility=1;
+    }
+    /** Borrow the native selection result instead of repeating all GPU-buffer lookups. */
+    public static void selectLayer(SectionMesh mesh,ChunkSectionLayer layer,SectionMesh.SectionDraw draw,
+            SectionRenderDispatcher.RenderSectionBufferSlice slice) {
+        if(draw==null||slice==null||(draw.hasCustomIndexBuffer()&&slice.indexBuffer()==null)) return;
+        if (!(mesh instanceof CompiledTerrain terrain)||!terrain.mcvulkanrt$complete()) {complete=false;return;}
+        TerrainMesh cpuMesh=terrain.mcvulkanrt$meshes().get(layer);
+        if(cpuMesh==null||cpuMesh.indexCount()!=draw.indexCount()) {complete=false;return;}
+        selected.add(cpuMesh.section(candidateX,candidateY,candidateZ,candidateVisibility));
     }
     public static void visibility(float value) {
+        candidateVisibility=value;
         if (value == 1f) return;
         for (int i = candidateStart; i < selected.size(); i++) {
             var s = selected.get(i);
             selected.set(i, s.mesh().section(s.x(), s.y(), s.z(), value));
         }
     }
-    public static void endSelection() { frame = new TerrainFrame(++frameSequence, complete, selected); }
+    public static void endSelection() {
+        boolean same=selected.size()==previousSelection.size();
+        for(int i=0;same&&i<selected.size();i++) same=selected.get(i)==previousSelection.get(i);
+        if(!same) previousSelection=List.copyOf(selected);
+        frame = new TerrainFrame(++frameSequence, complete, previousSelection);
+        updateWorld();
+        if(sink!=null&&frame!=null&&frame.complete()&&camera!=null&&Minecraft.getInstance().level!=null) {
+            try {sink.prepareFrame(frame,camera);}
+            catch(RuntimeException|LinkageError failure) {failed(failure);}
+        }
+    }
+    private static void updateWorld() {
+        var current=Minecraft.getInstance().level;
+        if(current!=world) {
+            if(world!=null&&sink!=null) sink.close();
+            world=current;
+        }
+    }
+    private static void failed(Throwable failure) {
+        MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure);close();RenderStatus.failed();
+    }
     public static void afterOpaque() {
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.BRIDGE)) {
         var client = Minecraft.getInstance();
-        if (client.level != world) {
-            // The initial null -> world transition has no old scene to retire.
-            // Keep the renderer already prepared while the main menu/world loaded.
-            if (world != null && sink != null) sink.close();
-            world = client.level; frame = null;
-        }
+        updateWorld();
         if (sink == null) return;
         try {
             if(!handPass) top.ceroxe.mcvulkanrt.medium.MediumWorld.prepareFrame();
@@ -132,17 +152,19 @@ public final class TerrainBridge {
             else sink.render(frame, camera);
         }
         catch (RuntimeException | LinkageError failure) {
-            MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure); close();
-            RenderStatus.failed();
+            failed(failure);
         }
 
         }
     }
     public static void reset() {
         if (sink != null) sink.close();
-        frame = null; camera = null; finalProjection = null; handProjection=null;handPass=false; world = null; selected.clear();
+        frame = null; camera = null; finalProjection = null; handProjection=null;handPass=false; world = null; selected.clear();previousSelection=List.of();
         FeatureGeometry.end();
         RenderStatus.waiting("等待世界");
     }
-    public static void close() { if (sink != null) { sink.close(); sink = null; } }
+    public static void close() {
+        if (sink != null) { sink.close(); sink = null; }
+        frame=null;selected.clear();previousSelection=List.of();
+    }
 }
