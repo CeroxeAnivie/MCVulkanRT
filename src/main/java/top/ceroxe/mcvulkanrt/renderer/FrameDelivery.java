@@ -22,15 +22,7 @@ public final class FrameDelivery {
         var thread=new Thread(()->{try {task.run();} finally {FrameWait.closeCurrentThread();}},"MCVulkanRT-gpu-completion");
         thread.setDaemon(true);return thread;
     });
-    private static final java.util.Map<Renderer, top.ceroxe.rt.renderer.api.interop.vulkan.VulkanQueuedFrameInterop> QUEUED =
-            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private FrameDelivery() {}
-    public static void enableQueuedDelivery(Renderer renderer) {
-        renderer.extension(top.ceroxe.rt.renderer.api.interop.vulkan.VulkanQueuedFrameInterop.class).ifPresent(queued -> {
-            queued.enableBinarySemaphoreDelivery();
-            QUEUED.put(renderer, queued);
-        });
-    }
 
     @FunctionalInterface public interface Consumer {
         boolean present(ByteBuffer rgba, int width, int height);
@@ -76,7 +68,6 @@ public final class FrameDelivery {
         private volatile Renderer.FrameSubmissionResult accepted;
         private final long deadline;
         private Completion completion;
-        private top.ceroxe.rt.renderer.api.interop.vulkan.VulkanQueuedFrameInterop queuedInterop;
         public SubmittedGpuFrame(RenderFrameRequest request,Renderer.FrameSubmissionResult accepted,long deadline) {
             this.request=request;this.accepted=accepted;this.deadline=deadline;
         }
@@ -88,12 +79,6 @@ public final class FrameDelivery {
     /** Poll the producer while Minecraft records the rest of this same frame. GL stays on its owning thread. */
     public static SubmittedGpuFrame submitGpu(Renderer renderer,VulkanFrameInterop interop,RenderFrameRequest request,
             Duration timeout,Runnable retire) throws InterruptedException {
-        var queued = QUEUED.get(renderer);
-        if (queued != null && !Boolean.getBoolean("mcvulkanrt.completedFrameDelivery")) {
-            var submitted = submitGpu(renderer, request, timeout, retire);
-            submitted.queuedInterop = queued;
-            return submitted;
-        }
         if(Boolean.getBoolean("mcvulkanrt.renderThreadCompletion")) return submitGpu(renderer,request,timeout,retire);
         retire.run();
         var submitted=new SubmittedGpuFrame(request,null,System.nanoTime()+timeout.toNanos());
@@ -194,9 +179,8 @@ public final class FrameDelivery {
             while (System.nanoTime() < deadline) {
                 top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.completionPoll();
                 retire.run();
-                GpuFrameLease lease = submitted.queuedInterop == null
-                        ? interop.pollLatestFrame() instanceof VulkanFrameInterop.FrameAvailable available ? available.lease() : null
-                        : submitted.queuedInterop.tryAcquireSubmittedFrame(accepted.frameSequence()).orElse(null);
+                GpuFrameLease lease = interop.pollLatestFrame() instanceof VulkanFrameInterop.FrameAvailable available
+                        ? available.lease() : null;
                 if (lease != null) {
                     var d = lease.descriptor();
                     if (d.frameSequence() < accepted.frameSequence()) { lease.close(); continue; }

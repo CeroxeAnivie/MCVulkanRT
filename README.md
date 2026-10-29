@@ -1,6 +1,6 @@
-> 当前分支 `codex/v8-render-performance` 基于最新完整代码 `1c3bb033`，用于 V8 渲染性能开发，后续继续接入介质。目前仅为隔离性能瓶颈而默认关闭 RT 介质采集、边界上传、折射、吸收、散射和雨天大气介质，保留全部介质源码以及最新照明、玩家、手部、诊断和四面板图像协议；原版水、玻璃和距离雾继续绘制。普通开发客户端可用 `-PenableMedia` 重新启用，其他启动器可设 `-Dmcvulkanrt.disableMedia=false`。API 保持本地 6.0.4；V8 性能目标仍未验收。见 [新介质记录](validation/v8-labelled-media.md)。
+> 当前分支 `codex/v8-render-performance` 为 1.0.0 成品收尾版本，基于完整 V8 代码 `1c3bb033`。介质功能尚未完成，默认关闭 RT 介质采集、边界上传、折射、吸收、散射和雨天大气介质；保留全部介质源码以及照明、玩家、手部、诊断和四面板图像协议，原版水、玻璃和距离雾继续绘制。普通开发客户端可用 `-PenableMedia` 重新启用，其他启动器可设 `-Dmcvulkanrt.disableMedia=false`。API 固定为本地 6.0.4。见 [新介质记录](validation/v8-labelled-media.md)。
 
-# MCVulkanRT 0.8.0 development
+# MCVulkanRT 1.0.0
 
 Minecraft 26.2 客户端 Fabric Mod，通过本地 RTRendererAPI 6.0.4 增加硬件光追直接光、遮挡与一跳漫反射间接光。普通画面、输入、菜单和动态区块选择仍由 Minecraft 负责。
 
@@ -21,7 +21,7 @@ V7 已完成人工功能验收，完整源码保存在提交 `b0c9634e`。删除
 
 ## 人工验收
 
-导出的普通客户端没有 GameTest 握手、自动相机、自动退出或输入拦截；鼠标、WASD、E、Esc 保持原版行为。
+导出的普通客户端没有 GameTest 握手、自动相机、自动退出或输入拦截；鼠标、WASD、E、Esc 保持原版行为。进入世界后指针默认释放一次，点击游戏窗口即恢复原版鼠标锁定；菜单、背包和暂停界面始终由 Minecraft 原生接管。
 
 ~~~text
 gradlew.bat runClientGameTest -PbuildLightGallery
@@ -76,7 +76,7 @@ RT地形来自原版选中区块和有限离屏缓存；实体来自本帧实心
 
 ## 构建与运行
 
-Java25、Fabric Loader0.20.1、Fabric API0.161.0+26.2。Gradle单worker/1GiB堆，开发客户端3GiB上限。安装 build/libs/mcvulkanrt-0.8.0.jar 和Fabric API。嵌套api/core/nvidia三个6.0.4模块，LWJGL/JOML/fastutil复用Minecraft版本。
+Java25、Fabric Loader0.20.1、Fabric API0.161.0+26.2。Gradle单worker/1GiB堆，开发客户端3GiB上限。安装 build/libs/mcvulkanrt-1.0.0.jar 和Fabric API。嵌套api/core/nvidia三个6.0.4模块，LWJGL/JOML/fastutil复用Minecraft版本。
 
 6.0.4 从本地 Maven 仓库解析，不上传 Central。也可为 MC 命令追加 `-PrendererRepository=<仓库目录或file URI>`，消费 API 已发布到本地的独立仓库。本地仓库只接管 `top.ceroxe.rt`，机器路径不写入项目。`renderer_version` 统一控制编译、运行与嵌套模块版本；`verifyRendererRuntime` 记录三个模块的实际版本、路径及 SHA，进行版本对照时保留各自制品。
 
@@ -90,7 +90,9 @@ gradlew.bat runClient -PmanualPlay
 
 开发默认OpenGL显示、Vulkan硬件RT；不强制修改玩家图形设置。混合显卡需核对HUD显示GPU和RT设备。普通开发窗口默认2560×1600，可用 -PclientWidth/-PclientHeight 调整。遵循原版FPS/VSync设置；精确输入相同时可复用mask，任何几何、姿态、相机、颜色或灯光变化重新追踪。
 
-JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认64）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
+默认HUD只显示FPS和RT接管状态。开发诊断可加 `-PdebugHud`（或 `-Dmcvulkanrt.debugHud=true`）恢复阴影尺寸、帧耗时、GPU、区块和慢帧等详细面板。
+
+JVM属性：mcvulkanrt.disabled=true；mcvulkanrt.debugHud=true；mcvulkanrt.shadowScale=1..4（默认2）；mcvulkanrt.indirectSamples=0..8（默认2，0禁用GI）；mcvulkanrt.offscreenCacheMiB=0..128（默认64）；mcvulkanrt.featureMiB=8..256（默认32）；mcvulkanrt.timeoutMs=50..30000（默认2000）；mcvulkanrt.cpuDelivery=true。开发 -PlowLatencyGc 可选ZGC。
 
 `LightingQuality.current/set/update` 提供线程安全的运行时质量快照，可供后续 UI 调节阴影精度、GI 样本/距离/强度、离屏实体距离及介质质量。默认 `BALANCED` 为阴影宽高各除2、GI 2样本/6格/0.35和32格实体距离；介质默认12个界面事件、1个光学样本、8个散射区间、512格最大距离，通过 `withMediumTransport(...)` 动态修改。世界与手部参数分别缓存，改值后下一帧接收新快照。
 

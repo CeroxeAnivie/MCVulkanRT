@@ -3,7 +3,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
-import top.ceroxe.rt.renderer.api.MediumTransport;
+import top.ceroxe.rt.renderer.api.MediumTransportOptions;
 
 /** Validated runtime controls. UI threads publish immutable values; a render frame takes one snapshot. */
 public final class LightingQuality {
@@ -15,12 +15,12 @@ public final class LightingQuality {
     public enum Preset { BALANCED, HIGH_DETAIL }
 
     public record Settings(int shadowScale, int indirectSamples, float indirectDistance, float indirectStrength,
-            float shadowEntityDistance,MediumTransport mediumTransport) {
+            float shadowEntityDistance,MediumTransportOptions mediumTransport) {
         public Settings(int shadowScale,int indirectSamples,float indirectDistance,float indirectStrength) {
-            this(shadowScale,indirectSamples,indirectDistance,indirectStrength,32,MediumTransport.balanced());
+            this(shadowScale,indirectSamples,indirectDistance,indirectStrength,32,MediumTransportOptions.balanced());
         }
         public Settings(int shadowScale,int indirectSamples,float indirectDistance,float indirectStrength,float shadowEntityDistance) {
-            this(shadowScale,indirectSamples,indirectDistance,indirectStrength,shadowEntityDistance,MediumTransport.balanced());
+            this(shadowScale,indirectSamples,indirectDistance,indirectStrength,shadowEntityDistance,MediumTransportOptions.balanced());
         }
         public Settings {
             Objects.requireNonNull(mediumTransport);
@@ -36,7 +36,7 @@ public final class LightingQuality {
         public Settings withIndirectDistance(float value) { return new Settings(shadowScale, indirectSamples, value, indirectStrength,shadowEntityDistance,mediumTransport); }
         public Settings withIndirectStrength(float value) { return new Settings(shadowScale, indirectSamples, indirectDistance, value,shadowEntityDistance,mediumTransport); }
         public Settings withShadowEntityDistance(float value) { return new Settings(shadowScale,indirectSamples,indirectDistance,indirectStrength,value,mediumTransport); }
-        public Settings withMediumTransport(MediumTransport value) { return new Settings(shadowScale,indirectSamples,indirectDistance,indirectStrength,shadowEntityDistance,value); }
+        public Settings withMediumTransport(MediumTransportOptions value) { return new Settings(shadowScale,indirectSamples,indirectDistance,indirectStrength,shadowEntityDistance,value); }
     }
     public static final Settings BALANCED = new Settings(2, 2, 6, .35f);
     public static final Settings HIGH_DETAIL = new Settings(1, 4, 8, .35f);

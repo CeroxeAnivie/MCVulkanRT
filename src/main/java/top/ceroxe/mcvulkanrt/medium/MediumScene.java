@@ -11,7 +11,7 @@ public final class MediumScene {
     private record Resident(long id,MediumGeometry.Geometry geometry) {}
     private final Map<Long,Resident> resident=new HashMap<>();
     private long seen=-1,next;
-    private record Options(ResourceData lighting,MediumTransport quality,long revision,ResourceData packed) {}
+    private record Options(ResourceData lighting,MediumTransportOptions quality,long revision,ResourceData packed) {}
     private final Options[] options=new Options[2];
     public int count() {return resident.size();}
     public boolean synchronize(SceneTransaction.Builder transaction) {
@@ -39,7 +39,7 @@ public final class MediumScene {
     
         }
     }
-    public ResourceData options(ResourceData lighting,MediumTransport quality) {
+    public ResourceData options(ResourceData lighting,MediumTransportOptions quality) {
         if (!MediumWorld.enabled()) return lighting;
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.OPTIONS)) {
         int slot=(lighting.bytes().getInt(0)&64)!=0?1:0;var previous=options[slot];
@@ -50,12 +50,12 @@ public final class MediumScene {
     
         }
     }
-    public static ResourceData pack(ResourceData lighting,MediumTransport quality,List<MediumProfile> profiles,int interfaces) {
+    public static ResourceData pack(ResourceData lighting,MediumTransportOptions quality,List<MediumProfile> profiles,int interfaces) {
         if(profiles.isEmpty()||!profiles.getFirst().equals(MediumProfile.AIR)||interfaces<0) throw new IllegalArgumentException("Invalid medium palette");
         var buffer=ByteBuffer.allocate((16+profiles.size()*16)*4).order(ByteOrder.LITTLE_ENDIAN);
         buffer.put(lighting.bytes());buffer.putInt(0,buffer.getInt(0)|128);
-        buffer.putInt(16,0x4d454431).putInt(20,profiles.size()).putInt(24,quality.maxEvents()).putInt(28,quality.scatteringSteps())
-                .putFloat(32,quality.maxDistance()).putInt(36,quality.opticalSamples()).putInt(40,interfaces);
+        buffer.putInt(16,0x4d454431).putInt(20,profiles.size()).putInt(24,quality.maxInterfaceEvents()).putInt(28,quality.scatteringSteps())
+                .putFloat(32,quality.maximumDistance()).putInt(36,quality.opticalSamples()).putInt(40,interfaces);
         buffer.position(64);
         for(var profile:profiles) putProfile(buffer,profile);
         buffer.position(0);return new ResourceData(buffer);
