@@ -1,4 +1,4 @@
-layout(set = 0, binding = 34, std430) readonly buffer TerrainSurfaces { uint words[]; } terrainSurfaces;
+layout(set = 0, binding = MCVULKANRT_APP_DATA_BINDING+1, std430) readonly buffer TerrainSurfaces { uint words[]; } terrainSurfaces;
 
 float terrainVisibility(uint instance) {
     // objectMask is a public application-owned identity; no dependency on private GPU slot IDs.

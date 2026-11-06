@@ -13,11 +13,43 @@ public final class DynamicLightBuffer {
     private double[] values = new double[64], previous = new double[0];
     private final float[] moon = new float[4], previousMoon = new float[4];
     private int count, previousCount = -1;
+    private double[] sparsePrevious = new double[0];
+    private int sparsePreviousCount = -1;
+    private BlockLightIndex.SectionRange sparsePreviousRange;
+    private java.util.List<top.ceroxe.rt.renderer.api.SparseLightSource> sparseSnapshot = java.util.List.of();
     private BlockLightIndex.SectionRange previousRange;
     private ResourceData data;
     private int rejected;
     private long nextWarning;
     public record Source(Object owner, Object channel) {}
+    public top.ceroxe.rt.renderer.api.NativeLightingPlan.Directional moonDirection() {
+        return moon[3] <= 0 ? null : new top.ceroxe.rt.renderer.api.NativeLightingPlan.Directional(
+                moon[0],moon[1],moon[2],moon[3],.8f,.9f,1);
+    }
+    /** Publish the admitted MC observations directly, without building the legacy binary hash table. */
+    public java.util.List<top.ceroxe.rt.renderer.api.SparseLightSource> sparseSources(BlockLightIndex.SectionRange range) {
+        changing.values().removeIf(state -> state.seen!=frame);
+        int used=count*STRIDE;
+        if(sparsePreviousCount==count && java.util.Objects.equals(sparsePreviousRange,range)
+                && Arrays.equals(values,0,used,sparsePrevious,0,used)) return sparseSnapshot;
+        var result=new ArrayList<top.ceroxe.rt.renderer.api.SparseLightSource>(count);
+        for(int i=0;i<count;i++) {
+            int p=i*STRIDE;
+            if(range!=null&&!range.contains(new BlockLightIndex.Section(section(values[p]),section(values[p+1]),section(values[p+2])))) continue;
+            float radius=(float)values[p+7];
+            result.add(new top.ceroxe.rt.renderer.api.SparseLightSource((1L<<62)+i,
+                    top.ceroxe.rt.renderer.api.SparseLightSource.Shape.BOX,values[p],values[p+1],values[p+2],
+                    radius,radius,radius,0,-1,0,(float)values[p+4],(float)values[p+5],(float)values[p+6],
+                    (float)(values[p+3]/15),Math.max(.001f,(float)values[p+3]),1,1,-1,
+                    top.ceroxe.rt.renderer.api.SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,0,true,
+                    top.ceroxe.rt.renderer.api.SparseLightSource.Layer.DYNAMIC,
+                    top.ceroxe.rt.renderer.api.SparseLightSource.Attenuation.MANHATTAN_LINEAR)
+                    .withVisibility(top.ceroxe.rt.renderer.api.SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1));
+        }
+        if(sparsePrevious.length<used) sparsePrevious=new double[values.length];
+        System.arraycopy(values,0,sparsePrevious,0,used);sparsePreviousCount=count;sparsePreviousRange=range;
+        return sparseSnapshot=java.util.List.copyOf(result);
+    }
     private final java.util.Map<Object, Changing> changing = new java.util.HashMap<>();
     private long frame;
     private java.util.Map<BlockLightIndex.Section,Integer> linkedRecords=java.util.Map.of();
@@ -38,6 +70,20 @@ public final class DynamicLightBuffer {
     }
     public void begin() { count = 0; rejected = 0; frame++; Arrays.fill(moon, 0); }
     public int sourceCount() { return count; }
+    public java.util.List<top.ceroxe.rt.renderer.api.SceneLight> sceneLights(BlockLightIndex.SectionRange range) {
+        changing.values().removeIf(state -> state.seen != frame);
+        var result = new ArrayList<top.ceroxe.rt.renderer.api.SceneLight>();
+        for (int i = 0; i < count; i++) {
+            int p = i * STRIDE;
+            if (range != null && !range.contains(new BlockLightIndex.Section(section(values[p]), section(values[p+1]), section(values[p+2])))) continue;
+            result.add(top.ceroxe.rt.renderer.api.SceneLight.point((1L << 62) + i, values[p], values[p+1], values[p+2])
+                    .color((float)values[p+4], (float)values[p+5], (float)values[p+6])
+                    .intensity((float)(values[p+3] * values[p+3] * .12)).range((float)Math.max(1, values[p+3])).build());
+        }
+        if (moon[3] > 0) result.add(top.ceroxe.rt.renderer.api.SceneLight.directional((1L << 62) - 1, -moon[0], -moon[1], -moon[2])
+                .color(.6f, .7f, 1).intensity(moon[3] * .12f).build());
+        return result;
+    }
     public int rejectedSources() { return rejected; }
     public void moon(float x, float y, float z, float intensity) {
         moon[0] = x; moon[1] = y; moon[2] = z; moon[3] = intensity;

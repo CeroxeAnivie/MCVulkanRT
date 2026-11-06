@@ -20,9 +20,9 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Client-thread capture; unchanged sections never rescan. Work is queued and budgeted, including meshes. */
 public final class MediumWorld {
-    // V8 performance isolation only. Keep the complete transport implementation available for restoration.
-    private static final boolean ENABLED = !Boolean.parseBoolean(System.getProperty(
-            "mcvulkanrt.disableMedia", "true"));
+    // The old labelled-interface/scattering protocol is not RTXPT's closed dielectric contract.
+    // Keep its sources for later migration; no launch flag may upload it to the new backend.
+    private static final boolean ENABLED = false;
     public static boolean enabled() { return ENABLED; }
     private static final Long2ObjectOpenHashMap<LevelChunk> chunks=new Long2ObjectOpenHashMap<>();
     private static final Long2ObjectOpenHashMap<Section> sections=new Long2ObjectOpenHashMap<>();

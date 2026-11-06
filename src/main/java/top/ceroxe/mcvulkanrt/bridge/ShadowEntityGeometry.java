@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.feature.*;
 import net.minecraft.client.renderer.feature.submit.SubmitNode;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import top.ceroxe.mcvulkanrt.lighting.EntityLightStates;
 
 /** Reuse vanilla's animated models and equipment; submit only owned CPU geometry, never raster draws. */
 public final class ShadowEntityGeometry {
@@ -21,23 +22,27 @@ public final class ShadowEntityGeometry {
     public static void capture(CameraRenderState camera, DeltaTracker delta) {
         capturedEntities=0;
         var client=Minecraft.getInstance();
-        if(client.level==null || Boolean.getBoolean("mcvulkanrt.featureGeometryDisabled")) return;
+        if(client.level==null || Boolean.getBoolean("mcvulkanrt.featureGeometryDisabled") || Boolean.getBoolean("mcvulkanrt.disabled")) return;
         var dispatcher=client.getEntityRenderDispatcher();
         float range=top.ceroxe.mcvulkanrt.renderer.LightingQuality.current().shadowEntityDistance();
-        float partial=delta.getGameTimeDeltaPartialTick(false);
         var submits=new SubmitNodeStorage();
         var pose=new PoseStack();
         for(var entity:client.level.entitiesForRendering()) {
+            // Visible meshes are copied from MC's actual prepared draws. Supplement
+            // only missing models; view-frustum rejection must not erase shadows.
             if(entity==client.getCameraEntity() || entity.distanceToSqr(camera.pos)>range*range
-                    || !dispatcher.shouldRender(entity,camera.cullFrustum,camera.pos.x,camera.pos.y,camera.pos.z)) continue;
+                    || EntityLightStates.nativeVisible(entity)) continue;
             if(entity.isSpectator() || entity.isRemoved()) continue;
+            float partial=delta.getGameTimeDeltaPartialTick(!client.level.tickRateManager().isEntityFrozen(entity));
             var state=dispatcher.extractEntity(entity,partial);
             dispatcher.submit(state,camera,state.x-camera.pos.x,state.y-camera.pos.y,state.z-camera.pos.z,pose,submits);
             capturedEntities++;
         }
         // The local camera entity is not guaranteed to be in entitiesForRendering().
         var local=client.getCameraEntity();
-        if(client.options.getCameraType().isFirstPerson() && local!=null && !local.isSpectator() && !local.isRemoved()) {
+        if(client.options.getCameraType().isFirstPerson() && local!=null && !local.isSpectator() && !local.isRemoved()
+                && !EntityLightStates.nativeVisible(local)) {
+            float partial=delta.getGameTimeDeltaPartialTick(!client.level.tickRateManager().isEntityFrozen(local));
             var state=dispatcher.extractEntity(local,partial);
             dispatcher.submit(state,camera,state.x-camera.pos.x,state.y-camera.pos.y,state.z-camera.pos.z,pose,submits);
             capturedEntities++;

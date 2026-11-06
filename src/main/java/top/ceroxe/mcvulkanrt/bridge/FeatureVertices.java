@@ -63,8 +63,12 @@ public record FeatureVertices(float[] positions, float[] uv, float[] light, floa
                 .vertexColorsRgba8(colors).normals(normals).build();
     }
     public boolean same(FeatureVertices other) {
-        return other != null && Arrays.equals(positions,other.positions) && Arrays.equals(uv,other.uv)
-                && Arrays.equals(light,other.light) && Arrays.equals(normals,other.normals)
+        return sameRtxptContent(other) && Arrays.equals(light,other.light);
+    }
+    /** Geometry/color comparison; native-lighting baseline coordinates are compared separately by same(). */
+    public boolean sameRtxptContent(FeatureVertices other) {
+        return this==other || other != null && Arrays.equals(positions,other.positions) && Arrays.equals(uv,other.uv)
+                && Arrays.equals(normals,other.normals)
                 && Arrays.equals(colors,other.colors) && Arrays.equals(indices,other.indices);
     }
 }

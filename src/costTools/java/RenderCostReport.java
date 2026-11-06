@@ -74,7 +74,7 @@ public final class RenderCostReport {
         var text=new StringBuilder("# 渲染诊断：实测排序\n\n");
         text.append("CPU、GPU、后台工作线程分别排序，禁止相加或将 GPU 等待当成 CPU 运算。API 的父阶段与子阶段可能重叠；MC 自身耗时的可加总表见 costs.md。分位数保留最近最多 8192 个样本，均值/最大值覆盖整个记录。\n\n");
         text.append("JFR 丢失字节：").append(lostEvents).append("；API 诊断事件丢失下界：").append(dispatchDropped).append("。\n\n");
-        table(text,"Vulkan GPU（真实逐 dispatch 时间戳）",gpu);
+        table(text,"历史 FrameDispatch GPU 事件（无事件时为空，不代表当前路线无 GPU 工作）",gpu);
         table(text,"API CPU 阶段（按均值排序，父子项不能加总）",cpu);
         table(text,"后台任务与诊断自身开销",workers);table(text,"GC / 阻塞（不同线程不能加总）",pauses);
         text.append("## 复用与重算原因（抽样帧；原因可能同时成立）\n\n|原因|次数|\n|---|---:|\n");
@@ -85,7 +85,7 @@ public final class RenderCostReport {
         text.append("\n## 分配抽样（加权估计，非存活内存）\n\n|类型|估计 MiB|\n|---|---:|\n");
         allocated.entrySet().stream().sorted(Map.Entry.<String,Long>comparingByValue().reversed()).limit(60).forEach(e->text.append(String.format(Locale.ROOT,"|%s|%.3f|%n",e.getKey(),e.getValue()/1048576.0)));
         text.append("\nstate-timeline.csv 记录场景与介质发布、三角形与内存、灯光数量、质量参数、窗口焦点和节流。reuse-decisions.csv 区分世界/手部重算；gpu-dispatches.csv 保留逐帧真实 GPU 耗时。渲染线程 CSV 和 GPU 记录请按序号/时间关联，不要假定异步完成顺序等于当前帧。\n\n");
-        text.append("本记录未在着色器内部插入时钟或原子计数，避免改变寄存器压力和光追调度。因此单个 RT dispatch 内的散射、折射、BVH 遍历、any-hit 等尚不能单独精确计时；若唯一热点仍为 RT trace，报告只能定位到该边界，不能据此声称找到内部根因。\n");
+        text.append("本报告仅汇总 JFR 中实际存在的事件。当前 RTXPT 原生光照的 GPU 时间见 rtxpt-native-gpu.csv，逐射线 workStatistics 是否启用须查同轮状态，不能从本报告的空表推断。逐射线计数不等于内部阶段精确时间；融合 dispatch 未暴露的源遍历、阴影或 BVH 子阶段仍标为未展开，不能据此声称找到全部内部根因。\n");
         Files.writeString(dir.resolve("render-cost-report.md"),text);System.out.println(dir.resolve("render-cost-report.md"));
     }
     private static final String[] REASONS={"forced fresh","transitioning light","camera/projection","scene revision","environment","fog","lightmap identity","shader-data identity","cache unavailable","reserved","block-light data","surface data","dynamic-light data","quality/medium data"};

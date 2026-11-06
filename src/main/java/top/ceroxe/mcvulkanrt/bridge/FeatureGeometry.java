@@ -9,6 +9,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import java.util.ArrayList;
 import java.util.List;
+import top.ceroxe.rt.renderer.api.AffineTransform;
 import top.ceroxe.mcvulkanrt.mixin.RenderTypeAccess;
 import top.ceroxe.mcvulkanrt.mixin.RenderSetupAccess;
 import top.ceroxe.mcvulkanrt.mixin.TextureBindingAccess;
@@ -16,7 +17,11 @@ import top.ceroxe.mcvulkanrt.mixin.TextureBindingAccess;
 /** One world-frame scope. Copy the final animated CPU vertices before Minecraft frees them. */
 public final class FeatureGeometry {
     public record Material(Identifier texture, boolean doubleSided, boolean blended) {}
-    public record Part(Material material, FeatureVertices vertices, int visibilityMask) {}
+    public record Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform) {
+        public Part(Material material, FeatureVertices vertices, int visibilityMask) {
+            this(material,vertices,visibilityMask,AffineTransform.identity());
+        }
+    }
     public record Frame(int x, int y, int z, List<Part> parts, boolean complete) {}
     private static boolean active, complete, handPass;
     private static double cameraX, cameraY, cameraZ;
@@ -27,17 +32,38 @@ public final class FeatureGeometry {
     private FeatureGeometry() {}
     public static void begin(CameraRenderState camera) {
         handPass=false;
-        active = true; complete = true; parts.clear(); bytes = 0;
+        active = true; complete = true; parts.clear(); bytes = 0; RigidFeatureCapture.clear();
         cameraX = camera.pos.x; cameraY = camera.pos.y; cameraZ = camera.pos.z;
         x = (int)Math.floor(cameraX / 16) * 16; y = (int)Math.floor(cameraY / 16) * 16;
         z = (int)Math.floor(cameraZ / 16) * 16;
     }
     public static void beginHand(CameraRenderState camera) { begin(camera);handPass=true; }
-    public static void end() { active = false; parts.clear(); }
+    public static void end() { active = false; parts.clear(); RigidFeatureCapture.clear(); }
     public static boolean worldFrame() { return active; }
     public static Frame snapshot() { return new Frame(x, y, z, List.copyOf(parts), complete); }
     public static int partCount() { return parts.size(); }
     public static long bytes() { return bytes; }
+    static double relativeCameraX() { return cameraX-x; }
+    static double relativeCameraY() { return cameraY-y; }
+    static double relativeCameraZ() { return cameraZ-z; }
+    public static Material material(RenderType type) {
+        var depth=type.pipeline().getDepthStencilState();
+        if (type.isOutline() || depth==null || !depth.writeDepth() || type.outputTarget()!=OutputTarget.MAIN_TARGET)
+            return null;
+        var setup=((RenderTypeAccess)type).mcvulkanrt$setup();
+        var binding=((RenderSetupAccess)(Object)setup).mcvulkanrt$textures().get("Sampler0");
+        Identifier texture=binding instanceof TextureBindingAccess access ? access.mcvulkanrt$location() : null;
+        return new Material(texture,!type.pipeline().isCull(),type.hasBlending());
+    }
+    static boolean add(Part part) {
+        if (!active || !complete || Boolean.getBoolean("mcvulkanrt.featureGeometryDisabled")) return false;
+        if (part.vertices().bytes()>BUDGET-bytes) {
+            complete=false;parts.clear();
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature geometry exceeds owned CPU budget {}",BUDGET);
+            return false;
+        }
+        bytes+=part.vertices().bytes();parts.add(part);return true;
+    }
     public static void capture(RenderType type, MeshData mesh) {
         capture(type,mesh,handPass?16:3);
     }
@@ -64,17 +90,31 @@ public final class FeatureGeometry {
         try {
             // Reject before allocating the copied attribute arrays, not after crossing the budget.
             long count = mesh.drawState().vertexCount();
-            long estimate = count * 52L + (topology == PrimitiveTopology.QUADS ? count / 4 * 6 : count) * 4L;
+            var spans=topology==PrimitiveTopology.QUADS ? RigidFeatureCapture.spans((int)count) : List.<RigidFeatureCapture.Span>of();
+            long remaining=count;
+            for(var span:spans) remaining-=span.end()-span.first();
+            long estimate = remaining * 52L + (topology == PrimitiveTopology.QUADS ? remaining / 4 * 6 : remaining) * 4L;
             if (estimate > BUDGET - bytes) throw new IllegalStateException("World feature geometry exceeds owned CPU budget " + BUDGET);
-            var vertices = FeatureVertices.copy(mesh, cameraX-x, cameraY-y, cameraZ-z);
-            bytes += vertices.bytes();
-            if (bytes > BUDGET) throw new IllegalStateException("World feature geometry exceeds owned CPU budget " + BUDGET);
-            parts.add(new Part(new Material(texture, !type.pipeline().isCull(),type.hasBlending()), vertices, visibilityMask));
+            RigidFeatureCapture.verify(mesh,spans);
+            int first=0;
+            for (var span:spans) {
+                captureRange(type,mesh,texture,visibilityMask,first,span.first());
+                first=span.end();
+            }
+            captureRange(type,mesh,texture,visibilityMask,first,(int)count);
         } catch (RuntimeException failure) {
             complete = false; parts.clear();
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature capture incomplete; keep native frame", failure);
         }
 
         }
+    }
+    private static void captureRange(RenderType type,MeshData mesh,Identifier texture,int mask,int first,int end) {
+        if(first==end) return;
+        int stride=mesh.drawState().format().getVertexSize();
+        var vertices=FeatureVertices.decode(mesh.vertexBuffer().slice(first*stride,(end-first)*stride),
+                mesh.drawState().format(),mesh.drawState().primitiveTopology(),end-first,
+                relativeCameraX(),relativeCameraY(),relativeCameraZ());
+        add(new Part(new Material(texture,!type.pipeline().isCull(),type.hasBlending()),vertices,mask));
     }
 }
