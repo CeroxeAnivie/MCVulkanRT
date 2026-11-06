@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.bridge.PixelOpacityTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:35.645Z" hostname="test-host" time="0.108">
+  <properties/>
+  <testcase name="anotherAnimationFrameOrSingleTransparentTexelPreventsOpaqueTraversal()" classname="top.ceroxe.mcvulkanrt.bridge.PixelOpacityTest" time="0.107"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

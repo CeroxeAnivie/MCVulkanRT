@@ -1,0 +1,431 @@
+{
+  "version": "7.1.5",
+  "createdUtc": "2026-11-05T06:46:27.156141+00:00",
+  "apiHead": "729f0e9a352c8fe2ec9cda330028b5c398ce6e6c",
+  "apiStatus": "",
+  "manifestSha256": "d668f35d1ad48330fe9313250158c5829ceb4d9464c18b8c934b18534cc7af0b",
+  "checks": [
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.1.5\\renderer-api-7.1.5.jar",
+      "expected": "402899228e201fa4b6511bfe8f336f7dc0c24e48b326c9672f1e98c0e0ebf2f8",
+      "actual": "402899228e201fa4b6511bfe8f336f7dc0c24e48b326c9672f1e98c0e0ebf2f8",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.1.5\\renderer-api-7.1.5-sources.jar",
+      "expected": "71b7d1745f768ca4bdbeb856e655e8ff9c33be1e0681de3c0409565b9ea55cfd",
+      "actual": "71b7d1745f768ca4bdbeb856e655e8ff9c33be1e0681de3c0409565b9ea55cfd",
+      "passed": true
+    },
+    {
+      "kind": "published-java-sources",
+      "module": "renderer-api",
+      "compared": 272,
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.1.5\\renderer-api-7.1.5-javadoc.jar",
+      "expected": "8feab715a8534e095e9e4cc4b148d396386f7d27d8b7324011624ede6a7799ec",
+      "actual": "8feab715a8534e095e9e4cc4b148d396386f7d27d8b7324011624ede6a7799ec",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.1.5\\renderer-api-7.1.5.pom",
+      "expected": "abf3d989641e2dceae93bfa017a0c32aa4089ebf852a74c8330d2705597d7044",
+      "actual": "abf3d989641e2dceae93bfa017a0c32aa4089ebf852a74c8330d2705597d7044",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.1.5\\renderer-api-7.1.5.module",
+      "expected": "9b9d31bccb3628f01875aac7786002c0c42ee944b8969b1f93bd6eff49203e00",
+      "actual": "9b9d31bccb3628f01875aac7786002c0c42ee944b8969b1f93bd6eff49203e00",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.1.5\\renderer-core-7.1.5.jar",
+      "expected": "a2e59ce9b4f84846827b3b0c255101fda9945e27d1379c38123c8129c55f3a69",
+      "actual": "a2e59ce9b4f84846827b3b0c255101fda9945e27d1379c38123c8129c55f3a69",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.1.5\\renderer-core-7.1.5-sources.jar",
+      "expected": "efc4c96aef8401a8a5a5ab05a568a36227ec9a9d26aa9d4362f3838e114c45b3",
+      "actual": "efc4c96aef8401a8a5a5ab05a568a36227ec9a9d26aa9d4362f3838e114c45b3",
+      "passed": true
+    },
+    {
+      "kind": "published-java-sources",
+      "module": "renderer-core",
+      "compared": 448,
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.1.5\\renderer-core-7.1.5-javadoc.jar",
+      "expected": "d2cd3484b73060fc5466713c141dc18b5f52e000f447e4a824d4b4bd05c93c9c",
+      "actual": "d2cd3484b73060fc5466713c141dc18b5f52e000f447e4a824d4b4bd05c93c9c",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.1.5\\renderer-core-7.1.5.pom",
+      "expected": "c4441b2c19668ebcc9d13b3c4cc0c2c2409dc08c1e3d208d66154f067fcb5450",
+      "actual": "c4441b2c19668ebcc9d13b3c4cc0c2c2409dc08c1e3d208d66154f067fcb5450",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.1.5\\renderer-core-7.1.5.module",
+      "expected": "1ee9edd1a68cd78b6cb43c0ee67ec2f7767c0c09c07de4bcc3ad350f54648e99",
+      "actual": "1ee9edd1a68cd78b6cb43c0ee67ec2f7767c0c09c07de4bcc3ad350f54648e99",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.1.5\\renderer-nvidia-7.1.5.jar",
+      "expected": "e5055e79e51de5f3b7dc77adaca7220a036db24d36c8803eb8053b252000f1c1",
+      "actual": "e5055e79e51de5f3b7dc77adaca7220a036db24d36c8803eb8053b252000f1c1",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.1.5\\renderer-nvidia-7.1.5-sources.jar",
+      "expected": "2cf97cfaadc9a76b203771086eff4d5711db3e573204de4191a1ae1aa646d62e",
+      "actual": "2cf97cfaadc9a76b203771086eff4d5711db3e573204de4191a1ae1aa646d62e",
+      "passed": true
+    },
+    {
+      "kind": "published-java-sources",
+      "module": "renderer-nvidia",
+      "compared": 23,
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.1.5\\renderer-nvidia-7.1.5-javadoc.jar",
+      "expected": "e28b58e9dee0552d3eda441af791dd61d0325a19cca0954eca25b20cac93f394",
+      "actual": "e28b58e9dee0552d3eda441af791dd61d0325a19cca0954eca25b20cac93f394",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.1.5\\renderer-nvidia-7.1.5.pom",
+      "expected": "3b9df3a7e268f5239ac7845e97be589de5d92808b48212ed4a40711241c26f11",
+      "actual": "3b9df3a7e268f5239ac7845e97be589de5d92808b48212ed4a40711241c26f11",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.1.5\\renderer-nvidia-7.1.5.module",
+      "expected": "f9e4a37fe601d25e079a250ac168e81326a960c2926e287ae72ef967f8fd0f1e",
+      "actual": "f9e4a37fe601d25e079a250ac168e81326a960c2926e287ae72ef967f8fd0f1e",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5.jar",
+      "expected": "d56a0d94e6c5895c42ad6c5ee2730d720977d34750f9648767c31b9b3d6e5649",
+      "actual": "d56a0d94e6c5895c42ad6c5ee2730d720977d34750f9648767c31b9b3d6e5649",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5-sources.jar",
+      "expected": "6d48bd43aeb29737a4b5b456fa481119aad34f232d97b0e9093a5d01ad1baa4c",
+      "actual": "6d48bd43aeb29737a4b5b456fa481119aad34f232d97b0e9093a5d01ad1baa4c",
+      "passed": true
+    },
+    {
+      "kind": "published-java-sources",
+      "module": "renderer-rtxpt",
+      "compared": 26,
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5-javadoc.jar",
+      "expected": "60e4a6fa07ad4ebedba518d58d5d95ec630544f15cf5de702d80c595062ceea9",
+      "actual": "60e4a6fa07ad4ebedba518d58d5d95ec630544f15cf5de702d80c595062ceea9",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5.pom",
+      "expected": "796c6020e86cee2f435d66c279ec2eb4bed77b18037bb6558cb30a4165a6e9a3",
+      "actual": "796c6020e86cee2f435d66c279ec2eb4bed77b18037bb6558cb30a4165a6e9a3",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5.module",
+      "expected": "0b2b9d95add15625223a70c04970ed0e6543d07b6ed34c86b34948fa3a195688",
+      "actual": "0b2b9d95add15625223a70c04970ed0e6543d07b6ed34c86b34948fa3a195688",
+      "passed": true
+    },
+    {
+      "kind": "maven-local",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.1.5\\renderer-rtxpt-7.1.5-native-symbols.zip",
+      "expected": "a5de447ab649a75a058902b30974b39f58ab2644df3ff3f7218120e9ee362da5",
+      "actual": "a5de447ab649a75a058902b30974b39f58ab2644df3ff3f7218120e9ee362da5",
+      "passed": true
+    },
+    {
+      "kind": "runtime-zip",
+      "expected": "d96b618a782c29530aad947aff9f6936ae2a215ba4f0eb8de77be03eb4a126f8",
+      "actual": "d96b618a782c29530aad947aff9f6936ae2a215ba4f0eb8de77be03eb4a126f8",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "NRD.dll",
+      "expected": "62eca2966d60171f185d0640a6927db09d6aa9762ade25d984ec40e17ab08225",
+      "actual": "62eca2966d60171f185d0640a6927db09d6aa9762ade25d984ec40e17ab08225",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "NvLowLatencyVk.dll",
+      "expected": "2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6",
+      "actual": "2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "nvngx_dlss.dll",
+      "expected": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+      "actual": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "nvngx_dlssd.dll",
+      "expected": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+      "actual": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "nvngx_dlssg.dll",
+      "expected": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+      "actual": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "omm-lib.dll",
+      "expected": "7445252a750fc2de1db8e7f67ec35337b5072abf518b55c3c2a13790e963ca9b",
+      "actual": "7445252a750fc2de1db8e7f67ec35337b5072abf518b55c3c2a13790e963ca9b",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "rtrenderer_rtxpt.dll",
+      "expected": "190f107aec92100823589730b323372d02fe812dafecb3a262651e753eb89409",
+      "actual": "190f107aec92100823589730b323372d02fe812dafecb3a262651e753eb89409",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/AccumulationPass.bin",
+      "expected": "74fa08aa52bd1d5a3bd27ab4358d9dc423335a2d97543ca28abc885ebcf6c9a0",
+      "actual": "74fa08aa52bd1d5a3bd27ab4358d9dc423335a2d97543ca28abc885ebcf6c9a0",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/DenoisingGuidesBaker_ComputeAvgLayerRadiance.bin",
+      "expected": "689d648e067e0ac74cdf447f12578de58433b8606e0b00eb71a40c8d2ef97f1c",
+      "actual": "689d648e067e0ac74cdf447f12578de58433b8606e0b00eb71a40c8d2ef97f1c",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/DenoisingGuidesBaker_DebugViz.bin",
+      "expected": "dca48e42b9939bbf0f8057a144595a0aa07d878148143a154fa175f29bd1d2bc",
+      "actual": "dca48e42b9939bbf0f8057a144595a0aa07d878148143a154fa175f29bd1d2bc",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/DenoisingGuidesBaker_DenoiseSpecHitT.bin",
+      "expected": "4c5f1ab27477a6ff5633b73b5003e1a9bbedbb8f5c1a5da2fb2df2c06a4f9488",
+      "actual": "4c5f1ab27477a6ff5633b73b5003e1a9bbedbb8f5c1a5da2fb2df2c06a4f9488",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/DenoisingGuidesBaker_PrepareDLSSRRGuides.bin",
+      "expected": "5b88a4a64e6c3e74f4d1e989224ba519d3f26d9a42cef73a2c9a912705efb1d6",
+      "actual": "5b88a4a64e6c3e74f4d1e989224ba519d3f26d9a42cef73a2c9a912705efb1d6",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/ExportVisibilityBuffer.bin",
+      "expected": "cec0ab3dabbb3a87244e6e5da6ac8ef24f33b3a486379973f0d8f65c188248b3",
+      "actual": "cec0ab3dabbb3a87244e6e5da6ac8ef24f33b3a486379973f0d8f65c188248b3",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/PostProcess.bin",
+      "expected": "8f46f1aef721196428395560b687b6e552d62937e9fc522c7157cdf86229566b",
+      "actual": "8f46f1aef721196428395560b687b6e552d62937e9fc522c7157cdf86229566b",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrHostAugmentation.bin",
+      "expected": "a8690f4ac1caa3d9422160cd2993e39c40ed40ea321fdefa941566a4e60efb82",
+      "actual": "a8690f4ac1caa3d9422160cd2993e39c40ed40ea321fdefa941566a4e60efb82",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrHostResolve.bin",
+      "expected": "2fb2e669336412e13c2a0284bd7e2668c9fa9132aed42b89aa8ffede07a370ca",
+      "actual": "2fb2e669336412e13c2a0284bd7e2668c9fa9132aed42b89aa8ffede07a370ca",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrLegacySrHistory.bin",
+      "expected": "7b26faf6fcd4a552ac4ce5257db8b021f9227a53c66281c2874156810e19c143",
+      "actual": "7b26faf6fcd4a552ac4ce5257db8b021f9227a53c66281c2874156810e19c143",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeDynamicLighting.bin",
+      "expected": "937136650be55e9bb6b343e5fc01318ebd3ce28e2e915e1b2784eddfbc2cca43",
+      "actual": "937136650be55e9bb6b343e5fc01318ebd3ce28e2e915e1b2784eddfbc2cca43",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeDynamicLightingReconstruct.bin",
+      "expected": "fd337309878b4e58a0dd5d571c6f7adbae71b61882a2ccb91066262eb281005e",
+      "actual": "fd337309878b4e58a0dd5d571c6f7adbae71b61882a2ccb91066262eb281005e",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLighting.bin",
+      "expected": "e5e8a8ebca480ef1e734da64bb533d57f5dc8df9c344a976f16e1838f550253c",
+      "actual": "e5e8a8ebca480ef1e734da64bb533d57f5dc8df9c344a976f16e1838f550253c",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingDeep.bin",
+      "expected": "ff7527f6c6ab1533b17ec1ecea08f8346134d87c49029341892fe5774c03a9e1",
+      "actual": "ff7527f6c6ab1533b17ec1ecea08f8346134d87c49029341892fe5774c03a9e1",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingEncode.bin",
+      "expected": "b56e5018cbc52a4f5828de1cc5c7a633cbe097f6ba3213c441aa838f9623a0ef",
+      "actual": "b56e5018cbc52a4f5828de1cc5c7a633cbe097f6ba3213c441aa838f9623a0ef",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingReconstruct.bin",
+      "expected": "d057bacb38edf4c39a210b4f5a399626c4e1fe96c651d4fc1ca0929ac5debc62",
+      "actual": "d057bacb38edf4c39a210b4f5a399626c4e1fe96c651d4fc1ca0929ac5debc62",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingResolve.bin",
+      "expected": "6e7bd8e0be360a0ec1c9e99d544827487c18e248aabe551e4e76e9a513245078",
+      "actual": "6e7bd8e0be360a0ec1c9e99d544827487c18e248aabe551e4e76e9a513245078",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrPreSrHistory.bin",
+      "expected": "e63f633461eec8d0326542e170ffa0a810b736b287e607e6bf0caa61c136bc03",
+      "actual": "e63f633461eec8d0326542e170ffa0a810b736b287e607e6bf0caa61c136bc03",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/SubSamplingCompaction.bin",
+      "expected": "8f2f78b8d91fc0ce221e0d78e734512a8a338f35756cc974d4574a1a34065bc0",
+      "actual": "8f2f78b8d91fc0ce221e0d78e734512a8a338f35756cc974d4574a1a34065bc0",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.common.dll",
+      "expected": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+      "actual": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.dlss.dll",
+      "expected": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e",
+      "actual": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.dlss_d.dll",
+      "expected": "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac",
+      "actual": "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.dlss_g.dll",
+      "expected": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+      "actual": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.interposer.dll",
+      "expected": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+      "actual": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.nis.dll",
+      "expected": "f9f3873c00e2737b22df1bf7605d4fdc7978dbf2955df4e152c5b52aada13b79",
+      "actual": "f9f3873c00e2737b22df1bf7605d4fdc7978dbf2955df4e152c5b52aada13b79",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.pcl.dll",
+      "expected": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+      "actual": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+      "passed": true
+    },
+    {
+      "kind": "runtime-file",
+      "path": "sl.reflex.dll",
+      "expected": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+      "actual": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+      "passed": true
+    },
+    {
+      "kind": "removed-experiments",
+      "passed": true
+    }
+  ],
+  "passed": true,
+  "publisherFinalPerformanceWindows": 0,
+  "finalNative": "190f107aec92100823589730b323372d02fe812dafecb3a262651e753eb89409"
+}

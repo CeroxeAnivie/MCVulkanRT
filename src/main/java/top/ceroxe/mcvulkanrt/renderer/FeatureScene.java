@@ -20,9 +20,10 @@ final class FeatureScene {
     private int nextMaterial;
     private record Material(long id, boolean textured, Object texture, long revision) {}
     private record Image(byte[] rgba, int width, int height) {}
-    private record Entry(FeatureGeometry.Part part, int x, int y, int z, long material) {}
+    private record Entry(FeatureGeometry.Part part, int x, int y, int z, long material, AffineTransform transform) {}
     int count() { return entries.size(); }
-    boolean synchronize(FeatureGeometry.Frame frame, SceneTransaction.Builder transaction, AtlasReader atlas) {
+    boolean synchronize(FeatureGeometry.Frame frame, SceneTransaction.Builder transaction, AtlasReader atlas,
+            java.util.List<NativeLightingPublication.Instance> attributes) {
         try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.FEATURE_SYNC)) {
         if (!frame.complete()) throw new IllegalStateException("Incomplete world feature capture");
         boolean changed = false;
@@ -33,6 +34,9 @@ final class FeatureScene {
             long id=meshBase+i;
             long material;
             var source=part.material();
+            int roles=roles(part);
+            if (old==null || roles(old.part)!=roles)
+                attributes.add(new NativeLightingPublication.Instance(id,roles,1,0,1,1,0,0));
             if (atlas.contains(source.texture())) material=1;
             else {
                 boolean firstUse=usedMaterials.add(source);
@@ -86,13 +90,22 @@ final class FeatureScene {
                 } else asset=part.vertices().asset(id,material);
                 transaction.upsert(asset); changed=true;
             }
-            if (old==null || old.x!=frame.x() || old.y!=frame.y() || old.z!=frame.z()
-                    || old.part.visibilityMask()!=part.visibilityMask()) {
-                transaction.upsert(SceneInstance.builder(id,id).visibilityMask(part.visibilityMask())
-                        .transform(new AffineTransform(new float[]{1,0,0,frame.x(),0,1,0,frame.y(),0,0,1,frame.z()})).build());
-                changed=true;
+            var local=part.transform();
+            boolean moved=old==null;
+            for(int e=0;e<12&&!moved;e++) {
+                float value=local.element(e)+(e==3?frame.x():e==7?frame.y():e==11?frame.z():0);
+                moved=Float.compare(old.transform.element(e),value)!=0;
             }
-            Entry entry=new Entry(part,frame.x(),frame.y(),frame.z(),material);
+            AffineTransform transform;
+            if(moved) {
+                var world=new float[12];
+                for(int e=0;e<12;e++)world[e]=local.element(e)+(e==3?frame.x():e==7?frame.y():e==11?frame.z():0);
+                transform=new AffineTransform(world);
+                transaction.upsert(SceneInstance.builder(id,id)
+                        .transform(transform).build());
+                changed=true;
+            } else transform=old.transform;
+            Entry entry=new Entry(part,frame.x(),frame.y(),frame.z(),material,transform);
             if (i<entries.size()) entries.set(i,entry); else entries.add(entry);
             i++;
         }
@@ -112,6 +125,11 @@ final class FeatureScene {
         return changed;
 
         }
+    }
+    private static int roles(FeatureGeometry.Part part) {
+        // Raster-culled models remain secondary contributors. Blended surfaces stay MC-owned.
+        boolean receiver=(part.visibilityMask()&1)!=0 && !part.material().blended();
+        return (receiver?1:0)|2|4|(part.material().doubleSided()?16:0);
     }
     private static Image read(FeatureGeometry.Material source,Object nativeTexture) {
         if(source.texture()==null) return new Image(null,1,1);

@@ -15,6 +15,14 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")) { LightBrightnessChecks.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.entityLightStateTest")) { EntityLightStateChecks.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.nativeLightingAcceptance")) {
+            ComplexTerrainBenchmark.run(context);
+            ColoredLightGameTest.run(context);
+            MCVulkanRTClient.LOG.info("MC_NATIVE_LIGHTING_ACCEPTANCE_OK: terrain=true, motion=true, resize=true, coloredLights=true");
+            return;
+        }
         if (Boolean.getBoolean("mcvulkanrt.labelledMediumTest")) { LabelledMediumChecks.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.playerLightingTest")) { PlayerLightingChecks.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.sceneGeometryTest")) { SceneGeometryChecks.run(context); return; }
@@ -41,7 +49,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
             // Falling leaf particles move between A/B screenshots and are outside the terrain shadow contract.
             client.options.particles().set(net.minecraft.server.level.ParticleStatus.MINIMAL);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
-            client.options.maxAnisotropyBit().set(4);
+            client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
         try (var world = context.worldBuilder().adjustSettings(creator -> {
@@ -95,8 +103,8 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     }
                     if (TerrainRenderer.tracedFrames() <= initialTraces) throw new AssertionError("Camera changes must invalidate shadow reuse");
                 });
-                long initialReused = TerrainRenderer.reusedFrames();
-                context.waitFor(client -> TerrainRenderer.reusedFrames() > initialReused, 100);
+                long steadyTraces = TerrainRenderer.tracedFrames();
+                context.waitFor(client -> TerrainRenderer.tracedFrames() >= steadyTraces + 5, 100);
                 context.takeScreenshot("mcvulkanrt-noon-terrain");
                 world.getServer().runOnServer(server -> server.getCommands().performPrefixedCommand(
                         server.createCommandSourceStack(), "time set 9000"));

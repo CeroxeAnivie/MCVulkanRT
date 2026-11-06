@@ -1,0 +1,3 @@
+LOCAL_SCAN_ACTUAL {"meshes":256,"changedMaterials":1,"changedGeometry":0,"sameListStructureReadsPerCall":512,"deltaPreviousItemReads":768,"deltaCurrentItemReads":256,"ownerAllocatedBytesP50":208184,"threadCpuNanosP50":0}
+LOCAL_SCAN_ACTUAL {"meshes":4096,"changedMaterials":1,"changedGeometry":0,"sameListStructureReadsPerCall":8192,"deltaPreviousItemReads":12288,"deltaCurrentItemReads":4096,"ownerAllocatedBytesP50":2767344,"threadCpuNanosP50":0}
+LOCAL_SCAN_AUDIT PASS observationOnly=true

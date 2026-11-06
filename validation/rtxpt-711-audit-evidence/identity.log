@@ -1,0 +1,5 @@
+IDENTITY_CLASS top.ceroxe.rt.renderer.api.Renderer file:/D:/.m2/repository/top/ceroxe/rt/renderer-api/7.1.1/renderer-api-7.1.1.jar
+IDENTITY_CLASS top.ceroxe.rt.renderer.backend.vulkan.VulkanSceneRuntime file:/D:/.m2/repository/top/ceroxe/rt/renderer-core/7.1.1/renderer-core-7.1.1.jar
+IDENTITY_CLASS top.ceroxe.rt.renderer.rtxpt.RtxptRenderer file:/D:/.m2/repository/top/ceroxe/rt/renderer-rtxpt/7.1.1/renderer-rtxpt-7.1.1.jar
+IDENTITY_RUNTIME <user-home>\AppData\Local\RTRendererAPI\RTXPT\1.9.0-e668663657b376bf3199 dll=b8b4bca550f2dce38fc169e3edb4f8249e5a3a5f78695556396acd7337f2fd57 raw=6a28236824a82f958539fbcaf1cfc586ca2a7225fd4dec301d80d836328b6c57
+PUBLISHED_IDENTITY PASS

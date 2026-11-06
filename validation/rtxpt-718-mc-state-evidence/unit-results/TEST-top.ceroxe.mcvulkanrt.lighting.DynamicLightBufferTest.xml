@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" tests="5" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:36.593Z" hostname="test-host" time="0.041">
+  <properties/>
+  <testcase name="malformedNativeObservationIsIsolatedButStrictInputsStillFail()" classname="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" time="0.006"/>
+  <testcase name="exactPositionsColorsDenseBucketsAndLifecycleArePreserved()" classname="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" time="0.021"/>
+  <testcase name="receiverBoundsMoonAndColorOnlyChangesInvalidateReuse()" classname="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" time="0.002"/>
+  <testcase name="invalidSourcesCannotPolluteTheNextValidFrame()" classname="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" time="0.006"/>
+  <testcase name="nestedProbeRestoresStateEvenAfterFailure()" classname="top.ceroxe.mcvulkanrt.lighting.DynamicLightBufferTest" time="0.003"/>
+  <system-out><![CDATA[[00:16:36] [Test worker/WARN]: Rejected light observation: source=java.lang.Object, position=(NaN, 0.0, 0.0), level=15.0, radius=0.0, power=1.0; other sources remain active
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

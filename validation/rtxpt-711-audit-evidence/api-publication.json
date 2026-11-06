@@ -1,0 +1,102 @@
+{
+  "format": "rtr-native-lighting-publication",
+  "version": "7.1.1",
+  "gpuTestsRepeated": false,
+  "artifacts": [
+    {
+      "bytes": 6481456,
+      "sha256": "df00626153cd2ec5cdaad6cefb3aaa9a54f6ac7e04908300e680b2e4dc11f4e9",
+      "name": "renderer-api-7.1.1-javadoc.jar"
+    },
+    {
+      "bytes": 360971,
+      "sha256": "fd2da5b072def26b2667aedbf816f3e133411efd1afd385818be2dbfdce75bec",
+      "name": "renderer-api-7.1.1-sources.jar"
+    },
+    {
+      "bytes": 783208,
+      "sha256": "59a333c95209f89fa820bdd761f8849a14247ba628026084cca7df2f76c04645",
+      "name": "renderer-api-7.1.1.jar"
+    },
+    {
+      "bytes": 6229071,
+      "sha256": "7f72dac25faa9347dfec450fbef430ba0a2751a8d3657e88e28dbff52cf966e0",
+      "name": "renderer-core-7.1.1-javadoc.jar"
+    },
+    {
+      "bytes": 12913045,
+      "sha256": "26cf6f35d94f50ddb79b9a919b807c6d1156d9559ba725f6f4bb5f4b7b651693",
+      "name": "renderer-core-7.1.1-sources.jar"
+    },
+    {
+      "bytes": 14561475,
+      "sha256": "2d8c31b653a51813a669e4610d0e3bab4bf24a03f10b6d37e59795cf39b6c34f",
+      "name": "renderer-core-7.1.1.jar"
+    },
+    {
+      "bytes": 4155733,
+      "sha256": "3b3322fcdf8b45f090a5c881e5ef9fd428bb59b0591a39c9d2cdfaeb3579e848",
+      "name": "renderer-nvidia-7.1.1-javadoc.jar"
+    },
+    {
+      "bytes": 57017,
+      "sha256": "2cf97cfaadc9a76b203771086eff4d5711db3e573204de4191a1ae1aa646d62e",
+      "name": "renderer-nvidia-7.1.1-sources.jar"
+    },
+    {
+      "bytes": 62644788,
+      "sha256": "1d9801611b3419275fa040044747fc8f4f7f4300d67171e1dff7ff84771d85c7",
+      "name": "renderer-nvidia-7.1.1.jar"
+    },
+    {
+      "bytes": 4306142,
+      "sha256": "a645143e57f19a2438b3d9b7685cb94ce4ef374b78b13e8b143cb5ee4bc7f87d",
+      "name": "renderer-rtxpt-7.1.1-javadoc.jar"
+    },
+    {
+      "bytes": 23619838,
+      "sha256": "70770c8b10a7d23b1bf43e4b73500b5894c0732b143e3a57b6a2c603f39509d2",
+      "name": "renderer-rtxpt-7.1.1-native-symbols.zip"
+    },
+    {
+      "bytes": 68689,
+      "sha256": "528942d4f42d25feabdafb2ff7aab055a7f4544c9d08f476df9afb1333961b26",
+      "name": "renderer-rtxpt-7.1.1-sources.jar"
+    },
+    {
+      "bytes": 763272664,
+      "sha256": "9662bdee7cc5214dca857086c96eabda9faf260dc891ea8038281a545a518fc4",
+      "name": "renderer-rtxpt-7.1.1.jar"
+    }
+  ],
+  "testedRuntimeMatchesInstalled": true,
+  "previousVersionsMovedTo": "build/reports/lighting-republish/previous-maven-local",
+  "allArtifactHashesMatched": true,
+  "centralPublished": false,
+  "publishedUtc": "2026-11-03T16:27:41.7218616Z",
+  "shaderAbiSha256": "d92ce0448c9ba604c07327f9eca68bb34e9257fc5e71e2b20bce15395ec6d908",
+  "githubCommit": "b14c7c42e37b928fb83e48ec73d40aba6b627c70",
+  "mavenLocal": "D:/.m2/repository",
+  "runtimeContents": [
+    {
+      "sha256": "b8b4bca550f2dce38fc169e3edb4f8249e5a3a5f78695556396acd7337f2fd57",
+      "name": "rtrenderer_rtxpt.dll"
+    },
+    {
+      "sha256": "6a28236824a82f958539fbcaf1cfc586ca2a7225fd4dec301d80d836328b6c57",
+      "name": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLighting.bin"
+    },
+    {
+      "sha256": "176e7a66fa38e344d6a8e9f1772ab8c274bd694e5d2ef55f3f6415f338c964b4",
+      "name": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingDeep.bin"
+    },
+    {
+      "sha256": "f24b73fa72962a0ac04f022dd58193debd65acf6a8f2172eae151bba87f494cd",
+      "name": "ShaderPrecompiled/Rtxpt/dxil/ProcessingPasses/RtrNativeLightingReconstruct.bin"
+    },
+    {
+      "sha256": "a61999043bd96670efac0e4116d45730efb0c6582d4a0f82cb00833678a77a76",
+      "name": "sdk/backend/RtrNativeLighting.hlsl"
+    }
+  ]
+}

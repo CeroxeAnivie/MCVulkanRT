@@ -155,7 +155,7 @@ public final class AtlasReader implements AutoCloseable {
     }
     static MaterialAsset material(long id,long texture,MaterialProfile profile,MaterialAsset.BlendMode mode) {
         var builder=MaterialAsset.builder(id).baseColorTextureId(texture).doubleSided(true)
-                .shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED)
+                .shadingModel(MaterialAsset.ShadingModel.PHYSICALLY_BASED)
                 .roughness(profile.roughness()).metallic(profile.metallic()).blendMode(mode)
                 .transmission(mode==MaterialAsset.BlendMode.OPAQUE?0:profile.transmission()).indexOfRefraction(profile.indexOfRefraction());
         if(mode==MaterialAsset.BlendMode.MASKED) builder.alphaCutoff(.1f);

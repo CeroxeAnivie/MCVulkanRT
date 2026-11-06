@@ -15,6 +15,7 @@ import jdk.jfr.Threshold;
 @StackTrace(false)
 public final class RenderPhaseEvent extends Event implements AutoCloseable {
     private transient final top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Scope cost;
+    private transient final boolean recording;
     public String operation;
     public long payloadBytes;
     public int selectedLights, indexedLights;
@@ -33,7 +34,8 @@ public final class RenderPhaseEvent extends Event implements AutoCloseable {
             default -> null;
         };
         cost=stage==null?null:top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(stage);
-        begin();
+        recording=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.deep();
+        if(recording) begin();
     }
-    @Override public void close() { end(); commit();top.ceroxe.mcvulkanrt.diagnostics.SceneChange.record(this);if(cost!=null) cost.close(); }
+    @Override public void close() { if(recording) {end(); commit();top.ceroxe.mcvulkanrt.diagnostics.SceneChange.record(this);}if(cost!=null) cost.close(); }
 }

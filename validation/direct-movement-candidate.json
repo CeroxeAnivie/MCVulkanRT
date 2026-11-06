@@ -1,0 +1,2097 @@
+{
+  "renderer": "7.2.0-rc.8",
+  "initial_gpu_eligible": false,
+  "mc_source_identity": "c8d0aa57d57de4a2317aeea1ae30cebda50fb83886dbe976d644bc74d4d6e998",
+  "modules": [
+    {
+      "module": "renderer-api",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.2.0-rc.8\\renderer-api-7.2.0-rc.8.jar",
+      "sha256": "b52324f6268e1a23b35da429fa15e878aa05987cd456a9de9209c9f4bb1853a7"
+    },
+    {
+      "module": "renderer-core",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.2.0-rc.8\\renderer-core-7.2.0-rc.8.jar",
+      "sha256": "a2e59ce9b4f84846827b3b0c255101fda9945e27d1379c38123c8129c55f3a69"
+    },
+    {
+      "module": "renderer-nvidia",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.2.0-rc.8\\renderer-nvidia-7.2.0-rc.8.jar",
+      "sha256": "9649650d40fed62bb064fb75334cf1017453e71a41bdb94c44c26468d030eddd"
+    },
+    {
+      "module": "renderer-rtxpt",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.2.0-rc.8\\renderer-rtxpt-7.2.0-rc.8.jar",
+      "sha256": "f2ef97b31e1edea44e243d497b079a3aa83b15c2ff0e3b4b978b98ee640762f1"
+    }
+  ],
+  "window": {
+    "type": "mcvulkanrt.BenchmarkWindow",
+    "epoch_ns": "1793958305352495800",
+    "duration_ns": "15118172500",
+    "thread": "Render thread",
+    "os_thread": "15600",
+    "details": {
+      "rayTracing": "true",
+      "streaming": "true",
+      "frames": "1710",
+      "fps": "113.21238820798037"
+    },
+    "stack": ""
+  },
+  "frame_identity_events": 1711,
+  "captured_frames": 1711,
+  "missing_frame_rows": 0,
+  "reused_events": 0,
+  "frame_ms": {
+    "samples": 1711,
+    "mean": 8.799880946814728,
+    "p50": 6.08,
+    "p95": 24.2323,
+    "p99": 35.4581,
+    "maximum": 165.0971
+  },
+  "host_stages_ms": {
+    "FRAME": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 8.797916189362946,
+        "p50": 6.078,
+        "p95": 24.2303,
+        "p99": 35.4561,
+        "maximum": 165.0951
+      },
+      "self_total_ms": 2734.662499999998
+    },
+    "GAME_RENDER": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 7.199633021624781,
+        "p50": 4.9108,
+        "p95": 21.1345,
+        "p99": 32.7158,
+        "maximum": 158.3396
+      },
+      "self_total_ms": 398.9595000000004
+    },
+    "LEVEL_RENDER": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 6.966459731151374,
+        "p50": 4.682,
+        "p95": 20.8957,
+        "p99": 32.3781,
+        "maximum": 158.0829
+      },
+      "self_total_ms": 2887.0425
+    },
+    "HAND_RENDER": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.0004663939216832262,
+        "p50": 0.0005,
+        "p95": 0.0007,
+        "p99": 0.0009,
+        "maximum": 0.0022
+      },
+      "self_total_ms": 0.7979999999999899
+    },
+    "BRIDGE": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 4.085641320864991,
+        "p50": 2.2846,
+        "p95": 13.4027,
+        "p99": 23.323,
+        "maximum": 152.0192
+      },
+      "self_total_ms": 46.5572
+    },
+    "WORLD_RT": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 1.191966569257744,
+        "p50": 0.9768,
+        "p95": 4.1305,
+        "p99": 9.046,
+        "maximum": 14.1449
+      },
+      "self_total_ms": 13.740799999999988
+    },
+    "ATLAS": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.3339331969608416,
+        "p50": 0.0122,
+        "p95": 2.1373,
+        "p99": 5.5936,
+        "maximum": 9.9596
+      },
+      "self_total_ms": 571.3596999999995
+    },
+    "PRESENT_PREPARE": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.037408065458796026,
+        "p50": 0.0363,
+        "p95": 0.0543,
+        "p99": 0.0723,
+        "maximum": 0.2615
+      },
+      "self_total_ms": 64.00519999999995
+    },
+    "SCENE_SYNC": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.16870847457627117,
+        "p50": 0.0103,
+        "p95": 0.9217,
+        "p99": 2.1246,
+        "maximum": 4.9563
+      },
+      "self_total_ms": 18.287699999999994
+    },
+    "TERRAIN_SYNC": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.14866230274693162,
+        "p50": 0.002,
+        "p95": 0.885,
+        "p99": 2.019,
+        "maximum": 3.5428
+      },
+      "self_total_ms": 145.61379999999923
+    },
+    "FEATURE_SYNC": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.0065172998246639385,
+        "p50": 0.0015,
+        "p95": 0.0234,
+        "p99": 0.0471,
+        "maximum": 3.8615
+      },
+      "self_total_ms": 11.15109999999993
+    },
+    "ATLAS_PUBLISH": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.002840561075394506,
+        "p50": 0.0009,
+        "p95": 0.0101,
+        "p99": 0.0292,
+        "maximum": 0.1256
+      },
+      "self_total_ms": 4.860200000000007
+    },
+    "SCENE_APPLY": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.0009736995908825248,
+        "p50": 0.0007,
+        "p95": 0.0022,
+        "p99": 0.0049,
+        "maximum": 0.024
+      },
+      "self_total_ms": 1.665999999999958
+    },
+    "BLOCK_LIGHTS": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.5186475745178258,
+        "p50": 0.7035,
+        "p95": 1.1624,
+        "p99": 1.4774,
+        "maximum": 8.0386
+      },
+      "self_total_ms": 887.406
+    },
+    "DYNAMIC_LIGHTS": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.10492501461133841,
+        "p50": 0.0995,
+        "p95": 0.1416,
+        "p99": 0.2055,
+        "maximum": 5.0346
+      },
+      "self_total_ms": 179.52669999999986
+    },
+    "REQUEST_BUILD": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.011520397428404442,
+        "p50": 0.0112,
+        "p95": 0.0155,
+        "p99": 0.0354,
+        "maximum": 0.0604
+      },
+      "self_total_ms": 19.711399999999973
+    },
+    "GPU_WAIT": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.34741478667445935,
+        "p50": 0.3358,
+        "p95": 0.52,
+        "p99": 0.6631,
+        "maximum": 1.0702
+      },
+      "self_total_ms": 120.06360000000014
+    },
+    "EXTERNAL_COPY": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.1476155464640561,
+        "p50": 0.1405,
+        "p95": 0.2321,
+        "p99": 0.3174,
+        "maximum": 0.5126
+      },
+      "self_total_ms": 142.51739999999975
+    },
+    "NATIVE_COPY": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.06177130333138516,
+        "p50": 0.0576,
+        "p95": 0.1054,
+        "p99": 0.1407,
+        "maximum": 0.4113
+      },
+      "self_total_ms": 105.69069999999988
+    },
+    "COMPOSITE_DRAW": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.06785634132086499,
+        "p50": 0.0623,
+        "p95": 0.109,
+        "p99": 0.1464,
+        "maximum": 0.4074
+      },
+      "self_total_ms": 116.10220000000012
+    },
+    "GL_READY_ENQUEUE": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.014871829339567504,
+        "p50": 0.0133,
+        "p95": 0.0234,
+        "p99": 0.0476,
+        "maximum": 0.1027
+      },
+      "self_total_ms": 25.445699999999995
+    },
+    "GL_COMPLETION_SIGNAL": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.049448918760958506,
+        "p50": 0.046,
+        "p95": 0.0812,
+        "p99": 0.1158,
+        "maximum": 0.405
+      },
+      "self_total_ms": 79.89919999999994
+    },
+    "GL_FLUSH": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.002751548801870251,
+        "p50": 0.0025,
+        "p95": 0.0046,
+        "p99": 0.0056,
+        "maximum": 0.0764
+      },
+      "self_total_ms": 4.707899999999994
+    },
+    "API_JOIN": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 3.5779247223845707,
+        "p50": 1.9067,
+        "p95": 12.4926,
+        "p99": 20.9752,
+        "maximum": 151.5862
+      },
+      "self_total_ms": 6121.829199999992
+    },
+    "API_DISPATCH": {
+      "inclusive": {
+        "samples": 1711,
+        "mean": 0.007819286966686148,
+        "p50": 0.0074,
+        "p95": 0.0104,
+        "p99": 0.0148,
+        "maximum": 0.1313
+      },
+      "self_total_ms": 13.378799999999979
+    },
+    "MESH_CONVERT": {
+      "inclusive": {
+        "samples": 267,
+        "mean": 0.4072936329588015,
+        "p50": 0.2231,
+        "p95": 1.5077,
+        "p99": 2.2752,
+        "maximum": 2.6652
+      },
+      "self_total_ms": 108.74739999999996
+    },
+    "DIAGNOSTIC_STATE": {
+      "inclusive": {
+        "samples": 58,
+        "mean": 4.0184482758620685,
+        "p50": 3.639,
+        "p95": 6.7671,
+        "p99": 13.2664,
+        "maximum": 13.2664
+      },
+      "self_total_ms": 227.7192
+    },
+    "FEATURE_CAPTURE": {
+      "inclusive": {
+        "samples": 171,
+        "mean": 0.01043859649122807,
+        "p50": 0.0097,
+        "p95": 0.0207,
+        "p99": 0.0774,
+        "maximum": 0.0961
+      },
+      "self_total_ms": 1.785000000000001
+    }
+  },
+  "owner_ms": {
+    "samples": 1711,
+    "mean": 4.234764348334307,
+    "p50": 2.5213,
+    "p95": 13.1926,
+    "p99": 21.5723,
+    "maximum": 152.1686
+  },
+  "scene_apply_ms": {
+    "samples": 1711,
+    "mean": 0.7262850964348334,
+    "p50": 0.9364,
+    "p95": 1.6825,
+    "p99": 2.3353,
+    "maximum": 12.1282
+  },
+  "submit_capture": {
+    "rows": 1711,
+    "failed": 0,
+    "cancelled": 0,
+    "truncated": 0
+  },
+  "submit_ms": {
+    "samples": 1711,
+    "mean": 3.4842613091759205,
+    "p50": 1.4548,
+    "p95": 11.8646,
+    "p99": 19.7679,
+    "maximum": 144.3832
+  },
+  "update_submit_ms": {
+    "samples": 505,
+    "mean": 8.148571089108911,
+    "p50": 6.9515,
+    "p95": 16.3464,
+    "p99": 25.7728,
+    "maximum": 144.3832
+  },
+  "native_stages": {
+    "LIGHTING_POLICY": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0161,
+        "p50": 0.0142,
+        "p95": 0.018,
+        "p99": 0.018,
+        "maximum": 0.018
+      },
+      "self_total_ms": 0.0322,
+      "bytes": 0,
+      "items": 2,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "ACCELERATION": {
+      "inclusive_ms": {
+        "samples": 6,
+        "mean": 0.2558666666666667,
+        "p50": 0.0384,
+        "p95": 0.6712,
+        "p99": 0.6712,
+        "maximum": 0.6712
+      },
+      "self_total_ms": 0.2577,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 6
+      }
+    },
+    "STAGING_ACQUIRE": {
+      "inclusive_ms": {
+        "samples": 727,
+        "mean": 0.0453757909215956,
+        "p50": 0.0002,
+        "p95": 0.437,
+        "p99": 0.7279,
+        "maximum": 1.66
+      },
+      "self_total_ms": 1.0080999999999904,
+      "bytes": 50100800,
+      "items": 729,
+      "reasons": {
+        "0": 727
+      }
+    },
+    "STAGING_COPY": {
+      "inclusive_ms": {
+        "samples": 725,
+        "mean": 0.006034896551724138,
+        "p50": 0.002,
+        "p95": 0.0215,
+        "p99": 0.0549,
+        "maximum": 0.0976
+      },
+      "self_total_ms": 4.3753000000000055,
+      "bytes": 50058560,
+      "items": 725,
+      "reasons": {
+        "0": 725
+      }
+    },
+    "STAGING_BARRIER": {
+      "inclusive_ms": {
+        "samples": 725,
+        "mean": 0.00042634482758620686,
+        "p50": 0.0002,
+        "p95": 0.0012,
+        "p99": 0.006,
+        "maximum": 0.0123
+      },
+      "self_total_ms": 0.3090999999999969,
+      "bytes": 50058560,
+      "items": 725,
+      "reasons": {
+        "0": 725
+      }
+    },
+    "STAGING_RECORD": {
+      "inclusive_ms": {
+        "samples": 725,
+        "mean": 0.0011928275862068966,
+        "p50": 0.0006,
+        "p95": 0.0048,
+        "p99": 0.0076,
+        "maximum": 0.0196
+      },
+      "self_total_ms": 0.864800000000009,
+      "bytes": 50058560,
+      "items": 725,
+      "reasons": {
+        "0": 725
+      }
+    },
+    "UPLOAD": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.377925,
+        "p50": 0.121,
+        "p95": 0.6958,
+        "p99": 0.6958,
+        "maximum": 0.6958
+      },
+      "self_total_ms": 1.4144999999999999,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "CALLER": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.056825,
+        "p50": 0.0175,
+        "p95": 0.1152,
+        "p99": 0.1152,
+        "maximum": 0.1152
+      },
+      "self_total_ms": 0.2273,
+      "bytes": 0,
+      "items": 1590,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "MESSAGE_PUMP": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.002075,
+        "p50": 0.0015,
+        "p95": 0.0034,
+        "p99": 0.0034,
+        "maximum": 0.0034
+      },
+      "self_total_ms": 0.0083,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "TASK_WAIT": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.055675,
+        "p50": 0.0299,
+        "p95": 0.1028,
+        "p99": 0.1028,
+        "maximum": 0.1028
+      },
+      "self_total_ms": 0.2144,
+      "bytes": 0,
+      "items": 7940,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "DISPATCH": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.149075,
+        "p50": 0.1373,
+        "p95": 0.1932,
+        "p99": 0.1932,
+        "maximum": 0.1932
+      },
+      "self_total_ms": 0.14629999999999999,
+      "bytes": 0,
+      "items": 7940,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "INSTANCE_CACHE": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.13974999999999999,
+        "p50": 0.1384,
+        "p95": 0.1411,
+        "p99": 0.1411,
+        "maximum": 0.1411
+      },
+      "self_total_ms": 0.0026,
+      "bytes": 0,
+      "items": 3970,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "BUFFER_UPLOAD": {
+      "inclusive_ms": {
+        "samples": 5,
+        "mean": 0.01462,
+        "p50": 0.0087,
+        "p95": 0.0316,
+        "p99": 0.0316,
+        "maximum": 0.0316
+      },
+      "self_total_ms": 0.03269999999999999,
+      "bytes": 165912,
+      "items": 9761,
+      "reasons": {
+        "4": 4,
+        "0": 1
+      }
+    },
+    "RESOURCE_INDEX": {
+      "inclusive_ms": {
+        "samples": 8,
+        "mean": 1.2353625,
+        "p50": 0.0021,
+        "p95": 9.4415,
+        "p99": 9.4415,
+        "maximum": 9.4415
+      },
+      "self_total_ms": 9.806400000000002,
+      "bytes": 0,
+      "items": 3894,
+      "reasons": {
+        "0": 4,
+        "1": 4
+      }
+    },
+    "STAGING_ALLOCATE": {
+      "inclusive_ms": {
+        "samples": 66,
+        "mean": 0.4781469696969697,
+        "p50": 0.4331,
+        "p95": 0.8833,
+        "p99": 1.6447,
+        "maximum": 1.6447
+      },
+      "self_total_ms": 31.55769999999999,
+      "bytes": 11182080,
+      "items": 66,
+      "reasons": {
+        "0": 66
+      }
+    },
+    "STAGING_MAP": {
+      "inclusive_ms": {
+        "samples": 66,
+        "mean": 0.0064,
+        "p50": 0.0055,
+        "p95": 0.0099,
+        "p99": 0.0599,
+        "maximum": 0.0599
+      },
+      "self_total_ms": 0.4224000000000001,
+      "bytes": 11182080,
+      "items": 66,
+      "reasons": {
+        "0": 66
+      }
+    },
+    "SPARSE_UPLOAD": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 40.1288,
+        "p50": 27.5161,
+        "p95": 52.7415,
+        "p99": 52.7415,
+        "maximum": 52.7415
+      },
+      "self_total_ms": 43.671,
+      "bytes": 41820928,
+      "items": 23326,
+      "reasons": {
+        "512": 2
+      }
+    },
+    "FRAME": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 50.299350000000004,
+        "p50": 33.1364,
+        "p95": 67.4623,
+        "p99": 67.4623,
+        "maximum": 67.4623
+      },
+      "self_total_ms": 7.3824000000000005,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "COMPLETION_POLL": {
+      "inclusive_ms": {
+        "samples": 6,
+        "mean": 0.004050000000000001,
+        "p50": 0.0011,
+        "p95": 0.0097,
+        "p99": 0.0097,
+        "maximum": 0.0097
+      },
+      "self_total_ms": 0.0243,
+      "bytes": 0,
+      "items": 8,
+      "reasons": {
+        "0": 6
+      }
+    },
+    "RECLAIM_ENQUEUE": {
+      "inclusive_ms": {
+        "samples": 3,
+        "mean": 0.002466666666666667,
+        "p50": 0.0014,
+        "p95": 0.0056,
+        "p99": 0.0056,
+        "maximum": 0.0056
+      },
+      "self_total_ms": 0.0074,
+      "bytes": 0,
+      "items": 3,
+      "reasons": {
+        "0": 3
+      }
+    },
+    "RESOURCE_RETIREMENT": {
+      "inclusive_ms": {
+        "samples": 6,
+        "mean": 0.07946666666666667,
+        "p50": 0.0141,
+        "p95": 0.3525,
+        "p99": 0.3525,
+        "maximum": 0.3525
+      },
+      "self_total_ms": 0.13169999999999998,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 6
+      }
+    },
+    "SUBMIT_VALIDATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.08845,
+        "p50": 0.0762,
+        "p95": 0.1007,
+        "p99": 0.1007,
+        "maximum": 0.1007
+      },
+      "self_total_ms": 0.1769,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "TRANSLATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.1544,
+        "p50": 0.1471,
+        "p95": 0.1617,
+        "p99": 0.1617,
+        "maximum": 0.1617
+      },
+      "self_total_ms": 0.3088,
+      "bytes": 0,
+      "items": 3970,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "RESOURCE_PLAN": {
+      "inclusive_ms": {
+        "samples": 102,
+        "mean": 0.00018725490196078433,
+        "p50": 0.0002,
+        "p95": 0.0002,
+        "p99": 0.0004,
+        "maximum": 0.0005
+      },
+      "self_total_ms": 0.01909999999999999,
+      "bytes": 84368,
+      "items": 104,
+      "reasons": {
+        "128": 86,
+        "0": 2,
+        "1": 4,
+        "256": 1,
+        "64": 9
+      }
+    },
+    "DEFAULT_BUFFER_ALLOCATE": {
+      "inclusive_ms": {
+        "samples": 10,
+        "mean": 0.0007,
+        "p50": 0.0007,
+        "p95": 0.0012,
+        "p99": 0.0012,
+        "maximum": 0.0012
+      },
+      "self_total_ms": 0.006999999999999999,
+      "bytes": 1868800,
+      "items": 10,
+      "reasons": {
+        "2": 10
+      }
+    },
+    "TLAS_ALLOCATE": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.04805,
+        "p50": 0.0432,
+        "p95": 0.0529,
+        "p99": 0.0529,
+        "maximum": 0.0529
+      },
+      "self_total_ms": 0.09259999999999999,
+      "bytes": 1310720,
+      "items": 2,
+      "reasons": {
+        "1028": 2
+      }
+    },
+    "PLACED_BIND": {
+      "inclusive_ms": {
+        "samples": 7,
+        "mean": 0.018757142857142858,
+        "p50": 0.0101,
+        "p95": 0.0486,
+        "p99": 0.0486,
+        "maximum": 0.0486
+      },
+      "self_total_ms": 0.13130000000000003,
+      "bytes": 0,
+      "items": 10,
+      "reasons": {
+        "0": 7
+      }
+    },
+    "IMPORT": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.34865,
+        "p50": 0.2914,
+        "p95": 0.4059,
+        "p99": 0.4059,
+        "maximum": 0.4059
+      },
+      "self_total_ms": 0.4036,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "COMMAND_ACQUIRE": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0009,
+        "p50": 0.0008,
+        "p95": 0.001,
+        "p99": 0.001,
+        "maximum": 0.001
+      },
+      "self_total_ms": 0.0018,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SCENE_GRAPH_REFRESH": {
+      "inclusive_ms": {
+        "samples": 3,
+        "mean": 1.3300666666666665,
+        "p50": 1.468,
+        "p95": 1.9102,
+        "p99": 1.9102,
+        "maximum": 1.9102
+      },
+      "self_total_ms": 3.9901999999999997,
+      "bytes": 0,
+      "items": 5989,
+      "reasons": {
+        "0": 3
+      }
+    },
+    "SCENE_MESH_PREPARATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0299,
+        "p50": 0.001,
+        "p95": 0.0588,
+        "p99": 0.0588,
+        "maximum": 0.0588
+      },
+      "self_total_ms": 0.0598,
+      "bytes": 0,
+      "items": 1945,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SCENE_MATERIAL_PREPARE": {
+      "inclusive_ms": {
+        "samples": 10,
+        "mean": 0.008490000000000001,
+        "p50": 0.0049,
+        "p95": 0.0335,
+        "p99": 0.0335,
+        "maximum": 0.0335
+      },
+      "self_total_ms": 0.021999999999999995,
+      "bytes": 2080,
+      "items": 10,
+      "reasons": {
+        "512": 10
+      }
+    },
+    "SCENE_MATERIAL_ROWS": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0445,
+        "p50": 0.0347,
+        "p95": 0.0543,
+        "p99": 0.0543,
+        "maximum": 0.0543
+      },
+      "self_total_ms": 0.0040999999999999995,
+      "bytes": 0,
+      "items": 10,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SCENE_GEOMETRY_ROWS": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.2212,
+        "p50": 0.0016,
+        "p95": 0.4408,
+        "p99": 0.4408,
+        "maximum": 0.4408
+      },
+      "self_total_ms": 0.4424,
+      "bytes": 0,
+      "items": 1945,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SCENE_INSTANCE_ROWS": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0902,
+        "p50": 0.0015,
+        "p95": 0.1789,
+        "p99": 0.1789,
+        "maximum": 0.1789
+      },
+      "self_total_ms": 0.1804,
+      "bytes": 0,
+      "items": 1945,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SCENE_TABLE_UPLOAD": {
+      "inclusive_ms": {
+        "samples": 6,
+        "mean": 0.33626666666666666,
+        "p50": 0.0069,
+        "p95": 1.1971,
+        "p99": 1.1971,
+        "maximum": 1.1971
+      },
+      "self_total_ms": 0.4095,
+      "bytes": 720016,
+      "items": 9769,
+      "reasons": {
+        "0": 6
+      }
+    },
+    "PREPARATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 3.13855,
+        "p50": 2.0167,
+        "p95": 4.2604,
+        "p99": 4.2604,
+        "maximum": 4.2604
+      },
+      "self_total_ms": 0.10969999999999999,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "MATERIALS": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.7033,
+        "p50": 0.3186,
+        "p95": 1.088,
+        "p99": 1.088,
+        "maximum": 1.088
+      },
+      "self_total_ms": 1.4066,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "POOL_ACQUIRE": {
+      "inclusive_ms": {
+        "samples": 5,
+        "mean": 0.0032,
+        "p50": 0.0016,
+        "p95": 0.012,
+        "p99": 0.012,
+        "maximum": 0.012
+      },
+      "self_total_ms": 0.0079,
+      "bytes": 1835008,
+      "items": 7,
+      "reasons": {
+        "516": 2,
+        "0": 3
+      }
+    },
+    "COMMAND_SUBMIT": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.1106,
+        "p50": 0.1062,
+        "p95": 0.115,
+        "p99": 0.115,
+        "maximum": 0.115
+      },
+      "self_total_ms": 0.2212,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SHARED_PUBLISH": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.12275,
+        "p50": 0.1202,
+        "p95": 0.1253,
+        "p99": 0.1253,
+        "maximum": 0.1253
+      },
+      "self_total_ms": 0.024300000000000002,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "INDEX_REBUILD": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.1582,
+        "p50": 0.0399,
+        "p95": 0.2765,
+        "p99": 0.2765,
+        "maximum": 0.2765
+      },
+      "self_total_ms": 0.3164,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "RESOURCE_STAGING": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 5.1515,
+        "p50": 3.8553,
+        "p95": 6.4477,
+        "p99": 6.4477,
+        "maximum": 6.4477
+      },
+      "self_total_ms": 0.0419,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "RESOURCES": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 5.15695,
+        "p50": 3.8606,
+        "p95": 6.4533,
+        "p99": 6.4533,
+        "maximum": 6.4533
+      },
+      "self_total_ms": 0.0109,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SPARSE_QUERY_PREPARATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 11.899249999999999,
+        "p50": 11.6985,
+        "p95": 12.1,
+        "p99": 12.1,
+        "maximum": 12.1
+      },
+      "self_total_ms": 23.798499999999997,
+      "bytes": 0,
+      "items": 454193,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SPARSE_HASH_ERASE": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 3.17075,
+        "p50": 0.8428,
+        "p95": 5.4987,
+        "p99": 5.4987,
+        "maximum": 5.4987
+      },
+      "self_total_ms": 6.3415,
+      "bytes": 0,
+      "items": 43329,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SPARSE_HASH_RECOVER": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0017499999999999998,
+        "p50": 0.0017,
+        "p95": 0.0018,
+        "p99": 0.0018,
+        "maximum": 0.0018
+      },
+      "self_total_ms": 0.0034999999999999996,
+      "bytes": 0,
+      "items": 7924,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SPARSE_REGION_PUBLISH": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 11.9147,
+        "p50": 9.2767,
+        "p95": 14.5527,
+        "p99": 14.5527,
+        "maximum": 14.5527
+      },
+      "self_total_ms": 23.8259,
+      "bytes": 0,
+      "items": 35405,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SPARSE_REGIONS": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 53.875,
+        "p50": 45.835,
+        "p95": 61.915,
+        "p99": 61.915,
+        "maximum": 61.915
+      },
+      "self_total_ms": 77.5791,
+      "bytes": 0,
+      "items": 2,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "ATTRIBUTE_PREPARATION": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 0.0637,
+        "p50": 0.0104,
+        "p95": 0.117,
+        "p99": 0.117,
+        "maximum": 0.117
+      },
+      "self_total_ms": 0.0683,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "SUBMIT": {
+      "inclusive_ms": {
+        "samples": 2,
+        "mean": 134.1919,
+        "p50": 124.0006,
+        "p95": 144.3832,
+        "p99": 144.3832,
+        "maximum": 144.3832
+      },
+      "self_total_ms": 25.2357,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 2
+      }
+    },
+    "POOL_EVICT": {
+      "inclusive_ms": {
+        "samples": 3,
+        "mean": 0.0026999999999999997,
+        "p50": 0.0006,
+        "p95": 0.0069,
+        "p99": 0.0069,
+        "maximum": 0.0069
+      },
+      "self_total_ms": 0.0081,
+      "bytes": 458752,
+      "items": 3,
+      "reasons": {
+        "0": 3
+      }
+    },
+    "RESOURCE_PREBUILD": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.005225,
+        "p50": 0.0039,
+        "p95": 0.009,
+        "p99": 0.009,
+        "maximum": 0.009
+      },
+      "self_total_ms": 0.0186,
+      "bytes": 0,
+      "items": 4,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "ALLOCATION_INFO": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.00205,
+        "p50": 0.0013,
+        "p95": 0.0044,
+        "p99": 0.0044,
+        "maximum": 0.0044
+      },
+      "self_total_ms": 0.0082,
+      "bytes": 0,
+      "items": 4,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "DESCRIPTOR_ALLOCATE": {
+      "inclusive_ms": {
+        "samples": 1,
+        "mean": 0.0094,
+        "p50": 0.0094,
+        "p95": 0.0094,
+        "p99": 0.0094,
+        "maximum": 0.0094
+      },
+      "self_total_ms": 0.0094,
+      "bytes": 0,
+      "items": 2,
+      "reasons": {
+        "0": 1
+      }
+    },
+    "PAYLOAD_PACK": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.0007,
+        "p50": 0.0006,
+        "p95": 0.0012,
+        "p99": 0.0012,
+        "maximum": 0.0012
+      },
+      "self_total_ms": 0.0027999999999999995,
+      "bytes": 41160,
+      "items": 1372,
+      "reasons": {
+        "0": 4
+      }
+    },
+    "TEXTURE_UPLOAD": {
+      "inclusive_ms": {
+        "samples": 1,
+        "mean": 0.0251,
+        "p50": 0.0251,
+        "p95": 0.0251,
+        "p99": 0.0251,
+        "maximum": 0.0251
+      },
+      "self_total_ms": 0.0251,
+      "bytes": 1024,
+      "items": 1,
+      "reasons": {
+        "256": 1
+      }
+    },
+    "BLAS_BUILD": {
+      "inclusive_ms": {
+        "samples": 4,
+        "mean": 0.15237499999999998,
+        "p50": 0.0122,
+        "p95": 0.5669,
+        "p99": 0.5669,
+        "maximum": 0.5669
+      },
+      "self_total_ms": 0.6094999999999999,
+      "bytes": 262144,
+      "items": 686,
+      "reasons": {
+        "1": 4
+      }
+    },
+    "ATTRIBUTE_VALIDATION": {
+      "inclusive_ms": {
+        "samples": 1,
+        "mean": 0.0591,
+        "p50": 0.0591,
+        "p95": 0.0591,
+        "p99": 0.0591,
+        "maximum": 0.0591
+      },
+      "self_total_ms": 0.0591,
+      "bytes": 0,
+      "items": 0,
+      "reasons": {
+        "0": 1
+      }
+    },
+    "SCENE_FULL_REFRESH": {
+      "inclusive_ms": {
+        "samples": 1,
+        "mean": 0.5302,
+        "p50": 0.5302,
+        "p95": 0.5302,
+        "p99": 0.5302,
+        "maximum": 0.5302
+      },
+      "self_total_ms": 0.5055,
+      "bytes": 0,
+      "items": 2019,
+      "reasons": {
+        "0": 1
+      }
+    }
+  },
+  "gpu_ms": {
+    "NativeLightingFrameFull": {
+      "samples": 1711,
+      "mean": 2.040651838690824,
+      "p50": 1.01616,
+      "p95": 5.983392,
+      "p99": 10.211648,
+      "maximum": 68.076096
+    },
+    "Skinned BLAS Updates": {
+      "samples": 1711,
+      "mean": 0.0019543939216832263,
+      "p50": 0.001696,
+      "p95": 0.002592,
+      "p99": 0.0032,
+      "maximum": 0.37824
+    },
+    "NativeLightingUpload": {
+      "samples": 1711,
+      "mean": 0.012027960257159557,
+      "p50": 0.001984,
+      "p95": 0.050592,
+      "p99": 0.153856,
+      "maximum": 0.58256
+    },
+    "NativeLightingDispatch": {
+      "samples": 1711,
+      "mean": 0.7738938725891291,
+      "p50": 0.755744,
+      "p95": 0.94416,
+      "p99": 1.86448,
+      "maximum": 3.267168
+    },
+    "NativeLightingEncode": {
+      "samples": 1711,
+      "mean": 0.015846714202220922,
+      "p50": 0.014912,
+      "p95": 0.024864,
+      "p99": 0.034528,
+      "maximum": 0.044736
+    },
+    "SharedSignalCopy": {
+      "samples": 1711,
+      "mean": 0.009881210987726477,
+      "p50": 0.009216,
+      "p95": 0.01168,
+      "p99": 0.024384,
+      "maximum": 0.161664
+    },
+    "ResourceBlasBuild": {
+      "samples": 1881,
+      "mean": 0.031213626794258372,
+      "p50": 0.000256,
+      "p95": 0.192384,
+      "p99": 0.241152,
+      "maximum": 0.570144
+    },
+    "TLAS Update": {
+      "samples": 388,
+      "mean": 0.15458531958762886,
+      "p50": 0.153216,
+      "p95": 0.178688,
+      "p99": 0.196992,
+      "maximum": 0.7232
+    }
+  },
+  "jfr_stack_samples": {
+    "MCVulkanRT-lighting-owner": [
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.frame:-1",
+        143
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesMemory:-1",
+        47
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:41",
+        37
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.sparseLighting:-1",
+        26
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptPersistentMap.get:66",
+        3
+      ],
+      [
+        "java.lang.Long.parseLong:585",
+        3
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.nativeLightingFrame:-1",
+        3
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.nativeLightingAttributeBatch:-1",
+        2
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:40",
+        2
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.find:246",
+        2
+      ],
+      [
+        "java.nio.HeapIntBuffer.get:180",
+        2
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.containsKey:348",
+        2
+      ]
+    ],
+    "MCVulkanRT-flight-writer": [
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticMonitorSnapshotAfter:-1",
+        7
+      ],
+      [
+        "java.util.ArrayList.add:486",
+        6
+      ],
+      [
+        "sun.nio.ch.FileDispatcherImpl.write0:-1",
+        3
+      ],
+      [
+        "java.lang.String$$StringConcat.0x0000000084791400.prepend:-1",
+        2
+      ],
+      [
+        "java.util.ImmutableCollections.listFromArray:208",
+        1
+      ],
+      [
+        "java.io.BufferedWriter.write:281",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.DeleteFile0:-1",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.MoveFileEx0:-1",
+        1
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.stringSize:126",
+        1
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.uncheckedPutCharLatin1:440",
+        1
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics.decode:216",
+        1
+      ],
+      [
+        "java.lang.StringConcatHelper.prepend:742",
+        1
+      ]
+    ],
+    "Render thread": [
+      [
+        "org.lwjgl.system.JNI.invokePV:-1",
+        47
+      ],
+      [
+        "org.lwjgl.opengl.GL32C.nglDrawElementsInstancedBaseVertex:-1",
+        23
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.bridge.AtlasReader$Atlas.find:250",
+        19
+      ],
+      [
+        "org.lwjgl.opengl.GL30C.glBindFramebuffer:-1",
+        17
+      ],
+      [
+        "net.minecraft.client.renderer.LevelRenderer.prepareChunkRenders:537",
+        8
+      ],
+      [
+        "java.util.HashMap.hash:338",
+        7
+      ],
+      [
+        "java.util.ArrayList.addAll:753",
+        6
+      ],
+      [
+        "org.lwjgl.opengl.GL45C.glBlitNamedFramebuffer:-1",
+        6
+      ],
+      [
+        "java.util.ArrayList$Itr.next:1058",
+        6
+      ],
+      [
+        "java.util.HashMap$ValueIterator.next:1634",
+        5
+      ],
+      [
+        "org.lwjgl.opengl.GL30C.glBindBufferRange:-1",
+        5
+      ],
+      [
+        "java.util.ImmutableCollections.listFromArray:208",
+        5
+      ]
+    ],
+    "MCVulkanRT-cost-writer": [
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.invokeStatic:-1",
+        8
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.uncheckedPutCharLatin1:440",
+        4
+      ],
+      [
+        "sun.nio.ch.FileDispatcherImpl.write0:-1",
+        3
+      ],
+      [
+        "java.lang.invoke.LambdaForm$MH.0x0000000083304800.invoke:-1",
+        3
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.CreateFile0:-1",
+        3
+      ],
+      [
+        "java.lang.invoke.LambdaForm$MH.0x0000000083f98400.invoke:-1",
+        3
+      ],
+      [
+        "java.util.ArrayList.add:486",
+        2
+      ],
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.fieldAccess:-1",
+        2
+      ],
+      [
+        "java.util.DualPivotQuicksort.partitionDualPivot:1273",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.GetFileAttributesEx0:-1",
+        1
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.stringSize:126",
+        1
+      ],
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.fieldAccessCast:-1",
+        1
+      ]
+    ]
+  },
+  "java_heap": {
+    "gc_summary_samples": 440,
+    "max_observed_used_bytes": 2183389064,
+    "max_observed_committed_bytes": 2302672896,
+    "max_after_gc_used_bytes": 1385168896
+  },
+  "movement_allocation_sample_weights": {
+    "by_class": [
+      [
+        "[J",
+        1639117144
+      ],
+      [
+        "[I",
+        1194830176
+      ],
+      [
+        "[Ljava.lang.Object",
+        853775264
+      ],
+      [
+        "[Ltop.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics$Stage",
+        814273016
+      ],
+      [
+        "[B",
+        661187424
+      ],
+      [
+        "[D",
+        588118976
+      ],
+      [
+        "[F",
+        560160520
+      ],
+      [
+        "com.google.common.collect.Iterators$ArrayItr",
+        510149304
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics$CpuEvent",
+        281238456
+      ],
+      [
+        "net.minecraft.core.BlockPos",
+        262192480
+      ],
+      [
+        "org.joml.Matrix4f",
+        163919736
+      ],
+      [
+        "java.lang.String",
+        148787936
+      ]
+    ],
+    "by_site": [
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics.decode:215",
+        1095511472
+      ],
+      [
+        "net.minecraft.world.level.chunk.PalettedContainer.pack:237",
+        832990488
+      ],
+      [
+        "net.minecraft.world.level.lighting.LayerLightSectionStorage.swapSectionMap:285",
+        578524760
+      ],
+      [
+        "net.minecraft.world.level.levelgen.DensityFunctions$Ap2.fillArray:1153",
+        558237240
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:38",
+        481748328
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticMonitorSnapshotAfter:-1",
+        352402304
+      ],
+      [
+        "net.minecraft.world.level.levelgen.SurfaceRules$Context.updateY:116",
+        297063624
+      ],
+      [
+        "java.util.ArrayList.add:497",
+        249919744
+      ],
+      [
+        "net.minecraft.world.level.levelgen.XoroshiroRandomSource$XoroshiroPositionalRandomFactory.at:141",
+        201308912
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.MeshConverter.decode:83",
+        182344968
+      ],
+      [
+        "net.minecraft.core.BlockPos.relative:233",
+        163265416
+      ],
+      [
+        "java.util.ArrayList.grow:235",
+        141140520
+      ]
+    ],
+    "caveat": "Statistical allocation weights, not retained bytes or process memory."
+  },
+  "cost_states": [
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958306368755100",
+      "duration_ns": "215600",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3077",
+        "submittedSequence": "6799",
+        "completedSequence": "6799",
+        "blockLights": "28760",
+        "pendingLightChunks": "10",
+        "loadedChunks": "637",
+        "terrainTriangles": "712806",
+        "residentMeshes": "955",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958307393597300",
+      "duration_ns": "242000",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3186",
+        "submittedSequence": "6938",
+        "completedSequence": "6938",
+        "blockLights": "27358",
+        "pendingLightChunks": "15",
+        "loadedChunks": "611",
+        "terrainTriangles": "774064",
+        "residentMeshes": "1050",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958308418868800",
+      "duration_ns": "254100",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3242",
+        "submittedSequence": "7041",
+        "completedSequence": "7041",
+        "blockLights": "26479",
+        "pendingLightChunks": "9",
+        "loadedChunks": "624",
+        "terrainTriangles": "863646",
+        "residentMeshes": "1160",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958309449641600",
+      "duration_ns": "296300",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3305",
+        "submittedSequence": "7157",
+        "completedSequence": "7157",
+        "blockLights": "25400",
+        "pendingLightChunks": "14",
+        "loadedChunks": "624",
+        "terrainTriangles": "965642",
+        "residentMeshes": "1296",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958310470069400",
+      "duration_ns": "311800",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3389",
+        "submittedSequence": "7305",
+        "completedSequence": "7305",
+        "blockLights": "24456",
+        "pendingLightChunks": "9",
+        "loadedChunks": "624",
+        "terrainTriangles": "1026906",
+        "residentMeshes": "1379",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958311503857000",
+      "duration_ns": "362800",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3459",
+        "submittedSequence": "7424",
+        "completedSequence": "7424",
+        "blockLights": "24236",
+        "pendingLightChunks": "15",
+        "loadedChunks": "619",
+        "terrainTriangles": "1109536",
+        "residentMeshes": "1505",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958313548685300",
+      "duration_ns": "357400",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3611",
+        "submittedSequence": "7651",
+        "completedSequence": "7651",
+        "blockLights": "25143",
+        "pendingLightChunks": "11",
+        "loadedChunks": "637",
+        "terrainTriangles": "1237612",
+        "residentMeshes": "1729",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958312530993800",
+      "duration_ns": "380500",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3523",
+        "submittedSequence": "7538",
+        "completedSequence": "7538",
+        "blockLights": "24906",
+        "pendingLightChunks": "1",
+        "loadedChunks": "624",
+        "terrainTriangles": "1168460",
+        "residentMeshes": "1617",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958314583271700",
+      "duration_ns": "432000",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3682",
+        "submittedSequence": "7796",
+        "completedSequence": "7796",
+        "blockLights": "24853",
+        "pendingLightChunks": "9",
+        "loadedChunks": "637",
+        "terrainTriangles": "1304302",
+        "residentMeshes": "1832",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958315623196700",
+      "duration_ns": "507200",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3772",
+        "submittedSequence": "7921",
+        "completedSequence": "7921",
+        "blockLights": "25019",
+        "pendingLightChunks": "3",
+        "loadedChunks": "637",
+        "terrainTriangles": "1338418",
+        "residentMeshes": "1887",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958316670721300",
+      "duration_ns": "449600",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3829",
+        "submittedSequence": "8027",
+        "completedSequence": "8027",
+        "blockLights": "24323",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1382164",
+        "residentMeshes": "1952",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958317709634900",
+      "duration_ns": "429900",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3898",
+        "submittedSequence": "8154",
+        "completedSequence": "8154",
+        "blockLights": "24657",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1412716",
+        "residentMeshes": "2006",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958318760450600",
+      "duration_ns": "426800",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "3983",
+        "submittedSequence": "8286",
+        "completedSequence": "8286",
+        "blockLights": "27338",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1416458",
+        "residentMeshes": "2037",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793958319862209000",
+      "duration_ns": "444100",
+      "thread": "Render thread",
+      "os_thread": "15600",
+      "details": {
+        "sceneRevision": "4046",
+        "submittedSequence": "8349",
+        "completedSequence": "8349",
+        "blockLights": "24452",
+        "pendingLightChunks": "12",
+        "loadedChunks": "637",
+        "terrainTriangles": "1412146",
+        "residentMeshes": "2055",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    }
+  ],
+  "queue_final": {
+    "consumed": "105951",
+    "published": "105951",
+    "depth": "0",
+    "high_water": "57",
+    "capacity": "256",
+    "dropped_frame": "0",
+    "dropped_gpu": "0",
+    "dropped_scene": "0",
+    "dropped_native": "0"
+  },
+  "caveat": "Only movement-window frame identities; sampled native scopes may be incomplete. CPU/GPU nested spans cannot be added. Busy GPU FPS is observational."
+}

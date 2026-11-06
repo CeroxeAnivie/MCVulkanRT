@@ -1,0 +1,1153 @@
+{
+  "renderer": "7.2.0-rc.9",
+  "initial_gpu_eligible": false,
+  "mc_source_identity": "e2cbd270c8f679892abc418127b1d86e2838cf3c2b60df53eb84bbd07c78e3cc",
+  "modules": [
+    {
+      "module": "renderer-api",
+      "sha256": "b52324f6268e1a23b35da429fa15e878aa05987cd456a9de9209c9f4bb1853a7",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.2.0-rc.9\\renderer-api-7.2.0-rc.9.jar"
+    },
+    {
+      "module": "renderer-core",
+      "sha256": "a2e59ce9b4f84846827b3b0c255101fda9945e27d1379c38123c8129c55f3a69",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.2.0-rc.9\\renderer-core-7.2.0-rc.9.jar"
+    },
+    {
+      "module": "renderer-nvidia",
+      "sha256": "9649650d40fed62bb064fb75334cf1017453e71a41bdb94c44c26468d030eddd",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.2.0-rc.9\\renderer-nvidia-7.2.0-rc.9.jar"
+    },
+    {
+      "module": "renderer-rtxpt",
+      "sha256": "30a4f49b8e4837c7fe0bdc85afcf27ae662d3a88b1284478b8ceac81433da939",
+      "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.2.0-rc.9\\renderer-rtxpt-7.2.0-rc.9.jar"
+    }
+  ],
+  "window": {
+    "type": "mcvulkanrt.BenchmarkWindow",
+    "epoch_ns": "1793960108142162700",
+    "duration_ns": "15311371800",
+    "thread": "Render thread",
+    "os_thread": "10176",
+    "details": {
+      "rayTracing": "true",
+      "streaming": "true",
+      "frames": "1800",
+      "fps": "117.65119276347906"
+    },
+    "stack": ""
+  },
+  "frame_identity_events": 1801,
+  "captured_frames": 1801,
+  "missing_frame_rows": 0,
+  "reused_events": 0,
+  "frame_ms": {
+    "samples": 1801,
+    "mean": 8.47459666851749,
+    "p50": 5.6302,
+    "p95": 24.1397,
+    "p99": 39.2323,
+    "maximum": 197.507
+  },
+  "host_stages_ms": {
+    "FRAME": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 8.472902165463632,
+        "p50": 5.6288,
+        "p95": 24.1379,
+        "p99": 39.2308,
+        "maximum": 197.5054
+      },
+      "self_total_ms": 2698.0626000000057
+    },
+    "GAME_RENDER": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 6.974810771793448,
+        "p50": 4.5228,
+        "p95": 21.5431,
+        "p99": 35.3062,
+        "maximum": 195.8278
+      },
+      "self_total_ms": 381.7588000000006
+    },
+    "LEVEL_RENDER": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 6.762840310938368,
+        "p50": 4.3284,
+        "p95": 21.2922,
+        "p99": 35.0491,
+        "maximum": 195.5311
+      },
+      "self_total_ms": 2649.105600000003
+    },
+    "HAND_RENDER": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.0005164908384230983,
+        "p50": 0.0005,
+        "p95": 0.0008,
+        "p99": 0.0011,
+        "maximum": 0.0333
+      },
+      "self_total_ms": 0.9301999999999868
+    },
+    "BRIDGE": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 4.159478400888395,
+        "p50": 2.1457,
+        "p95": 13.9335,
+        "p99": 28.0062,
+        "maximum": 187.6991
+      },
+      "self_total_ms": 35.93380000000006
+    },
+    "WORLD_RT": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 1.1316501943364798,
+        "p50": 0.8859,
+        "p95": 4.1483,
+        "p99": 9.7125,
+        "maximum": 17.623
+      },
+      "self_total_ms": 13.786499999999986
+    },
+    "ATLAS": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.32992509716823987,
+        "p50": 0.0088,
+        "p95": 2.0599,
+        "p99": 6.4448,
+        "maximum": 13.3476
+      },
+      "self_total_ms": 594.1951000000012
+    },
+    "PRESENT_PREPARE": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.03599850083287062,
+        "p50": 0.0351,
+        "p95": 0.0517,
+        "p99": 0.0675,
+        "maximum": 0.1776
+      },
+      "self_total_ms": 64.83330000000004
+    },
+    "SCENE_SYNC": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.16074686285397002,
+        "p50": 0.0073,
+        "p95": 0.8853,
+        "p99": 2.4955,
+        "maximum": 7.1203
+      },
+      "self_total_ms": 14.5114
+    },
+    "TERRAIN_SYNC": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.14596196557468072,
+        "p50": 0.0014,
+        "p95": 0.8608,
+        "p99": 2.4044,
+        "maximum": 4.9845
+      },
+      "self_total_ms": 127.59019999999992
+    },
+    "FEATURE_SYNC": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.00413670183231538,
+        "p50": 0.0013,
+        "p95": 0.0019,
+        "p99": 0.0048,
+        "maximum": 3.6563
+      },
+      "self_total_ms": 7.4501999999999615
+    },
+    "ATLAS_PUBLISH": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.002590782898389784,
+        "p50": 0.0008,
+        "p95": 0.0094,
+        "p99": 0.0247,
+        "maximum": 0.3184
+      },
+      "self_total_ms": 4.666000000000016
+    },
+    "SCENE_APPLY": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.0008441421432537479,
+        "p50": 0.0007,
+        "p95": 0.0017,
+        "p99": 0.004,
+        "maximum": 0.0176
+      },
+      "self_total_ms": 1.520299999999974
+    },
+    "BLOCK_LIGHTS": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.4907910049972237,
+        "p50": 0.6288,
+        "p95": 1.0691,
+        "p99": 1.3432,
+        "maximum": 7.9497
+      },
+      "self_total_ms": 883.9146000000014
+    },
+    "DYNAMIC_LIGHTS": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.08850505274847308,
+        "p50": 0.0906,
+        "p95": 0.1315,
+        "p99": 0.1803,
+        "maximum": 0.3568
+      },
+      "self_total_ms": 159.3976000000001
+    },
+    "REQUEST_BUILD": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.009539144919489172,
+        "p50": 0.0094,
+        "p95": 0.0123,
+        "p99": 0.0321,
+        "maximum": 0.129
+      },
+      "self_total_ms": 17.180000000000017
+    },
+    "GPU_WAIT": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.32680416435313714,
+        "p50": 0.3134,
+        "p95": 0.5002,
+        "p99": 0.5947,
+        "maximum": 5.8461
+      },
+      "self_total_ms": 108.07420000000012
+    },
+    "EXTERNAL_COPY": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.14460310938367574,
+        "p50": 0.1401,
+        "p95": 0.233,
+        "p99": 0.296,
+        "maximum": 0.5228
+      },
+      "self_total_ms": 144.34619999999973
+    },
+    "NATIVE_COPY": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.05917284841754581,
+        "p50": 0.056,
+        "p95": 0.103,
+        "p99": 0.125,
+        "maximum": 0.2251
+      },
+      "self_total_ms": 106.57030000000006
+    },
+    "COMPOSITE_DRAW": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.06302032204330928,
+        "p50": 0.0591,
+        "p95": 0.1032,
+        "p99": 0.1327,
+        "maximum": 0.2268
+      },
+      "self_total_ms": 113.49959999999989
+    },
+    "GL_READY_ENQUEUE": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.014744086618545253,
+        "p50": 0.0132,
+        "p95": 0.0233,
+        "p99": 0.035,
+        "maximum": 0.2216
+      },
+      "self_total_ms": 26.554099999999956
+    },
+    "GL_COMPLETION_SIGNAL": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.049711215991116046,
+        "p50": 0.0476,
+        "p95": 0.0845,
+        "p99": 0.1181,
+        "maximum": 0.1882
+      },
+      "self_total_ms": 84.9901
+    },
+    "GL_FLUSH": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.0025207107162687394,
+        "p50": 0.0022,
+        "p95": 0.0044,
+        "p99": 0.0056,
+        "maximum": 0.0871
+      },
+      "self_total_ms": 4.539799999999988
+    },
+    "API_JOIN": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 3.6919301499167125,
+        "p50": 1.8113,
+        "p95": 12.4925,
+        "p99": 27.4977,
+        "maximum": 183.6091
+      },
+      "self_total_ms": 6649.166199999993
+    },
+    "API_DISPATCH": {
+      "inclusive": {
+        "samples": 1801,
+        "mean": 0.007645474736257635,
+        "p50": 0.0073,
+        "p95": 0.0102,
+        "p99": 0.0127,
+        "maximum": 0.1888
+      },
+      "self_total_ms": 13.769499999999988
+    },
+    "MESH_CONVERT": {
+      "inclusive": {
+        "samples": 260,
+        "mean": 0.5203357692307692,
+        "p50": 0.2334,
+        "p95": 1.7852,
+        "p99": 3.7454,
+        "maximum": 4.5011
+      },
+      "self_total_ms": 135.28730000000004
+    },
+    "DIAGNOSTIC_STATE": {
+      "inclusive": {
+        "samples": 58,
+        "mean": 3.8448758620689656,
+        "p50": 3.507,
+        "p95": 6.3453,
+        "p99": 8.6707,
+        "maximum": 8.6707
+      },
+      "self_total_ms": 217.5463000000001
+    },
+    "FEATURE_CAPTURE": {
+      "inclusive": {
+        "samples": 43,
+        "mean": 0.012023255813953488,
+        "p50": 0.0075,
+        "p95": 0.0273,
+        "p99": 0.0484,
+        "maximum": 0.0484
+      },
+      "self_total_ms": 0.5169999999999999
+    }
+  },
+  "owner_ms": {
+    "samples": 1801,
+    "mean": 4.262463853414769,
+    "p50": 2.3553,
+    "p95": 13.0718,
+    "p99": 28.04,
+    "maximum": 184.2796
+  },
+  "scene_apply_ms": {
+    "samples": 1801,
+    "mean": 0.7112339811215991,
+    "p50": 0.8912,
+    "p95": 1.5846,
+    "p99": 1.9976,
+    "maximum": 16.9619
+  },
+  "submit_capture": {
+    "rows": 1801,
+    "failed": 0,
+    "cancelled": 0,
+    "truncated": 0
+  },
+  "submit_ms": {
+    "samples": 1801,
+    "mean": 3.537080011104942,
+    "p50": 1.3275,
+    "p95": 11.8076,
+    "p99": 27.3034,
+    "maximum": 167.2442
+  },
+  "update_submit_ms": {
+    "samples": 496,
+    "mean": 9.067690322580646,
+    "p50": 7.3094,
+    "p95": 18.4891,
+    "p99": 48.748,
+    "maximum": 167.2442
+  },
+  "native_stages": {},
+  "gpu_ms": {
+    "NativeLightingFrameFull": {
+      "samples": 1801,
+      "mean": 1.916951418101055,
+      "p50": 0.788192,
+      "p95": 6.240544,
+      "p99": 9.694496,
+      "maximum": 76.00608
+    },
+    "Skinned BLAS Updates": {
+      "samples": 1801,
+      "mean": 0.0019144564131038312,
+      "p50": 0.00176,
+      "p95": 0.0032,
+      "p99": 0.003648,
+      "maximum": 0.00432
+    },
+    "NativeLightingUpload": {
+      "samples": 1801,
+      "mean": 0.010547242642976126,
+      "p50": 0.0016,
+      "p95": 0.047424,
+      "p99": 0.094016,
+      "maximum": 0.814368
+    },
+    "NativeLightingDispatch": {
+      "samples": 1801,
+      "mean": 0.6458617745696835,
+      "p50": 0.638848,
+      "p95": 0.779296,
+      "p99": 1.02592,
+      "maximum": 2.115904
+    },
+    "NativeLightingEncode": {
+      "samples": 1801,
+      "mean": 0.01457529816768462,
+      "p50": 0.01344,
+      "p95": 0.019104,
+      "p99": 0.01968,
+      "maximum": 0.023968
+    },
+    "SharedSignalCopy": {
+      "samples": 1801,
+      "mean": 0.008626034425319267,
+      "p50": 0.008224,
+      "p95": 0.010976,
+      "p99": 0.012672,
+      "maximum": 0.015456
+    },
+    "ResourceBlasBuild": {
+      "samples": 1872,
+      "mean": 0.02801933333333333,
+      "p50": 0.000256,
+      "p95": 0.172896,
+      "p99": 0.225216,
+      "maximum": 1.114496
+    },
+    "TLAS Update": {
+      "samples": 272,
+      "mean": 0.1431144705882353,
+      "p50": 0.141536,
+      "p95": 0.19248,
+      "p99": 0.214144,
+      "maximum": 0.215232
+    }
+  },
+  "jfr_stack_samples": {
+    "MCVulkanRT-lighting-owner": [
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.frame:-1",
+        174
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesMemory:-1",
+        53
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:41",
+        34
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.sparseLighting:-1",
+        20
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$KeyIterator.nextLong:1081",
+        9
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.find:246",
+        6
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.containsKey:348",
+        6
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticGpuSnapshot:-1",
+        3
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.containsKey:349",
+        3
+      ],
+      [
+        "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$MapIterator.nextEntry:673",
+        3
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:43",
+        2
+      ],
+      [
+        "java.util.ArrayDeque.addFirst:287",
+        2
+      ]
+    ],
+    "MCVulkanRT-cost-writer": [
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.invokeStatic:-1",
+        7
+      ],
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.fieldAccessCast:-1",
+        6
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticMonitorSnapshotAfter:-1",
+        4
+      ],
+      [
+        "sun.nio.ch.FileDispatcherImpl.write0:-1",
+        3
+      ],
+      [
+        "java.util.HashMap.getNode:588",
+        2
+      ],
+      [
+        "java.lang.String$$StringConcat.0x00000000197b2000.concat:-1",
+        2
+      ],
+      [
+        "java.lang.invoke.LambdaForm$MH.0x0000000018304c00.invoke:-1",
+        2
+      ],
+      [
+        "java.lang.invoke.DirectMethodHandle$Holder.fieldAccess:-1",
+        2
+      ],
+      [
+        "java.lang.invoke.LambdaForm$MH.0x0000000018f80800.invoke:-1",
+        2
+      ],
+      [
+        "java.util.HashMap.hash:338",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.MoveFileEx0:-1",
+        1
+      ],
+      [
+        "java.io.BufferedWriter.write:273",
+        1
+      ]
+    ],
+    "Render thread": [
+      [
+        "org.lwjgl.system.JNI.invokePV:-1",
+        48
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.bridge.AtlasReader$Atlas.find:250",
+        20
+      ],
+      [
+        "org.lwjgl.opengl.GL32C.nglDrawElementsInstancedBaseVertex:-1",
+        20
+      ],
+      [
+        "org.lwjgl.opengl.GL30C.glBindFramebuffer:-1",
+        14
+      ],
+      [
+        "java.util.ImmutableCollections.listFromArray:208",
+        10
+      ],
+      [
+        "java.util.HashMap$ValueIterator.next:1634",
+        7
+      ],
+      [
+        "org.lwjgl.opengl.GL31C.glDrawArraysInstanced:-1",
+        7
+      ],
+      [
+        "java.util.HashMap.get:565",
+        5
+      ],
+      [
+        "net.minecraft.client.renderer.LevelRenderer.prepareChunkRenders:537",
+        5
+      ],
+      [
+        "net.minecraft.world.level.chunk.PalettedContainer.get:147",
+        4
+      ],
+      [
+        "org.lwjgl.opengl.GL32C.glFenceSync:-1",
+        4
+      ],
+      [
+        "java.util.HashMap$HashIterator.nextNode:1610",
+        4
+      ]
+    ],
+    "MCVulkanRT-flight-writer": [
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticMonitorSnapshotAfter:-1",
+        4
+      ],
+      [
+        "sun.nio.ch.FileDispatcherImpl.write0:-1",
+        4
+      ],
+      [
+        "java.util.ArrayList.add:486",
+        3
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.uncheckedPutCharLatin1:440",
+        3
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.diagnostics.NativeFlightRecorder.poll:33",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.CreateFile0:-1",
+        1
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.uncheckedPutCharUTF16:445",
+        1
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics$ProtocolSnapshot.<init>:40",
+        1
+      ],
+      [
+        "jdk.internal.util.DecimalDigits.stringSize:126",
+        1
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.protocolMonitorSnapshot:-1",
+        1
+      ],
+      [
+        "java.io.BufferedWriter.write:273",
+        1
+      ],
+      [
+        "sun.nio.fs.WindowsNativeDispatcher.MoveFileEx0:-1",
+        1
+      ]
+    ]
+  },
+  "java_heap": {
+    "gc_summary_samples": 412,
+    "max_observed_used_bytes": 2095849800,
+    "max_observed_committed_bytes": 2281701376,
+    "max_after_gc_used_bytes": 1365006512
+  },
+  "movement_allocation_sample_weights": {
+    "by_class": [
+      [
+        "[J",
+        1612224520
+      ],
+      [
+        "[Ljava.lang.Object",
+        1112533480
+      ],
+      [
+        "[I",
+        1040078912
+      ],
+      [
+        "[B",
+        790088488
+      ],
+      [
+        "com.google.common.collect.Iterators$ArrayItr",
+        667011808
+      ],
+      [
+        "[F",
+        564846872
+      ],
+      [
+        "[D",
+        361747864
+      ],
+      [
+        "org.joml.Matrix4f",
+        350348248
+      ],
+      [
+        "net.minecraft.core.BlockPos",
+        315430616
+      ],
+      [
+        "java.util.HashMap$Node",
+        307816496
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics$CpuEvent",
+        290640312
+      ],
+      [
+        "java.lang.String",
+        219377064
+      ]
+    ],
+    "by_site": [
+      [
+        "net.minecraft.world.level.chunk.PalettedContainer.pack:237",
+        724944920
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticMonitorSnapshotAfter:-1",
+        533971816
+      ],
+      [
+        "net.minecraft.world.level.lighting.LayerLightSectionStorage.swapSectionMap:285",
+        495445528
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:38",
+        451376128
+      ],
+      [
+        "top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics.decode:225",
+        290640312
+      ],
+      [
+        "java.util.HashMap.putVal:637",
+        274815800
+      ],
+      [
+        "net.minecraft.world.level.levelgen.SurfaceRules$Context.updateY:116",
+        260195896
+      ],
+      [
+        "net.minecraft.world.level.levelgen.DensityFunctions$Ap2.fillArray:1153",
+        258926872
+      ],
+      [
+        "net.minecraft.world.level.levelgen.SurfaceRules$TestRule.tryApply:435",
+        235125392
+      ],
+      [
+        "top.ceroxe.mcvulkanrt.renderer.MeshConverter.decode:83",
+        223486424
+      ],
+      [
+        "net.minecraft.client.renderer.LevelRenderer.prepareChunkRenders:543",
+        181355016
+      ],
+      [
+        "net.minecraft.core.BlockPos.relative:233",
+        179663112
+      ]
+    ],
+    "caveat": "Statistical allocation weights, not retained bytes or process memory."
+  },
+  "cost_states": [
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960108390877400",
+      "duration_ns": "154800",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "3680",
+        "submittedSequence": "8015",
+        "completedSequence": "8015",
+        "blockLights": "26201",
+        "pendingLightChunks": "15",
+        "loadedChunks": "611",
+        "terrainTriangles": "578862",
+        "residentMeshes": "760",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960109410506200",
+      "duration_ns": "249000",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "3753",
+        "submittedSequence": "8136",
+        "completedSequence": "8136",
+        "blockLights": "28992",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "725988",
+        "residentMeshes": "969",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960110434286100",
+      "duration_ns": "247700",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "3825",
+        "submittedSequence": "8319",
+        "completedSequence": "8319",
+        "blockLights": "27686",
+        "pendingLightChunks": "14",
+        "loadedChunks": "624",
+        "terrainTriangles": "808392",
+        "residentMeshes": "1095",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960111461354900",
+      "duration_ns": "338100",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "3887",
+        "submittedSequence": "8442",
+        "completedSequence": "8442",
+        "blockLights": "26819",
+        "pendingLightChunks": "7",
+        "loadedChunks": "633",
+        "terrainTriangles": "881416",
+        "residentMeshes": "1186",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960112486438100",
+      "duration_ns": "269800",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "3952",
+        "submittedSequence": "8551",
+        "completedSequence": "8551",
+        "blockLights": "25476",
+        "pendingLightChunks": "5",
+        "loadedChunks": "624",
+        "terrainTriangles": "967268",
+        "residentMeshes": "1304",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960113533206500",
+      "duration_ns": "304900",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4036",
+        "submittedSequence": "8672",
+        "completedSequence": "8672",
+        "blockLights": "24829",
+        "pendingLightChunks": "8",
+        "loadedChunks": "634",
+        "terrainTriangles": "1043792",
+        "residentMeshes": "1402",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960114561770900",
+      "duration_ns": "323100",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4100",
+        "submittedSequence": "8760",
+        "completedSequence": "8760",
+        "blockLights": "24297",
+        "pendingLightChunks": "8",
+        "loadedChunks": "624",
+        "terrainTriangles": "1118398",
+        "residentMeshes": "1528",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960115581086200",
+      "duration_ns": "354000",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4167",
+        "submittedSequence": "8871",
+        "completedSequence": "8871",
+        "blockLights": "25061",
+        "pendingLightChunks": "8",
+        "loadedChunks": "637",
+        "terrainTriangles": "1181746",
+        "residentMeshes": "1645",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960116623308000",
+      "duration_ns": "342800",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4258",
+        "submittedSequence": "8986",
+        "completedSequence": "8986",
+        "blockLights": "25187",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1254332",
+        "residentMeshes": "1757",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960117633146100",
+      "duration_ns": "473600",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4337",
+        "submittedSequence": "9116",
+        "completedSequence": "9116",
+        "blockLights": "25042",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1304918",
+        "residentMeshes": "1834",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960118653542700",
+      "duration_ns": "362800",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4420",
+        "submittedSequence": "9246",
+        "completedSequence": "9246",
+        "blockLights": "25015",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1339636",
+        "residentMeshes": "1889",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960119691763800",
+      "duration_ns": "400600",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4480",
+        "submittedSequence": "9410",
+        "completedSequence": "9410",
+        "blockLights": "24312",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1385534",
+        "residentMeshes": "1952",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960120700348600",
+      "duration_ns": "527600",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4571",
+        "submittedSequence": "9545",
+        "completedSequence": "9545",
+        "blockLights": "24647",
+        "pendingLightChunks": "0",
+        "loadedChunks": "637",
+        "terrainTriangles": "1411662",
+        "residentMeshes": "2003",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960121827057200",
+      "duration_ns": "396100",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4632",
+        "submittedSequence": "9670",
+        "completedSequence": "9670",
+        "blockLights": "23155",
+        "pendingLightChunks": "14",
+        "loadedChunks": "624",
+        "terrainTriangles": "1342214",
+        "residentMeshes": "1946",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.CostState",
+      "epoch_ns": "1793960123027552600",
+      "duration_ns": "433100",
+      "thread": "Render thread",
+      "os_thread": "10176",
+      "details": {
+        "sceneRevision": "4700",
+        "submittedSequence": "9738",
+        "completedSequence": "9738",
+        "blockLights": "21659",
+        "pendingLightChunks": "12",
+        "loadedChunks": "624",
+        "terrainTriangles": "1347552",
+        "residentMeshes": "1973",
+        "rtWidth": "1280",
+        "rtHeight": "800",
+        "reused": "0",
+        "focused": "false",
+        "iconified": "false",
+        "throttle": "NONE"
+      },
+      "stack": ""
+    }
+  ],
+  "queue_final": {
+    "consumed": "124053",
+    "published": "124053",
+    "depth": "0",
+    "high_water": "43",
+    "capacity": "256",
+    "dropped_frame": "0",
+    "dropped_gpu": "0",
+    "dropped_scene": "0",
+    "dropped_native": "0"
+  },
+  "caveat": "Only movement-window frame identities; sampled native scopes may be incomplete. CPU/GPU nested spans cannot be added. Busy GPU FPS is observational."
+}

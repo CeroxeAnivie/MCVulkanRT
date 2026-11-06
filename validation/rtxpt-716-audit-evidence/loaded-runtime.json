@@ -1,0 +1,14 @@
+[
+  {
+    "module": "rtrenderer_rtxpt.dll",
+    "path": "<user-home>\\AppData\\Local\\Packages\\OpenAI.Codex_2p2nqsd0c76g0\\LocalCache\\Local\\RTRendererAPI\\RTXPT\\1.9.0-5a655eab00f06ba736fc\\rtrenderer_rtxpt.dll",
+    "sha256": "ce9c1c65fd4abf3e851a4f73d206dfc70bcbfce4f4fcbc07e00ff2a4ed281868",
+    "loadedEvidence": "run-client/clientGameTest/hs_err_pid27240.log shared library events"
+  },
+  {
+    "module": "NRD.dll",
+    "path": "<user-home>\\AppData\\Local\\Packages\\OpenAI.Codex_2p2nqsd0c76g0\\LocalCache\\Local\\RTRendererAPI\\RTXPT\\1.9.0-5a655eab00f06ba736fc\\NRD.dll",
+    "sha256": "daf878c0e64056ceb60964d9ee0393676f4bab3c4dc5b77d2bab3c85f94bdb46",
+    "loadedEvidence": "run-client/clientGameTest/hs_err_pid27240.log shared library events"
+  }
+]

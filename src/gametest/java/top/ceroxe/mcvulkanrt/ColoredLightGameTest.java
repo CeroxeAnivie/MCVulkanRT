@@ -24,7 +24,7 @@ final class ColoredLightGameTest {
     private ColoredLightGameTest() {}
     static void run(ClientGameTestContext context) {
         context.runOnClient(client->{
-            client.options.framerateLimit().set(120); client.options.enableVsync().set(false);
+            client.options.framerateLimit().set(260); client.options.enableVsync().set(false);
             client.options.vignette().set(false); client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
         });
@@ -59,7 +59,10 @@ final class ColoredLightGameTest {
                     player.teleportTo(level,x+12.5,y+4,z+2.5,Set.of(),0,25,true);
                 });
                 int x=origin[0],y=origin[1],z=origin[2];
-                world.getConnection().waitForChunksRender();
+                // Fabric's download predicate requires a full square; MC 26.2 does not send its corners.
+                ComplexTerrainBenchmark.awaitStable(context,"colored-room",1,1200);
+                // Keep Fabric's lighting-update-queue and section-dispatcher completion checks.
+                world.getConnection().waitForChunksRender(false,1200);
                 context.runOnClient(client->{client.player.setYRot(0);client.player.setXRot(25);});
                 context.waitFor(client->ClientBlockLights.pendingChunks()==0 && TerrainBridge.environment().sunIntensity()==0,600);
                 waitFrames(context);
@@ -159,6 +162,8 @@ final class ColoredLightGameTest {
             }
         }
         context.waitFor(client->ClientBlockLights.index().sourceCount()==0 && ClientDynamicLights.itemSources()==0,100);
+        context.runOnClient(client->MCVulkanRTClient.LOG.info("LIGHT_WORLD_TEARDOWN_OK: level={}, blockSources={}, itemSources={}, particleSources={}",
+                client.level,ClientBlockLights.index().sourceCount(),ClientDynamicLights.itemSources(),ClientDynamicLights.particleSources()));
     }
     private static void waitFrames(ClientGameTestContext context) {
         long before=TerrainRenderer.deliveredFrames();
@@ -167,7 +172,7 @@ final class ColoredLightGameTest {
             return RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE && TerrainRenderer.deliveredFrames()>before+5;
         },600);
     }
-    private static void compareAddedLight(Path before,Path after,boolean expected) {
+    static void compareAddedLight(Path before,Path after,boolean expected) {
         try {
             var a=ImageIO.read(before.toFile());var b=ImageIO.read(after.toFile());
             long bright=0,cool=0;

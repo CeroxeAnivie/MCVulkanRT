@@ -1,0 +1,6 @@
+﻿"utc","sample","gpu","name","utilization_percent","memory_mib","temperature_c","graphics_mhz","power_w"
+"2026-11-02T13:53:51.6030453Z","0","0","NVIDIA GeForce RTX 5080 Laptop GPU","62","3937","77","1582","76.29"
+"2026-11-02T13:53:52.7010778Z","1","0","NVIDIA GeForce RTX 5080 Laptop GPU","71","3898","77","1657","78.74"
+"2026-11-02T13:53:53.7863537Z","2","0","NVIDIA GeForce RTX 5080 Laptop GPU","75","3914","77","1687","79.21"
+"2026-11-02T13:53:54.8876608Z","3","0","NVIDIA GeForce RTX 5080 Laptop GPU","70","3914","77","1657","78.06"
+"2026-11-02T13:53:55.9891388Z","4","0","NVIDIA GeForce RTX 5080 Laptop GPU","51","3944","75","1567","75.64"

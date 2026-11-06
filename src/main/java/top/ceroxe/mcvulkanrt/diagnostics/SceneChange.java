@@ -11,7 +11,7 @@ public final class SceneChange extends Event {
     public int reasonMask,meshUploads,meshReplacements,meshRemovals,newInstances,maskChanges,fadeOnlyChanges;
     public boolean sceneApplied;
     public static void record(RenderPhaseEvent phase) {
-        if(!RenderCosts.AVAILABLE||!(phase.sceneApplied||phase.payloadBytes!=0||phase.reasonMask!=0)) return;
+        if(!RenderCosts.deep()||!(phase.sceneApplied||phase.payloadBytes!=0||phase.reasonMask!=0)) return;
         var e=new SceneChange();if(!e.isEnabled()) return;
         e.operation=phase.operation;e.payloadBytes=phase.payloadBytes;e.reasonMask=phase.reasonMask;
         e.meshUploads=phase.meshUploads;e.meshReplacements=phase.meshReplacements;e.meshRemovals=phase.meshRemovals;

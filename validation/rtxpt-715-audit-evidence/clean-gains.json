@@ -1,0 +1,32 @@
+{
+  "comparison": [
+    {
+      "scene": "谷地",
+      "oldFps": 104.69035847882205,
+      "newFps": 110.76296065093317,
+      "fpsChangePercent": 5.800536229264663,
+      "oldP95Ms": 15.6037,
+      "newP95Ms": 14.0851,
+      "p95ImprovementPercent": 9.732307081012836
+    },
+    {
+      "scene": "移动236格",
+      "oldFps": 72.56612576769976,
+      "newFps": 89.87735629082535,
+      "fpsChangePercent": 23.85580095393638,
+      "oldP95Ms": 38.8217,
+      "newP95Ms": 25.8266,
+      "p95ImprovementPercent": 33.47380459897429
+    },
+    {
+      "scene": "山脊",
+      "oldFps": 120.21722991289307,
+      "newFps": 122.0671190422509,
+      "fpsChangePercent": 1.5387886833677866,
+      "oldP95Ms": 13.6572,
+      "newP95Ms": 13.5015,
+      "p95ImprovementPercent": 1.140057991389154
+    }
+  ],
+  "reportSha256": "f47dd6ca1ecf5d10122ed44a0a338d208e0f7cc80a5a9307ef1dedf16b2c9e5a"
+}

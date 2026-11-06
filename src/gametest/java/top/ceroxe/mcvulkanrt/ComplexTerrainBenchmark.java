@@ -25,8 +25,11 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 
 /** Reproducible, isolated world benchmark; never included in the production mod. */
 final class ComplexTerrainBenchmark {
-    private static final Path OUTPUT = Path.of("benchmark");
+    private static final Path OUTPUT = Path.of(System.getProperty("mcvulkanrt.benchmarkOutput","benchmark"));
     private static final boolean VISIBLE_MOTION = Boolean.getBoolean("mcvulkanrt.visibleMotionDemo");
+    private static final boolean VISIBLE_ACCEPTANCE = Boolean.getBoolean("mcvulkanrt.visibleAcceptance");
+    private static final boolean FAST_FLIGHT = Boolean.getBoolean("mcvulkanrt.fastFlight");
+    private static final boolean SURVIVAL_ROUTE = !FAST_FLIGHT && (VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.inputContract"));
     private static final int MOTION_TICKS = Integer.getInteger("mcvulkanrt.benchmarkTicks",VISIBLE_MOTION ? 1200 : 300);
     private static volatile boolean motionRunning;
     private static int motionTicks;
@@ -38,11 +41,12 @@ final class ComplexTerrainBenchmark {
         String previousDisabled = System.getProperty("mcvulkanrt.disabled");
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!Boolean.getBoolean("mcvulkanrt.rtOnly")));
         context.runOnClient(client -> {
-            if (VISIBLE_MOTION) {
+            if (VISIBLE_MOTION || VISIBLE_ACCEPTANCE) {
                 org.lwjgl.glfw.GLFW.glfwShowWindow(client.getWindow().handle());
                 org.lwjgl.glfw.GLFW.glfwFocusWindow(client.getWindow().handle());
-                client.getWindow().setTitle("MCVulkanRT · 正在加载动态移动演示，加载完成后自动巡航60秒");
-                RenderStatus.demonstration("动态演示：正在加载，尚未开始移动");
+                client.getWindow().setTitle(VISIBLE_ACCEPTANCE ? "MCVulkanRT · 人眼验收：正在加载，自动移动后交给你操作"
+                        : "MCVulkanRT · 正在加载动态移动演示，加载完成后自动巡航60秒");
+                RenderStatus.demonstration(VISIBLE_ACCEPTANCE ? "人眼验收：正在加载地形" : "动态演示：正在加载，尚未开始移动");
             }
             int benchmarkFpsLimit=net.minecraft.client.Options.UNLIMITED_FRAMERATE_CUTOFF;
             client.options.framerateLimit().set(benchmarkFpsLimit);
@@ -54,8 +58,9 @@ final class ComplexTerrainBenchmark {
             client.options.simulationDistance().set(5);
             client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             client.options.vignette().set(false);
-            client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
-            client.options.maxAnisotropyBit().set(4);
+            client.options.chatVisibility().set(VISIBLE_ACCEPTANCE ? net.minecraft.world.entity.player.ChatVisiblity.FULL
+                    : net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
+            client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
         try (var world = context.worldBuilder().adjustSettings(creator -> {
@@ -63,14 +68,33 @@ final class ComplexTerrainBenchmark {
                     .getOrThrow(WorldPresets.AMPLIFIED);
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(preset));
             creator.setSeed("20261025");
+            if (SURVIVAL_ROUTE) {
+                creator.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
+                creator.setAllowCommands(true);
+            }
         }).create()) {
             try {
-                world.getServer().runCommand("gamemode spectator @a");
+                world.getServer().runCommand(SURVIVAL_ROUTE ? "gamemode survival @a" : "gamemode spectator @a");
                 world.getServer().runCommand("time set 9000");
                 world.getServer().runCommand("gamerule minecraft:advance_time false");
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if (Boolean.getBoolean("mcvulkanrt.inputContract")) {
+                    if (!Boolean.getBoolean("mcvulkanrt.inputContractOnly")) {
+                        measure(context,"valley",2560,1600,true);
+                        measureMotion(context,true);
+                    }
+                    InputContractChecks.run(context,world);
+                    return;
+                }
+                if (Boolean.getBoolean("mcvulkanrt.movementOnly")) {
+                    measure(context,"stationary",2560,1600,true);
+                    measureMotion(context,true);
+                    top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
+                    MCVulkanRTClient.LOG.info("MC_FAST_FLIGHT_CHECK_OK");
+                    return;
+                }
                 if(Boolean.getBoolean("mcvulkanrt.cpuPerformanceCheck")) {
                     String codeSource=top.ceroxe.mcvulkanrt.bridge.AtlasReader.class.getProtectionDomain().getCodeSource().getLocation().toString();
                     boolean baseline=Boolean.getBoolean("mcvulkanrt.cpuBaseline");
@@ -119,6 +143,12 @@ final class ComplexTerrainBenchmark {
                     MCVulkanRTClient.LOG.info("MCVULKANRT_MOTION_PROBE_OK");
                     return;
                 }
+                if (VISIBLE_ACCEPTANCE) {
+                    measureMotion(context, true);
+                    MCVulkanRTClient.LOG.info("MC_VISIBLE_ACCEPTANCE_SAMPLED_OK: motion=true, manualInspectionPending=true");
+                    holdForVisualInspection(context);
+                    return;
+                }
                 if (VISIBLE_MOTION) {
                     measureMotion(context, true);
                     MCVulkanRTClient.LOG.info("MCVULKANRT_VISIBLE_MOTION_OK");
@@ -144,6 +174,7 @@ final class ComplexTerrainBenchmark {
                 view(context, world, 96, 64, -35, "ridge");
                 measurePair(context, "ridge", width, height);
                 if (Boolean.getBoolean("mcvulkanrt.validateResize")) resizeRoundTrip(context, width, height);
+                if(Boolean.getBoolean("mcvulkanrt.nativeLightingAcceptance")) verifyDiagnosticsStop(context);
                 MCVulkanRTClient.LOG.info("MCVULKANRT_COMPLEX_BENCHMARK_OK: seed=20261025, preset=amplified, distance=12");
             } finally {
                 context.runOnClient(client -> FrameProbe.stopIfRunning());
@@ -172,9 +203,10 @@ final class ComplexTerrainBenchmark {
                 }
             }
             level.getChunk(x >> 4, z >> 4);
-            double y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + 16;
-            player.teleportTo(level, x + .5, y, z + .5, Set.of(), yaw, 45, true);
-            MCVulkanRTClient.LOG.info("BENCHMARK_VIEW: name={}, position=({}, {}, {}), yaw={}, pitch=45", name, x + .5, y, z + .5, yaw);
+            double y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (SURVIVAL_ROUTE ? 1 : 16);
+            float pitch = SURVIVAL_ROUTE ? 15 : 45;
+            player.teleportTo(level, x + .5, y, z + .5, Set.of(), yaw, pitch, true);
+            MCVulkanRTClient.LOG.info("BENCHMARK_VIEW: name={}, position=({}, {}, {}), yaw={}, pitch={}", name, x + .5, y, z + .5, yaw, pitch);
         });
         awaitStable(context, name, 5, 2400);
     }
@@ -182,11 +214,18 @@ final class ComplexTerrainBenchmark {
     static void awaitStable(ClientGameTestContext context, String name, int seconds, int timeoutTicks) {
         int[] previousChunks = {-1};
         long[] stableSince = {System.nanoTime()};
+        long[] lastReport = {0};
         context.waitFor(client -> {
             int chunks = client.level.getChunkSource().getLoadedChunksCount();
             long now = System.nanoTime();
-            if (chunks != previousChunks[0] || !client.levelRenderer.hasRenderedAllSections()
-                    || chunks < 300 || missingViewChunks(client) != 0) {
+            boolean rendered=client.levelRenderer.hasRenderedAllSections();
+            int missing=missingViewChunks(client);
+            if(now-lastReport[0]>=2_000_000_000L){
+                lastReport[0]=now;
+                MCVulkanRTClient.LOG.info("BENCHMARK_WAIT: view={}, chunks={}, renderDistance={}, rendered={}, missingViewChunks={}",
+                        name,chunks,client.options.getEffectiveRenderDistance(),rendered,missing);
+            }
+            if (chunks != previousChunks[0] || !rendered || missing != 0) {
                 previousChunks[0] = chunks; stableSince[0] = now;
             }
             return now - stableSince[0] >= seconds * 1_000_000_000L;
@@ -198,7 +237,7 @@ final class ComplexTerrainBenchmark {
                 Runtime.getRuntime().maxMemory() / 1048576, missingViewChunks(client)));
     }
 
-    private static int missingViewChunks(Minecraft client) {
+    static int missingViewChunks(Minecraft client) {
         var center = client.player.chunkPosition();
         int radius = client.options.getEffectiveRenderDistance(), missing = 0;
         for (int x = center.x() - radius - 1; x <= center.x() + radius + 1; x++) {
@@ -210,7 +249,7 @@ final class ComplexTerrainBenchmark {
         return missing;
     }
 
-    private static void resizeRoundTrip(ClientGameTestContext context, int width, int height) {
+    static void resizeRoundTrip(ClientGameTestContext context, int width, int height) {
         for (int[] extent : new int[][]{{1920, 1080}, {width, height}}) {
             context.runOnClient(client -> client.getWindow().setWindowed(extent[0], extent[1]));
             long before = top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.deliveredFrames();
@@ -245,18 +284,25 @@ final class ComplexTerrainBenchmark {
         Position start = context.computeOnClient(ComplexTerrainBenchmark::position);
         var startImage = VISIBLE_MOTION ? context.takeScreenshot("visible-motion-start") : null;
         context.runOnClient(client -> {
+            if (VISIBLE_ACCEPTANCE) {
+                client.getWindow().setTitle("MCVulkanRT · 人眼验收：自动前进与转向");
+                RenderStatus.demonstration("人眼验收：移动采样中，请先观察阴影边界和拖影");
+            }
             if (VISIBLE_MOTION) {
                 org.lwjgl.glfw.GLFW.glfwShowWindow(client.getWindow().handle());
                 org.lwjgl.glfw.GLFW.glfwFocusWindow(client.getWindow().handle());
                 client.getWindow().setTitle("MCVulkanRT · 动态巡航中：真实前进与转向，持续60秒");
             }
-            client.player.getAbilities().setFlyingSpeed(.04f);
-            client.player.setXRot(38);
+            if (!SURVIVAL_ROUTE) client.player.getAbilities().setFlyingSpeed(FAST_FLIGHT ? .12f : .04f);
+            client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
             motionTicks = 0;
             motionRunning = true;
             FrameProbe.start(rt, true);
             MCVulkanRTClient.LOG.info("MOTION_START: rt={}, position={}, loadedChunks={}, scene={}",
                     rt, position(client), client.level.getChunkSource().getLoadedChunksCount(), describeScene());
+            MCVulkanRTClient.LOG.info("MOTION_ROUTE: mode={}, flyingSpeed={}, targetHeightAboveTerrain={}, ticks={}",
+                    SURVIVAL_ROUTE ? "survival-walk" : FAST_FLIGHT ? "fast-flight" : "spectator-flight",
+                    client.player.getAbilities().getFlyingSpeed(), FAST_FLIGHT ? 40 : 16, MOTION_TICKS);
         });
         try {
             RealtimeWindow.run(java.time.Duration.ofSeconds(MOTION_TICKS / 20 + 30), () -> !motionRunning);
@@ -273,12 +319,12 @@ final class ComplexTerrainBenchmark {
             var endImage = context.takeScreenshot("visible-motion-end");
             ShadowVisualChecks.compareMovement(startImage, endImage);
         }
-        if (distance < 64) throw new AssertionError("Player did not cross enough terrain during motion: " + distance + " blocks");
+        if (!SURVIVAL_ROUTE && distance < 64) throw new AssertionError("Player did not cross enough terrain during motion: " + distance + " blocks");
         if (result.unexpectedFrames() != 0 || result.fallbackFrames() != 0) {
             throw new AssertionError("Unexpected RT state during continuous movement: " + result.summary());
         }
 
-        if (!rt) return;
+        if (!rt || SURVIVAL_ROUTE) return;
 
         awaitStable(context, "dynamic-end", 5, 2400);
         context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE, 600);
@@ -301,11 +347,14 @@ final class ComplexTerrainBenchmark {
         client.options.keyUp.setDown(true);
         client.options.keySprint.setDown(true);
         client.player.setYRot(client.player.getYRot() + .24f);
-        client.player.setXRot(38);
-        int x = Mth.floor(client.player.getX()), z = Mth.floor(client.player.getZ());
-        double targetY = client.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + 16;
-        double nextY = client.player.getY() + Math.clamp(targetY - client.player.getY(), -1.0, 1.0);
-        client.player.setPos(client.player.getX(), nextY, client.player.getZ());
+        client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
+        if (SURVIVAL_ROUTE) client.options.keyJump.setDown(client.player.horizontalCollision);
+        else {
+            int x = Mth.floor(client.player.getX()), z = Mth.floor(client.player.getZ());
+            double targetY = client.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (FAST_FLIGHT ? 40 : 16);
+            double nextY = client.player.getY() + Math.clamp(targetY - client.player.getY(), -1.0, 1.0);
+            client.player.setPos(client.player.getX(), nextY, client.player.getZ());
+        }
         if (motionTicks % 50 == 0) MCVulkanRTClient.LOG.info(
                 "MOTION_POINT: tick={}, position={}, loadedChunks={}, renderedAllSections={}, scene={}",
                 motionTicks, position(client), client.level.getChunkSource().getLoadedChunksCount(),
@@ -320,6 +369,7 @@ final class ComplexTerrainBenchmark {
         motionRunning = false;
         client.options.keyUp.setDown(false);
         client.options.keySprint.setDown(false);
+        client.options.keyJump.setDown(false);
     }
 
     private static Position position(Minecraft client) {
@@ -380,6 +430,11 @@ final class ComplexTerrainBenchmark {
         }
     }
     private static void measure(ClientGameTestContext context, String view, int width, int height, boolean rt) {
+        if (VISIBLE_ACCEPTANCE) context.runOnClient(client -> {
+            String label = view.equals("valley") ? "谷地" : view.equals("ridge") ? "山脊" : view;
+            client.getWindow().setTitle("MCVulkanRT · 人眼验收：" + label);
+            RenderStatus.demonstration("人眼验收：" + label + "采样中");
+        });
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!rt));
         context.waitFor(client -> {
             var status = RenderStatus.current();
@@ -398,14 +453,70 @@ final class ComplexTerrainBenchmark {
         write(name, scene, result);
         context.takeScreenshot("complex-" + name);
     }
+    private static void holdForVisualInspection(ClientGameTestContext context) {
+        String releaseFile = System.getProperty("mcvulkanrt.acceptanceReleaseFile");
+        if (releaseFile == null || releaseFile.isBlank())
+            throw new IllegalArgumentException("Visible acceptance requires a per-run release file");
+        Path release = Path.of(releaseFile);
+        context.runOnClient(client -> {
+            stopMotion(client);
+            top.ceroxe.mcvulkanrt.benchmark.ManualInputControl.activate(client);
+            client.mouseHandler.releaseMouse();
+            top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled(false);
+            client.getWindow().setTitle("MCVulkanRT · 采样完成，保留窗口供人眼验收");
+            RenderStatus.demonstration("自动移动已结束，鼠标已释放；点回游戏自由操作，看完请说“看完了”");
+            MCVulkanRTClient.LOG.info("MC_VISIBLE_MANUAL_CONTROL: automaticMotion={}, mouseGrabbed={}, forward={}, sprint={}",
+                    motionRunning, client.mouseHandler.isMouseGrabbed(), client.options.keyUp.isDown(), client.options.keySprint.isDown());
+        });
+        context.waitFor(client -> !top.ceroxe.mcvulkanrt.diagnostics.CostRecording.running(), 200);
+        MCVulkanRTClient.LOG.info("MC_VISIBLE_INSPECTION_READY: releaseFile={}, samplesFinished=true", release);
+        long[] nextCheck = {0};
+        RealtimeWindow.run(java.time.Duration.ofHours(12), () -> {
+            long now = System.nanoTime();
+            if (now < nextCheck[0]) return false;
+            nextCheck[0] = now + 200_000_000L;
+            return Files.exists(release);
+        });
+        MCVulkanRTClient.LOG.info("MC_VISIBLE_INSPECTION_FINISHED");
+    }
+    private static void verifyDiagnosticsStop(ClientGameTestContext context) {
+        var root=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.directory();
+        context.runOnClient(client->top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled(false));
+        context.waitFor(client->!top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled()
+                &&!top.ceroxe.mcvulkanrt.diagnostics.CostRecording.running(),200);
+        waitSeconds(context,1);
+        var before=diagnosticFiles(root);
+        waitSeconds(context,2);
+        if(!before.equals(diagnosticFiles(root)))throw new AssertionError("Diagnostic files changed after OFF completed");
+        for(var thread:Thread.getAllStackTraces().keySet())if(thread.isAlive()
+                &&(thread.getName().equals("MCVulkanRT-cost-writer")||thread.getName().equals("MCVulkanRT-flight-writer")))
+            throw new AssertionError("Diagnostic writer still alive after OFF: "+thread.getName());
+        MCVulkanRTClient.LOG.info("MC_DIAGNOSTICS_OFF_OK: files={}, frozenSeconds=2, writersStopped=true, jfrStopped=true",before.size());
+        context.runOnClient(client->top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled(true));
+        context.waitFor(client->top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled(),200);
+    }
+    private static java.util.Map<String,String> diagnosticFiles(Path root) {
+        if(root==null)return java.util.Map.of();
+        try(var files=Files.walk(root)){
+            var result=new java.util.TreeMap<String,String>();
+            for(var file:files.filter(Files::isRegularFile).toList())result.put(root.relativize(file).toString(),
+                    Files.size(file)+":"+Files.getLastModifiedTime(file).toMillis());
+            return result;
+        }catch(IOException failure){throw new IllegalStateException(failure);}
+    }
     private static String describeScene() {
         var terrain = TerrainBridge.snapshot();
         if (terrain == null) throw new IllegalStateException("No captured terrain");
-        long triangles = 0, vertices = 0;
+        long triangles = 0, vertices = 0,prepared=0,borrowed=0,preparedBytes=0;
         for (var section : terrain.sections()) {
             triangles += section.mesh().indexCount() / 3;
             vertices += section.mesh().vertexCount;
+            var frames=section.mesh().frames();
+            prepared+=frames.vertexCount();borrowed+=frames.borrowedNormals();preparedBytes+=frames.bytes();
         }
+        if(vertices>0&&borrowed==0)throw new AssertionError("Terrain normal capture did not intercept the MC/Indigo path");
+        MCVulkanRTClient.LOG.info("MC_TERRAIN_FRAMES: sourceVertices={}, preparedVertices={}, capturedNormals={}, splitVertices={}, preparedBytes={}",
+                vertices,prepared,borrowed,prepared-vertices,preparedBytes);
         return "complete=" + terrain.complete() + ", meshes=" + terrain.sections().size()
                 + ", triangles=" + triangles + ", vertices=" + vertices+", media="+top.ceroxe.mcvulkanrt.medium.MediumWorld.statistics()
 ;

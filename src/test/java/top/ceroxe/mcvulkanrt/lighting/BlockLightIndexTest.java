@@ -9,6 +9,66 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlockLightIndexTest {
+    @Test void unchangedFramesReuseNativeShapesAndOnlyDirtySectionsRebuild() {
+        var index = new BlockLightIndex();
+        index.set(15, 64, 0, 15);
+        index.set(16, 64, 0, 12);
+        index.set(96, 64, 0, 10);
+        var shape = new net.minecraft.world.phys.AABB(0, 0, 0, 1, 1, 1);
+        var first = index.sceneLights(null, 0, (x,y,z) -> shape);
+        assertEquals(18, first.size());
+        for (int frame = 0; frame < 100; frame++)
+            assertSame(first, index.sceneLights(null, frame, (x,y,z) -> { throw new AssertionError("Stable frame re-queried MC"); }));
+        assertEquals(3, index.emitterShapeQueries());
+        assertEquals(3, index.sceneSectionBuilds());
+        // A non-emitting neighbor can change a connected source shape across the section border.
+        index.shapeChanged(15, 64, 0);
+        var second = index.sceneLights(null, 0, (x,y,z) -> shape);
+        assertEquals(first, second);
+        assertEquals(5, index.emitterShapeQueries());
+        assertEquals(5, index.sceneSectionBuilds());
+        var range = new BlockLightIndex.SectionRange(0, 4, 0, 0, 4, 0);
+        assertEquals(6, index.sceneLights(range, 0, (x,y,z) -> { throw new AssertionError("Range changed shapes"); }).size());
+        index.removeChunk(0, 0);
+        assertTrue(index.sceneLights(range, 0, (x,y,z) -> shape).isEmpty());
+        assertEquals(12, index.sceneLights(null, 0, (x,y,z) -> shape).size());
+        index.clear();
+        assertTrue(index.sceneLights(null, 0, (x,y,z) -> shape).isEmpty());
+    }
+
+    @Test void transitionsNeverReuseAnEarlierIntensityAndRetireRemovedSources() {
+        var index = new BlockLightIndex();
+        var shape = new net.minecraft.world.phys.AABB(0, 0, 0, 1, 1, 1);
+        index.set(0, 0, 0, 15);
+        var initial = index.sceneLights(null, 0, (x,y,z) -> shape);
+        index.setSmooth(0, 0, 0, 0, 0xffffff, 0);
+        var half = index.sceneLights(null, LightTransition.DURATION_NS / 2, (x,y,z) -> shape);
+        assertEquals(6, half.size());
+        assertTrue(half.stream().mapToDouble(top.ceroxe.rt.renderer.api.SceneLight::intensity).sum()
+                < initial.stream().mapToDouble(top.ceroxe.rt.renderer.api.SceneLight::intensity).sum());
+        var retired = index.sceneLights(null, LightTransition.DURATION_NS + 1, (x,y,z) -> shape);
+        assertTrue(retired.isEmpty());
+        assertSame(retired, index.sceneLights(null, LightTransition.DURATION_NS + 2, (x,y,z) -> shape));
+    }
+    @Test void rtxptEmitterSamplesStayOutsideTheSourceAndConservePowerWithStableDistinctIds() {
+        var index=new BlockLightIndex();
+        index.set(-20_000_000,64,1,14);index.set(13_554_432,64,1,14);
+        var shape=new net.minecraft.world.phys.AABB(.4375,0,.4375,.5625,.625,.5625);
+        var lights=index.sceneLights(null,0,(x,y,z)->shape);
+        assertEquals(12,lights.size());
+        assertEquals(12,lights.stream().map(top.ceroxe.rt.renderer.api.SceneLight::id).distinct().count(),"Signed positions must not alias");
+        for(var light:lights) {
+            assertTrue(light.id()<(1L<<62),"Dynamic light namespace is reserved");
+            assertTrue(light.castsShadow());
+            double localX=light.x()-(light.x()<0?-20_000_000:13_554_432),localY=light.y()-64,localZ=light.z()-1;
+            assertTrue(localX<shape.minX || localX>shape.maxX || localY<shape.minY || localY>shape.maxY || localZ<shape.minZ || localZ>shape.maxZ);
+        }
+        assertEquals(2*14*14*.12,lights.stream().mapToDouble(top.ceroxe.rt.renderer.api.SceneLight::intensity).sum(),1e-5);
+        assertEquals(lights,index.sceneLights(null,0,(x,y,z)->shape));
+        index.removeChunk(-20_000_000>>4,1>>4);
+        assertEquals(6,index.sceneLights(null,0,(x,y,z)->shape).size());
+        index.clear();assertTrue(index.sceneLights(null,0,(x,y,z)->shape).isEmpty());
+    }
     @Test void rgbUpdatesInvalidateDataWithoutChangingTheSourceCount() {
         var lights=new BlockLightIndex(); lights.set(-1,5,16,15,0x01acfe);
         long revision=lights.revision();
@@ -93,6 +153,44 @@ class BlockLightIndexTest {
         }
         index.replaceSection(-2, -4, 2, null);
         assertEquals(expected.size() - 4096, index.sourceCount());
+    }
+
+    @Test void sparseReceiverRangeAndOffscreenChangesRetainIdenticalSourceSnapshot() {
+        var index=new BlockLightIndex();index.set(1,1,1,15,0xff0000);
+        BlockLightIndex.EmitterBounds bounds=(x,y,z)->new net.minecraft.world.phys.AABB(0,0,0,1,1,1);
+        var original=index.sparseSources(new BlockLightIndex.SectionRange(0,0,0,0,0,0),0,bounds);
+        var expanded=new BlockLightIndex.SectionRange(-1,-1,-1,1,1,1);
+        assertSame(original,index.sparseSources(expanded,1,bounds));
+        index.set(1000,1,1,12);
+        assertSame(original,index.sparseSources(expanded,2,bounds));
+        index.setSmooth(1000,1,1,8,0xffffff,3);
+        assertSame(original,index.sparseSources(expanded,4,bounds));
+        index.set(1,1,1,14,0x00ff00);
+        var changed=index.sparseSources(expanded,5,bounds);
+        assertNotSame(original,changed);assertEquals(1,changed.size());
+        assertEquals(original.getFirst().id(),changed.getFirst().id());
+        assertEquals(1,changed.getFirst().green());
+        index.set(17,1,1,13);
+        assertEquals(2,index.sparseSources(expanded,6,bounds).size());
+        assertEquals(1,index.sparseSources(new BlockLightIndex.SectionRange(0,0,0,0,0,0),7,bounds).size());
+    }
+
+    @Test void unrelatedChunkUnloadRetainsSparseSnapshotButSelectedUnloadRemovesItsSources() {
+        var index=new BlockLightIndex();index.set(1,1,1,15);index.set(1000,1,1,12);
+        var range=new BlockLightIndex.SectionRange(0,0,0,0,0,0);
+        BlockLightIndex.EmitterBounds bounds=(x,y,z)->new net.minecraft.world.phys.AABB(0,0,0,1,1,1);
+        var original=index.sparseSources(range,0,bounds);
+        assertEquals(1,original.size());
+        index.removeChunk(1000>>4,0);
+        assertSame(original,index.sparseSources(range,1,bounds));
+        index.removeChunk(2000,2000);
+        assertSame(original,index.sparseSources(range,2,bounds));
+        index.removeChunk(0,0);
+        var empty=index.sparseSources(range,3,bounds);
+        assertNotSame(original,empty);assertTrue(empty.isEmpty());
+        index.set(1,1,1,15);
+        var reloaded=index.sparseSources(range,4,bounds);
+        assertEquals(1,reloaded.size());assertNotEquals(original.getFirst().id(),reloaded.getFirst().id());
     }
 
     private static Map<String, Integer> unpack(BlockLightIndex.Packed packed) {
