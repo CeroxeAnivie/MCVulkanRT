@@ -56,11 +56,23 @@ final class PlayerLightingChecks {
                 context.runOnClient(client->client.options.setCameraType(CameraType.FIRST_PERSON));
                 ready(context);
                 context.waitFor(client->ShadowEntityGeometry.capturedEntities()==1,200);
+                // A captured body and an ACTIVE HUD alone do not prove that a held
+                // light escapes the player's own shadow geometry onto the floor.
+                world.getServer().runCommand("time set midnight");
+                context.runOnClient(client->client.player.setXRot(65));
+                System.setProperty("mcvulkanrt.dynamicLightsDisabled","true");ready(context);
+                var heldOff=context.takeScreenshot("lighting-player-held-source-disabled");
+                System.clearProperty("mcvulkanrt.dynamicLightsDisabled");context.waitTicks(5);ready(context);
+                var heldOn=context.takeScreenshot("lighting-player-held-source-restored");
+                ColoredLightGameTest.compareAddedLight(heldOff,heldOn,true);
                 world.getServer().runCommand("gamemode spectator @a");
                 ready(context);
                 context.waitFor(client->ShadowEntityGeometry.capturedEntities()==0,200);
                 MCVulkanRTClient.LOG.info("PLAYER_PERSPECTIVE_EQUIPMENT_ROLE_RETIRE_OK: {}",RenderStatus.current());
-            } finally {world.getServer().runOnServer(server->server.halt(false));}
+            } finally {
+                System.clearProperty("mcvulkanrt.dynamicLightsDisabled");
+                world.getServer().runOnServer(server->server.halt(false));
+            }
         }
     }
     private static void ready(ClientGameTestContext context) {

@@ -1,0 +1,4340 @@
+{
+  "runs": [
+    {
+      "context": {
+        "sources": [
+          {
+            "sha256": "4ddef2a0996c1c4b82e86f126c5087ebd6f73a3774e765bc78b567dfaae38bb2",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\benchmark\\FrameProbe.java"
+          },
+          {
+            "sha256": "3b7a07657d807301392145d7ead7c501264f8db784e9aa2f4b042844bade3ded",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\benchmark\\mixin\\BenchmarkFrameMixin.java"
+          },
+          {
+            "sha256": "65aa40489b4c830a09d46644c9c7d467e09e8da6aa471670bf61da630a849b41",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\benchmark\\mixin\\HiddenTestWindowMixin.java"
+          },
+          {
+            "sha256": "4ee713a404fdc604dc6a3c00ce568d6a6654c53d51393fff258f44227dce6ee1",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\benchmark\\mixin\\ThreadingAccessor.java"
+          },
+          {
+            "sha256": "31d1e7323b90b0cc8c6e7a7e486ff3e6e4596e487c6790114d732c334b5a3cc7",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\benchmark\\RealtimeWindow.java"
+          },
+          {
+            "sha256": "75bf31a49cf767dee19d85ba2d8390fadac42270c28394f4f8a0f4ca82b50570",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\ColoredLightGameTest.java"
+          },
+          {
+            "sha256": "eae8dd6a2180bd87ecff16d4a511473793f4fa51dd7b087616215fb8b2dab75b",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\ComplexTerrainBenchmark.java"
+          },
+          {
+            "sha256": "c65eadc067291dc12ebf99c5a0ff1073cf1dfeb739209a11ad546d5c4bb4717a",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\EntityLightStateChecks.java"
+          },
+          {
+            "sha256": "66f594bdc6ee0b4f6043d1a9091dba10e23c27f93e4fb542899b946f836d6b1e",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LabelledMediumChecks.java"
+          },
+          {
+            "sha256": "6d2d5b657f151683696075b9e25ca0fffea1b4ab8b26e93a457693f16c39bb2b",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LightGalleryGameTest.java"
+          },
+          {
+            "sha256": "851218d3e3c32810802e578fede0b57a922d3ef97eb55453f177daaa3c45419b",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LightingArtifactChecks.java"
+          },
+          {
+            "sha256": "213f89ec1c8178b12e907f40099be62bb95d3e40e8c53dfdfe39033b290d8a6b",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LightingStabilityChecks.java"
+          },
+          {
+            "sha256": "730b6c36d5ecd95ccab0b57a5b6f7ea6d2ecc01928610eadbbf9ab9f2b88d753",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LoadStressChecks.java"
+          },
+          {
+            "sha256": "e48a08d439dc28cd08c1db777876edcb624e035f455ecf83fc17e9c8613e0bbc",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\LocalLightGameTest.java"
+          },
+          {
+            "sha256": "3b3fb007e9968a92bafe306fc42423048ae31ceb409483d62a92175ea4a3addc",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\OpticalSegmentChecks.java"
+          },
+          {
+            "sha256": "ff0b506ddaacfbed5b217546e09628b5d87f45ee87ebee0181a4196912fc43aa",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\PlayerLightingChecks.java"
+          },
+          {
+            "sha256": "0787fd2f0bcc098cac5cc1997abf1a357d341d7d59b829f2809aa2177b7afca5",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\SceneGeometryChecks.java"
+          },
+          {
+            "sha256": "f214536a8b4c41458410a683d694109dae8ff566f2db130b085e035140d9630e",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\ShadowVisualChecks.java"
+          },
+          {
+            "sha256": "90a07565a6e9958707e9f7ba43bc1c399a799c2cee08b4764d5c7327b927adde",
+            "path": "src\\gametest\\java\\top\\ceroxe\\mcvulkanrt\\TerrainGameTest.java"
+          },
+          {
+            "sha256": "b7bafc3bf5f1acb6f6da371dabfe65c051c4f85576876d2fe963d3a296289ebb",
+            "path": "src\\gametest\\resources\\fabric.mod.json"
+          },
+          {
+            "sha256": "19a85991931bee62279039339a9a568039f8f90e1fae922ed3bbb8a952a13b45",
+            "path": "src\\gametest\\resources\\mcvulkanrt-benchmark.mixins.json"
+          },
+          {
+            "sha256": "df205bdca83956a836cba04fbb44291e0d81349da98d5540c461e9af4b008b87",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\AtlasReadEvent.java"
+          },
+          {
+            "sha256": "fb3e3382b51212f0d0278832dc0d9eb57af89b9d99314b94abb6e220f5d35933",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\AtlasReader.java"
+          },
+          {
+            "sha256": "6d4355baa10e685015ed006f8d36a34f9287f0ad4f308e6343c59c148c9f24e0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\CameraFrame.java"
+          },
+          {
+            "sha256": "a02a7c71f8728b66d96f1a38e97d10f17c27f0a666333d10634e141ab238f21e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\CompiledTerrain.java"
+          },
+          {
+            "sha256": "9de30577f4c3ef9dee2a1c1e5e38f2da27455ad10e081a6256a8bc55e2a2cdd8",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\CompiledTerrainStream.java"
+          },
+          {
+            "sha256": "fc1d6fce2a1b75043e3193686a6a5ea592ba140ec609278968b5d6c52843cc40",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\DynamicTextureRevision.java"
+          },
+          {
+            "sha256": "96dd97f049ef031c0197c28d87b827dd951caf9c03fefad022290851bba08daa",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\FeatureDraw.java"
+          },
+          {
+            "sha256": "b15e2872da0afedddbb71074df66b692cc7214bdcc068510532ffb6deb31d73a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\FeatureGeometry.java"
+          },
+          {
+            "sha256": "ab50bf8565d6e5801bda5da34d27e62909a3bc8c8a6cb4fa538f8d02bc522326",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\FeatureVertices.java"
+          },
+          {
+            "sha256": "6d141a952d6f43d27e9a19d09742ec44a9ec47c52d989ea941cfe5734269fa53",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\GlExternalSemaphore.java"
+          },
+          {
+            "sha256": "94b6de8c990300477a7d1d1a0c6f4a145cc0ac500aadca61260ba67cf55af785",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\GpuFrameCopy.java"
+          },
+          {
+            "sha256": "5022bea3fe716e4588494ea7180ee26b3ee6a94fb2b7ec181f04e3f047e31f67",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\GraphicsPreference.java"
+          },
+          {
+            "sha256": "f215eddd8149eb707495dcec2a3505ba04fc8d02626923c2853eec44172e54da",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\LightingFrameCopy.java"
+          },
+          {
+            "sha256": "13a87511ebf74ae61b3d231e3da03745d10924c0a4f771ed190c9128fb9aeb4a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\MinecraftLighting.java"
+          },
+          {
+            "sha256": "5bbf418b428922753f15ab692b54cca0d949ac046cd444f22b5b65914e8db752",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\NativeLightingPresenter.java"
+          },
+          {
+            "sha256": "8a0531be0257e333aefbb684cef80b3a0593c5714e1b8a3817b7f4432f7bdf1e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\NativeLightmap.java"
+          },
+          {
+            "sha256": "f08f4a7845bea680c68b1e813974bab110c28a2b79cc661cbf24906b52f04846",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\NativeTraversalScope.java"
+          },
+          {
+            "sha256": "9eeade2122d2ffd950e8e76d2a4ea21f830c13a47582206d9e1081bef80e5c3d",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\PixelOpacity.java"
+          },
+          {
+            "sha256": "7ff40aff7eeb3763df15e224b249954341b7381ef8049f6e4492386c709e5013",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\RigidFeatureCapture.java"
+          },
+          {
+            "sha256": "09456a4f57d882cdec201312c679d85cf159822c9cdd5f0a1d5b07bd83fdcab5",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\RigidModelMesh.java"
+          },
+          {
+            "sha256": "c263728e05f9cbb8fc8a0b43a15bace84dde61c3c76c35553a33d4612b5dbf75",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\ShadowEntityGeometry.java"
+          },
+          {
+            "sha256": "ce39c8e246c330c1f9ae5e75a68d20e2b55305909f2ef79fb182114118158b7b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\ShadowPresenter.java"
+          },
+          {
+            "sha256": "be92251925d1258eda36ea4b4b7f58171be2ac59f4d32dc15833e95951be548a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\SpriteAnimation.java"
+          },
+          {
+            "sha256": "63b71178d557bdb91d2b3e7f0a567b92dfa6a41a7c947c5b84509b0b69892147",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\SpritePixels.java"
+          },
+          {
+            "sha256": "4f3ad6ae7f34e7f923288356e378e02bd223d85f219a6fce2cfcfd2e296c8d55",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\TerrainAlbedo.java"
+          },
+          {
+            "sha256": "a8b50d73fca4f19dba3c04d937e3afd5094e0ce6def2a4affb26ce1e5aa59c0e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\TerrainBridge.java"
+          },
+          {
+            "sha256": "65ea4773fb8cca55ac6360f353be42c6d3f6b363bb8808121e42a6fe571f3c7e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\TerrainFrame.java"
+          },
+          {
+            "sha256": "c1208b2237b5606066b2f5c0d866f2144bae37d654c287a0aa9918837f34a6ef",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\TerrainMesh.java"
+          },
+          {
+            "sha256": "6bf050b81159e3718e2cf16b7edcba6bd4672d836bd74e84d843a575c47a594f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\bridge\\TerrainVertexFrames.java"
+          },
+          {
+            "sha256": "29630c5895d6df258c576953b4b7f125991bfeb61a78b7a22ef314084703468f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\CostRecording.java"
+          },
+          {
+            "sha256": "34c9ed4c91e4e398b4371aab7c42efb558da4dcc77536c1b621afaddab1c0c7e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\DiagnosticKeys.java"
+          },
+          {
+            "sha256": "5c35d9f2704e246b764deded8510af7d997336a35f989a06f7c61271ab1a7f1a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\GlCosts.java"
+          },
+          {
+            "sha256": "4aa130e29a0fb8cae61c00f17c56c50a5b5ee577141adfa625d154f3d2277c53",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\GlDrawFlight.java"
+          },
+          {
+            "sha256": "cf89b523978368ef66cfe555a70503ab5742453e80aebade566281ac568fcdfb",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\LatencyWindow.java"
+          },
+          {
+            "sha256": "11b13feafcdc1bbc422e0661f8d4d61ea76120267de54873e876fa20cc423ed0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\MediumWorkerCost.java"
+          },
+          {
+            "sha256": "6bd1b403d1557f6bf730b629c2e86bad7243c488f9b6a91f87995e2d5413cbb9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\NativeDiagnosticWriter.java"
+          },
+          {
+            "sha256": "5e363ce87693d28c5334d982f6eaa0f7b5833f65cd9cb3a214e998ce9ebb83cf",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\NativeFlightRecorder.java"
+          },
+          {
+            "sha256": "187e8faf425534d300312e7c5ea6cf42ed959eb1feee4cb54a27bd02b6007c59",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\ProtocolFlightRecorder.java"
+          },
+          {
+            "sha256": "959dba5297d8e7e9cf3ef4e7528bc974eb2f02e25c62180a3d01ad4786dff1af",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\RenderCosts.java"
+          },
+          {
+            "sha256": "c9f97d9667bb1b42dba41ed298ca66ae24f616acb98c11a638357eba22a283f5",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\RotatingCsv.java"
+          },
+          {
+            "sha256": "f3013debe6740a3b395f7501b8e4442012d5ea97d6fab3df7b37247c526900a9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\SceneChange.java"
+          },
+          {
+            "sha256": "05056691f2c923a1fe97d09c1f697b98cfd25dca9ce286d39868e5afc95fe9e1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\SlowFrameCsv.java"
+          },
+          {
+            "sha256": "9640a0d23969384979b036b885ceb9a3f5404c6ccb015ae951985637100e02d8",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\diagnostics\\SpatialLightingDiagnostics.java"
+          },
+          {
+            "sha256": "b9c28a6eced2be2c5e1ab9ae369ccc1a981b80e1ca1ef991d09ea0f314be36d0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\FrameTimings.java"
+          },
+          {
+            "sha256": "eadb931cf2e5073b423098625c8e130216ba6c8ebf5cb92d8bbe50112fcab227",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\BlockLightIndex.java"
+          },
+          {
+            "sha256": "6560e404d9b10e73abc2609f8b12a5d3ed4bd2c12e30ffa45b6a5cd9612cf03f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\BlockLightTimeline.java"
+          },
+          {
+            "sha256": "4ae0254624182012b4f74de864bab573370eb69195410f5cc0b10ad8db2a9fa0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\BlockParticleSource.java"
+          },
+          {
+            "sha256": "45a7c6db769eef833a40169c1d2693e22ace18f6f51a31375d6f821f578259f7",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\ClientBlockLights.java"
+          },
+          {
+            "sha256": "e58fb847a9ed40d70e8252e0257bdecfd0911f4e142831aa42dda57672c643ab",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\ClientDynamicLights.java"
+          },
+          {
+            "sha256": "4604f20dc1fd6381810410bc890335f925a0c4169ad53e8735564dd9fcad0945",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\DynamicLightBuffer.java"
+          },
+          {
+            "sha256": "0a128b6b45972ae284f41f46f6710097a6d62115beac5b619ea9ff4cba6409ec",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\EmissionColors.java"
+          },
+          {
+            "sha256": "1ed8da204fd21e280bf4505fd2c08a97428dc175e9b6edc40c82e520e1e2c1a5",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\EmissionLayer.java"
+          },
+          {
+            "sha256": "bfbde282c33c883298183444846642ac842b922892b6d36b8544c754b5007700",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\EmissionMaterials.java"
+          },
+          {
+            "sha256": "82dbdc2973c8151575d967c2fbb80b0a0dd115245c35c1331881d20d6a9ed69b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\EntityLightState.java"
+          },
+          {
+            "sha256": "3651d268987a39a5eaa4edda6be294147a0a919ee644b679af4dc5c823123735",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\EntityLightStates.java"
+          },
+          {
+            "sha256": "4a5c49ceb24df0807046c0d653c7574ce9e487a6b6cba2cde151eaef35819f43",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\IntrinsicLightProbe.java"
+          },
+          {
+            "sha256": "ec6e3d905347196e508d0cd997c6527492a1e288d4f3925e1bbf8491177607eb",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\LightSources.java"
+          },
+          {
+            "sha256": "5af71d1779f12ae49218952123d9802585801bb91de2a6e6bdd1294573621801",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\LightTransition.java"
+          },
+          {
+            "sha256": "8341d96dfa63c7ab3863ae53c72ed74515a2c9a8425c0a140f6ee7d013f5226d",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\LightVolumes.java"
+          },
+          {
+            "sha256": "08eedd4683a50a8194a561eb43c5f19634de966c7b2abf6283638733a2ec77e8",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\ParticleColorAccess.java"
+          },
+          {
+            "sha256": "d610a1ac5f7fdd5f287c70d6043dc86f70bafc44b12fa32692b8bc47ab608445",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\ParticleEmission.java"
+          },
+          {
+            "sha256": "a5374507f2650182f12ad34b82a316aef419d66bb64a50b8c0fea12aa4e40cbd",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\ParticleEmitter.java"
+          },
+          {
+            "sha256": "4e5fb8a6455a07c677706e9083de181aa85a1cc808b19539ca0078ef787acbf4",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\SectionLightLinks.java"
+          },
+          {
+            "sha256": "e90eeb72cbd8b3cf50aecd0d45d87b361310e4c0eb1a4dcd753c1c3ec553a82f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\lighting\\SignLights.java"
+          },
+          {
+            "sha256": "5c22ed8114e2505bda4b3ac3f549d3f90a5b5803d2c6f71a012340f3cca1062d",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\MCVulkanRTClient.java"
+          },
+          {
+            "sha256": "6724504932de4dffeb7c8dd7f7bcced36be48d22de3e895e1ed84da489c781a9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\ClippedMediumGeometry.java"
+          },
+          {
+            "sha256": "79b28f5c3b3e9ab637bc3a9217561ec9a2f2efc2eefb2ac726870bff4da6d77b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\LegacyOpticalBudget.java"
+          },
+          {
+            "sha256": "bbe259f7432f7b64d722e3580c946c2c7ee8d4d29978c7fb3982817d5373f2f1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\MediumGeometry.java"
+          },
+          {
+            "sha256": "3da73dce10aced32cb4fdca879f16d435b0001d011447bbc0d675fbf86397c59",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\MediumProfile.java"
+          },
+          {
+            "sha256": "136469eb35225e8e71970e8377bece73d6c6ebfb42730868fee3ae1405101688",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\MediumScene.java"
+          },
+          {
+            "sha256": "46114568294a5fc9aa04c09309b8bccd959db9bc819fe0077700f60f0d9e8d77",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\medium\\MediumWorld.java"
+          },
+          {
+            "sha256": "9750e738ed0f659eac5dd30433b4a2fae20ab60df156daf0cf42db2ef3c1fc1d",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\BlockEmissionMixin.java"
+          },
+          {
+            "sha256": "e90972b67bb73c79091757b691fd7c224f7fbe5a62332f8b2d534472dcc74643",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\BlockParticleSourceMixin.java"
+          },
+          {
+            "sha256": "36653ac5622e2650c76a4e4cfb7e101031a61572bdb067e5dcda814f9a5357f1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\BlockTintCaptureMixin.java"
+          },
+          {
+            "sha256": "c9f4ce75b2e84ef1e7eff35858cf41b89e2f607528dd1b350ce08fcf07dd3a61",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\BreezeEmissionMixin.java"
+          },
+          {
+            "sha256": "d9092c0cccc2c9ded385b48dc43ee12126f2375a134d36b867efd6decb6aa2e1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\BufferBuilderAccess.java"
+          },
+          {
+            "sha256": "e4c6e003ea7db9a49d6c079998a2a02c52abf3b08ca3d63715c0c5c3b5303731",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\CompiledTerrainMixin.java"
+          },
+          {
+            "sha256": "81691c3c58a8d2b55ff010cd2f7d937172eba8664c0c504a7853cceb11ca458b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\DynamicTextureMixin.java"
+          },
+          {
+            "sha256": "5c8123cb0e76a5e8dcdfe8a0370f891edbd64165ba8832d7c845287f9d225bae",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EnergyEmissionMixin.java"
+          },
+          {
+            "sha256": "deba5453e033e4853df88fa3886035cf83cd31ff64b68138d0355be4a5f7eba6",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EntityLightAccess.java"
+          },
+          {
+            "sha256": "0887301cee38d8a0508c1553c755c83af58029f22c29f4502e10c0958d5b8b1a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EntityLightExtractionMixin.java"
+          },
+          {
+            "sha256": "d4af4d0f33989ca890e2328f9951d94394e9bc56630953a02791b60e6df47b75",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EntityLightMixin.java"
+          },
+          {
+            "sha256": "e1807fa09f788091430c71f99e050191dcca41a210f7a5aa52ecd4a6cf2c9ff9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EntityLightStateMixin.java"
+          },
+          {
+            "sha256": "1c0f447c8ff5bf02641477f813d3d51122c8c531688f4a0f0835c220da70b2f0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\EyesEmissionMixin.java"
+          },
+          {
+            "sha256": "a34fa620f4d4b2c2c5e4bdec38ea1e246a182779a0871969bacb8f177318a4cb",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\FeatureDrawMixin.java"
+          },
+          {
+            "sha256": "ae8f6f127222e94f0d8821c8c7354822c88ea7c35c8ceb0bb75b9e5e0e3cce9a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\FeatureGroupMixin.java"
+          },
+          {
+            "sha256": "5e1da9cbce9db55bb42b151b5aa192f7c2023492003d7802ab7663e3851371fd",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\FrameTimingsMixin.java"
+          },
+          {
+            "sha256": "2bd8cf5e6cca0e664d3889d4b31e19b72d1f52a5461a4d5e838621ce309ca2ef",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\GlDrawDiagnosticsMixin.java"
+          },
+          {
+            "sha256": "2330ca5cd07edd13740bb951c13b46cfe57e2466da95bdd361c327c4e7abeaa6",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\GlRenderPassAccess.java"
+          },
+          {
+            "sha256": "b1f6e4a30d89991186b0e0faa899e7bb88763cf171029096844d2f98a0eb2c8e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\IndigoAlbedoMixin.java"
+          },
+          {
+            "sha256": "b3493025fa7e6a9c6a14dc37dd7bc8340a97f57371a53a36bbdd0899220537b4",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\IndigoQuadAlbedoMixin.java"
+          },
+          {
+            "sha256": "b0beb55eb2ad19cb2fd3d6927a3d851170b9768e2de65773ad39f78c64001bb9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ItemEmissionAccess.java"
+          },
+          {
+            "sha256": "dda8bd136b50b08aaee84f5915ffd48546965f60720689b20e47b25a34423603",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\LightmapCaptureMixin.java"
+          },
+          {
+            "sha256": "46ac0800b3a9cfb8219c8c3779d94f03b941665d64c2d24aa787a1fbabd8d649",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\LightmapMixin.java"
+          },
+          {
+            "sha256": "614363412289a91129302c25e26da5c8915cd2771ce8294d5582a64dd061d6f9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\LightningAccess.java"
+          },
+          {
+            "sha256": "92397dfcedbd6f6bf2daf3d0ba09d89d50bd6606f3d0b84d907f535e18c88e2c",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\LivingEmissionMixin.java"
+          },
+          {
+            "sha256": "0a80c7d1d418bef69a647ab96e31f61581ab92b588a9100001a48d0154e8c98a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\LivingLayersAccess.java"
+          },
+          {
+            "sha256": "4a1c01c5889780d8e9eb933274b6e8fad0b0b277b1615d960f9282dc0c0420a5",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ModelPartCaptureMixin.java"
+          },
+          {
+            "sha256": "b2b84427ba3e8b1cd80cf45181cf5710b7324c58c1790ce0525f9c4baafb71cc",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ParticleColorMixin.java"
+          },
+          {
+            "sha256": "eed5ce347666893ff083ab28401485e8e6991e0d3e31f1659a76aae7d3035614",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ParticleEngineAccess.java"
+          },
+          {
+            "sha256": "fef9ba1cd44c868a3176ecfb6ebb8bf15a7d63cdc80704bc9d9fdda041e5a3c3",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ParticleGroupAccess.java"
+          },
+          {
+            "sha256": "fad9c1e2d44fc40f769477e48c0acbdd4d771ce8c0dca24e9d88eec229ea231b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ParticleLightMixin.java"
+          },
+          {
+            "sha256": "45c666047e5cfb471c073ff8bf08df3a2fd491f3438ad06817eaca27f97ac78d",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ParticleSourceMixin.java"
+          },
+          {
+            "sha256": "ee4f509f577dcacfcf3ac2a8461113294941523477908ee10d11560dea4e44e0",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ProjectionMixin.java"
+          },
+          {
+            "sha256": "ccc0a62360e2ec38fc524afb250bfbee7cc636410cd187f38a06b2b18d900eda",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\RenderCostGameMixin.java"
+          },
+          {
+            "sha256": "3df14cbda5745b349e22794bf4ae787d8cf276d0097996be7a29a51716f823b9",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\RenderSetupAccess.java"
+          },
+          {
+            "sha256": "a91722409ed683fa7b97e67bb6ac9aa68c1ecf70e825a6402cc2079d72f08c69",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\RenderTypeAccess.java"
+          },
+          {
+            "sha256": "f68d371350e595b9e0e7d88328529541950bfb389cfa8728d16a1b518f8cdb45",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\SectionAlbedoMixin.java"
+          },
+          {
+            "sha256": "8f2f02875dd09deb49b5008a8799f49c53a0c2f66db291a07bb25d053e30b703",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\SpriteAnimationClock.java"
+          },
+          {
+            "sha256": "f8b0833ebe736648c2e7a26886981bcbe974d2126a15d6080abf7e60fd970109",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\SpriteAnimationFrame.java"
+          },
+          {
+            "sha256": "5ae5191eb8b60d8a4f0690e02b43db7183589d0aa099b4c759e58b18efc88a16",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\SpriteAnimationMixin.java"
+          },
+          {
+            "sha256": "9b01c15d880703b58edab63a06a94007206b6dfed0739676836c8c3302c102cc",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\SpriteImageAccess.java"
+          },
+          {
+            "sha256": "6889a972e2d0513184e1bde02b320e05070a4086cece23a77f62aa879a28fb2f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\StagedFeatureCaptureMixin.java"
+          },
+          {
+            "sha256": "e60f13667e7b7599149973d59058e70dc4c285b494c1588e74466d99155f82a1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainAlbedoBuilderMixin.java"
+          },
+          {
+            "sha256": "25698bb90d31167740dc2ffa2ef9f76de8ed0ece0a1e5eda8e7731eb57ca3573",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainAlbedoMeshMixin.java"
+          },
+          {
+            "sha256": "a0adb84b93294a920e8600fcd64413b81140ec209ca04832d4343600433b7fde",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainNormalBuilderMixin.java"
+          },
+          {
+            "sha256": "b2ffc15ded132cdb0f2b99d3b3a0d21b5df15fdb1317cf418670373ef80da3dc",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainPassMixin.java"
+          },
+          {
+            "sha256": "d7986cea9cbde28a12aee692f6922d59a3d6294bfd9f7c36a74ab3b71a842525",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainSectionLifecycleMixin.java"
+          },
+          {
+            "sha256": "e2b184a1deda0dafc830e1d315c1b316aa0d650552ef45fc20ca1cc5881709cd",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TerrainSelectionMixin.java"
+          },
+          {
+            "sha256": "78178a51e9becd9d5d774a901be32d6e670fff69f230e47c9bd4d0251887a13f",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TextureAtlasAccessor.java"
+          },
+          {
+            "sha256": "15346e29f77a5f3109235fea4a097e13e99f49a76c84ae94d720342a5d0c7661",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\TextureBindingAccess.java"
+          },
+          {
+            "sha256": "b671f2ce5cc48862a1f9838b93ee7e6330a20b05bc256f940311b08cdf1b08af",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\ViewAreaCaptureMixin.java"
+          },
+          {
+            "sha256": "89ce6f46a72197bea1c37655ef92c257c4332c3098c72d0055a5dbe8226a320e",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\WorldBackgroundMixin.java"
+          },
+          {
+            "sha256": "51c18b7e7a146ad8d655b87bf937084aa6b76d388580457520325e67544df34b",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\mixin\\WorldSolidMixin.java"
+          },
+          {
+            "sha256": "442b30e8c2574d40a7546048510d167218d82cbbfbfdca6f150243f55e3a4412",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\FeatureScene.java"
+          },
+          {
+            "sha256": "48b35810e86067de2213df157fe2da0f1a7bdd0a0bb1266e26d3602c5a86ebc1",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\FrameDelivery.java"
+          },
+          {
+            "sha256": "444a9057a944ca1bd2481cdfb729888dc6eccd0dd9c439e2ff5906ce94dce748",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\FrameWait.java"
+          },
+          {
+            "sha256": "086aba26719992cb294fe659319d41ee45ba8942f3c2612114bb02ffecf71d47",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\LightingOptions.java"
+          },
+          {
+            "sha256": "7b7af4e7562cc17bc290c93b0220f6d27d725dec47a8b0fc27ca04252b838ca3",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\LightingOwner.java"
+          },
+          {
+            "sha256": "998043ee5c5da1fbd0a407610bc1e27b72a96bad98a04ab1ed75bb9f3b96e1ac",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\LightingQuality.java"
+          },
+          {
+            "sha256": "fd89c7b5f3691959cd870a0e92ac7f85f3c84f333932efd84c81da98e0e87771",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\LightUploadRange.java"
+          },
+          {
+            "sha256": "769c83caae14bcc611952db84af425218dceea2f4ea663822680e28413365636",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\MeshConverter.java"
+          },
+          {
+            "sha256": "d1d515b776ef5d203ea66ece3f5ee75e172d859d775d986a8a6ade6505007d51",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\MinecraftScene.java"
+          },
+          {
+            "sha256": "48ebeadd539a1c43b6909306f22e7b7ded0c493ff96b58fb0d56540814f43876",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\ShadowSampling.java"
+          },
+          {
+            "sha256": "6fd7cdd2028b5e32c38bdfc9b0f240fe320f75ad039b1b1654debdd9cfb5d740",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\ShadowShaders.java"
+          },
+          {
+            "sha256": "f63ab62e786be7273226a117b0855590c661316b295d6c3258b40796788c2993",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\SparseLightingPublisher.java"
+          },
+          {
+            "sha256": "dfdf52361e973f384e9ce4cb1c91a43711f30ef8d9f64f4e670b4230fbc00044",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\SurfaceVisibility.java"
+          },
+          {
+            "sha256": "10d4aea3e1643fdf5931dbf28d7d2656bf075161dbb9024718ea13d432eb2868",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\renderer\\TerrainRenderer.java"
+          },
+          {
+            "sha256": "22b5cf59901a395943cbdbe6096fc4bc38b6bc7cb9227c274cfd7115001e2ae8",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\RenderGpuTimingEvent.java"
+          },
+          {
+            "sha256": "b026c710eaf48cc37b6a827c1e9c4d8b6ef31d210d82ab11b11747d378e6d9ef",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\RenderPhaseEvent.java"
+          },
+          {
+            "sha256": "94004a8d6b19193f7afd1bdf08843b7cf18cb93b0fd33020ced88251a3d254be",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\RenderStatus.java"
+          },
+          {
+            "sha256": "2e477a39d6e04ce8265a1d3dc4033e8a29b53032b8b0d8fa5def779fa5040d7a",
+            "path": "src\\main\\java\\top\\ceroxe\\mcvulkanrt\\StatusHud.java"
+          },
+          {
+            "sha256": "44795ed2c20ee9dca8d78f09b471f019f929568b4c659084766900b2a1279746",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\lang\\en_us.json"
+          },
+          {
+            "sha256": "0bda3f4d33650e0245498286cf3b56b442b9b5888bedfc4377e9cc1de8f9ecbd",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\lang\\zh_cn.json"
+          },
+          {
+            "sha256": "7bbef669e388a3058be29dd3e962c5e3507bb4d2527aebf0c270f20d3a192eb7",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_medium_coefficients.glsl"
+          },
+          {
+            "sha256": "6f73eb87a8db0802f28fe50cd37c70c5440256c1df9cee534f9a696d9afc1296",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_medium.glsl"
+          },
+          {
+            "sha256": "c2d0b1c9ba32db3c84e0a41c9389b6dfccb5f72532b74b984eda40e81dd89300",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_optics.glsl"
+          },
+          {
+            "sha256": "78c8e1973121d599822c9f1a20570ae68bfbbcb9e13f0b498b7a7458553b0621",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_options.glsl"
+          },
+          {
+            "sha256": "96cbb9141cb614d716042dab8500c8bd55fe7675e33a97f4600f5a3f65110849",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_payload.glsl"
+          },
+          {
+            "sha256": "c2bf91410e38add98e4fbd78fbf2ca5a723f8287873c72df2e78f97a57fbdbc4",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_shadow.rahit"
+          },
+          {
+            "sha256": "591fdcd7208e2475f0fb1077b2ce5212fe0255f9b7766b9b91aad4cdea706a82",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_shadow.rchit"
+          },
+          {
+            "sha256": "60b70cb3d2194dcf6031d4d89f662f1df344854ad60e0b758d1bb1ed2cfca824",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_shadow.rgen"
+          },
+          {
+            "sha256": "935242963a93d403f4b476e4eb47c0dffc87a071b6f40322ce5c94567ff75fff",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_shadow.rmiss"
+          },
+          {
+            "sha256": "7ce9c51450fa204316bfc02119c060e944f43d6bb822e26715f8e5e76000e39d",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\rt\\terrain_surfaces.glsl"
+          },
+          {
+            "sha256": "184da3dcfddfbf65d90618ad0165bb94c3f42981076d44b00b774329b0cd77f6",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\shaders\\core\\native_lighting.fsh"
+          },
+          {
+            "sha256": "817f987154af849e5f793e959651cb23297645a3dcdc1e0cc5567a01a51f20c8",
+            "path": "src\\main\\resources\\assets\\mcvulkanrt\\shaders\\core\\terrain_shadow.fsh"
+          },
+          {
+            "sha256": "1342f4ecf915ce321cf5b89c5662063afe65757c85f45835bade77985c4f399e",
+            "path": "src\\main\\resources\\fabric.mod.json"
+          },
+          {
+            "sha256": "42e0344873cf9fb9bffab08ae0b74f9be47b8385a70cd3f474f2c39f2267ccd9",
+            "path": "src\\main\\resources\\mcvulkanrt-renderer.properties"
+          },
+          {
+            "sha256": "49d57e132c7a92f49acccf3d58cba5d401caa5d0522fbe6acbf4e9320ea5004e",
+            "path": "src\\main\\resources\\mcvulkanrt.mixins.json"
+          },
+          {
+            "sha256": "f80ecfbce8a84a5b4c1c59dc5a9f0ee9cf5a989c9fba3a9486ee874f7595a454",
+            "path": "src\\main\\resources\\META-INF\\LICENSES\\NVIDIA-NIS-MIT.txt"
+          },
+          {
+            "sha256": "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe",
+            "path": "src\\main\\resources\\META-INF\\LICENSES\\NVIDIA-Reflex-SDK.txt"
+          },
+          {
+            "sha256": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294",
+            "path": "src\\main\\resources\\META-INF\\LICENSES\\NVIDIA-RTX-SDK.txt"
+          },
+          {
+            "sha256": "761da8984706f86d23c9f9174348ab44d9ff422c9b33b31e2de4a8b5a30563c1",
+            "path": "src\\main\\resources\\META-INF\\LICENSES\\RTRendererAPI-Apache-2.0.txt"
+          }
+        ],
+        "arguments": [
+          "runClientGameTest",
+          "-PterrainBenchmark",
+          "-PcostLevel=deep",
+          "-PbenchmarkWidth=2560",
+          "-PbenchmarkHeight=1600",
+          "-Prenderer_version=7.2.0-rc.6",
+          "--no-daemon",
+          "--offline",
+          "--console=plain",
+          "--init-script",
+          "<local-root>\\code\\MCVulkanRT\\tools\\renderer-repositories.init.gradle"
+        ],
+        "benchmark": "benchmark/api-7.2.0-rc.6-mc-gi1-budget-deep-m1",
+        "indirectSamplesOverride": null,
+        "rendererVersion": "7.2.0-rc.6",
+        "absoluteFpsEligible": true,
+        "asyncLighting": true,
+        "java": "C:\\Program Files\\Java\\graalvm-jdk-25.0.5.0.2+1.1\\bin\\java.exe",
+        "diagnostics": "<local-root>\\code\\MCVulkanRT\\build\\renderer-audit\\7.2.0-rc.6\\mc-gi1-budget-deep-m1\\diagnostics",
+        "javaToolOptions": " -Dfile.encoding=UTF-8 -Dmcvulkanrt.asyncLighting=true -Dmcvulkanrt.batchLighting=true -XX:CICompilerCount=2 -Dmcvulkanrt.benchmarkOutput=benchmark/api-7.2.0-rc.6-mc-gi1-budget-deep-m1 -Dmcvulkanrt.benchmarkWatchdog=true -Dmcvulkanrt.costDiagnosticDir=<local-root>\\code\\MCVulkanRT\\build\\renderer-audit\\7.2.0-rc.6\\mc-gi1-budget-deep-m1\\diagnostics",
+        "startedUtc": "2026-11-06T07:36:19.2597237Z",
+        "mode": "deep",
+        "compilerCount": 2,
+        "sparseQueryControls": {
+          "disableChannelExecutor": null,
+          "disableRegions": null,
+          "disableNodeBounds": null
+        },
+        "busyGpuAuthorized": false,
+        "hidden": true,
+        "batchLighting": true,
+        "runTag": "mc-gi1-budget-deep-m1",
+        "modules": [
+          {
+            "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-api\\7.2.0-rc.6\\renderer-api-7.2.0-rc.6.jar",
+            "module": "renderer-api",
+            "sha256": "56c006d6d24a9e0164c636ac62859e60a657f663e35dc8409864c5e53b386f4d"
+          },
+          {
+            "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-core\\7.2.0-rc.6\\renderer-core-7.2.0-rc.6.jar",
+            "module": "renderer-core",
+            "sha256": "a2e59ce9b4f84846827b3b0c255101fda9945e27d1379c38123c8129c55f3a69"
+          },
+          {
+            "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-nvidia\\7.2.0-rc.6\\renderer-nvidia-7.2.0-rc.6.jar",
+            "module": "renderer-nvidia",
+            "sha256": "9649650d40fed62bb064fb75334cf1017453e71a41bdb94c44c26468d030eddd"
+          },
+          {
+            "path": "D:\\.m2\\repository\\top\\ceroxe\\rt\\renderer-rtxpt\\7.2.0-rc.6\\renderer-rtxpt-7.2.0-rc.6.jar",
+            "module": "renderer-rtxpt",
+            "sha256": "6de8253afdc2e6e30b19fa24667ab668313ba36ec3dde0e52befdbb83ea145b0"
+          }
+        ],
+        "nativeControls": true,
+        "signalReuse": false
+      },
+      "completed": true,
+      "benchmark_windows": {
+        "dynamic-motion-rt": {
+          "interval_ms": {
+            "samples": 1680,
+            "mean": 8.937372023809523,
+            "p50": 6.6526,
+            "p95": 21.5096,
+            "p99": 35.86,
+            "maximum": 66.7385
+          },
+          "raw_fps": 111.88971403852936,
+          "stalls": {
+            "16.7": 142,
+            "25": 57,
+            "33": 23,
+            "50": 1,
+            "100": 0
+          },
+          "details": [
+            "dynamic-motion-rt",
+            "start=Position[x=0.5, y=101.0, z=112.5, yaw=135.0, pitch=45.0], end=Position[x=-41.26771134806708, y=79.0, z=-120.2487253625197, yaw=207.00165, pitch=38.0], distanceBlocks=236",
+            "frames=1680, seconds=15.015, FPS=111.89, meanMs=8.937, p50Ms=6.653, p95Ms=21.510, p99Ms=35.860, p999Ms=49.305, maxMs=66.739, RTms=5.186, active=1680, waiting=0, fallback=0, loadedChunks=617..745, RTSections=972..2081, >16.7ms=142, >25ms=57, >33ms=22, >50ms=1, longestSlowRun=9, unexpectedFrames=0, traced=1681, reused=0"
+          ]
+        },
+        "ridge-2560x1600-rt": {
+          "interval_ms": {
+            "samples": 1126,
+            "mean": 7.142560301953819,
+            "p50": 6.3753,
+            "p95": 11.3738,
+            "p99": 11.9973,
+            "maximum": 20.5975
+          },
+          "raw_fps": 140.00581832350144,
+          "stalls": {
+            "16.7": 1,
+            "25": 0,
+            "33": 0,
+            "50": 0,
+            "100": 0
+          },
+          "details": [
+            "ridge-2560x1600-rt",
+            "complete=true, meshes=1597, triangles=1076744, vertices=2153488, media=Statistics[sections=0, interfaces=0, triangles=0, profiles=1, cachedCells=0, pending=0, ownedArrayBytes=0]",
+            "frames=1126, seconds=8.043, FPS=140.01, meanMs=7.143, p50Ms=6.375, p95Ms=11.374, p99Ms=11.997, p999Ms=16.297, maxMs=20.598, RTms=2.352, active=1126, waiting=0, fallback=0, loadedChunks=759..759, RTSections=1597..1597, >16.7ms=1, >25ms=0, >33ms=0, >50ms=0, longestSlowRun=1, unexpectedFrames=0, traced=1127, reused=0"
+          ]
+        },
+        "valley-2560x1600-rt": {
+          "interval_ms": {
+            "samples": 1077,
+            "mean": 7.435992850510678,
+            "p50": 6.718,
+            "p95": 11.7003,
+            "p99": 14.2759,
+            "maximum": 16.1799
+          },
+          "raw_fps": 134.48103301112286,
+          "stalls": {
+            "16.7": 0,
+            "25": 0,
+            "33": 0,
+            "50": 0,
+            "100": 0
+          },
+          "details": [
+            "valley-2560x1600-rt",
+            "complete=true, meshes=717, triangles=547110, vertices=1094220, media=Statistics[sections=0, interfaces=0, triangles=0, profiles=1, cachedCells=0, pending=0, ownedArrayBytes=0]",
+            "frames=1077, seconds=8.009, FPS=134.48, meanMs=7.436, p50Ms=6.718, p95Ms=11.700, p99Ms=14.276, p999Ms=16.117, maxMs=16.180, RTms=3.055, active=1077, waiting=0, fallback=0, loadedChunks=637..637, RTSections=717..717, >16.7ms=0, >25ms=0, >33ms=0, >50ms=0, longestSlowRun=0, unexpectedFrames=0, traced=1078, reused=0"
+          ]
+        }
+      },
+      "absolute_fps_gain_claim_allowed": true,
+      "caveat": "Initial GPU <=10%; sequential runs still require matching inputs and carry scheduling variance.",
+      "submission_count": 5782,
+      "accepted_count": 5661,
+      "failed_or_incomplete": 121,
+      "regular_submit_ms": {
+        "samples": 5657,
+        "mean": 2.0134672617995406,
+        "p50": 1.3936,
+        "p95": 5.96,
+        "p99": 13.2687,
+        "maximum": 50.3329
+      },
+      "update_submit_ms": {
+        "samples": 1051,
+        "mean": 4.561149381541389,
+        "p50": 2.7895,
+        "p95": 12.5909,
+        "p99": 19.7656,
+        "maximum": 50.3329
+      },
+      "initial_submit_ms": {
+        "samples": 4,
+        "mean": 1989.18715,
+        "p50": 1801.9681,
+        "p95": 2241.6626,
+        "p99": 2241.6626,
+        "maximum": 2241.6626
+      },
+      "native_owner_stages": {
+        "STAGING_RECORD": {
+          "inclusive_ms": {
+            "samples": 41262,
+            "mean": 0.0010140952934903787,
+            "p50": 0.0005,
+            "p95": 0.0035,
+            "p99": 0.0067,
+            "maximum": 0.1251
+          },
+          "self_total_ms": 41.8436,
+          "submit_self_share_percent": 1.361039333449953,
+          "items": 41262,
+          "bytes": 240343432,
+          "by_reason": {
+            "0": 41262
+          }
+        },
+        "STAGING_ACQUIRE": {
+          "inclusive_ms": {
+            "samples": 41571,
+            "mean": 0.00040126289961752186,
+            "p50": 0.0002,
+            "p95": 0.0011,
+            "p99": 0.0019,
+            "maximum": 0.9032
+          },
+          "self_total_ms": 12.5094,
+          "submit_self_share_percent": 0.4068910284454215,
+          "items": 41281,
+          "bytes": 242758008,
+          "by_reason": {
+            "0": 41571
+          }
+        },
+        "STAGING_COPY": {
+          "inclusive_ms": {
+            "samples": 41260,
+            "mean": 0.000708797867183713,
+            "p50": 0.0003,
+            "p95": 0.003,
+            "p99": 0.0073,
+            "maximum": 0.7157
+          },
+          "self_total_ms": 29.245,
+          "submit_self_share_percent": 0.9512469124727287,
+          "items": 41260,
+          "bytes": 240343160,
+          "by_reason": {
+            "0": 41260
+          }
+        },
+        "STAGING_BARRIER": {
+          "inclusive_ms": {
+            "samples": 41261,
+            "mean": 0.0007264050798574925,
+            "p50": 0.0002,
+            "p95": 0.0032,
+            "p99": 0.0064,
+            "maximum": 0.2208
+          },
+          "self_total_ms": 29.9722,
+          "submit_self_share_percent": 0.9749004175077832,
+          "items": 41261,
+          "bytes": 240343368,
+          "by_reason": {
+            "0": 41261
+          }
+        },
+        "SPARSE_UPLOAD": {
+          "inclusive_ms": {
+            "samples": 606,
+            "mean": 0.13050115511551155,
+            "p50": 0.0565,
+            "p95": 0.2901,
+            "p99": 0.9056,
+            "maximum": 20.6879
+          },
+          "self_total_ms": 33.4185,
+          "submit_self_share_percent": 1.0869976045296594,
+          "items": 5315,
+          "bytes": 6593728,
+          "by_reason": {
+            "512": 606
+          }
+        },
+        "FRAME": {
+          "inclusive_ms": {
+            "samples": 2015,
+            "mean": 1.295802828784119,
+            "p50": 1.1911,
+            "p95": 2.1437,
+            "p99": 3.0658,
+            "maximum": 29.7814
+          },
+          "self_total_ms": 2392.87,
+          "submit_self_share_percent": 77.8324568113735,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2015
+          }
+        },
+        "SUBMIT": {
+          "inclusive_ms": {
+            "samples": 2015,
+            "mean": 1.525749776674938,
+            "p50": 1.3111,
+            "p95": 2.8551,
+            "p99": 5.0696,
+            "maximum": 50.3329
+          },
+          "self_total_ms": 78.3217,
+          "submit_self_share_percent": 2.547556002893326,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2015
+          }
+        },
+        "COMPLETION_POLL": {
+          "inclusive_ms": {
+            "samples": 2637,
+            "mean": 0.0035910125142207053,
+            "p50": 0.0032,
+            "p95": 0.0071,
+            "p99": 0.0105,
+            "maximum": 0.298
+          },
+          "self_total_ms": 9.4695,
+          "submit_self_share_percent": 0.3080127419271843,
+          "items": 1250,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2637
+          }
+        },
+        "RESOURCE_RETIREMENT": {
+          "inclusive_ms": {
+            "samples": 4336,
+            "mean": 0.002021909594095941,
+            "p50": 0.0003,
+            "p95": 0.0101,
+            "p99": 0.0206,
+            "maximum": 0.3384
+          },
+          "self_total_ms": 5.3211,
+          "submit_self_share_percent": 0.17307847310509958,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 4336
+          }
+        },
+        "SUBMIT_VALIDATION": {
+          "inclusive_ms": {
+            "samples": 2012,
+            "mean": 0.042628330019880714,
+            "p50": 0.0382,
+            "p95": 0.0756,
+            "p99": 0.1339,
+            "maximum": 0.601
+          },
+          "self_total_ms": 85.7682,
+          "submit_self_share_percent": 2.7897669837012646,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2012
+          }
+        },
+        "TRANSLATION": {
+          "inclusive_ms": {
+            "samples": 2012,
+            "mean": 0.026274055666003975,
+            "p50": 0.0012,
+            "p95": 0.2154,
+            "p99": 0.3378,
+            "maximum": 0.5575
+          },
+          "self_total_ms": 52.8634,
+          "submit_self_share_percent": 1.719478407687155,
+          "items": 3444421,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2012
+          }
+        },
+        "SPARSE_QUERY_PREPARATION": {
+          "inclusive_ms": {
+            "samples": 604,
+            "mean": 0.011755629139072849,
+            "p50": 0.0048,
+            "p95": 0.0108,
+            "p99": 0.0195,
+            "maximum": 2.487
+          },
+          "self_total_ms": 7.1004,
+          "submit_self_share_percent": 0.23095344767725637,
+          "items": 92199,
+          "bytes": 0,
+          "by_reason": {
+            "0": 604
+          }
+        },
+        "SPARSE_HASH_ERASE": {
+          "inclusive_ms": {
+            "samples": 604,
+            "mean": 0.002240562913907285,
+            "p50": 0.0003,
+            "p95": 0.0013,
+            "p99": 0.0062,
+            "maximum": 1.074
+          },
+          "self_total_ms": 1.3533,
+          "submit_self_share_percent": 0.04401854835525196,
+          "items": 12928,
+          "bytes": 0,
+          "by_reason": {
+            "0": 604
+          }
+        },
+        "SPARSE_HASH_RECOVER": {
+          "inclusive_ms": {
+            "samples": 604,
+            "mean": 0.00025165562913907286,
+            "p50": 0.0002,
+            "p95": 0.0005,
+            "p99": 0.0007,
+            "maximum": 0.0014
+          },
+          "self_total_ms": 0.152,
+          "submit_self_share_percent": 0.004944076960022388,
+          "items": 1750,
+          "bytes": 0,
+          "by_reason": {
+            "0": 604
+          }
+        },
+        "SPARSE_REGION_PUBLISH": {
+          "inclusive_ms": {
+            "samples": 604,
+            "mean": 0.006330463576158941,
+            "p50": 0.0006,
+            "p95": 0.0281,
+            "p99": 0.0806,
+            "maximum": 1.4155
+          },
+          "self_total_ms": 3.6716,
+          "submit_self_share_percent": 0.11942548004222503,
+          "items": 11178,
+          "bytes": 0,
+          "by_reason": {
+            "0": 604
+          }
+        },
+        "SPARSE_REGIONS": {
+          "inclusive_ms": {
+            "samples": 604,
+            "mean": 0.03948211920529802,
+            "p50": 0.0095,
+            "p95": 0.0987,
+            "p99": 0.3636,
+            "maximum": 9.2805
+          },
+          "self_total_ms": 18.6703,
+          "submit_self_share_percent": 0.6072855267546449,
+          "items": 604,
+          "bytes": 0,
+          "by_reason": {
+            "0": 604
+          }
+        },
+        "ATTRIBUTE_PREPARATION": {
+          "inclusive_ms": {
+            "samples": 2013,
+            "mean": 0.005207153502235469,
+            "p50": 0.0032,
+            "p95": 0.0064,
+            "p99": 0.0601,
+            "maximum": 0.6832
+          },
+          "self_total_ms": 9.2989,
+          "submit_self_share_percent": 0.3024636660760013,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2013
+          }
+        },
+        "LIGHTING_POLICY": {
+          "inclusive_ms": {
+            "samples": 2013,
+            "mean": 0.008849279682066568,
+            "p50": 0.0075,
+            "p95": 0.0153,
+            "p99": 0.0279,
+            "maximum": 0.2595
+          },
+          "self_total_ms": 17.8136,
+          "submit_self_share_percent": 0.5794197982569397,
+          "items": 2013,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2013
+          }
+        },
+        "ACCELERATION": {
+          "inclusive_ms": {
+            "samples": 2347,
+            "mean": 0.008073455475074563,
+            "p50": 0.0035,
+            "p95": 0.0076,
+            "p99": 0.1517,
+            "maximum": 1.6131
+          },
+          "self_total_ms": 11.2371,
+          "submit_self_share_percent": 0.3655071526807078,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 2347
+          }
+        },
+        "RESOURCE_PLAN": {
+          "inclusive_ms": {
+            "samples": 3156,
+            "mean": 0.00018475918884664134,
+            "p50": 0.0002,
+            "p95": 0.0003,
+            "p99": 0.0005,
+            "maximum": 0.0074
+          },
+          "self_total_ms": 0.5831,
+          "submit_self_share_percent": 0.018966389969664835,
+          "items": 2866,
+          "bytes": 8234048,
+          "by_reason": {
+            "256": 1372,
+            "96": 833,
+            "64": 540,
+            "0": 311,
+            "4": 21,
+            "128": 79
+          }
+        },
+        "IMPORT": {
+          "inclusive_ms": {
+            "samples": 311,
+            "mean": 0.05429131832797427,
+            "p50": 0.0358,
+            "p95": 0.263,
+            "p99": 0.348,
+            "maximum": 0.4811
+          },
+          "self_total_ms": 14.2334,
+          "submit_self_share_percent": 0.4629672697551491,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 311
+          }
+        },
+        "COMMAND_ACQUIRE": {
+          "inclusive_ms": {
+            "samples": 311,
+            "mean": 0.001340192926045016,
+            "p50": 0.0009,
+            "p95": 0.0013,
+            "p99": 0.0017,
+            "maximum": 0.1305
+          },
+          "self_total_ms": 0.4168,
+          "submit_self_share_percent": 0.013557179453535077,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 311
+          }
+        },
+        "TEXTURE_UPLOAD": {
+          "inclusive_ms": {
+            "samples": 1372,
+            "mean": 0.01129810495626822,
+            "p50": 0.0035,
+            "p95": 0.0409,
+            "p99": 0.0558,
+            "maximum": 0.4961
+          },
+          "self_total_ms": 15.0672,
+          "submit_self_share_percent": 0.49008813402664037,
+          "items": 1372,
+          "bytes": 1705984,
+          "by_reason": {
+            "256": 1372
+          }
+        },
+        "UPLOAD": {
+          "inclusive_ms": {
+            "samples": 311,
+            "mean": 0.10851286173633441,
+            "p50": 0.0872,
+            "p95": 0.1496,
+            "p99": 0.3631,
+            "maximum": 3.4575
+          },
+          "self_total_ms": 13.8878,
+          "submit_self_share_percent": 0.45172600003551927,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 311
+          }
+        },
+        "RESOURCE_INDEX": {
+          "inclusive_ms": {
+            "samples": 353,
+            "mean": 0.17518668555240793,
+            "p50": 0.0537,
+            "p95": 0.327,
+            "p99": 2.901,
+            "maximum": 3.982
+          },
+          "self_total_ms": 61.274,
+          "submit_self_share_percent": 1.99304849768692,
+          "items": 23658,
+          "bytes": 0,
+          "by_reason": {
+            "0": 332,
+            "4": 21
+          }
+        },
+        "PREPARATION": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.14975288461538463,
+            "p50": 0.045,
+            "p95": 0.8831,
+            "p99": 2.5086,
+            "maximum": 3.4307
+          },
+          "self_total_ms": 5.8615,
+          "submit_self_share_percent": 0.1906559677708634,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "MATERIALS": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.042340705128205126,
+            "p50": 0.0269,
+            "p95": 0.2134,
+            "p99": 0.3132,
+            "maximum": 0.7672
+          },
+          "self_total_ms": 13.2103,
+          "submit_self_share_percent": 0.4296890780591037,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "COMMAND_SUBMIT": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.09588173076923076,
+            "p50": 0.0889,
+            "p95": 0.1513,
+            "p99": 0.1817,
+            "maximum": 1.4458
+          },
+          "self_total_ms": 29.9151,
+          "submit_self_share_percent": 0.9730431359655641,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "SHARED_PUBLISH": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.10353589743589743,
+            "p50": 0.0965,
+            "p95": 0.1607,
+            "p99": 0.1998,
+            "maximum": 1.455
+          },
+          "self_total_ms": 2.3881,
+          "submit_self_share_percent": 0.0776773038699307,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "RESOURCE_STAGING": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.6106820512820513,
+            "p50": 0.4634,
+            "p95": 1.8711,
+            "p99": 4.0687,
+            "maximum": 5.2079
+          },
+          "self_total_ms": 3.5227,
+          "submit_self_share_percent": 0.1145822362307294,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "RESOURCES": {
+          "inclusive_ms": {
+            "samples": 312,
+            "mean": 0.615988141025641,
+            "p50": 0.4688,
+            "p95": 1.8753,
+            "p99": 4.0737,
+            "maximum": 5.2145
+          },
+          "self_total_ms": 1.6555,
+          "submit_self_share_percent": 0.053848153995507006,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 312
+          }
+        },
+        "RECLAIM_ENQUEUE": {
+          "inclusive_ms": {
+            "samples": 313,
+            "mean": 0.0051779552715654955,
+            "p50": 0.0045,
+            "p95": 0.0083,
+            "p99": 0.0302,
+            "maximum": 0.0531
+          },
+          "self_total_ms": 1.6207,
+          "submit_self_share_percent": 0.05271622058623872,
+          "items": 313,
+          "bytes": 0,
+          "by_reason": {
+            "0": 313
+          }
+        },
+        "DEFAULT_BUFFER_ALLOCATE": {
+          "inclusive_ms": {
+            "samples": 50,
+            "mean": 0.026847999999999997,
+            "p50": 0.0005,
+            "p95": 0.0011,
+            "p99": 1.3135,
+            "maximum": 1.3135
+          },
+          "self_total_ms": 0.0311,
+          "submit_self_share_percent": 0.001011584167478265,
+          "items": 50,
+          "bytes": 5289008,
+          "by_reason": {
+            "2": 49,
+            "0": 1
+          }
+        },
+        "RESOURCE_PREBUILD": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.017885714285714286,
+            "p50": 0.0186,
+            "p95": 0.024,
+            "p99": 0.0242,
+            "maximum": 0.0242
+          },
+          "self_total_ms": 0.364,
+          "submit_self_share_percent": 0.011839763246369404,
+          "items": 21,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "ALLOCATION_INFO": {
+          "inclusive_ms": {
+            "samples": 30,
+            "mean": 0.015896666666666667,
+            "p50": 0.0206,
+            "p95": 0.0288,
+            "p99": 0.036,
+            "maximum": 0.036
+          },
+          "self_total_ms": 0.4769,
+          "submit_self_share_percent": 0.015512041462070244,
+          "items": 30,
+          "bytes": 0,
+          "by_reason": {
+            "0": 30
+          }
+        },
+        "DESCRIPTOR_ALLOCATE": {
+          "inclusive_ms": {
+            "samples": 22,
+            "mean": 0.010295454545454545,
+            "p50": 0.011,
+            "p95": 0.0146,
+            "p99": 0.0157,
+            "maximum": 0.0157
+          },
+          "self_total_ms": 0.2265,
+          "submit_self_share_percent": 0.007367325206875468,
+          "items": 35,
+          "bytes": 0,
+          "by_reason": {
+            "0": 13,
+            "256": 9
+          }
+        },
+        "PLACED_BIND": {
+          "inclusive_ms": {
+            "samples": 35,
+            "mean": 0.025894285714285713,
+            "p50": 0.031,
+            "p95": 0.0571,
+            "p99": 0.0571,
+            "maximum": 0.0571
+          },
+          "self_total_ms": 0.7638,
+          "submit_self_share_percent": 0.024843986724112508,
+          "items": 49,
+          "bytes": 0,
+          "by_reason": {
+            "0": 35
+          }
+        },
+        "PAYLOAD_PACK": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.0034999999999999996,
+            "p50": 0.0033,
+            "p95": 0.0069,
+            "p99": 0.0073,
+            "maximum": 0.0073
+          },
+          "self_total_ms": 0.0735,
+          "submit_self_share_percent": 0.002390721424747668,
+          "items": 80368,
+          "bytes": 2411040,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "BUFFER_UPLOAD": {
+          "inclusive_ms": {
+            "samples": 93,
+            "mean": 0.0061258064516129035,
+            "p50": 0.0045,
+            "p95": 0.0145,
+            "p99": 0.023,
+            "maximum": 0.023
+          },
+          "self_total_ms": 0.3484,
+          "submit_self_share_percent": 0.011332344821525,
+          "items": 55234,
+          "bytes": 3155736,
+          "by_reason": {
+            "0": 20,
+            "4": 73
+          }
+        },
+        "SCENE_GRAPH_REFRESH": {
+          "inclusive_ms": {
+            "samples": 42,
+            "mean": 0.7839666666666667,
+            "p50": 0.4545,
+            "p95": 1.7615,
+            "p99": 1.8259,
+            "maximum": 1.8259
+          },
+          "self_total_ms": 32.9266,
+          "submit_self_share_percent": 1.0709976607360077,
+          "items": 76039,
+          "bytes": 0,
+          "by_reason": {
+            "0": 42
+          }
+        },
+        "SCENE_MESH_PREPARATION": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.014014285714285715,
+            "p50": 0.0012,
+            "p95": 0.0488,
+            "p99": 0.0509,
+            "maximum": 0.0509
+          },
+          "self_total_ms": 0.2943,
+          "submit_self_share_percent": 0.009572643745622297,
+          "items": 11021,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "SCENE_MATERIAL_ROWS": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.0074380952380952384,
+            "p50": 0.0003,
+            "p95": 0.0305,
+            "p99": 0.0608,
+            "maximum": 0.0608
+          },
+          "self_total_ms": 0.0104,
+          "submit_self_share_percent": 0.0003382789498962687,
+          "items": 17,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "SCENE_GEOMETRY_ROWS": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.08378571428571428,
+            "p50": 0.0019,
+            "p95": 0.3182,
+            "p99": 0.3458,
+            "maximum": 0.3458
+          },
+          "self_total_ms": 1.7595,
+          "submit_self_share_percent": 0.0572309434944697,
+          "items": 11021,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "SCENE_INSTANCE_ROWS": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.04475238095238095,
+            "p50": 0.0011,
+            "p95": 0.1452,
+            "p99": 0.1508,
+            "maximum": 0.1508
+          },
+          "self_total_ms": 0.9398,
+          "submit_self_share_percent": 0.03056870741466474,
+          "items": 12616,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "SCENE_TABLE_UPLOAD": {
+          "inclusive_ms": {
+            "samples": 48,
+            "mean": 0.10116041666666666,
+            "p50": 0.009,
+            "p95": 0.6864,
+            "p99": 0.914,
+            "maximum": 0.914
+          },
+          "self_total_ms": 1.7992,
+          "submit_self_share_percent": 0.05852225833205448,
+          "items": 55196,
+          "bytes": 4140560,
+          "by_reason": {
+            "0": 48
+          }
+        },
+        "BLAS_BUILD": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.06981904761904761,
+            "p50": 0.0529,
+            "p95": 0.0649,
+            "p99": 0.4385,
+            "maximum": 0.4385
+          },
+          "self_total_ms": 1.4662,
+          "submit_self_share_percent": 0.047690826570952805,
+          "items": 40184,
+          "bytes": 3342336,
+          "by_reason": {
+            "4": 21
+          }
+        },
+        "POOL_ACQUIRE": {
+          "inclusive_ms": {
+            "samples": 42,
+            "mean": 0.001873809523809524,
+            "p50": 0.0004,
+            "p95": 0.0056,
+            "p99": 0.0077,
+            "maximum": 0.0077
+          },
+          "self_total_ms": 0.0494,
+          "submit_self_share_percent": 0.0016068250120072761,
+          "items": 63,
+          "bytes": 27197440,
+          "by_reason": {
+            "516": 21,
+            "0": 21
+          }
+        },
+        "INDEX_REBUILD": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.039428571428571424,
+            "p50": 0.0295,
+            "p95": 0.0485,
+            "p99": 0.2194,
+            "maximum": 0.2194
+          },
+          "self_total_ms": 0.828,
+          "submit_self_share_percent": 0.026932208703279854,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "ATTRIBUTE_VALIDATION": {
+          "inclusive_ms": {
+            "samples": 20,
+            "mean": 0.059155,
+            "p50": 0.0482,
+            "p95": 0.0799,
+            "p99": 0.2206,
+            "maximum": 0.2206
+          },
+          "self_total_ms": 1.1831,
+          "submit_self_share_percent": 0.038482483232911105,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 20
+          }
+        },
+        "SCENE_FULL_REFRESH": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.1937761904761905,
+            "p50": 0.1853,
+            "p95": 0.25,
+            "p99": 0.329,
+            "maximum": 0.329
+          },
+          "self_total_ms": 3.8343,
+          "submit_self_share_percent": 0.1247175939987753,
+          "items": 37821,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "SDK_TLAS_UPLOAD": {
+          "inclusive_ms": {
+            "samples": 21,
+            "mean": 0.4138523809523809,
+            "p50": 0.371,
+            "p95": 0.5427,
+            "p99": 0.5576,
+            "maximum": 0.5576
+          },
+          "self_total_ms": 8.4133,
+          "submit_self_share_percent": 0.27365791241944976,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 21
+          }
+        },
+        "CALLER": {
+          "inclusive_ms": {
+            "samples": 44,
+            "mean": 0.03307954545454545,
+            "p50": 0.0148,
+            "p95": 0.0972,
+            "p99": 0.1878,
+            "maximum": 0.1878
+          },
+          "self_total_ms": 1.4555,
+          "submit_self_share_percent": 0.04734278957442492,
+          "items": 15948,
+          "bytes": 0,
+          "by_reason": {
+            "0": 44
+          }
+        },
+        "MESSAGE_PUMP": {
+          "inclusive_ms": {
+            "samples": 43,
+            "mean": 0.002332558139534884,
+            "p50": 0.001,
+            "p95": 0.0133,
+            "p99": 0.0192,
+            "maximum": 0.0192
+          },
+          "self_total_ms": 0.1003,
+          "submit_self_share_percent": 0.0032624402571726683,
+          "items": 0,
+          "bytes": 0,
+          "by_reason": {
+            "0": 43
+          }
+        },
+        "TASK_WAIT": {
+          "inclusive_ms": {
+            "samples": 44,
+            "mean": 0.049306818181818174,
+            "p50": 0.0383,
+            "p95": 0.1142,
+            "p99": 0.1719,
+            "maximum": 0.1719
+          },
+          "self_total_ms": 2.0692,
+          "submit_self_share_percent": 0.06730450030051531,
+          "items": 79630,
+          "bytes": 0,
+          "by_reason": {
+            "0": 44
+          }
+        },
+        "DISPATCH": {
+          "inclusive_ms": {
+            "samples": 44,
+            "mean": 0.09875681818181818,
+            "p50": 0.0759,
+            "p95": 0.1818,
+            "p99": 0.2516,
+            "maximum": 0.2516
+          },
+          "self_total_ms": 0.7203,
+          "submit_self_share_percent": 0.02342906996252715,
+          "items": 79630,
+          "bytes": 0,
+          "by_reason": {
+            "0": 44
+          }
+        },
+        "INSTANCE_CACHE": {
+          "inclusive_ms": {
+            "samples": 22,
+            "mean": 0.05767272727272727,
+            "p50": 0.057,
+            "p95": 0.0849,
+            "p99": 0.0911,
+            "maximum": 0.0911
+          },
+          "self_total_ms": 0.0223,
+          "submit_self_share_percent": 0.0007253481329506531,
+          "items": 39815,
+          "bytes": 0,
+          "by_reason": {
+            "0": 22
+          }
+        },
+        "POOL_EVICT": {
+          "inclusive_ms": {
+            "samples": 10,
+            "mean": 0.00293,
+            "p50": 0.003,
+            "p95": 0.0043,
+            "p99": 0.0043,
+            "maximum": 0.0043
+          },
+          "self_total_ms": 0.0293,
+          "submit_self_share_percent": 0.0009530358876885263,
+          "items": 10,
+          "bytes": 786432,
+          "by_reason": {
+            "0": 10
+          }
+        },
+        "DIAGNOSTIC_MUTEX_WAIT": {
+          "inclusive_ms": {
+            "samples": 36,
+            "mean": 0.3759277777777778,
+            "p50": 0.333,
+            "p95": 0.7206,
+            "p99": 0.7909,
+            "maximum": 0.7909
+          },
+          "self_total_ms": 13.5334,
+          "submit_self_share_percent": 0.4401984942813619,
+          "items": 1203,
+          "bytes": 0,
+          "by_reason": {
+            "1": 14,
+            "2": 15,
+            "4": 7
+          }
+        },
+        "SCENE_MATERIAL_PREPARE": {
+          "inclusive_ms": {
+            "samples": 17,
+            "mean": 0.008576470588235295,
+            "p50": 0.0064,
+            "p95": 0.0366,
+            "p99": 0.0366,
+            "maximum": 0.0366
+          },
+          "self_total_ms": 0.0392,
+          "submit_self_share_percent": 0.0012750514265320897,
+          "items": 17,
+          "bytes": 3536,
+          "by_reason": {
+            "512": 17
+          }
+        },
+        "STAGING_ALLOCATE": {
+          "inclusive_ms": {
+            "samples": 9,
+            "mean": 0.5047444444444444,
+            "p50": 0.5219,
+            "p95": 0.8499,
+            "p99": 0.8499,
+            "maximum": 0.8499
+          },
+          "self_total_ms": 4.5427,
+          "submit_self_share_percent": 0.14775959477824807,
+          "items": 9,
+          "bytes": 1630208,
+          "by_reason": {
+            "0": 9
+          }
+        },
+        "STAGING_MAP": {
+          "inclusive_ms": {
+            "samples": 9,
+            "mean": 0.006955555555555556,
+            "p50": 0.0049,
+            "p95": 0.0178,
+            "p99": 0.0178,
+            "maximum": 0.0178
+          },
+          "self_total_ms": 0.0626,
+          "submit_self_share_percent": 0.0020361790637986946,
+          "items": 9,
+          "bytes": 1630208,
+          "by_reason": {
+            "0": 9
+          }
+        },
+        "TEXTURE_ALLOCATE": {
+          "inclusive_ms": {
+            "samples": 9,
+            "mean": 0.3931222222222222,
+            "p50": 0.327,
+            "p95": 1.0518,
+            "p99": 1.0518,
+            "maximum": 1.0518
+          },
+          "self_total_ms": 3.5381,
+          "submit_self_share_percent": 0.11508314929115272,
+          "items": 9,
+          "bytes": 12288,
+          "by_reason": {
+            "1280": 9
+          }
+        },
+        "DEFAULT_BUFFER_COMMITTED": {
+          "inclusive_ms": {
+            "samples": 1,
+            "mean": 1.3079,
+            "p50": 1.3079,
+            "p95": 1.3079,
+            "p99": 1.3079,
+            "maximum": 1.3079
+          },
+          "self_total_ms": 1.3079,
+          "submit_self_share_percent": 0.04254183063166634,
+          "items": 1,
+          "bytes": 48,
+          "by_reason": {
+            "3": 1
+          }
+        },
+        "DEFAULT_BUFFER_POST_CREATE": {
+          "inclusive_ms": {
+            "samples": 1,
+            "mean": 0.0034,
+            "p50": 0.0034,
+            "p95": 0.0034,
+            "p99": 0.0034,
+            "maximum": 0.0034
+          },
+          "self_total_ms": 0.0034,
+          "submit_self_share_percent": 0.00011059119515839553,
+          "items": 1,
+          "bytes": 48,
+          "by_reason": {
+            "3": 1
+          }
+        },
+        "TLAS_ALLOCATE": {
+          "inclusive_ms": {
+            "samples": 1,
+            "mean": 0.0434,
+            "p50": 0.0434,
+            "p95": 0.0434,
+            "p99": 0.0434,
+            "maximum": 0.0434
+          },
+          "self_total_ms": 0.0424,
+          "submit_self_share_percent": 0.0013791372572694034,
+          "items": 1,
+          "bytes": 655360,
+          "by_reason": {
+            "1028": 1
+          }
+        }
+      },
+      "host_stages_ms": {
+        "FRAME": {
+          "samples": 5654,
+          "mean": 8.230034877962504,
+          "p50": 6.6632,
+          "p95": 13.6569,
+          "p99": 27.3305,
+          "maximum": 771.6038
+        },
+        "GAME_RENDER": {
+          "samples": 5654,
+          "mean": 6.552666625397948,
+          "p50": 5.0344,
+          "p95": 12.2073,
+          "p99": 22.4453,
+          "maximum": 60.4324
+        },
+        "LEVEL_RENDER": {
+          "samples": 5654,
+          "mean": 4.2171493279094445,
+          "p50": 3.4692,
+          "p95": 10.1427,
+          "p99": 21.4968,
+          "maximum": 60.075
+        },
+        "HAND_RENDER": {
+          "samples": 5654,
+          "mean": 0.00011712062256809338,
+          "p50": 0.0001,
+          "p95": 0.0002,
+          "p99": 0.0003,
+          "maximum": 0.002
+        },
+        "BRIDGE": {
+          "samples": 5654,
+          "mean": 2.2573230279448175,
+          "p50": 1.5537,
+          "p95": 6.9145,
+          "p99": 14.8798,
+          "maximum": 54.7156
+        },
+        "WORLD_RT": {
+          "samples": 5654,
+          "mean": 0.542876211531659,
+          "p50": 0.2385,
+          "p95": 1.3461,
+          "p99": 4.2128,
+          "maximum": 17.2063
+        },
+        "ATLAS": {
+          "samples": 5654,
+          "mean": 0.0723447293951185,
+          "p50": 0.0081,
+          "p95": 0.06,
+          "p99": 2.0664,
+          "maximum": 13.3117
+        },
+        "PRESENT_PREPARE": {
+          "samples": 5654,
+          "mean": 0.034537955429784224,
+          "p50": 0.0311,
+          "p95": 0.0583,
+          "p99": 0.0983,
+          "maximum": 0.3538
+        },
+        "SCENE_SYNC": {
+          "samples": 5654,
+          "mean": 0.04258585072515033,
+          "p50": 0.0073,
+          "p95": 0.0645,
+          "p99": 0.9411,
+          "maximum": 9.6205
+        },
+        "TERRAIN_SYNC": {
+          "samples": 5654,
+          "mean": 0.031121807569862048,
+          "p50": 0.0005,
+          "p95": 0.0073,
+          "p99": 0.9136,
+          "maximum": 9.4891
+        },
+        "FEATURE_SYNC": {
+          "samples": 5654,
+          "mean": 0.0013037849310222852,
+          "p50": 0.0012,
+          "p95": 0.0026,
+          "p99": 0.0036,
+          "maximum": 0.0825
+        },
+        "ATLAS_PUBLISH": {
+          "samples": 5654,
+          "mean": 0.002462168376370711,
+          "p50": 0.0008,
+          "p95": 0.0094,
+          "p99": 0.0247,
+          "maximum": 0.1141
+        },
+        "SCENE_APPLY": {
+          "samples": 5654,
+          "mean": 0.0005445525291828794,
+          "p50": 0.0003,
+          "p95": 0.0011,
+          "p99": 0.0046,
+          "maximum": 0.1208
+        },
+        "BLOCK_LIGHTS": {
+          "samples": 5654,
+          "mean": 0.267403431199151,
+          "p50": 0.0066,
+          "p95": 0.8393,
+          "p99": 1.1052,
+          "maximum": 17.0322
+        },
+        "DYNAMIC_LIGHTS": {
+          "samples": 5654,
+          "mean": 0.09859761230986912,
+          "p50": 0.0838,
+          "p95": 0.2024,
+          "p99": 0.3974,
+          "maximum": 0.8439
+        },
+        "REQUEST_BUILD": {
+          "samples": 5654,
+          "mean": 0.01192025114962858,
+          "p50": 0.0103,
+          "p95": 0.0239,
+          "p99": 0.0425,
+          "maximum": 0.2873
+        },
+        "GPU_WAIT": {
+          "samples": 5654,
+          "mean": 0.26789824902723736,
+          "p50": 0.2469,
+          "p95": 0.4413,
+          "p99": 0.5819,
+          "maximum": 8.8724
+        },
+        "EXTERNAL_COPY": {
+          "samples": 5654,
+          "mean": 0.11678807923593916,
+          "p50": 0.1047,
+          "p95": 0.1984,
+          "p99": 0.277,
+          "maximum": 8.6212
+        },
+        "NATIVE_COPY": {
+          "samples": 5654,
+          "mean": 0.041662964273081006,
+          "p50": 0.0373,
+          "p95": 0.076,
+          "p99": 0.1093,
+          "maximum": 0.2292
+        },
+        "COMPOSITE_DRAW": {
+          "samples": 5654,
+          "mean": 0.04959191722674213,
+          "p50": 0.045,
+          "p95": 0.0857,
+          "p99": 0.1194,
+          "maximum": 0.5416
+        },
+        "GL_READY_ENQUEUE": {
+          "samples": 5654,
+          "mean": 0.013447311637778563,
+          "p50": 0.0105,
+          "p95": 0.0212,
+          "p99": 0.0344,
+          "maximum": 8.4223
+        },
+        "GL_COMPLETION_SIGNAL": {
+          "samples": 5654,
+          "mean": 0.028197789175804736,
+          "p50": 0.0261,
+          "p95": 0.0541,
+          "p99": 0.0799,
+          "maximum": 0.2663
+        },
+        "GL_FLUSH": {
+          "samples": 5654,
+          "mean": 0.0020825079589671027,
+          "p50": 0.0018,
+          "p95": 0.0037,
+          "p99": 0.0049,
+          "maximum": 0.1058
+        },
+        "API_JOIN": {
+          "samples": 5654,
+          "mean": 1.8904589140431551,
+          "p50": 1.2037,
+          "p95": 6.2947,
+          "p99": 14.105,
+          "maximum": 54.2478
+        },
+        "API_DISPATCH": {
+          "samples": 5654,
+          "mean": 0.007153484258931729,
+          "p50": 0.0064,
+          "p95": 0.0116,
+          "p99": 0.0204,
+          "maximum": 0.1058
+        },
+        "IMAGE_IMPORT": {
+          "samples": 3,
+          "mean": 0.21926666666666664,
+          "p50": 0.2047,
+          "p95": 0.258,
+          "p99": 0.258,
+          "maximum": 0.258
+        },
+        "DIAGNOSTIC_STATE": {
+          "samples": 176,
+          "mean": 2.763101136363636,
+          "p50": 2.5243,
+          "p95": 5.0314,
+          "p99": 5.7383,
+          "maximum": 7.6391
+        },
+        "MESH_CONVERT": {
+          "samples": 224,
+          "mean": 0.36198258928571425,
+          "p50": 0.2014,
+          "p95": 1.1761,
+          "p99": 1.5088,
+          "maximum": 2.2401
+        }
+      },
+      "gpu_scopes_ms": {
+        "NativeLightingFrameFull": {
+          "samples": 5639,
+          "mean": 5.89169947579358,
+          "p50": 5.79984,
+          "p95": 7.593504,
+          "p99": 11.588448,
+          "maximum": 33.304896
+        },
+        "Skinned BLAS Updates": {
+          "samples": 5639,
+          "mean": 0.0024950125908849087,
+          "p50": 0.0016,
+          "p95": 0.003104,
+          "p99": 0.003488,
+          "maximum": 1.65184
+        },
+        "NativeLightingUpload": {
+          "samples": 5639,
+          "mean": 0.005749530058521014,
+          "p50": 0.001632,
+          "p95": 0.022496,
+          "p99": 0.05392,
+          "maximum": 1.647808
+        },
+        "NativeLightingDispatch": {
+          "samples": 5639,
+          "mean": 2.085248170242951,
+          "p50": 1.638112,
+          "p95": 3.437952,
+          "p99": 3.736768,
+          "maximum": 4.751712
+        },
+        "NativeDiffuseGiDLSSRR": {
+          "samples": 5639,
+          "mean": 3.1166044192232665,
+          "p50": 3.09792,
+          "p95": 3.624128,
+          "p99": 3.99152,
+          "maximum": 18.572288
+        },
+        "SharedSignalCopy": {
+          "samples": 5639,
+          "mean": 0.03064556978187622,
+          "p50": 0.030368,
+          "p95": 0.034144,
+          "p99": 0.037024,
+          "maximum": 0.15456
+        },
+        "ResourceBlasBuild": {
+          "samples": 1647,
+          "mean": 0.034226516089860354,
+          "p50": 0.000256,
+          "p95": 0.217056,
+          "p99": 0.2992,
+          "maximum": 1.500192
+        },
+        "TLAS Update": {
+          "samples": 232,
+          "mean": 0.17254551724137931,
+          "p50": 0.174528,
+          "p95": 0.212192,
+          "p99": 0.225792,
+          "maximum": 0.3152
+        }
+      },
+      "snapshots": {
+        "rtxpt-arena.csv": {
+          "1": {
+            "first": {
+              "session": "1",
+              "poll": "1",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "134217728",
+              "leased_bytes": "100204544",
+              "peak_leased_bytes": "100204544",
+              "free_bytes": "34013184",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "8",
+              "heap_create_ns": "5701500",
+              "reservations": "2",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "0",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "32826600",
+              "buffer_capacity_bytes": "32964608",
+              "evictions": "0",
+              "preparations": "2",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "0"
+            },
+            "last": {
+              "session": "1",
+              "poll": "45",
+              "host_sequence": "1483",
+              "host_revision": "719",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "150994944",
+              "leased_bytes": "101187584",
+              "peak_leased_bytes": "101187584",
+              "free_bytes": "49807360",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "9",
+              "heap_create_ns": "6452000",
+              "reservations": "4",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "2",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "33037320",
+              "buffer_capacity_bytes": "33181696",
+              "evictions": "0",
+              "preparations": "3",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "2"
+            }
+          },
+          "2": {
+            "first": {
+              "session": "2",
+              "poll": "46",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "184549376",
+              "leased_bytes": "135921664",
+              "peak_leased_bytes": "135921664",
+              "free_bytes": "48627712",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "11",
+              "heap_create_ns": "9008500",
+              "reservations": "2",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "0",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "43972080",
+              "buffer_capacity_bytes": "44179456",
+              "evictions": "0",
+              "preparations": "2",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "0"
+            },
+            "last": {
+              "session": "2",
+              "poll": "134",
+              "host_sequence": "2650",
+              "host_revision": "1460",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "352321536",
+              "leased_bytes": "304873472",
+              "peak_leased_bytes": "313131008",
+              "free_bytes": "47448064",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "21",
+              "heap_create_ns": "16340300",
+              "reservations": "221",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "537",
+              "buffer_pool_hits": "18",
+              "blas_pool_hits": "30",
+              "payload_bytes": "110464320",
+              "buffer_capacity_bytes": "112480256",
+              "evictions": "443",
+              "preparations": "214",
+              "pool_rejections": "0",
+              "pooled_buffers": "3",
+              "pooled_blases": "64"
+            }
+          },
+          "3": {
+            "first": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "318767104",
+              "leased_bytes": "270860288",
+              "peak_leased_bytes": "270860288",
+              "free_bytes": "47906816",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "19",
+              "heap_create_ns": "10189000",
+              "reservations": "2",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "0",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "84625440",
+              "buffer_capacity_bytes": "84967424",
+              "evictions": "0",
+              "preparations": "2",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "0"
+            },
+            "last": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "318767104",
+              "leased_bytes": "270860288",
+              "peak_leased_bytes": "270860288",
+              "free_bytes": "47906816",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "19",
+              "heap_create_ns": "10189000",
+              "reservations": "2",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "0",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "84625440",
+              "buffer_capacity_bytes": "84967424",
+              "evictions": "0",
+              "preparations": "2",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "0"
+            }
+          },
+          "4": {
+            "first": {
+              "session": "4",
+              "poll": "136",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "251658240",
+              "leased_bytes": "207224832",
+              "peak_leased_bytes": "207224832",
+              "free_bytes": "44433408",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "15",
+              "heap_create_ns": "8477300",
+              "reservations": "2",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "0",
+              "buffer_pool_hits": "0",
+              "blas_pool_hits": "0",
+              "payload_bytes": "64603680",
+              "buffer_capacity_bytes": "64847872",
+              "evictions": "0",
+              "preparations": "2",
+              "pool_rejections": "0",
+              "pooled_buffers": "0",
+              "pooled_blases": "0"
+            },
+            "last": {
+              "session": "4",
+              "poll": "180",
+              "host_sequence": "1527",
+              "host_revision": "551",
+              "budget_bytes": "2147483648",
+              "heap_bytes": "251658240",
+              "leased_bytes": "211681280",
+              "peak_leased_bytes": "211681280",
+              "free_bytes": "39976960",
+              "largest_free_bytes": "16777216",
+              "heap_creates": "15",
+              "heap_create_ns": "8477300",
+              "reservations": "14",
+              "deferrals": "1",
+              "capacity_rejections": "0",
+              "recycle_attempts": "11",
+              "buffer_pool_hits": "3",
+              "blas_pool_hits": "0",
+              "payload_bytes": "65991360",
+              "buffer_capacity_bytes": "66334720",
+              "evictions": "0",
+              "preparations": "13",
+              "pool_rejections": "0",
+              "pooled_buffers": "3",
+              "pooled_blases": "11"
+            }
+          }
+        },
+        "rtxpt-lighting.csv": {
+          "1": {
+            "first": {
+              "session": "1",
+              "poll": "1",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "work_available": "true",
+              "work_sequence": "1",
+              "work_revision": "1",
+              "primary_rays": "1024000",
+              "receivers": "909681",
+              "shadow_rays": "619350",
+              "bounce_rays": "909681",
+              "source_nodes": "435378",
+              "source_candidates": "35560",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "0",
+              "statistics_copies": "1",
+              "statistics_queries": "1",
+              "statistics_polls": "1",
+              "baseline_corners": "1641330",
+              "color_corners": "1641330",
+              "converted_mesh_variants": "717",
+              "layout_builds": "1",
+              "packed_corners": "1641330",
+              "instance_writes": "717",
+              "attribute_uploaded_bytes": "26308544",
+              "local_geometry_writes": "3040",
+              "sources": "16755",
+              "index_nodes": "33509",
+              "source_patches": "1",
+              "source_upserts": "16755",
+              "source_removals": "0",
+              "updated_index_nodes": "0",
+              "source_record_bytes": "1608480",
+              "source_index_bytes": "24164672",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1",
+              "beauty_frames": "0",
+              "attribute_uploads": "1",
+              "attribute_generation": "1"
+            },
+            "last": {
+              "session": "1",
+              "poll": "45",
+              "host_sequence": "1483",
+              "host_revision": "719",
+              "work_available": "true",
+              "work_sequence": "1482",
+              "work_revision": "718",
+              "primary_rays": "1024000",
+              "receivers": "909827",
+              "shadow_rays": "619552",
+              "bounce_rays": "909827",
+              "source_nodes": "437097",
+              "source_candidates": "35656",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "1483",
+              "statistics_queries": "1483",
+              "statistics_polls": "2289",
+              "baseline_corners": "1651866",
+              "color_corners": "1651866",
+              "converted_mesh_variants": "719",
+              "layout_builds": "1",
+              "packed_corners": "1651866",
+              "instance_writes": "1436",
+              "attribute_uploaded_bytes": "26500240",
+              "local_geometry_writes": "3050",
+              "sources": "16955",
+              "index_nodes": "33909",
+              "source_patches": "579",
+              "source_upserts": "19614",
+              "source_removals": "0",
+              "updated_index_nodes": "46955",
+              "source_record_bytes": "1882944",
+              "source_index_bytes": "27938304",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1483",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1483",
+              "beauty_frames": "0",
+              "attribute_uploads": "3",
+              "attribute_generation": "3"
+            }
+          },
+          "2": {
+            "first": {
+              "session": "2",
+              "poll": "46",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "work_available": "true",
+              "work_sequence": "1",
+              "work_revision": "1",
+              "primary_rays": "1024000",
+              "receivers": "925735",
+              "shadow_rays": "629707",
+              "bounce_rays": "925735",
+              "source_nodes": "547053",
+              "source_candidates": "61562",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "0",
+              "statistics_copies": "1",
+              "statistics_queries": "1",
+              "statistics_polls": "1",
+              "baseline_corners": "2198604",
+              "color_corners": "2198604",
+              "converted_mesh_variants": "972",
+              "layout_builds": "1",
+              "packed_corners": "2198604",
+              "instance_writes": "972",
+              "attribute_uploaded_bytes": "35241800",
+              "local_geometry_writes": "4129",
+              "sources": "18117",
+              "index_nodes": "36233",
+              "source_patches": "1",
+              "source_upserts": "18117",
+              "source_removals": "0",
+              "updated_index_nodes": "0",
+              "source_record_bytes": "1739232",
+              "source_index_bytes": "24339008",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1",
+              "beauty_frames": "0",
+              "attribute_uploads": "1",
+              "attribute_generation": "1"
+            },
+            "last": {
+              "session": "2",
+              "poll": "134",
+              "host_sequence": "2650",
+              "host_revision": "1460",
+              "work_available": "true",
+              "work_sequence": "2649",
+              "work_revision": "1460",
+              "primary_rays": "1024000",
+              "receivers": "973554",
+              "shadow_rays": "738538",
+              "bounce_rays": "973554",
+              "source_nodes": "3784934",
+              "source_candidates": "473624",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "2650",
+              "statistics_queries": "2650",
+              "statistics_polls": "3738",
+              "baseline_corners": "5670198",
+              "color_corners": "5566224",
+              "converted_mesh_variants": "2664",
+              "layout_builds": "1",
+              "packed_corners": "5684910",
+              "instance_writes": "40180",
+              "attribute_uploaded_bytes": "93468440",
+              "local_geometry_writes": "10809",
+              "sources": "21613",
+              "index_nodes": "43225",
+              "source_patches": "1265",
+              "source_upserts": "47056",
+              "source_removals": "21223",
+              "updated_index_nodes": "1197676",
+              "source_record_bytes": "6460800",
+              "source_index_bytes": "93028352",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "2650",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "2650",
+              "beauty_frames": "0",
+              "attribute_uploads": "225",
+              "attribute_generation": "216"
+            }
+          },
+          "3": {
+            "first": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "work_available": "false",
+              "work_sequence": "0",
+              "work_revision": "0",
+              "primary_rays": "0",
+              "receivers": "0",
+              "shadow_rays": "0",
+              "bounce_rays": "0",
+              "source_nodes": "0",
+              "source_candidates": "0",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "1",
+              "statistics_queries": "1",
+              "statistics_polls": "1",
+              "baseline_corners": "4231272",
+              "color_corners": "4231272",
+              "converted_mesh_variants": "2073",
+              "layout_builds": "1",
+              "packed_corners": "4231272",
+              "instance_writes": "2073",
+              "attribute_uploaded_bytes": "67832216",
+              "local_geometry_writes": "8191",
+              "sources": "21614",
+              "index_nodes": "43227",
+              "source_patches": "1",
+              "source_upserts": "21614",
+              "source_removals": "0",
+              "updated_index_nodes": "0",
+              "source_record_bytes": "2074944",
+              "source_index_bytes": "24786624",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1",
+              "beauty_frames": "0",
+              "attribute_uploads": "1",
+              "attribute_generation": "1"
+            },
+            "last": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "work_available": "false",
+              "work_sequence": "0",
+              "work_revision": "0",
+              "primary_rays": "0",
+              "receivers": "0",
+              "shadow_rays": "0",
+              "bounce_rays": "0",
+              "source_nodes": "0",
+              "source_candidates": "0",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "1",
+              "statistics_queries": "1",
+              "statistics_polls": "1",
+              "baseline_corners": "4231272",
+              "color_corners": "4231272",
+              "converted_mesh_variants": "2073",
+              "layout_builds": "1",
+              "packed_corners": "4231272",
+              "instance_writes": "2073",
+              "attribute_uploaded_bytes": "67832216",
+              "local_geometry_writes": "8191",
+              "sources": "21614",
+              "index_nodes": "43227",
+              "source_patches": "1",
+              "source_upserts": "21614",
+              "source_removals": "0",
+              "updated_index_nodes": "0",
+              "source_record_bytes": "2074944",
+              "source_index_bytes": "24786624",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1",
+              "beauty_frames": "0",
+              "attribute_uploads": "1",
+              "attribute_generation": "1"
+            }
+          },
+          "4": {
+            "first": {
+              "session": "4",
+              "poll": "136",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "work_available": "false",
+              "work_sequence": "0",
+              "work_revision": "0",
+              "primary_rays": "0",
+              "receivers": "0",
+              "shadow_rays": "0",
+              "bounce_rays": "0",
+              "source_nodes": "0",
+              "source_candidates": "0",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "1",
+              "statistics_queries": "1",
+              "statistics_polls": "1",
+              "baseline_corners": "3230184",
+              "color_corners": "3230184",
+              "converted_mesh_variants": "1597",
+              "layout_builds": "1",
+              "packed_corners": "3230184",
+              "instance_writes": "1597",
+              "attribute_uploaded_bytes": "51786192",
+              "local_geometry_writes": "6518",
+              "sources": "21771",
+              "index_nodes": "43541",
+              "source_patches": "1",
+              "source_upserts": "21771",
+              "source_removals": "0",
+              "updated_index_nodes": "0",
+              "source_record_bytes": "2090016",
+              "source_index_bytes": "24806720",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1",
+              "beauty_frames": "0",
+              "attribute_uploads": "1",
+              "attribute_generation": "1"
+            },
+            "last": {
+              "session": "4",
+              "poll": "180",
+              "host_sequence": "1527",
+              "host_revision": "551",
+              "work_available": "true",
+              "work_sequence": "1526",
+              "work_revision": "550",
+              "primary_rays": "1024000",
+              "receivers": "860204",
+              "shadow_rays": "792615",
+              "bounce_rays": "860204",
+              "source_nodes": "709436",
+              "source_candidates": "27125",
+              "statistics_requested": "true",
+              "statistics_effective": "true",
+              "statistics_pending": "1",
+              "statistics_copies": "1527",
+              "statistics_queries": "1527",
+              "statistics_polls": "2222",
+              "baseline_corners": "3299568",
+              "color_corners": "3299568",
+              "converted_mesh_variants": "1608",
+              "layout_builds": "1",
+              "packed_corners": "3299568",
+              "instance_writes": "3224",
+              "attribute_uploaded_bytes": "52949200",
+              "local_geometry_writes": "6573",
+              "sources": "21840",
+              "index_nodes": "43679",
+              "source_patches": "371",
+              "source_upserts": "22807",
+              "source_removals": "0",
+              "updated_index_nodes": "17473",
+              "source_record_bytes": "2189472",
+              "source_index_bytes": "25772544",
+              "capacity_growths": "1",
+              "rr_requested": "DLSS_RR",
+              "rr_actual": "DLSS_RR",
+              "rr_width": "1280",
+              "rr_height": "800",
+              "rr_frames": "1527",
+              "rr_resets": "1",
+              "rr_guides": "true",
+              "native_active": "true",
+              "grid_width": "1280",
+              "grid_height": "800",
+              "signal_mask": "3",
+              "lighting_frames": "1527",
+              "beauty_frames": "0",
+              "attribute_uploads": "12",
+              "attribute_generation": "12"
+            }
+          }
+        },
+        "rtxpt-maintenance.csv": {
+          "1": {
+            "first": {
+              "session": "1",
+              "poll": "1",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "blas_builds": "717",
+              "blas_refits": "0",
+              "tlas_builds": "1",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "0",
+              "release_wall_ns": "0"
+            },
+            "last": {
+              "session": "1",
+              "poll": "45",
+              "host_sequence": "1483",
+              "host_revision": "719",
+              "blas_builds": "719",
+              "blas_refits": "0",
+              "tlas_builds": "3",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "225",
+              "release_wall_ns": "4270800"
+            }
+          },
+          "2": {
+            "first": {
+              "session": "2",
+              "poll": "46",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "blas_builds": "972",
+              "blas_refits": "0",
+              "tlas_builds": "1",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "0",
+              "release_wall_ns": "0"
+            },
+            "last": {
+              "session": "2",
+              "poll": "134",
+              "host_sequence": "2650",
+              "host_revision": "1460",
+              "blas_builds": "2610",
+              "blas_refits": "0",
+              "tlas_builds": "223",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "1045",
+              "release_wall_ns": "18809800"
+            }
+          },
+          "3": {
+            "first": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "blas_builds": "2073",
+              "blas_refits": "0",
+              "tlas_builds": "1",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "0",
+              "release_wall_ns": "0"
+            },
+            "last": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "blas_builds": "2073",
+              "blas_refits": "0",
+              "tlas_builds": "1",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "0",
+              "release_wall_ns": "0"
+            }
+          },
+          "4": {
+            "first": {
+              "session": "4",
+              "poll": "136",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "blas_builds": "1597",
+              "blas_refits": "0",
+              "tlas_builds": "1",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "0",
+              "release_wall_ns": "0"
+            },
+            "last": {
+              "session": "4",
+              "poll": "180",
+              "host_sequence": "1527",
+              "host_revision": "551",
+              "blas_builds": "1608",
+              "blas_refits": "0",
+              "tlas_builds": "13",
+              "gpu_texture_copy_bytes": "0",
+              "release_pending": "0",
+              "release_completed": "233",
+              "release_wall_ns": "7033800"
+            }
+          }
+        },
+        "rtxpt-resources.csv": {
+          "1": {
+            "first": {
+              "session": "1",
+              "poll": "1",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "collecting": "true",
+              "validation_records_total": "3040",
+              "index_hits_total": "3040",
+              "index_failures_total": "0",
+              "geometry_visits_total": "3040",
+              "attribute_batches_total": "1",
+              "texture_upload_bytes_total": "64512",
+              "device_drains_total": "0",
+              "retired_generations_total": "0",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "32826600",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "3040",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "1",
+              "exported_mesh_variants_total": "717",
+              "affected_material_variants_total": "63",
+              "changed_textures_total": "63",
+              "built_blases_total": "717",
+              "retained_blases_total": "0",
+              "tlas_generations_total": "1",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "37892900",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2200",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "0",
+              "gpu_queue_interval_samples_total": "1",
+              "gpu_queue_interval_ns_total": "1649216"
+            },
+            "last": {
+              "session": "1",
+              "poll": "45",
+              "host_sequence": "1483",
+              "host_revision": "719",
+              "collecting": "true",
+              "validation_records_total": "3050",
+              "index_hits_total": "3050",
+              "index_failures_total": "0",
+              "geometry_visits_total": "3050",
+              "attribute_batches_total": "2",
+              "texture_upload_bytes_total": "1057792",
+              "device_drains_total": "0",
+              "retired_generations_total": "224",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "33037320",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "3771",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "225",
+              "exported_mesh_variants_total": "719",
+              "affected_material_variants_total": "1033",
+              "changed_textures_total": "1033",
+              "built_blases_total": "719",
+              "retained_blases_total": "160606",
+              "tlas_generations_total": "2",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "94574300",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2200",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "962",
+              "gpu_queue_interval_samples_total": "225",
+              "gpu_queue_interval_ns_total": "2475272"
+            }
+          },
+          "2": {
+            "first": {
+              "session": "2",
+              "poll": "46",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "collecting": "true",
+              "validation_records_total": "4129",
+              "index_hits_total": "4129",
+              "index_failures_total": "0",
+              "geometry_visits_total": "4129",
+              "attribute_batches_total": "1",
+              "texture_upload_bytes_total": "74752",
+              "device_drains_total": "0",
+              "retired_generations_total": "0",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "43972080",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "4129",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "1",
+              "exported_mesh_variants_total": "972",
+              "affected_material_variants_total": "70",
+              "changed_textures_total": "70",
+              "built_blases_total": "972",
+              "retained_blases_total": "0",
+              "tlas_generations_total": "1",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "64850000",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "1900",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "0",
+              "gpu_queue_interval_samples_total": "1",
+              "gpu_queue_interval_ns_total": "2020992"
+            },
+            "last": {
+              "session": "2",
+              "poll": "134",
+              "host_sequence": "2650",
+              "host_revision": "1460",
+              "collecting": "true",
+              "validation_records_total": "10809",
+              "index_hits_total": "10809",
+              "index_failures_total": "0",
+              "geometry_visits_total": "10809",
+              "attribute_batches_total": "213",
+              "texture_upload_bytes_total": "2672640",
+              "device_drains_total": "0",
+              "retired_generations_total": "597",
+              "pending_generations": "0",
+              "peak_pending_generations": "9",
+              "geometry_upload_bytes_total": "110464320",
+              "attribute_migration_bytes_total": "67272704",
+              "attribute_table_visits_total": "191963",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "597",
+              "exported_mesh_variants_total": "2610",
+              "affected_material_variants_total": "4492",
+              "changed_textures_total": "2160",
+              "built_blases_total": "2610",
+              "retained_blases_total": "1045627",
+              "tlas_generations_total": "222",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "687202700",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "1900",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "2074",
+              "gpu_queue_interval_samples_total": "597",
+              "gpu_queue_interval_ns_total": "56761520"
+            }
+          },
+          "3": {
+            "first": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "collecting": "true",
+              "validation_records_total": "8191",
+              "index_hits_total": "8191",
+              "index_failures_total": "0",
+              "geometry_visits_total": "8191",
+              "attribute_batches_total": "1",
+              "texture_upload_bytes_total": "71680",
+              "device_drains_total": "0",
+              "retired_generations_total": "0",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "84625440",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "8191",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "1",
+              "exported_mesh_variants_total": "2073",
+              "affected_material_variants_total": "67",
+              "changed_textures_total": "67",
+              "built_blases_total": "2073",
+              "retained_blases_total": "0",
+              "tlas_generations_total": "1",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "115997300",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2500",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "0",
+              "gpu_queue_interval_samples_total": "1",
+              "gpu_queue_interval_ns_total": "6996352"
+            },
+            "last": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "collecting": "true",
+              "validation_records_total": "8191",
+              "index_hits_total": "8191",
+              "index_failures_total": "0",
+              "geometry_visits_total": "8191",
+              "attribute_batches_total": "1",
+              "texture_upload_bytes_total": "71680",
+              "device_drains_total": "0",
+              "retired_generations_total": "0",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "84625440",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "8191",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "1",
+              "exported_mesh_variants_total": "2073",
+              "affected_material_variants_total": "67",
+              "changed_textures_total": "67",
+              "built_blases_total": "2073",
+              "retained_blases_total": "0",
+              "tlas_generations_total": "1",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "115997300",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2500",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "0",
+              "gpu_queue_interval_samples_total": "1",
+              "gpu_queue_interval_ns_total": "6996352"
+            }
+          },
+          "4": {
+            "first": {
+              "session": "4",
+              "poll": "136",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "collecting": "true",
+              "validation_records_total": "6518",
+              "index_hits_total": "6518",
+              "index_failures_total": "0",
+              "geometry_visits_total": "6518",
+              "attribute_batches_total": "1",
+              "texture_upload_bytes_total": "75776",
+              "device_drains_total": "0",
+              "retired_generations_total": "0",
+              "pending_generations": "1",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "64603680",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "6518",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "1",
+              "exported_mesh_variants_total": "1597",
+              "affected_material_variants_total": "71",
+              "changed_textures_total": "71",
+              "built_blases_total": "1597",
+              "retained_blases_total": "0",
+              "tlas_generations_total": "1",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "79681100",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2300",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "0",
+              "gpu_queue_interval_samples_total": "1",
+              "gpu_queue_interval_ns_total": "4964863"
+            },
+            "last": {
+              "session": "4",
+              "poll": "180",
+              "host_sequence": "1527",
+              "host_revision": "551",
+              "collecting": "true",
+              "validation_records_total": "6573",
+              "index_hits_total": "6573",
+              "index_failures_total": "0",
+              "geometry_visits_total": "6573",
+              "attribute_batches_total": "12",
+              "texture_upload_bytes_total": "1364992",
+              "device_drains_total": "0",
+              "retired_generations_total": "232",
+              "pending_generations": "0",
+              "peak_pending_generations": "1",
+              "geometry_upload_bytes_total": "65991360",
+              "attribute_migration_bytes_total": "0",
+              "attribute_table_visits_total": "8233",
+              "attribute_clears_total": "1",
+              "resource_batches_total": "232",
+              "exported_mesh_variants_total": "1608",
+              "affected_material_variants_total": "1108",
+              "changed_textures_total": "1108",
+              "built_blases_total": "1608",
+              "retained_blases_total": "368896",
+              "tlas_generations_total": "12",
+              "synchronization_wait_ns_total": "0",
+              "recording_ns_total": "158979300",
+              "light_index_builds_total": "1",
+              "light_index_build_ns_total": "2300",
+              "represented_lights": "1",
+              "reused_texture_allocations_total": "1028",
+              "gpu_queue_interval_samples_total": "232",
+              "gpu_queue_interval_ns_total": "8857448"
+            }
+          }
+        },
+        "rtxpt-preparation.csv": {
+          "1": {
+            "first": {
+              "session": "1",
+              "poll": "1",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "java_collecting": "true",
+              "submissions_total": "30",
+              "item_reads_total": "717",
+              "dependency_visits_total": "0",
+              "map_nodes_inspected_total": "0",
+              "model_exports_total": "1",
+              "transform_items_total": "717",
+              "attribute_instance_visits_total": "0",
+              "submit_java_allocated_bytes_total": "35271352",
+              "native_collecting": "true",
+              "native_material_visits_total": "63",
+              "native_mesh_visits_total": "717",
+              "native_index_builds_total": "2"
+            },
+            "last": {
+              "session": "1",
+              "poll": "45",
+              "host_sequence": "1483",
+              "host_revision": "719",
+              "java_collecting": "true",
+              "submissions_total": "1512",
+              "item_reads_total": "717",
+              "dependency_visits_total": "79576",
+              "map_nodes_inspected_total": "41050",
+              "model_exports_total": "1",
+              "transform_items_total": "717",
+              "attribute_instance_visits_total": "1",
+              "submit_java_allocated_bytes_total": "70115800",
+              "native_collecting": "true",
+              "native_material_visits_total": "1033",
+              "native_mesh_visits_total": "719",
+              "native_index_builds_total": "3"
+            }
+          },
+          "2": {
+            "first": {
+              "session": "2",
+              "poll": "46",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "java_collecting": "true",
+              "submissions_total": "39",
+              "item_reads_total": "972",
+              "dependency_visits_total": "0",
+              "map_nodes_inspected_total": "0",
+              "model_exports_total": "1",
+              "transform_items_total": "972",
+              "attribute_instance_visits_total": "0",
+              "submit_java_allocated_bytes_total": "40065328",
+              "native_collecting": "true",
+              "native_material_visits_total": "70",
+              "native_mesh_visits_total": "972",
+              "native_index_builds_total": "2"
+            },
+            "last": {
+              "session": "2",
+              "poll": "134",
+              "host_sequence": "2650",
+              "host_revision": "1460",
+              "java_collecting": "true",
+              "submissions_total": "2688",
+              "item_reads_total": "972",
+              "dependency_visits_total": "359413",
+              "map_nodes_inspected_total": "326780",
+              "model_exports_total": "1",
+              "transform_items_total": "972",
+              "attribute_instance_visits_total": "1692",
+              "submit_java_allocated_bytes_total": "228933624",
+              "native_collecting": "true",
+              "native_material_visits_total": "4492",
+              "native_mesh_visits_total": "2610",
+              "native_index_builds_total": "223"
+            }
+          },
+          "3": {
+            "first": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "java_collecting": "true",
+              "submissions_total": "53",
+              "item_reads_total": "2073",
+              "dependency_visits_total": "0",
+              "map_nodes_inspected_total": "0",
+              "model_exports_total": "1",
+              "transform_items_total": "2073",
+              "attribute_instance_visits_total": "0",
+              "submit_java_allocated_bytes_total": "73623720",
+              "native_collecting": "true",
+              "native_material_visits_total": "67",
+              "native_mesh_visits_total": "2073",
+              "native_index_builds_total": "2"
+            },
+            "last": {
+              "session": "3",
+              "poll": "135",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "java_collecting": "true",
+              "submissions_total": "53",
+              "item_reads_total": "2073",
+              "dependency_visits_total": "0",
+              "map_nodes_inspected_total": "0",
+              "model_exports_total": "1",
+              "transform_items_total": "2073",
+              "attribute_instance_visits_total": "0",
+              "submit_java_allocated_bytes_total": "73623720",
+              "native_collecting": "true",
+              "native_material_visits_total": "67",
+              "native_mesh_visits_total": "2073",
+              "native_index_builds_total": "2"
+            }
+          },
+          "4": {
+            "first": {
+              "session": "4",
+              "poll": "136",
+              "host_sequence": "1",
+              "host_revision": "1",
+              "java_collecting": "true",
+              "submissions_total": "3",
+              "item_reads_total": "1597",
+              "dependency_visits_total": "0",
+              "map_nodes_inspected_total": "0",
+              "model_exports_total": "1",
+              "transform_items_total": "1597",
+              "attribute_instance_visits_total": "0",
+              "submit_java_allocated_bytes_total": "57402160",
+              "native_collecting": "true",
+              "native_material_visits_total": "71",
+              "native_mesh_visits_total": "1597",
+              "native_index_builds_total": "2"
+            },
+            "last": {
+              "session": "4",
+              "poll": "180",
+              "host_sequence": "1527",
+              "host_revision": "551",
+              "java_collecting": "true",
+              "submissions_total": "1529",
+              "item_reads_total": "1597",
+              "dependency_visits_total": "136293",
+              "map_nodes_inspected_total": "67312",
+              "model_exports_total": "1",
+              "transform_items_total": "1597",
+              "attribute_instance_visits_total": "11",
+              "submit_java_allocated_bytes_total": "105221672",
+              "native_collecting": "true",
+              "native_material_visits_total": "1108",
+              "native_mesh_visits_total": "1608",
+              "native_index_builds_total": "13"
+            }
+          }
+        }
+      },
+      "scene_transaction_count": 2731,
+      "scene_totals": {
+        "mesh_upserts": 7064,
+        "instance_upserts": 6959,
+        "removals": 998,
+        "mesh_vertices": 9911744,
+        "mesh_triangles": 4955872
+      },
+      "queue_final": {
+        "consumed": "173401",
+        "published": "173401",
+        "depth": "0",
+        "high_water": "70",
+        "capacity": "256",
+        "dropped_frame": "0",
+        "dropped_gpu": "0",
+        "dropped_scene": "0",
+        "dropped_native": "0"
+      },
+      "slow_scope_groups": [
+        {
+          "session": "1",
+          "generation": "2",
+          "poll": "1",
+          "trigger_id": "28",
+          "root_scope_id": "568320",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 7,
+          "unique_scope_ids": 7,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 0.1357,
+          "native_vs_flight_scope_ids": {
+            "native": 7,
+            "flight": 7,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1033,
+          "descriptor": {
+            "session": "1",
+            "poll": "1",
+            "generation": "2",
+            "trigger_id": "28",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "568320",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "7",
+            "retained_events": "7",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "27",
+            "missed_groups": "27",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "1",
+          "generation": "2",
+          "poll": "1",
+          "trigger_id": "29",
+          "root_scope_id": "572928",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 3088,
+          "unique_scope_ids": 3088,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 51.968,
+          "native_vs_flight_scope_ids": {
+            "native": 3088,
+            "flight": 3088,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1033,
+          "descriptor": {
+            "session": "1",
+            "poll": "1",
+            "generation": "2",
+            "trigger_id": "29",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "572928",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "3088",
+            "retained_events": "3088",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "27",
+            "missed_groups": "27",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "1",
+          "generation": "2",
+          "poll": "1",
+          "trigger_id": "30",
+          "root_scope_id": "5481473",
+          "trigger_stage": "FRAME",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 13386,
+          "unique_scope_ids": 13386,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 0,
+          "matches_submission": false,
+          "submit_ms": null,
+          "native_vs_flight_scope_ids": {
+            "native": 13386,
+            "flight": 13386,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1033,
+          "descriptor": {
+            "session": "1",
+            "poll": "1",
+            "generation": "2",
+            "trigger_id": "30",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "5481473",
+            "trigger_stage": "FRAME",
+            "flags": "0",
+            "expected_events": "13386",
+            "retained_events": "13386",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "27",
+            "missed_groups": "27",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "1",
+          "generation": "2",
+          "poll": "1",
+          "trigger_id": "31",
+          "root_scope_id": "2156032",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 19880,
+          "unique_scope_ids": 19880,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 1730.6931,
+          "native_vs_flight_scope_ids": {
+            "native": 19880,
+            "flight": 19880,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1033,
+          "descriptor": {
+            "session": "1",
+            "poll": "1",
+            "generation": "2",
+            "trigger_id": "31",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "2156032",
+            "trigger_stage": "SUBMIT",
+            "flags": "2048",
+            "expected_events": "19880",
+            "retained_events": "19880",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "27",
+            "missed_groups": "27",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "2",
+          "generation": "3",
+          "poll": "46",
+          "trigger_id": "37",
+          "root_scope_id": "86790656",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 7,
+          "unique_scope_ids": 7,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 0.0249,
+          "native_vs_flight_scope_ids": {
+            "native": 7,
+            "flight": 7,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1365,
+          "descriptor": {
+            "session": "2",
+            "poll": "46",
+            "generation": "3",
+            "trigger_id": "37",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "86790656",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "7",
+            "retained_events": "7",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "36",
+            "missed_groups": "36",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "2",
+          "generation": "3",
+          "poll": "46",
+          "trigger_id": "38",
+          "root_scope_id": "86795264",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 4151,
+          "unique_scope_ids": 4151,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 72.6822,
+          "native_vs_flight_scope_ids": {
+            "native": 4151,
+            "flight": 4151,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1365,
+          "descriptor": {
+            "session": "2",
+            "poll": "46",
+            "generation": "3",
+            "trigger_id": "38",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "86795264",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "4151",
+            "retained_events": "4151",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "36",
+            "missed_groups": "36",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "2",
+          "generation": "3",
+          "poll": "46",
+          "trigger_id": "39",
+          "root_scope_id": "93364737",
+          "trigger_stage": "FRAME",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 18067,
+          "unique_scope_ids": 18067,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 0,
+          "matches_submission": false,
+          "submit_ms": null,
+          "native_vs_flight_scope_ids": {
+            "native": 18067,
+            "flight": 18067,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1365,
+          "descriptor": {
+            "session": "2",
+            "poll": "46",
+            "generation": "3",
+            "trigger_id": "39",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "93364737",
+            "trigger_stage": "FRAME",
+            "flags": "0",
+            "expected_events": "18067",
+            "retained_events": "18067",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "36",
+            "missed_groups": "36",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "2",
+          "generation": "3",
+          "poll": "46",
+          "trigger_id": "40",
+          "root_scope_id": "88924160",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 26739,
+          "unique_scope_ids": 26739,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 1801.9681,
+          "native_vs_flight_scope_ids": {
+            "native": 26739,
+            "flight": 26739,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1365,
+          "descriptor": {
+            "session": "2",
+            "poll": "46",
+            "generation": "3",
+            "trigger_id": "40",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "88924160",
+            "trigger_stage": "SUBMIT",
+            "flags": "2048",
+            "expected_events": "26739",
+            "retained_events": "26739",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "36",
+            "missed_groups": "36",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "2",
+          "generation": "3",
+          "poll": "103",
+          "trigger_id": "41",
+          "root_scope_id": "1002403328",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1630",
+          "revision": "862",
+          "scopes": 38281,
+          "unique_scope_ids": 38281,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 50.3329,
+          "native_vs_flight_scope_ids": {
+            "native": 38281,
+            "flight": 38281,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 1372,
+          "descriptor": {
+            "session": "2",
+            "poll": "103",
+            "generation": "3",
+            "trigger_id": "41",
+            "sequence": "1630",
+            "revision": "862",
+            "root_scope_id": "1002403328",
+            "trigger_stage": "SUBMIT",
+            "flags": "2048",
+            "expected_events": "38281",
+            "retained_events": "38281",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "37",
+            "missed_groups": "36",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "3",
+          "generation": "4",
+          "poll": "135",
+          "trigger_id": "51",
+          "root_scope_id": "1193899008",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 7,
+          "unique_scope_ids": 7,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 0.1647,
+          "native_vs_flight_scope_ids": {
+            "native": 7,
+            "flight": 7,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 2558,
+          "descriptor": {
+            "session": "3",
+            "poll": "135",
+            "generation": "4",
+            "trigger_id": "51",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1193899008",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "7",
+            "retained_events": "7",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "50",
+            "missed_groups": "50",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "3",
+          "generation": "4",
+          "poll": "135",
+          "trigger_id": "52",
+          "root_scope_id": "1193903616",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 8631,
+          "unique_scope_ids": 8631,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 149.87,
+          "native_vs_flight_scope_ids": {
+            "native": 8631,
+            "flight": 8631,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 2558,
+          "descriptor": {
+            "session": "3",
+            "poll": "135",
+            "generation": "4",
+            "trigger_id": "52",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1193903616",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "8631",
+            "retained_events": "8631",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "50",
+            "missed_groups": "50",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "3",
+          "generation": "4",
+          "poll": "135",
+          "trigger_id": "53",
+          "root_scope_id": "1207364609",
+          "trigger_stage": "FRAME",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 35497,
+          "unique_scope_ids": 35497,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 0,
+          "matches_submission": false,
+          "submit_ms": null,
+          "native_vs_flight_scope_ids": null,
+          "overwritten_slow_events_at_poll": 2558,
+          "descriptor": {
+            "session": "3",
+            "poll": "135",
+            "generation": "4",
+            "trigger_id": "53",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1207364609",
+            "trigger_stage": "FRAME",
+            "flags": "0",
+            "expected_events": "35497",
+            "retained_events": "35497",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "50",
+            "missed_groups": "50",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "3",
+          "generation": "4",
+          "poll": "135",
+          "trigger_id": "54",
+          "root_scope_id": "1198330880",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 53140,
+          "unique_scope_ids": 53140,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 2241.6626,
+          "native_vs_flight_scope_ids": null,
+          "overwritten_slow_events_at_poll": 2558,
+          "descriptor": {
+            "session": "3",
+            "poll": "135",
+            "generation": "4",
+            "trigger_id": "54",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1198330880",
+            "trigger_stage": "SUBMIT",
+            "flags": "2048",
+            "expected_events": "53140",
+            "retained_events": "53140",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "50",
+            "missed_groups": "50",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "4",
+          "generation": "5",
+          "poll": "136",
+          "trigger_id": "1",
+          "root_scope_id": "1225580032",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 1747,
+          "unique_scope_ids": 1747,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 3872.9413,
+          "native_vs_flight_scope_ids": {
+            "native": 1747,
+            "flight": 1747,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 0,
+          "descriptor": {
+            "session": "4",
+            "poll": "136",
+            "generation": "5",
+            "trigger_id": "1",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1225580032",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "1747",
+            "retained_events": "1747",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "0",
+            "missed_groups": "0",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "4",
+          "generation": "5",
+          "poll": "136",
+          "trigger_id": "2",
+          "root_scope_id": "1226477056",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 6676,
+          "unique_scope_ids": 6676,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 112.8725,
+          "native_vs_flight_scope_ids": {
+            "native": 6676,
+            "flight": 6676,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 0,
+          "descriptor": {
+            "session": "4",
+            "poll": "136",
+            "generation": "5",
+            "trigger_id": "2",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1226477056",
+            "trigger_stage": "SUBMIT",
+            "flags": "1024",
+            "expected_events": "6676",
+            "retained_events": "6676",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "0",
+            "missed_groups": "0",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "4",
+          "generation": "5",
+          "poll": "136",
+          "trigger_id": "3",
+          "root_scope_id": "1236958209",
+          "trigger_stage": "FRAME",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 28236,
+          "unique_scope_ids": 28236,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 0,
+          "matches_submission": false,
+          "submit_ms": null,
+          "native_vs_flight_scope_ids": {
+            "native": 28236,
+            "flight": 28236,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 0,
+          "descriptor": {
+            "session": "4",
+            "poll": "136",
+            "generation": "5",
+            "trigger_id": "3",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1236958209",
+            "trigger_stage": "FRAME",
+            "flags": "0",
+            "expected_events": "28236",
+            "retained_events": "28236",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "0",
+            "missed_groups": "0",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        },
+        {
+          "session": "4",
+          "generation": "5",
+          "poll": "136",
+          "trigger_id": "4",
+          "root_scope_id": "1229901312",
+          "trigger_stage": "SUBMIT",
+          "sequence": "1",
+          "revision": "1",
+          "scopes": 42018,
+          "unique_scope_ids": 42018,
+          "missing_parent_scopes": [],
+          "root_submit_scopes": 1,
+          "matches_submission": true,
+          "submit_ms": 2182.4248,
+          "native_vs_flight_scope_ids": {
+            "native": 42018,
+            "flight": 42018,
+            "missing_native": 0,
+            "missing_flight": 0
+          },
+          "overwritten_slow_events_at_poll": 0,
+          "descriptor": {
+            "session": "4",
+            "poll": "136",
+            "generation": "5",
+            "trigger_id": "4",
+            "sequence": "1",
+            "revision": "1",
+            "root_scope_id": "1229901312",
+            "trigger_stage": "SUBMIT",
+            "flags": "2048",
+            "expected_events": "42018",
+            "retained_events": "42018",
+            "dropped_events": "0",
+            "complete": "true",
+            "overwritten_groups": "0",
+            "missed_groups": "0",
+            "legacy": "false"
+          },
+          "capture_complete": true
+        }
+      ],
+      "owner_work": {
+        "samples": 5658,
+        "wall_ms": {
+          "samples": 5658,
+          "mean": 6.634596553552492,
+          "p50": 1.7307,
+          "p95": 7.1447,
+          "p99": 14.8874,
+          "maximum": 6191.0835
+        },
+        "queue_ms": {
+          "samples": 5658,
+          "mean": 0.024278278543655003,
+          "p50": 0.0209,
+          "p95": 0.0465,
+          "p99": 0.1022,
+          "maximum": 0.766
+        },
+        "thread_cpu_ms": {
+          "samples": 5658,
+          "mean": 5.296703782255213,
+          "p50": 0.0,
+          "p95": 15.625,
+          "p99": 15.625,
+          "maximum": 5531.25
+        },
+        "scene_apply_ms": {
+          "samples": 5658,
+          "mean": 0.4230829268292683,
+          "p50": 0.0015,
+          "p95": 1.3238,
+          "p99": 1.9396,
+          "maximum": 33.74
+        }
+      },
+      "flight_max_missed": 1087340,
+      "input_sha256": {
+        "rtxpt-submits.csv": "3f265cae9c1e80cb3ddb7959c473db2b27a473fb3f9ea81a80feff21b73a9dd5",
+        "rtxpt-native-cpu.csv.3": "35fd2d6b4a0fc63a2bc3e786a078d58a1bdb027c97c9ce03ac2d58105c13a581",
+        "rtxpt-native-cpu.csv.2": "15c0261bc680a08a847cbfd560ba5b33111272ffe34d9826c68c59f628531492",
+        "rtxpt-native-cpu.csv.1": "193c60b13f162879e4d58639f5ea8b632f1edc19ce227fa9a3e11188f7a52aa9",
+        "rtxpt-native-cpu.csv": "673496bcea3fadc3ec07f73182a84e8e30e7d60414db4fd6e7e3dcd936de2dba",
+        "rtxpt-native-slow-cpu.csv.1": "17687c3ecdadbcf183446225032f440b620e5bacb6752075e2afc157b3947acb",
+        "rtxpt-native-slow-cpu.csv": "0e383d95337d6af673f6864a68c230ed466b0f723869893d332474d7d7bca92c",
+        "frames.csv": "dae7395014bd1aeb1ad83180ea8a29b4c811232e81f50528d03a07dab6048e2d",
+        "cpu-stages.csv.1": "760d70d987287b4cc91b391b628475cbf309dd3c1e025f9731234c9bf84c766c",
+        "cpu-stages.csv": "493b227f3fd14a8aaedd82e41b89dac09bb6696e2e2182e98b5fb9cb2a54518a",
+        "rtxpt-native-gpu.csv": "9e7e5d6d5a8f60c1c50de7dd75e6fca44460ccabf8670af8ad184cd8d92cb78a",
+        "rtxpt-arena.csv": "fc65027e8622c33aa1109b3c47d5be1b0a360396fbd25b3d5aba3306c7210214",
+        "rtxpt-lighting.csv": "726baa45fd72dcfc89db80efdc29e2c5ab970dd6d10fa9a26551c181b1569847",
+        "rtxpt-maintenance.csv": "b493f910cbfb3f5f03562d990825e6f6ba9caa226a75a74a5255abc3e210b9a3",
+        "rtxpt-resources.csv": "aca5ed1f48c3d5bd25a9e59cda599093286e2230df60fadaba47172a9a215bdd",
+        "rtxpt-preparation.csv": "73e815d7e75181c0c3c62d3f0f13179c07751380720f096e9cb430ef1209c2d2",
+        "scene-updates.csv": "f8b7d3e3d34d5b41f6029f559377a90c4b8a5911a8d5a65ea421f2504495eb31",
+        "queue-health.csv": "33922b41674cd894ad8972a506649bcf054e3965d3b96b5a6b47ec0b7c88d655",
+        "rtxpt-flight-status.csv": "9d546d5af5d4d7694f3cf425ef6ab455f4aba0f7da5c7e4bc50ddb99e9a66f4f",
+        "rtxpt-native-slow-groups.csv": "2348d1ed68275280b5a17b145708add56b322036bda53639f975bd8aa1795891",
+        "rtxpt-native-status.csv": "bfe948026c5ede2e122c4818289ba6f53bae7a207c8532fbaba5706e89d0a3a9",
+        "rtxpt-flight-slow-cpu.csv.1": "a7c922e3b08cdfde86384f6d7cc0b75755fb17156311597cc17f2e14f6a55ae6",
+        "rtxpt-flight-slow-cpu.csv": "389cb3bab4957e45578df0d8146a6029d11a8fb4339cc7223c427202cdb37203"
+      }
+    }
+  ],
+  "identical_mc_sources": true,
+  "all_runs_completed": true,
+  "comparison": "Internal metrics only; differing update counts must be normalized before interpreting reductions."
+}

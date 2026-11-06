@@ -1,0 +1,195 @@
+{
+  "format": "mcvulkanrt-api-711-independent-audit",
+  "date": "2026-11-04",
+  "sourceCommit": "b14c7c42e37b928fb83e48ec73d40aba6b627c70",
+  "reviewGroups": 17,
+  "apiRemaining": "Original H04: global scans and allocations in local delta preparation and stable submit",
+  "mcDependency": "7.0.5 at audit completion",
+  "files": [
+    {
+      "name": "api-publication.json",
+      "bytes": 3698,
+      "sha256": "f84e59b854ed53f16bfa82d3bdeb22d459db2eaefe00f3acf5add219a3c5349e"
+    },
+    {
+      "name": "artifact-identities.json",
+      "bytes": 1251,
+      "sha256": "10f2592c6060046f0f7af8b193449ee8ec83885b105f24a795f6095d954317d9"
+    },
+    {
+      "name": "attributes-and-deep.log",
+      "bytes": 27404,
+      "sha256": "b9475fce02e93958af0bff952591494b5b39925e237567e287d10a2aeda81c0d"
+    },
+    {
+      "name": "final-results.json",
+      "bytes": 18102,
+      "sha256": "dcfe8a441d0c17f977d457e29e6dca0732044299cbf56c38d3e0ca3367ab5180"
+    },
+    {
+      "name": "gl-guided.log",
+      "bytes": 158,
+      "sha256": "7879346db5ff6bab071567fa484cdc61d2357140e59091c1cbd316a1ea564826"
+    },
+    {
+      "name": "gl-guided.log.err",
+      "bytes": 498,
+      "sha256": "b2bb7b248e1aa651526c646a358a3f81527231d59fe34a723cb2a5cb7cdbc73b"
+    },
+    {
+      "name": "gl-interoperability.log",
+      "bytes": 6479,
+      "sha256": "1a159e56acfa69b74aa76f4856b786ef675697eeabf6d050b6ce49f4cc52a30c"
+    },
+    {
+      "name": "gl-interoperability.log.err",
+      "bytes": 498,
+      "sha256": "b2bb7b248e1aa651526c646a358a3f81527231d59fe34a723cb2a5cb7cdbc73b"
+    },
+    {
+      "name": "identity.log",
+      "bytes": 695,
+      "sha256": "f51031ae59b304f18d94153d2b9923c80885a8ad548ca4e76aecf6ca4c4e1e68"
+    },
+    {
+      "name": "identity.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "independent-results.json",
+      "bytes": 9079,
+      "sha256": "706920fe56852a73ec92401d85cbfbcef15a45abb88b7bb0651c2f4ea097db21"
+    },
+    {
+      "name": "local-scan-result.json",
+      "bytes": 593,
+      "sha256": "8db9f660b8b1ce3af0077f96ddfd7f0b50c24f311bcb17bd2855149d6a9592c9"
+    },
+    {
+      "name": "local-scan.log",
+      "bytes": 494,
+      "sha256": "4c533a4d7ff2d982e6f4ab4a4be86e9e406b29a642ef292635ce55210aa9a8a9"
+    },
+    {
+      "name": "local-scan.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "LocalUpdateScanAudit.java",
+      "bytes": 3748,
+      "sha256": "e6c59ccf7ee29111f9f6aa94431befae3f554ef480119fbb58d7a6601a121c74"
+    },
+    {
+      "name": "mode-usability.log",
+      "bytes": 85,
+      "sha256": "17c678feb9cee196f0d51dd8da2688a17eaaa573bea5eb12e9d4f294f0383b30"
+    },
+    {
+      "name": "native-matrix.log",
+      "bytes": 35281,
+      "sha256": "739e30504262cabb0a02e5080e308cefea2f1fa784e5eb11f19a1609bdf2ae53"
+    },
+    {
+      "name": "native-matrix.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "original-off-repro.log",
+      "bytes": 6380,
+      "sha256": "b1c0e878c8f46c3cbf92f421050bd1fb043d548a2876a188dec45b08f01113ef"
+    },
+    {
+      "name": "original-vertex-repro.log",
+      "bytes": 6533,
+      "sha256": "f43e6c0ba022fda067bc0f48146f89337e7147c98b24f3b6f7ddfabc14a70726"
+    },
+    {
+      "name": "published-classpath.txt",
+      "bytes": 3003,
+      "sha256": "73248db824d1981ed075b5786ed7d17be88e6682ade34dde163d557feae01918"
+    },
+    {
+      "name": "PublishedIdentityAudit.java",
+      "bytes": 1651,
+      "sha256": "f9dbfa64d43064ac6b24e8dfdb1a47b20495cecf3dd53363faecdab7f708a118"
+    },
+    {
+      "name": "raw-variants.log",
+      "bytes": 6635,
+      "sha256": "f822c9973edb9e1b84ab894253c80d4cf224153d7ae84045979606180b80b576"
+    },
+    {
+      "name": "raw-variants.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "resource-matrix.log",
+      "bytes": 7149,
+      "sha256": "171b316d1a0117244710d8b4d45226f87f573dc08e340491924530b5b5b16859"
+    },
+    {
+      "name": "retained-dependencies.log",
+      "bytes": 151,
+      "sha256": "8ce0f71b84312751206d92c6b6c6109744b17ed2cae2c0c0d7aff84ebf7a68ed"
+    },
+    {
+      "name": "retained-repairs.log",
+      "bytes": 6821,
+      "sha256": "cb7f77e5811f609bd6dbcd7f0390a1ddfb4844ed6af3e869b76cc1a674400097"
+    },
+    {
+      "name": "rr-gain.log",
+      "bytes": 6318,
+      "sha256": "8bafd99344b2b00894fcb992735ccdf0b163ddec6dd647790f5d68d07e66cb5c"
+    },
+    {
+      "name": "rr-gain.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "rr-temporal.log",
+      "bytes": 6475,
+      "sha256": "28f4eb290d3c31ceeba3ba4ad2da2a7d6c858a1d96e981bfdd5d1744a2d1bd69"
+    },
+    {
+      "name": "rr-temporal.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "rr-variants.log",
+      "bytes": 6624,
+      "sha256": "d490c0dc92987f9050b70de71f1febdda51c6ea8f1bb1e6349b6f309c8de5c6f"
+    },
+    {
+      "name": "rr-variants.log.err",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "run-audit.ps1",
+      "bytes": 6874,
+      "sha256": "ca9cdc2d2752dd858b6d31990258b65343253b88c6b5c40254ac621d6cd87e3d"
+    },
+    {
+      "name": "run-supplement.ps1",
+      "bytes": 199,
+      "sha256": "bdaf93d932f4678b30c27db1a67f7d6fb3d17e2944e10d8b01c8d320a42bbc2d"
+    },
+    {
+      "name": "style-reference.log",
+      "bytes": 132,
+      "sha256": "f1ee8f8e27da4ee165344e4237f576041e8a0b7675411bde46b55f980d6df0f1"
+    },
+    {
+      "name": "supplement-results.json",
+      "bytes": 9590,
+      "sha256": "5effd7497312875ae145b14cef8fcb7baa2f5e6031ed03457a3cd79fe10e1939"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.lighting.ParticleEmissionTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:36.778Z" hostname="test-host" time="0.077">
+  <properties/>
+  <testcase name="everyNativeByteIsBoundedMonotonicAndIndependentOfSkyLight()" classname="top.ceroxe.mcvulkanrt.lighting.ParticleEmissionTest" time="0.007"/>
+  <testcase name="selfBrightnessCannotPromoteATinyParticleToABlockSizedLamp()" classname="top.ceroxe.mcvulkanrt.lighting.ParticleEmissionTest" time="0.002"/>
+  <testcase name="actualFireflyBrightnessCoversEveryLifetimeAndRetainsItsNativeFade()" classname="top.ceroxe.mcvulkanrt.lighting.ParticleEmissionTest" time="0.064"/>
+  <testcase name="emissiveLayersRetainContinuousIntensityWithoutIntegerStepsOrMinimumFlash()" classname="top.ceroxe.mcvulkanrt.lighting.ParticleEmissionTest" time="0.003"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

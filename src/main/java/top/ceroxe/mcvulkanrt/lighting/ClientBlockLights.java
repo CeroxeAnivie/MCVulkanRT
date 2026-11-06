@@ -26,6 +26,24 @@ public final class ClientBlockLights {
     private ClientBlockLights() {}
     public static BlockLightIndex index() { return INDEX; }
     public static int pendingChunks() { return pending.size(); }
+    public static java.util.List<top.ceroxe.rt.renderer.api.SparseLightSource> sparseSources(BlockLightIndex.SectionRange range,long now) {
+        if(world==null)return java.util.List.of();
+        // Legacy direct lighting measures support from the whole emitting voxel,
+        // including thin torches and empty-shape fire, rather than collision shape.
+        return INDEX.sparseSources(range,now,(x,y,z)->EMITTING_VOXEL);
+    }
+    private static final net.minecraft.world.phys.AABB EMITTING_VOXEL = new net.minecraft.world.phys.AABB(0,0,0,1,1,1);
+    public static java.util.List<top.ceroxe.rt.renderer.api.SceneLight> sceneLights(BlockLightIndex.SectionRange range, long now) {
+        if (world == null) return java.util.List.of();
+        return INDEX.sceneLights(range, now, (x,y,z) -> {
+            var pos = new BlockPos(x,y,z);
+            var state = world.getBlockState(pos);
+            var shape = state.getShape(world,pos);
+            if (shape.isEmpty() && !state.getFluidState().isEmpty()) shape = state.getFluidState().getShape(world,pos);
+            // Empty-shape emitters (e.g. fire) occupy an emitting voxel rather than a hidden center point.
+            return shape.isEmpty() ? new net.minecraft.world.phys.AABB(0,0,0,1,1,1) : shape.bounds();
+        });
+    }
     public static void captureBeams(DynamicLightBuffer buffer, BlockLightIndex.SectionRange range) {
         if(range==null) return;
         for(var chunk:chunks.values()) for(var entity:chunk.getBlockEntities().values()) {
@@ -52,18 +70,25 @@ public final class ClientBlockLights {
             if (level != world) { reset(); world = level; }
             chunks.put(chunk.getPos(), chunk);
             INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
+            INDEX.neighboringChunkChanged(chunk.getPos().x(), chunk.getPos().z());
             pending.addLast(new Scan(chunk));
         });
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             if (level != world || !chunks.remove(chunk.getPos(), chunk)) return;
             INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
+            INDEX.neighboringChunkChanged(chunk.getPos().x(), chunk.getPos().z());
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> reset());
-        ClientTickEvents.END_CLIENT_TICK.register(client -> scanPending());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            // Disconnect callbacks can precede the final old-world render or packet.
+            if(world!=client.level){reset();world=client.level;}
+            scanPending();
+        });
     }
 
     public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
         if (level == world) {
+            INDEX.shapeChanged(position.getX(), position.getY(), position.getZ());
             var emission = EmissionMaterials.block(state);
             INDEX.setSmooth(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb(), System.nanoTime());
         }

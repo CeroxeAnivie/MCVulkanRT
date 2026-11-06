@@ -16,8 +16,9 @@ public final class CostRecording {
     private static long lastState;
     private static boolean announced;
     private CostRecording() {}
+    public static boolean running() { return recording != null; }
     public static void start() {
-        if(!RenderCosts.AVAILABLE||recording!=null) return;
+        if(!RenderCosts.deep()||recording!=null) return;
         try {
             Path dir=Path.of(System.getProperty("mcvulkanrt.costDiagnosticDir","diagnostics/render-cost/"+LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")))).toAbsolutePath();
             System.setProperty("mcvulkanrt.costDiagnosticDir",dir.toString());Files.createDirectories(dir);
@@ -32,9 +33,11 @@ public final class CostRecording {
             recording.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(10));
             recording.enable("top.ceroxe.rt.FrameDispatch").withoutStackTrace();
             recording.enable("mcvulkanrt.CostState").withoutStackTrace();
+            recording.enable("mcvulkanrt.NativeSubmit").withoutStackTrace();
             recording.enable("mcvulkanrt.SceneChange").withoutStackTrace();
             recording.enable("mcvulkanrt.ReuseDecision").withoutStackTrace();
             recording.enable("mcvulkanrt.MediumWorker").withoutStackTrace();
+            recording.enable("mcvulkanrt.ResourceChange").withoutStackTrace();
             recording.start();
             Runtime.getRuntime().addShutdownHook(new Thread(CostRecording::close,"MCVulkanRT-cost-jfr-flush"));
             MCVulkanRTClient.LOG.info("RENDER_COST_JFR: {}, bounded=64MiB/10min; GPU dispatch and CPU/GC sampled separately",dir.resolve("render-cost.jfr"));
@@ -44,18 +47,24 @@ public final class CostRecording {
         var active=recording;
         if(active==null) return;
         recording=null;
+        announced=false; lastState=0;
         try {active.stop();active.close();} catch(IllegalStateException ignored) {}
     }
     /** Called at most once a second, with the collection cost accounted explicitly. */
     public static void state(Renderer renderer,top.ceroxe.mcvulkanrt.bridge.CameraFrame camera) {
-        if(!RenderCosts.AVAILABLE||System.nanoTime()-lastState<1_000_000_000L) return;
+        if(!RenderCosts.deep()||System.nanoTime()-lastState<1_000_000_000L)return;
+        state(renderer.diagnostics(),camera);
+    }
+    /** Immutable provider state can cross the API owner boundary; Minecraft reads remain local. */
+    public static void state(top.ceroxe.rt.renderer.api.RendererDiagnostics diagnostics,top.ceroxe.mcvulkanrt.bridge.CameraFrame camera) {
+        if(!RenderCosts.deep()||System.nanoTime()-lastState<1_000_000_000L) return;
         lastState=System.nanoTime();
         try(var scope=RenderCosts.begin(RenderCosts.Stage.DIAGNOSTIC_STATE)) {
             var e=new State();if(!e.isEnabled()) return;
             e.begin();
             var client=net.minecraft.client.Minecraft.getInstance();
             var medium=top.ceroxe.mcvulkanrt.medium.MediumWorld.statistics();
-            var diagnostics=renderer.diagnostics();var gpu=diagnostics.frameGpuTiming();
+            var gpu=diagnostics.frameGpuTiming();
             var matrix=camera.cameraToWorld();e.x=matrix[3];e.y=matrix[7];e.z=matrix[11];e.cameraSequence=camera.sequence;
             e.sceneRevision=diagnostics.latestAcceptedSceneRevision();
             e.submittedSequence=diagnostics.latestSubmittedFrameSequence();e.completedSequence=diagnostics.latestCompletedFrameSequence();

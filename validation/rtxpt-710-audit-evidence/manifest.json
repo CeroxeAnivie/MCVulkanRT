@@ -1,0 +1,92 @@
+{
+  "format": "mcvulkanrt-api-710-independent-audit",
+  "dateLocal": "2026-11-03",
+  "sourceCommit": "ad6d265bb87b00c63ef741b7629a05a9dbd3c5b0",
+  "providerVersion": "7.1.0",
+  "coreChecks": "passed",
+  "vertexTint": "failed",
+  "unifiedDiagnosticOff": "failed",
+  "performanceConclusion": "none; initial GPU utilization above 10 percent",
+  "files": [
+    {
+      "file": "diagnostic-off.log",
+      "bytes": 6579,
+      "sha256": "ffac5db17d585dbcd491f661131626156f433cadb7b7015869d861c07ed967d6"
+    },
+    {
+      "file": "gl-interoperability.log",
+      "bytes": 7001,
+      "sha256": "655de96dbf4f86519d93f86e94c252190430bb944d8a1121c0ce4ecfdb2c1367"
+    },
+    {
+      "file": "independent-results.json",
+      "bytes": 3621,
+      "sha256": "e2a1de0effb9cab72b89068da7b2dedf05d4ab5271f260b56dbcb0fe49038f59"
+    },
+    {
+      "file": "mode-usability.log",
+      "bytes": 85,
+      "sha256": "17c678feb9cee196f0d51dd8da2688a17eaaa573bea5eb12e9d4f294f0383b30"
+    },
+    {
+      "file": "native-matrix.log",
+      "bytes": 35386,
+      "sha256": "20bd6cc95bc1f4a7d0e0ccae198092fdb28cbfe0dc0a9def069eac1a1a5f8607"
+    },
+    {
+      "file": "NativeDiagnosticOffAudit.java",
+      "bytes": 1657,
+      "sha256": "a83c644911c746dde6814cdd259283b5c116686f3963200657a01aa3e5e6f279"
+    },
+    {
+      "file": "published-classpath.txt",
+      "bytes": 3009,
+      "sha256": "cb9af73c9285dc3e74f74220bf4fa1d6b18b2f1605383165e40700451ef75837"
+    },
+    {
+      "file": "run-diagnostic-off.ps1",
+      "bytes": 1338,
+      "sha256": "83f33101e53908031ba5393e9be875a8eb593b465c2795610c86a4d1e2ddafd5"
+    },
+    {
+      "file": "run-published-audit.ps1",
+      "bytes": 3142,
+      "sha256": "25cc04c3380287114d3ef68dc0bde2b98cb22259e99d426a57f8db491081ab24"
+    },
+    {
+      "file": "run-vertex-tint.ps1",
+      "bytes": 1593,
+      "sha256": "d81b9f34b7bf88e5b2979b4e2e40b7b74fa9376c23b2bcb8c8f4d0d33eded287"
+    },
+    {
+      "file": "style-reference.log",
+      "bytes": 132,
+      "sha256": "f1ee8f8e27da4ee165344e4237f576041e8a0b7675411bde46b55f980d6df0f1"
+    },
+    {
+      "file": "vertex-green-bounce.pfm",
+      "bytes": 9914,
+      "sha256": "342defe62d18d486f6754db00aae4698a5dde917d3dfa67b958ca6bb4f5b5734"
+    },
+    {
+      "file": "vertex-red-bounce.pfm",
+      "bytes": 9914,
+      "sha256": "342defe62d18d486f6754db00aae4698a5dde917d3dfa67b958ca6bb4f5b5734"
+    },
+    {
+      "file": "vertex-tint-gpu-baseline.txt",
+      "bytes": 48,
+      "sha256": "1e49945606d1904fc36f0c16f7b73d0345b3f03014850f74067a7a11fd79ed9c"
+    },
+    {
+      "file": "vertex-tint.log",
+      "bytes": 7029,
+      "sha256": "21e209b055f28074eae74e9cb064133b7f1f0f561dcdc63d190efb7bb7ac019d"
+    },
+    {
+      "file": "VertexTintAudit.java",
+      "bytes": 2521,
+      "sha256": "4418d5efe4ae3795da0808625ad415bce4691ca41769e7a2d6f004f507c55d90"
+    }
+  ]
+}

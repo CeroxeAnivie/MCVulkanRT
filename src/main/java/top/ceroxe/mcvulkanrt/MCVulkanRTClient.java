@@ -16,11 +16,12 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     @Override public void onInitializeClient() {
         top.ceroxe.mcvulkanrt.bridge.GraphicsPreference.initialize();
         top.ceroxe.mcvulkanrt.diagnostics.CostRecording.start();
+        top.ceroxe.mcvulkanrt.diagnostics.DiagnosticKeys.register();
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         top.ceroxe.mcvulkanrt.medium.MediumWorld.register();
-        LOG.info("MCVULKANRT_MEDIUM_MODE: enabled={}, latest labelled-medium implementation retained; four-panel delivery",
+        LOG.info("MCVULKANRT_MEDIUM_MODE: enabled={}, labelled-medium sources retained; native color + compact RT direct lighting",
                 top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled());
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             if (!Boolean.getBoolean("mcvulkanrt.verifyMixins") && !Boolean.getBoolean("mcvulkanrt.nativeResizeControl"))
@@ -46,6 +47,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             releasePointer = true;
         }));
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.synchronizeWorld(client.level);
             if (!releasePointer || client.level == null || client.gui.screen() != null) return;
             if (client.mouseHandler.isMouseGrabbed()) client.mouseHandler.releaseMouse();
             releasePointer = false;
@@ -84,6 +86,9 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                             "net.minecraft.client.renderer.chunk.ChunkSectionsToRender",
                             "net.minecraft.client.renderer.LevelRenderer",
                             "net.minecraft.client.renderer.GameRenderer",
+                            "net.minecraft.client.renderer.extract.LevelExtractor",
+                            "net.minecraft.client.renderer.entity.EntityRenderer",
+                            "net.minecraft.world.entity.LivingEntity",
                             "net.minecraft.client.renderer.StagedVertexBuffer$Draw",
                             "net.minecraft.client.renderer.feature.RenderTypeFeatureRenderer$Group",
                             "net.minecraft.client.renderer.feature.FeatureRenderDispatcher$PreparedFrame"}) {
@@ -100,6 +105,6 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         }
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
                 com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
-        LOG.info("MCVulkanRT: native Minecraft controls with hardware-RT world lighting and one diffuse bounce (Minecraft 26.2)");
+        LOG.info("MCVulkanRT: RTXPT {} classic direct-only lighting, GI/RR disabled; native Minecraft color, transparent layers, hands and HUD (26.2)", RenderStatus.RENDERER_VERSION);
     }
 }

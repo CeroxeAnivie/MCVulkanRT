@@ -1,0 +1,78 @@
+{
+  "update": {
+    "D3D12-to-GL-wait-and-copy": {
+      "rows": 1062,
+      "samples": 1062,
+      "mean_ms": 0.04549842561205273,
+      "p95_row_mean_ms": 0.051904
+    },
+    "native-color-copy": {
+      "rows": 1062,
+      "samples": 1062,
+      "mean_ms": 0.0476250395480226,
+      "p95_row_mean_ms": 0.0544
+    },
+    "composite-draw": {
+      "rows": 1062,
+      "samples": 1062,
+      "mean_ms": 0.16486728436911488,
+      "p95_row_mean_ms": 0.185056
+    },
+    "native-world-and-rt": {
+      "rows": 1062,
+      "samples": 1062,
+      "mean_ms": 3.1938246629001883,
+      "p95_row_mean_ms": 12.03936
+    },
+    "frame-command-stream": {
+      "rows": 1062,
+      "samples": 1062,
+      "mean_ms": 6.376193777777777,
+      "p95_row_mean_ms": 19.045536
+    },
+    "RTXPT-command-range": {
+      "rows": 42,
+      "samples": 1033,
+      "mean_ms": 21.5962999090029,
+      "p95_row_mean_ms": 113.30578
+    }
+  },
+  "steady": {
+    "D3D12-to-GL-wait-and-copy": {
+      "rows": 3561,
+      "samples": 3561,
+      "mean_ms": 0.04584516259477675,
+      "p95_row_mean_ms": 0.051584
+    },
+    "native-color-copy": {
+      "rows": 3561,
+      "samples": 3561,
+      "mean_ms": 0.04862599045212019,
+      "p95_row_mean_ms": 0.0544
+    },
+    "composite-draw": {
+      "rows": 3561,
+      "samples": 3561,
+      "mean_ms": 0.16661338725077227,
+      "p95_row_mean_ms": 0.185312
+    },
+    "native-world-and-rt": {
+      "rows": 3561,
+      "samples": 3561,
+      "mean_ms": 5.190354700365066,
+      "p95_row_mean_ms": 9.82384
+    },
+    "frame-command-stream": {
+      "rows": 3561,
+      "samples": 3561,
+      "mean_ms": 5.611622802583543,
+      "p95_row_mean_ms": 10.053664
+    },
+    "RTXPT-command-range": {
+      "rows": 81,
+      "samples": 2240,
+      "mean_ms": 12.955424507142856,
+      "p95_row_mean_ms": 42.894266
+    }
+  }
+}

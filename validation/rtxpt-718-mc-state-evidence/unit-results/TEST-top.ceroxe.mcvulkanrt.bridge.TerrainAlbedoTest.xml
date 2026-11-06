@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.bridge.TerrainAlbedoTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:35.941Z" hostname="test-host" time="0.071">
+  <properties/>
+  <testcase name="ownedRtCopyKeepsAuthoredTintWithoutChangingRasterOrOtherAttributes()" classname="top.ceroxe.mcvulkanrt.bridge.TerrainAlbedoTest" time="0.068"/>
+  <testcase name="preservesDistinctAuthoredVertexColorsAndRejectsInvalidSidecars()" classname="top.ceroxe.mcvulkanrt.bridge.TerrainAlbedoTest" time="0.001"/>
+  <testcase name="captureScopeRestoresAfterNestedCallsAndFailure()" classname="top.ceroxe.mcvulkanrt.bridge.TerrainAlbedoTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

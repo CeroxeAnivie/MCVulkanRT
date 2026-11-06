@@ -15,11 +15,7 @@ public final class LightingOptions {
     public static ResourceData production(LightingQuality.Settings quality) {return production(quality,false);}
     public static synchronized ResourceData production(LightingQuality.Settings quality,boolean handPass) {
         java.util.Objects.requireNonNull(quality);
-        int flags=(Boolean.getBoolean("mcvulkanrt.referenceTraversal") ? 3 : 5)|32;
-        // Keep the latest four-panel delivery contract without enabling physical medium transport.
-        if (!top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled()) flags|=2048;
-        if(Boolean.getBoolean("mcvulkanrt.unboundedOpticalSegments")) flags|=256;
-        if(Boolean.getBoolean("mcvulkanrt.referenceOpticalTraversal")) flags|=1536;
+        int flags=Boolean.getBoolean("mcvulkanrt.referenceTraversal") ? 3 : 1;
         if(handPass) flags|=64;
         String diagnostic=System.getProperty("mcvulkanrt.lightingDiagnostic","");
         int samples=diagnostic.equals("direct") ? 0 : quality.indirectSamples();

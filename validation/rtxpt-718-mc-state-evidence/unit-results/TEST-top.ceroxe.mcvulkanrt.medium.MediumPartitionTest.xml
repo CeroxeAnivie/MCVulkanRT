@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:36.855Z" hostname="test-host" time="0.147">
+  <properties/>
+  <testcase name="absorptionAndScatteringAreDistinctForLiquidsSolidsAndAir()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.006"/>
+  <testcase name="waterloggedPaneAndNestedGlassKeepTheCorrectExteriorLabels()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.026"/>
+  <testcase name="adjacentFlowingCellsShareAnExactEdgeWithoutAFalseInternalInterface()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.018"/>
+  <testcase name="unlikeMediaHaveOneTwoSidedInterfaceAcrossNegativeSectionBoundary()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.008"/>
+  <testcase name="continuousWavyRoofPreservesVolumeAndCoverageWithoutCutsFromDistantNeighbours()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.07"/>
+  <testcase name="slopingLiquidMatchesItsTriangularRoofAndClipsWaterloggedSolidVoids()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.004"/>
+  <testcase name="roofsInDiagonalCellsCannotSubdivideTheInteriorOfAnUnrelatedCell()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.003"/>
+  <testcase name="continuousLiquidMergesWithoutInternalFaces()" classname="top.ceroxe.mcvulkanrt.medium.MediumPartitionTest" time="0.003"/>
+  <system-out><![CDATA[WAVY_MEDIUM_GEOMETRY: triangles=713 buildMs=53.225 volume=85.85847043 roofArea=144.00000000
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

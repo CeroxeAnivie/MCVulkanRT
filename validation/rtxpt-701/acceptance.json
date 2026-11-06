@@ -1,0 +1,45 @@
+{
+  "renderer_version": "7.0.1",
+  "build_jar": "build/libs/mcvulkanrt-1.0.0.jar",
+  "build_sha256": "e4f9f58c01b7665bb3d4a397813f2febe697efb75ab7d05ede0b3254591f8372",
+  "modules": [
+    {
+      "module": "renderer-api",
+      "version": "7.0.1",
+      "sha256": "d229d42e511411296c082a2c63fd10b7945326dc6da9d7adedbbd5154ae63d68"
+    },
+    {
+      "module": "renderer-rtxpt",
+      "version": "7.0.1",
+      "sha256": "a7f0c7735abadfc60072761c4ddf3befc568edbfaf1648c5265a6444c7776ca7"
+    }
+  ],
+  "unit_tests": 56,
+  "unit_failures": 0,
+  "native_interop_checks": 6,
+  "native_interop_max_pixel_error": 0,
+  "mc_daylight": {
+    "fresh_frames": 984,
+    "scene_exports": 0,
+    "native_scene_loads": 0,
+    "committed_batches": 969,
+    "recorded_uploads": 969,
+    "upload_recording_ns": 3691700,
+    "history_invalidations": 969
+  },
+  "initial_gpu_peak_percent": 75,
+  "absolute_fps_eligible": false,
+  "final_process_tree_peak_commit_gb": 5.36,
+  "native_process_tree_peak_commit_gb": 2.884,
+  "native_totals": {
+    "scene_exports": 23,
+    "native_loads": 23,
+    "batches": 1022,
+    "uploads": 1022,
+    "history_invalidations": 1022,
+    "upload_recording_ns": 4411200.0
+  },
+  "source_diagnostics": "run-client/clientGameTest/diagnostics/render-cost/20261102-215513",
+  "validation_log": "build/rtxpt-701-final-acceptance.log",
+  "native_log": "build/rtxpt-701-native-build.log"
+}

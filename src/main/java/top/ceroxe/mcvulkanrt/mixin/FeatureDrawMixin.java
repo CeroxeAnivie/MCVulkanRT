@@ -15,6 +15,7 @@ import top.ceroxe.mcvulkanrt.bridge.FeatureGeometry;
 abstract class FeatureDrawMixin implements FeatureDraw {
     @Unique private RenderType mcvulkanrt$type;
     @Override public void mcvulkanrt$renderType(RenderType type) { mcvulkanrt$type = type; }
+    @Override public RenderType mcvulkanrt$renderType() { return mcvulkanrt$type; }
     @Inject(method = "append", at = @At("HEAD"))
     private void capture(MeshData mesh, CallbackInfo ci) {
         if (mcvulkanrt$type != null) FeatureGeometry.capture(mcvulkanrt$type, mesh);

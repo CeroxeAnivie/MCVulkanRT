@@ -1,0 +1,137 @@
+param(
+    [Parameter(Mandatory=$true)][ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')][string]$RendererVersion,
+    [Parameter(Mandatory=$true)][ValidateSet('compile','native','deep','off','package','manual')][string]$Mode,
+    [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9-]+$')][string]$RunTag,
+    [switch]$AllowBusyGpu,
+    [switch]$IncludeNativeControls,
+    [switch]$SynchronousLighting,
+    [switch]$SeparateLightingApply,
+    [switch]$VisibleAcceptance,
+    [string]$ProjectionClasses='',
+    [string]$HostContractJar='',
+    [switch]$InputContract,
+    [switch]$FastFlight,
+    [string]$ManualWorld='',
+    [ValidateRange(0,64)][int]$CompilerCount=2
+)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+if($VisibleAcceptance -and $Mode -notin @('deep','off')){throw 'VisibleAcceptance requires a client acceptance mode.'}
+if($VisibleAcceptance -and $IncludeNativeControls){throw 'VisibleAcceptance starts with RT; omit IncludeNativeControls.'}
+$taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$taskOutput=Join-Path $taskRoot "build/renderer-audit/$RunTag"
+if(Test-Path -LiteralPath $taskOutput){throw "Run output already exists: $taskOutput"}
+[IO.Directory]::CreateDirectory($taskOutput) | Out-Null
+$taskJava=(Get-Command java -CommandType Application | Select-Object -First 1).Source
+$taskGradle='D:/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu/gradle-9.8.2/lib/gradle-gradle-cli-main-9.8.2.jar'
+$taskArgs=@(switch($Mode){
+    'compile' {@('compileJava','compileGametestJava','test','verifyRendererRuntime')}
+    'native' {@('nativeLightingSmoke')}
+    'deep' {@('runClientGameTest','-PterrainBenchmark','-PcostLevel=deep','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
+    'off' {@('runClientGameTest','-PterrainBenchmark','-PdisableRenderDiagnostics','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
+    'package' {@('build','verifyRendererRuntime')}
+    'manual' {@('runClient','-PmanualPlay','-PdisableRenderDiagnostics',"-PquickPlayWorld=$ManualWorld",'-PclientWidth=2560','-PclientHeight=1600')}
+})
+if($Mode -eq 'manual' -and (!$ManualWorld -or !(Test-Path -LiteralPath (Join-Path $ManualWorld 'level.dat')))){throw 'Manual mode requires an existing isolated test world.'}
+if($InputContract){$taskArgs+='-PinputContract'}
+if($FastFlight){$taskArgs+='-PfastFlight'}
+if($VisibleAcceptance){$taskArgs+='-PvisibleAcceptance'}
+$taskArgs+=@("-Prenderer_version=$RendererVersion",'--no-daemon','--offline','--console=plain','--init-script',(Join-Path $PSScriptRoot 'renderer-repositories.init.gradle'))
+$taskProjectionOverride=$null
+if($HostContractJar){
+    if($ProjectionClasses){throw 'Choose the unified host candidate or the old projection-only candidate.'}
+    $taskCandidate=(Resolve-Path -LiteralPath $HostContractJar).Path
+    $taskCandidateHash=(Get-FileHash -LiteralPath $taskCandidate -Algorithm SHA256).Hash.ToLowerInvariant()
+    $taskProjectionOverride=@{path=$taskCandidate;sha256=$taskCandidateHash;kind='host-contract'}
+    $taskCandidateGroovy=$taskCandidate.Replace('\','/').Replace("'","\'")
+    $taskCandidateInit=Join-Path $taskOutput 'host-contract.init.gradle'
+    [IO.File]::WriteAllText($taskCandidateInit,@"
+gradle.projectsEvaluated {
+    allprojects {
+        tasks.withType(JavaExec).configureEach {
+            classpath = files('$taskCandidateGroovy') + classpath
+        }
+        tasks.withType(JavaCompile).configureEach {
+            classpath = files('$taskCandidateGroovy') + classpath
+        }
+        tasks.withType(Test).configureEach {
+            classpath = files('$taskCandidateGroovy') + classpath
+        }
+    }
+}
+"@,[Text.UTF8Encoding]::new($false))
+    $taskArgs+=@('--init-script',$taskCandidateInit)
+}
+if($ProjectionClasses){
+    $taskProjectionPath=(Resolve-Path -LiteralPath $ProjectionClasses -ErrorAction Stop).Path
+    $taskProjectionFiles=@(Get-ChildItem -LiteralPath $taskProjectionPath -Recurse -File)
+    if($taskProjectionFiles.Count -ne 8){throw 'Expected exactly eight verified projection candidate classes.'}
+    $taskProjectionOverride=@{path=$taskProjectionPath;classes=@($taskProjectionFiles | ForEach-Object {
+        @{path=[IO.Path]::GetRelativePath($taskProjectionPath,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+    })}
+    $taskProjectionInit=Join-Path $taskOutput 'projection-candidate.init.gradle'
+    $taskProjectionGroovy=$taskProjectionPath.Replace('\','/').Replace("'","\'")
+    $taskProjectionScript=@"
+gradle.projectsEvaluated {
+    allprojects {
+        tasks.withType(JavaExec).configureEach {
+            if (name == 'runClientGameTest') {
+                classpath = files('$taskProjectionGroovy') + classpath
+                println('PROJECTION_CANDIDATE_CLASSPATH: ' + classpath.files.first())
+            }
+        }
+    }
+}
+"@
+    [IO.File]::WriteAllText($taskProjectionInit,$taskProjectionScript,[Text.UTF8Encoding]::new($false))
+    $taskArgs+=@('--init-script',$taskProjectionInit)
+}
+$env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
+$env:RTR_RTXPT_DISABLE_SIGNAL_REUSE='1'
+$env:JAVA_TOOL_OPTIONS="$env:JAVA_TOOL_OPTIONS -Dfile.encoding=UTF-8"
+$env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.asyncLighting=$((!$SynchronousLighting).ToString().ToLowerInvariant())"
+$env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.batchLighting=$((!$SeparateLightingApply).ToString().ToLowerInvariant())"
+if($CompilerCount){$env:JAVA_TOOL_OPTIONS+=" -XX:CICompilerCount=$CompilerCount"}
+$taskBenchmark="benchmark/$RunTag"
+if($Mode -in @('deep','off','native','manual')){
+    & (Join-Path $PSScriptRoot 'Measure-GpuBaseline.ps1') -Samples 3 -OutputDirectory $taskOutput
+    $taskBaselineFile=(Get-ChildItem -LiteralPath $taskOutput -Filter 'gpu-baseline-*.json' | Select-Object -First 1).FullName
+    $env:MCVULKANRT_GPU_BASELINE=$taskBaselineFile
+    $taskBaseline=Get-Content -LiteralPath $taskBaselineFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if(!$taskBaseline.absolute_fps_eligible -and !$AllowBusyGpu){throw 'Initial GPU baseline is busy or unavailable; no renderer launched.'}
+}
+if($Mode -in @('deep','off')){
+    $taskDiagnostics=Join-Path $taskOutput 'diagnostics'
+    $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.benchmarkOutput=$taskBenchmark -Dmcvulkanrt.benchmarkWatchdog=true -Dmcvulkanrt.costDiagnosticDir=$taskDiagnostics"
+    if($VisibleAcceptance){
+        $taskAcceptanceRelease=Join-Path $taskOutput 'visual-inspection-finished'
+        $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.acceptanceReleaseFile=$taskAcceptanceRelease"
+    }
+}
+$taskModules=@('renderer-api','renderer-core','renderer-nvidia','renderer-rtxpt')
+$taskArtifacts=@(foreach($taskModule in $taskModules){
+    $taskJar=Join-Path 'D:/.m2/repository/top/ceroxe/rt' "$taskModule/$RendererVersion/$taskModule-$RendererVersion.jar"
+    if(!(Test-Path -LiteralPath $taskJar)){throw "Missing Maven Local artifact: $taskJar"}
+    @{module=$taskModule;path=$taskJar;sha256=(Get-FileHash -LiteralPath $taskJar -Algorithm SHA256).Hash.ToLowerInvariant()}
+})
+$taskSourceIdentity=@(Get-ChildItem -LiteralPath (Join-Path $taskRoot 'src/main'),(Join-Path $taskRoot 'src/gametest') -Recurse -File | Sort-Object FullName | ForEach-Object {
+    @{path=[IO.Path]::GetRelativePath($taskRoot,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+})
+$taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;startedUtc=[DateTime]::UtcNow.ToString('o');
+    java=$taskJava;javaToolOptions=$env:JAVA_TOOL_OPTIONS;arguments=$taskArgs;modules=$taskArtifacts;sources=$taskSourceIdentity;
+    benchmark=$taskBenchmark;diagnostics=$taskDiagnostics;hidden=(!$VisibleAcceptance);signalReuse=$false;compilerCount=$CompilerCount;
+    visibleAcceptance=[bool]$VisibleAcceptance;acceptanceReleaseFile=$taskAcceptanceRelease;projectionCandidate=$taskProjectionOverride;
+    acceptanceScenario=$(if($VisibleAcceptance){'motion-then-manual'}else{'standard'});
+    movementMode=$(if($FastFlight){'fast-flight'}elseif($VisibleAcceptance -or $InputContract){'survival-walk'}else{'spectator-fixed-route'});
+    nativeControls=[bool]$IncludeNativeControls;asyncLighting=(!$SynchronousLighting);batchLighting=(!$SeparateLightingApply);
+    lightingModel='legacy-dynamic-only-v1';indirectSamples=0;reconstruction='none';encoding='compact-unorm8';
+    absoluteFpsEligible=($null -ne $taskBaseline -and $taskBaseline.absolute_fps_eligible);
+    busyGpuAuthorized=[bool]$AllowBusyGpu;
+    inputContract=[bool]$InputContract;manualWorld=$ManualWorld;
+    sparseQueryControls=@{disableRegions=$env:RTR_RTXPT_DISABLE_SPARSE_REGIONS;disableNodeBounds=$env:RTR_RTXPT_DISABLE_SPARSE_NODE_BOUNDS;disableChannelExecutor=$env:RTR_RTXPT_DISABLE_SPARSE_CHANNEL_EXECUTOR;disableUploadCoalescing=$env:RTR_RTXPT_DISABLE_SPARSE_UPLOAD_COALESCING}}
+[IO.File]::WriteAllText((Join-Path $taskOutput 'run.json'),($taskContext | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+$ErrorActionPreference='Continue'
+& $taskJava '-Xmx64m' '-Dfile.encoding=UTF-8' '-jar' $taskGradle @taskArgs *> (Join-Path $taskOutput 'run.log')
+$taskExit=$LASTEXITCODE
+Get-Content -LiteralPath (Join-Path $taskOutput 'run.log') -Encoding UTF8 -Tail 35
+exit $taskExit

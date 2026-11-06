@@ -1,0 +1,342 @@
+{
+  "windows": [
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948319386735400",
+      "duration_ns": "8045462600",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=false;streaming=false;frames=5522;fps=686.8660684554955",
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948338030882000",
+      "duration_ns": "8019156600",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=true;streaming=false;frames=969;fps=121.11382422186993",
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948347022100200",
+      "duration_ns": "14962038100",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=false;streaming=true;frames=9079;fps=607.2265673280832",
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948373569620200",
+      "duration_ns": "14965974700",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=true;streaming=true;frames=1569;fps=104.99688823753789",
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948418432385400",
+      "duration_ns": "8048345400",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=false;streaming=false;frames=6394;fps=794.8554627318081",
+      "stack": ""
+    },
+    {
+      "type": "mcvulkanrt.BenchmarkWindow",
+      "epoch_ns": "1793948436990328400",
+      "duration_ns": "8039958000",
+      "thread": "Render thread",
+      "os_thread": "33772",
+      "details": "rayTracing=true;streaming=false;frames=1035;fps=128.8200592870986",
+      "stack": ""
+    }
+  ],
+  "samples": {
+    "rayTracing=true;streaming=false;frames=969;fps=121.11382422186993": {
+      "Render thread": {
+        "samples": 270,
+        "top": [
+          [
+            "org.lwjgl.opengl.GL32C.nglDrawElementsInstancedBaseVertex:-1",
+            172
+          ],
+          [
+            "org.lwjgl.system.JNI.invokePV:-1",
+            34
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindFramebuffer:-1",
+            7
+          ],
+          [
+            "org.lwjgl.opengl.GL45C.glBlitNamedFramebuffer:-1",
+            4
+          ],
+          [
+            "net.minecraft.client.renderer.chunk.SectionRenderDispatcher.getRenderSectionSlice:143",
+            3
+          ],
+          [
+            "org.lwjgl.opengl.GL32C.glFenceSync:-1",
+            2
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindBufferRange:-1",
+            2
+          ],
+          [
+            "java.util.ImmutableCollections.listFromArray:208",
+            2
+          ],
+          [
+            "net.minecraft.world.level.levelgen.LegacyRandomSource.next:44",
+            2
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glFramebufferTexture2D:-1",
+            2
+          ]
+        ],
+        "park_ms": 10.9932
+      },
+      "MCVulkanRT-lighting-owner": {
+        "samples": 90,
+        "top": [
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.frame:-1",
+            62
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:40",
+            7
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesMemory:-1",
+            3
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.sparseLighting:-1",
+            3
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$MapIterator.nextEntry:673",
+            2
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$KeyIterator.nextLong:1081",
+            2
+          ],
+          [
+            "java.util.AbstractMap$1.iterator:355",
+            1
+          ],
+          [
+            "java.util.ArrayList.add:486",
+            1
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap.containsKey:349",
+            1
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptRenderer.retireDelta:705",
+            1
+          ]
+        ],
+        "park_ms": 3872.3634
+      }
+    },
+    "rayTracing=true;streaming=true;frames=1569;fps=104.99688823753789": {
+      "Render thread": {
+        "samples": 400,
+        "top": [
+          [
+            "org.lwjgl.opengl.GL32C.nglDrawElementsInstancedBaseVertex:-1",
+            175
+          ],
+          [
+            "org.lwjgl.system.JNI.invokePV:-1",
+            56
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindFramebuffer:-1",
+            13
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.bridge.AtlasReader$Atlas.find:250",
+            9
+          ],
+          [
+            "net.minecraft.client.renderer.LevelRenderer.prepareChunkRenders:537",
+            9
+          ],
+          [
+            "org.lwjgl.opengl.GL15C.nglGetQueryObjectiv:-1",
+            6
+          ],
+          [
+            "java.util.HashMap.get:565",
+            6
+          ],
+          [
+            "java.util.HashMap.hash:338",
+            5
+          ],
+          [
+            "java.util.Collection.removeIf:581",
+            4
+          ],
+          [
+            "org.lwjgl.opengl.GL31C.glDrawArraysInstanced:-1",
+            4
+          ]
+        ],
+        "park_ms": 1744.6755
+      },
+      "MCVulkanRT-lighting-owner": {
+        "samples": 267,
+        "top": [
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.frame:-1",
+            143
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesMemory:-1",
+            31
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.sparseLighting:-1",
+            24
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:40",
+            19
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:41",
+            8
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$KeyIterator.nextLong:1081",
+            7
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesAdmission:-1",
+            3
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$MapIterator.nextEntry:673",
+            3
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptPersistentMap.get:66",
+            2
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptAttributeBatch.convert:30",
+            2
+          ]
+        ],
+        "park_ms": 2615.135
+      }
+    },
+    "rayTracing=true;streaming=false;frames=1035;fps=128.8200592870986": {
+      "Render thread": {
+        "samples": 298,
+        "top": [
+          [
+            "org.lwjgl.opengl.GL32C.nglDrawElementsInstancedBaseVertex:-1",
+            206
+          ],
+          [
+            "org.lwjgl.system.JNI.invokePV:-1",
+            32
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindFramebuffer:-1",
+            10
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindBufferRange:-1",
+            4
+          ],
+          [
+            "net.minecraft.client.renderer.chunk.SectionRenderDispatcher.getRenderSectionSlice:143",
+            3
+          ],
+          [
+            "org.lwjgl.opengl.GL31C.glDrawArraysInstanced:-1",
+            3
+          ],
+          [
+            "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection.getSectionMesh:278",
+            3
+          ],
+          [
+            "java.util.HashMap.get:565",
+            3
+          ],
+          [
+            "org.lwjgl.opengl.GL30C.glBindVertexArray:-1",
+            2
+          ],
+          [
+            "java.util.HashMap.hash:338",
+            2
+          ]
+        ],
+        "park_ms": 24.7083
+      },
+      "MCVulkanRT-lighting-owner": {
+        "samples": 66,
+        "top": [
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.frame:-1",
+            46
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.resourcesMemory:-1",
+            3
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:39",
+            2
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$KeyIterator.nextLong:1081",
+            2
+          ],
+          [
+            "java.util.HashMap$HashIterator.nextNode:1609",
+            1
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.nativeLighting:-1",
+            1
+          ],
+          [
+            "it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap$MapIterator.nextEntry:673",
+            1
+          ],
+          [
+            "java.lang.String.split:3436",
+            1
+          ],
+          [
+            "top.ceroxe.mcvulkanrt.renderer.SparseLightingPublisher.diff:41",
+            1
+          ],
+          [
+            "top.ceroxe.rt.renderer.rtxpt.RtxptNative.diagnosticSubmitBegin:-1",
+            1
+          ]
+        ],
+        "park_ms": 4062.4116
+      }
+    }
+  }
+}

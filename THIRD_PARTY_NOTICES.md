@@ -4,15 +4,16 @@
 
 ## 内嵌组件
 
-发布 JAR 内嵌 `top.ceroxe.rt` 的以下 RTRendererAPI 6.0.4 模块：
+构建配置内嵌 `top.ceroxe.rt` 的以下 RTRendererAPI 7.1.6 模块（最终包状态见审核记录）：
 
 - `renderer-api`
 - `renderer-core`
 - `renderer-nvidia`
+- `renderer-rtxpt`
 
 其 Java 模块声明 Apache License 2.0，完整文本见 `src/main/resources/META-INF/LICENSES/RTRendererAPI-Apache-2.0.txt`。
 
-`renderer-nvidia` 同时包含 NVIDIA/Streamline 原生运行库。这些二进制不因此转为 Apache-2.0；其各自的许可条款、版权声明和分发条件必须保留并遵守。随附文本也复制到：
+当前模块及其附带的 NVIDIA／Streamline 等原生组件保留各自原始许可。这些二进制不因此转为 Apache-2.0；其各自的许可条款、版权声明和分发条件必须保留并遵守。`src/rtxpt` 中的旧完整 beauty 接入不构建，`src/main` 使用 RTXPT 原生光照模块。`LightingFrameCopy` 的外部内存／fence 交接依据 RTRendererAPI 的 Apache-2.0 示例 `examples/native-lighting-opengl/GlLightingPacketConsumer.java` 改编。保留的相关许可文本还包括：
 
 - `src/main/resources/META-INF/LICENSES/NVIDIA-NIS-MIT.txt`
 - `src/main/resources/META-INF/LICENSES/NVIDIA-Reflex-SDK.txt`

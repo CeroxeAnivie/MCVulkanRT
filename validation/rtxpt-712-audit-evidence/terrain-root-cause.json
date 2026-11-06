@@ -1,0 +1,589 @@
+{
+  "recording": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232",
+  "note": "CPU scope times overlap. -1 is unavailable. JFR stack counts are statistical samples, not exact inclusive timing.",
+  "inputs": {
+    "render-cost.jfr": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\render-cost.jfr",
+      "bytes": 7814636,
+      "sha256": "27f4a6f2b942096f0bcad1e63071621195be52e038993e64c61ad02f55e6f658"
+    },
+    "rtxpt-native-cpu.csv": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\rtxpt-native-cpu.csv",
+      "bytes": 921692,
+      "sha256": "b98700485177bd462aafbc7684fbff408b54b6d7eb8bf873456f7a4b6e63542b"
+    },
+    "rtxpt-submits.csv": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\rtxpt-submits.csv",
+      "bytes": 12914,
+      "sha256": "ff45c3497008463d0f5313a8c297dcde201bfc20ad53564fc358654efe38cc6d"
+    },
+    "rtxpt-lighting.csv": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\rtxpt-lighting.csv",
+      "bytes": 14110,
+      "sha256": "f0d50ae6299051a4b76536a3da4d314720deb2c6cffdd29382b6f0dda3631ae1"
+    },
+    "rtxpt-preparation.csv": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\rtxpt-preparation.csv",
+      "bytes": 4258,
+      "sha256": "3003568037be23522048859bf86a36ec4874a3cf3178381faf70856c81618e45"
+    },
+    "scene-updates.csv": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\scene-updates.csv",
+      "bytes": 5801,
+      "sha256": "a06b228eca97e0cd8a8f84c4cfca3e3d6b847ad28020e8a56601384eb7394cf0"
+    },
+    "gpu-baseline.json": {
+      "path": "<local-root>\\code\\MCVulkanRT\\run-client\\clientGameTest\\diagnostics\\render-cost\\20261104-090232\\gpu-baseline.json",
+      "bytes": 347,
+      "sha256": "feeb01698b818dc19f52eccf62bb46d86eab51210fb66b89c36c4d779a6b1e90"
+    }
+  },
+  "sessions": {
+    "1": {
+      "all_after_initial_not_exact_benchmark_window": {
+        "SUBMIT": {
+          "wall_ms": {
+            "samples": 194,
+            "sum": 9863.2657,
+            "p50": 7.108,
+            "p95": 154.213,
+            "p99": 843.7242,
+            "max": 862.9024
+          },
+          "self_wall_ms_total": 2588.1977,
+          "available_thread_cpu_ms": {
+            "samples": 194,
+            "sum": 4750.0,
+            "p50": 0.0,
+            "p95": 46.875,
+            "p99": 828.125,
+            "max": 843.75
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "RESOURCES": {
+          "wall_ms": {
+            "samples": 110,
+            "sum": 6375.3501,
+            "p50": 25.7855,
+            "p95": 146.8271,
+            "p99": 175.7226,
+            "max": 197.8035
+          },
+          "self_wall_ms_total": 5928.5092,
+          "available_thread_cpu_ms": {
+            "samples": 110,
+            "sum": 1421.875,
+            "p50": 0.0,
+            "p95": 46.875,
+            "p99": 62.5,
+            "max": 62.5
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "IMPORT": {
+          "wall_ms": {
+            "samples": 110,
+            "sum": 61.8896,
+            "p50": 0.6315,
+            "p95": 1.0801,
+            "p99": 2.4169,
+            "max": 2.4622
+          },
+          "self_wall_ms_total": 61.8896,
+          "available_thread_cpu_ms": {
+            "samples": 110,
+            "sum": 93.75,
+            "p50": 0.0,
+            "p95": 15.625,
+            "p99": 15.625,
+            "max": 15.625
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "TEXTURES": {
+          "wall_ms": {
+            "samples": 110,
+            "sum": 380.94689999999997,
+            "p50": 2.2045,
+            "p95": 17.7163,
+            "p99": 37.2993,
+            "max": 57.4952
+          },
+          "self_wall_ms_total": 380.9469,
+          "available_thread_cpu_ms": {
+            "samples": 110,
+            "sum": 109.375,
+            "p50": 0.0,
+            "p95": 15.625,
+            "p99": 15.625,
+            "max": 15.625
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "TRANSLATION": {
+          "wall_ms": {
+            "samples": 194,
+            "sum": 523.2165,
+            "p50": 2.5886,
+            "p95": 6.9729,
+            "p99": 15.0089,
+            "max": 16.0517
+          },
+          "self_wall_ms_total": 523.2165,
+          "available_thread_cpu_ms": {
+            "samples": 0
+          },
+          "unavailable_thread_cpu_samples": 194
+        },
+        "FRAME": {
+          "wall_ms": {
+            "samples": 194,
+            "sum": 366.9959,
+            "p50": 1.3346,
+            "p95": 2.2026,
+            "p99": 35.0468,
+            "max": 37.4289
+          },
+          "self_wall_ms_total": 332.5103,
+          "available_thread_cpu_ms": {
+            "samples": 194,
+            "sum": 296.875,
+            "p50": 0.0,
+            "p95": 15.625,
+            "p99": 31.25,
+            "max": 31.25
+          },
+          "unavailable_thread_cpu_samples": 0
+        }
+      },
+      "first_preparation": {
+        "session": "1",
+        "poll": "1",
+        "host_sequence": "1",
+        "host_revision": "1",
+        "java_collecting": "true",
+        "submissions_total": "1",
+        "item_reads_total": "719",
+        "dependency_visits_total": "0",
+        "map_nodes_inspected_total": "0",
+        "model_exports_total": "1",
+        "transform_items_total": "719",
+        "attribute_instance_visits_total": "719",
+        "submit_java_allocated_bytes_total": "649073800",
+        "native_collecting": "true",
+        "native_material_visits_total": "0",
+        "native_mesh_visits_total": "0",
+        "native_index_builds_total": "0"
+      },
+      "last_preparation": {
+        "session": "1",
+        "poll": "31",
+        "host_sequence": "195",
+        "host_revision": "156",
+        "java_collecting": "true",
+        "submissions_total": "195",
+        "item_reads_total": "719",
+        "dependency_visits_total": "37759",
+        "map_nodes_inspected_total": "20210",
+        "model_exports_total": "111",
+        "transform_items_total": "719",
+        "attribute_instance_visits_total": "2876",
+        "submit_java_allocated_bytes_total": "1248040608",
+        "native_collecting": "true",
+        "native_material_visits_total": "491",
+        "native_mesh_visits_total": "7282",
+        "native_index_builds_total": "3"
+      },
+      "first_lighting": {
+        "session": "1",
+        "poll": "1",
+        "host_sequence": "1",
+        "host_revision": "1",
+        "work_available": "true",
+        "work_sequence": "1",
+        "work_revision": "1",
+        "primary_rays": "1024000",
+        "receivers": "910272",
+        "shadow_rays": "785988",
+        "bounce_rays": "1820544",
+        "source_nodes": "136779137",
+        "source_candidates": "253849",
+        "statistics_requested": "true",
+        "statistics_effective": "true",
+        "statistics_pending": "0",
+        "statistics_copies": "1",
+        "statistics_queries": "1",
+        "statistics_polls": "1",
+        "baseline_corners": "1642776",
+        "color_corners": "1642776",
+        "converted_mesh_variants": "719",
+        "layout_builds": "1",
+        "packed_corners": "1642776",
+        "instance_writes": "719",
+        "attribute_uploaded_bytes": "26331760",
+        "local_geometry_writes": "0",
+        "sources": "16780",
+        "index_nodes": "33559",
+        "source_patches": "1",
+        "source_upserts": "16780",
+        "source_removals": "0",
+        "updated_index_nodes": "504203",
+        "source_record_bytes": "1610880",
+        "source_index_bytes": "2147776",
+        "capacity_growths": "1",
+        "rr_requested": "DLSS_RR",
+        "rr_actual": "DLSS_RR",
+        "rr_width": "1280",
+        "rr_height": "800",
+        "rr_frames": "1",
+        "rr_resets": "1",
+        "rr_guides": "true",
+        "native_active": "true",
+        "grid_width": "1280",
+        "grid_height": "800",
+        "signal_mask": "3",
+        "lighting_frames": "1",
+        "beauty_frames": "0",
+        "attribute_uploads": "1",
+        "attribute_generation": "1"
+      },
+      "last_lighting": {
+        "session": "1",
+        "poll": "31",
+        "host_sequence": "195",
+        "host_revision": "156",
+        "work_available": "true",
+        "work_sequence": "194",
+        "work_revision": "156",
+        "primary_rays": "1024000",
+        "receivers": "910289",
+        "shadow_rays": "785708",
+        "bounce_rays": "1820578",
+        "source_nodes": "136880298",
+        "source_candidates": "253868",
+        "statistics_requested": "true",
+        "statistics_effective": "true",
+        "statistics_pending": "1",
+        "statistics_copies": "195",
+        "statistics_queries": "195",
+        "statistics_polls": "269",
+        "baseline_corners": "6571092",
+        "color_corners": "6571092",
+        "converted_mesh_variants": "2876",
+        "layout_builds": "4",
+        "packed_corners": "6571092",
+        "instance_writes": "2876",
+        "attribute_uploaded_bytes": "105326848",
+        "local_geometry_writes": "0",
+        "sources": "16969",
+        "index_nodes": "33937",
+        "source_patches": "117",
+        "source_upserts": "17486",
+        "source_removals": "0",
+        "updated_index_nodes": "518163",
+        "source_record_bytes": "1678656",
+        "source_index_bytes": "2529664",
+        "capacity_growths": "1",
+        "rr_requested": "DLSS_RR",
+        "rr_actual": "DLSS_RR",
+        "rr_width": "1280",
+        "rr_height": "800",
+        "rr_frames": "195",
+        "rr_resets": "1",
+        "rr_guides": "true",
+        "native_active": "true",
+        "grid_width": "1280",
+        "grid_height": "800",
+        "signal_mask": "3",
+        "lighting_frames": "195",
+        "beauty_frames": "0",
+        "attribute_uploads": "4",
+        "attribute_generation": "4"
+      }
+    },
+    "2": {
+      "all_after_initial_not_exact_benchmark_window": {
+        "SUBMIT": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 42577.5887,
+            "p50": 1858.9524,
+            "p95": 2258.9412,
+            "p99": 2423.4316,
+            "max": 2423.4316
+          },
+          "self_wall_ms_total": 36756.2409,
+          "available_thread_cpu_ms": {
+            "samples": 28,
+            "sum": 38875.0,
+            "p50": 1765.625,
+            "p95": 2093.75,
+            "p99": 2265.625,
+            "max": 2265.625
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "RESOURCES": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 3874.5684,
+            "p50": 72.7675,
+            "p95": 392.8615,
+            "p99": 420.4708,
+            "max": 420.4708
+          },
+          "self_wall_ms_total": 3416.621,
+          "available_thread_cpu_ms": {
+            "samples": 28,
+            "sum": 890.625,
+            "p50": 15.625,
+            "p95": 78.125,
+            "p99": 93.75,
+            "max": 93.75
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "IMPORT": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 80.6089,
+            "p50": 1.1939,
+            "p95": 14.1378,
+            "p99": 16.8513,
+            "max": 16.8513
+          },
+          "self_wall_ms_total": 80.6089,
+          "available_thread_cpu_ms": {
+            "samples": 28,
+            "sum": 78.125,
+            "p50": 0.0,
+            "p95": 15.625,
+            "p99": 15.625,
+            "max": 15.625
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "TEXTURES": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 369.5417,
+            "p50": 4.5894,
+            "p95": 93.8905,
+            "p99": 158.2227,
+            "max": 158.2227
+          },
+          "self_wall_ms_total": 369.5417,
+          "available_thread_cpu_ms": {
+            "samples": 28,
+            "sum": 78.125,
+            "p50": 0.0,
+            "p95": 15.625,
+            "p99": 15.625,
+            "max": 15.625
+          },
+          "unavailable_thread_cpu_samples": 0
+        },
+        "TRANSLATION": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 308.8857,
+            "p50": 10.7356,
+            "p95": 25.9095,
+            "p99": 28.439,
+            "max": 28.439
+          },
+          "self_wall_ms_total": 308.8857,
+          "available_thread_cpu_ms": {
+            "samples": 0
+          },
+          "unavailable_thread_cpu_samples": 28
+        },
+        "FRAME": {
+          "wall_ms": {
+            "samples": 28,
+            "sum": 1635.8653,
+            "p50": 67.1432,
+            "p95": 105.5264,
+            "p99": 105.6039,
+            "max": 105.6039
+          },
+          "self_wall_ms_total": 1621.393,
+          "available_thread_cpu_ms": {
+            "samples": 28,
+            "sum": 1406.25,
+            "p50": 62.5,
+            "p95": 78.125,
+            "p99": 78.125,
+            "max": 78.125
+          },
+          "unavailable_thread_cpu_samples": 0
+        }
+      },
+      "first_preparation": {
+        "session": "2",
+        "poll": "32",
+        "host_sequence": "1",
+        "host_revision": "1",
+        "java_collecting": "true",
+        "submissions_total": "1",
+        "item_reads_total": "977",
+        "dependency_visits_total": "0",
+        "map_nodes_inspected_total": "0",
+        "model_exports_total": "1",
+        "transform_items_total": "977",
+        "attribute_instance_visits_total": "977",
+        "submit_java_allocated_bytes_total": "773261336",
+        "native_collecting": "true",
+        "native_material_visits_total": "0",
+        "native_mesh_visits_total": "0",
+        "native_index_builds_total": "0"
+      },
+      "last_preparation": {
+        "session": "2",
+        "poll": "54",
+        "host_sequence": "29",
+        "host_revision": "29",
+        "java_collecting": "true",
+        "submissions_total": "29",
+        "item_reads_total": "977",
+        "dependency_visits_total": "14285",
+        "map_nodes_inspected_total": "23069",
+        "model_exports_total": "29",
+        "transform_items_total": "977",
+        "attribute_instance_visits_total": "23187",
+        "submit_java_allocated_bytes_total": "6345591768",
+        "native_collecting": "true",
+        "native_material_visits_total": "356",
+        "native_mesh_visits_total": "2535",
+        "native_index_builds_total": "21"
+      },
+      "first_lighting": {
+        "session": "2",
+        "poll": "32",
+        "host_sequence": "1",
+        "host_revision": "1",
+        "work_available": "false",
+        "work_sequence": "0",
+        "work_revision": "0",
+        "primary_rays": "0",
+        "receivers": "0",
+        "shadow_rays": "0",
+        "bounce_rays": "0",
+        "source_nodes": "0",
+        "source_candidates": "0",
+        "statistics_requested": "true",
+        "statistics_effective": "true",
+        "statistics_pending": "1",
+        "statistics_copies": "1",
+        "statistics_queries": "1",
+        "statistics_polls": "1",
+        "baseline_corners": "2201256",
+        "color_corners": "2201256",
+        "converted_mesh_variants": "977",
+        "layout_builds": "1",
+        "packed_corners": "2201256",
+        "instance_writes": "977",
+        "attribute_uploaded_bytes": "35284552",
+        "local_geometry_writes": "0",
+        "sources": "18148",
+        "index_nodes": "36295",
+        "source_patches": "1",
+        "source_upserts": "18148",
+        "source_removals": "0",
+        "updated_index_nodes": "549371",
+        "source_record_bytes": "1742208",
+        "source_index_bytes": "2322880",
+        "capacity_growths": "1",
+        "rr_requested": "DLSS_RR",
+        "rr_actual": "DLSS_RR",
+        "rr_width": "1280",
+        "rr_height": "800",
+        "rr_frames": "1",
+        "rr_resets": "1",
+        "rr_guides": "true",
+        "native_active": "true",
+        "grid_width": "1280",
+        "grid_height": "800",
+        "signal_mask": "3",
+        "lighting_frames": "1",
+        "beauty_frames": "0",
+        "attribute_uploads": "1",
+        "attribute_generation": "1"
+      },
+      "last_lighting": {
+        "session": "2",
+        "poll": "54",
+        "host_sequence": "29",
+        "host_revision": "29",
+        "work_available": "true",
+        "work_sequence": "28",
+        "work_revision": "28",
+        "primary_rays": "1024000",
+        "receivers": "729717",
+        "shadow_rays": "717455",
+        "bounce_rays": "1459434",
+        "source_nodes": "82586167",
+        "source_candidates": "430460",
+        "statistics_requested": "true",
+        "statistics_effective": "true",
+        "statistics_pending": "1",
+        "statistics_copies": "29",
+        "statistics_queries": "29",
+        "statistics_polls": "51",
+        "baseline_corners": "52154964",
+        "color_corners": "52154964",
+        "converted_mesh_variants": "23187",
+        "layout_builds": "22",
+        "packed_corners": "52154964",
+        "instance_writes": "23190",
+        "attribute_uploaded_bytes": "836012672",
+        "local_geometry_writes": "0",
+        "sources": "21645",
+        "index_nodes": "43289",
+        "source_patches": "28",
+        "source_upserts": "21959",
+        "source_removals": "0",
+        "updated_index_nodes": "671827",
+        "source_record_bytes": "2108064",
+        "source_index_bytes": "2981760",
+        "capacity_growths": "1",
+        "rr_requested": "DLSS_RR",
+        "rr_actual": "DLSS_RR",
+        "rr_width": "1280",
+        "rr_height": "800",
+        "rr_frames": "29",
+        "rr_resets": "1",
+        "rr_guides": "true",
+        "native_active": "true",
+        "grid_width": "1280",
+        "grid_height": "800",
+        "signal_mask": "3",
+        "lighting_frames": "29",
+        "beauty_frames": "0",
+        "attribute_uploads": "23",
+        "attribute_generation": "23"
+      }
+    }
+  },
+  "jfr_exact_static_window": {
+    "begin_utc": "2026-11-04T01:03:53.470159800Z",
+    "end_utc": "2026-11-04T01:04:01.600947100Z",
+    "render_samples": 388,
+    "resources_samples": 230,
+    "baseline_samples": 39,
+    "vertex_colors_samples": 34,
+    "gc_pause_ms": 3.333,
+    "mesh_upserts": 4,
+    "texture_upserts": 354
+  },
+  "jfr_session2_observed_after_initial": {
+    "begin_utc": "2026-11-04T01:04:35.650884700Z",
+    "end_utc": "2026-11-04T01:05:18.299161500Z",
+    "render_samples": 2005,
+    "resources_samples": 161,
+    "baseline_samples": 791,
+    "vertex_colors_samples": 796,
+    "gc_pause_ms": 61.7923
+  }
+}
