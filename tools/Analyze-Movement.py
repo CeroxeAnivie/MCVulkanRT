@@ -1,0 +1,154 @@
+"""Stream diagnostics for the exact JFR movement window without retaining native trees."""
+import argparse
+from array import array
+from collections import Counter, defaultdict
+import csv
+import hashlib
+import json
+import math
+from pathlib import Path
+
+
+def stats(values):
+    ordered = sorted(values)
+    if not ordered:
+        return {"samples": 0}
+    return dict(samples=len(ordered), mean=sum(ordered) / len(ordered),
+                p50=ordered[math.ceil(len(ordered) * .50) - 1],
+                p95=ordered[math.ceil(len(ordered) * .95) - 1],
+                p99=ordered[math.ceil(len(ordered) * .99) - 1], maximum=ordered[-1])
+
+
+def analyze(directory):
+    context = json.loads((directory / "run.json").read_text(encoding="utf-8-sig"))
+    recording = Path(context["diagnostics"])
+
+    def rows(name):
+        rotated = sorted((p for p in recording.glob(name + ".*") if p.suffix[1:].isdigit()),
+                         key=lambda p: int(p.suffix[1:]), reverse=True)
+        for path in rotated + [recording / name]:
+            if path.exists():
+                with path.open(encoding="utf-8-sig", newline="") as stream:
+                    for row in csv.DictReader(stream):
+                        if None in row or any(value is None for value in row.values()):
+                            raise ValueError(f"Incomplete CSV: {path}")
+                        yield row
+
+    events = []
+    with (directory / "jfr-evidence.csv").open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            row["details"] = dict(part.split("=", 1) for part in row["details"].split(";") if "=" in part)
+            events.append(row)
+    windows = [row for row in events if row["type"] == "mcvulkanrt.BenchmarkWindow"
+               and row["details"].get("streaming") == "true"
+               and row["details"].get("rayTracing") == "true"]
+    if len(windows) != 1:
+        raise ValueError(f"Expected one RT movement window, found {len(windows)}")
+    window = windows[0]
+    start = int(window["epoch_ns"])
+    end = start + int(window["duration_ns"])
+    selected_events = [row for row in events if start <= int(row["epoch_ns"]) < end]
+    frame_ids = {row["details"]["frame"] for row in selected_events
+                 if row["type"] == "mcvulkanrt.ReuseDecision"}
+    if not frame_ids:
+        raise ValueError("No frame identity events in movement window; regenerate JFR evidence")
+    frames = [row for row in rows("frames.csv") if row["frame"] in frame_ids]
+    submissions = {(row["session"], row["submission"]) for row in frames}
+    captured_ids = {row["frame"] for row in frames}
+    host = defaultdict(lambda: array("d"))
+    host_self = Counter()
+    for row in rows("cpu-stages.csv"):
+        if row["frame"] in captured_ids:
+            host[row["stage"]].append(int(row["inclusive_ns"]) / 1e6)
+            host_self[row["stage"]] += int(row["self_ns"]) / 1e6
+    attempts = {}
+    for row in rows("rtxpt-submits.csv"):
+        if (row["session"], row["sequence"]) in submissions:
+            attempts[row["session"], row["sequence"], row["scope_id"]] = row
+    owners = {}
+    needed_sessions = {session for session, _ in submissions}
+    for row in rows("rtxpt-native-cpu.csv"):
+        if row["stage"] == "SUBMIT":
+            owners[row["session"]] = row["thread"]
+            if needed_sessions <= owners.keys():
+                break
+    native = defaultdict(lambda: dict(times=array("d"), self_ms=0., bytes=0, items=0, reasons=Counter()))
+    seen = set()
+    # Complete slow trees supersede repeated rolling snapshots of the same scope.
+    for filename in ("rtxpt-native-slow-cpu.csv", "rtxpt-native-cpu.csv"):
+        for row in rows(filename):
+            if ((row["session"], row["sequence"]) not in submissions
+                    or row["thread"] != owners.get(row["session"]) or row["source"] == "incomplete"):
+                continue
+            identity = row["session"], row["scope_id"]
+            if identity in seen:
+                continue
+            seen.add(identity)
+            stage = native[row["stage"]]
+            stage["times"].append(int(row["wall_inclusive_ns"]) / 1e6)
+            stage["self_ms"] += int(row["wall_self_ns"]) / 1e6
+            stage["bytes"] += int(row["bytes"])
+            stage["items"] += int(row["items"])
+            stage["reasons"][row["reason"]] += 1
+    gpu = defaultdict(lambda: array("d"))
+    gpu_seen = set()
+    for row in rows("rtxpt-native-gpu.csv"):
+        identity = row["session"], row["queue"], row["event"], row["sequence"], row["begin_tick"]
+        if (row["session"], row["sequence"]) in submissions and identity not in gpu_seen:
+            gpu_seen.add(identity)
+            gpu[row["name"]].append(float(row["inclusive_ms"]))
+    good = [row for row in attempts.values() if all(row[key] == "false" for key in ("failed", "cancelled", "truncated"))]
+    stack_samples = defaultdict(Counter)
+    allocation_samples = Counter()
+    allocation_sites = Counter()
+    for row in selected_events:
+        if row["type"] in ("jdk.ExecutionSample", "jdk.NativeMethodSample"):
+            stack_samples[row["thread"]][row["stack"].split(" <- ")[0]] += 1
+        if row["type"] == "jdk.ObjectAllocationSample":
+            weight = int(row["details"].get("weight", "0"))
+            allocation_samples[row["details"].get("objectClass", "unknown")] += weight
+            allocation_sites[row["stack"].split(" <- ")[0]] += weight
+    heaps = [row["details"] for row in events if row["type"] == "jdk.GCHeapSummary"]
+    queue = list(rows("queue-health.csv"))
+    return dict(renderer=context["rendererVersion"], initial_gpu_eligible=context["absoluteFpsEligible"],
+                mc_source_identity=hashlib.sha256(json.dumps(context["sources"], sort_keys=True).encode()).hexdigest(),
+                modules=context["modules"], window=window, frame_identity_events=len(frame_ids),
+                captured_frames=len(frames), missing_frame_rows=len(frame_ids - captured_ids),
+                reused_events=sum(row["details"].get("reused") == "true" for row in selected_events),
+                frame_ms=stats([int(row["wall_ns"]) / 1e6 for row in frames]),
+                host_stages_ms={key: dict(inclusive=stats(value), self_total_ms=host_self[key]) for key, value in host.items()},
+                owner_ms=stats([(int(row["owner_completed_java_ns"]) - int(row["owner_started_java_ns"])) / 1e6
+                                for row in frames if int(row["owner_completed_java_ns"]) > 0]),
+                scene_apply_ms=stats([int(row["owner_scene_apply_ns"]) / 1e6 for row in frames]),
+                submit_capture=dict(rows=len(attempts), failed=sum(row["failed"] == "true" for row in attempts.values()),
+                                    cancelled=sum(row["cancelled"] == "true" for row in attempts.values()),
+                                    truncated=sum(row["truncated"] == "true" for row in attempts.values())),
+                submit_ms=stats([int(row["inclusive_ns"]) / 1e6 for row in good]),
+                update_submit_ms=stats([int(row["inclusive_ns"]) / 1e6 for row in good if row["kind"] == "UPDATE"]),
+                native_stages={key: dict(inclusive_ms=stats(value["times"]), self_total_ms=value["self_ms"],
+                                         bytes=value["bytes"], items=value["items"], reasons=value["reasons"])
+                               for key, value in native.items()},
+                gpu_ms={key: stats(value) for key, value in gpu.items()},
+                jfr_stack_samples={key: value.most_common(12) for key, value in stack_samples.items()},
+                java_heap=dict(gc_summary_samples=len(heaps),
+                               max_observed_used_bytes=max((int(row.get("heapUsed", "0")) for row in heaps), default=0),
+                               max_observed_committed_bytes=max((int(row.get("heap_committedSize", "0")) for row in heaps), default=0),
+                               max_after_gc_used_bytes=max((int(row.get("heapUsed", "0")) for row in heaps
+                                                           if row.get("when") == "After GC"), default=0)),
+                movement_allocation_sample_weights=dict(by_class=allocation_samples.most_common(12),
+                                                       by_site=allocation_sites.most_common(12),
+                                                       caveat="Statistical allocation weights, not retained bytes or process memory."),
+                cost_states=[row for row in selected_events if row["type"] == "mcvulkanrt.CostState"],
+                queue_final=queue[-1] if queue else None,
+                caveat="Only movement-window frame identities; sampled native scopes may be incomplete. CPU/GPU nested spans cannot be added. Busy GPU FPS is observational.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    report = analyze(args.run)
+    args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps({"output": str(args.output), "frames": report["captured_frames"],
+                      "missing_frames": report["missing_frame_rows"], "submit": report["submit_ms"]}, ensure_ascii=False))

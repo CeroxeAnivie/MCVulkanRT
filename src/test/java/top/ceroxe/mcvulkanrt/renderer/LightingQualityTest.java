@@ -10,7 +10,7 @@ final class LightingQualityTest {
 
     @Test void balancedIsTheDefaultRuntimePresetAndCanBeChangedWithoutRestart() {
         LightingQuality.reset();
-        assertEquals(new LightingQuality.Settings(2, 2, 6, .35f), LightingQuality.current());
+        assertEquals(new LightingQuality.Settings(2, 0, 6, 0), LightingQuality.current());
 
         var detail = LightingQuality.forPreset(LightingQuality.Preset.HIGH_DETAIL);
         LightingQuality.set(detail);
@@ -58,13 +58,14 @@ final class LightingQualityTest {
                 java.util.List.of(top.ceroxe.mcvulkanrt.medium.MediumProfile.AIR),0).bytes();
         assertEquals(24,data.getInt(24));assertEquals(12,data.getInt(28));assertEquals(3,data.getInt(36));
     }
-    @Test void disabledMediaKeepsLatestPanelLayoutWithoutCaptureOrSceneUploads() {
+    @Test void disabledMediaUsesOnlyDirectAndGiPanelsWithoutCaptureOrSceneUploads() {
         if (top.ceroxe.mcvulkanrt.medium.MediumWorld.enabled()) return;
         var world=LightingOptions.production(LightingQuality.BALANCED,false);
         var hand=LightingOptions.production(LightingQuality.BALANCED,true);
         var scene=new top.ceroxe.mcvulkanrt.medium.MediumScene();
         assertEquals(0,world.bytes().getInt(0)&128);
-        assertEquals(2048,world.bytes().getInt(0)&2048);
+        assertEquals(1,world.bytes().getInt(0)&1);
+        assertEquals(0,world.bytes().getInt(0)&(32|128|2048));
         assertEquals(64,hand.bytes().getInt(0)&64);
         assertSame(world,scene.options(world,LightingQuality.BALANCED.mediumTransport()));
         assertSame(hand,scene.options(hand,LightingQuality.BALANCED.mediumTransport()));

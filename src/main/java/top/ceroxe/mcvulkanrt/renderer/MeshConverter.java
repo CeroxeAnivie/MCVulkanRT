@@ -17,7 +17,8 @@ public final class MeshConverter {
     }
     public static MeshAsset convert(TerrainMesh mesh) {
         try(var diagnostic = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.MESH_CONVERT)) {
-        return decode(mesh.id, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, mesh.cutout ? 2 : 1);
+        return decode(mesh.id,mesh.vertices(),mesh.vertexCount,mesh.indexCount(),mesh::index,mesh.cutout?2:1,
+                null,true,mesh.layer,mesh.frames());
 
         }
     }
@@ -25,8 +26,10 @@ public final class MeshConverter {
         return convert(mesh, atlas, mesh.id);
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas, long residentId) {
+        try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.MESH_CONVERT)) {
         return decode(residentId, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
-                atlas.mapping(mesh), true, mesh.layer);
+                atlas.mapping(mesh), true, mesh.layer,mesh.frames());
+        }
     }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
@@ -40,36 +43,45 @@ public final class MeshConverter {
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
             net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {
+        return decode(id,v,count,indexCount,index,material,tiles,fullAttributes,layer,null);
+    }
+    private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
+            java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
+            net.minecraft.client.renderer.chunk.ChunkSectionLayer layer,top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames frames) {
         // Native Minecraft owns color. Shadow geometry needs UVs only for alpha-tested sprites.
-        float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0], light = new float[count * 2];
-        int[] colors = new int[fullAttributes ? count : 0], indices = new int[indexCount];
+        int outputCount=frames==null?count:frames.vertexCount();
+        float[] positions = new float[outputCount * 3], uv = new float[fullAttributes || tiles != null ? outputCount * 2 : 0], light = new float[outputCount * 2];
+        float[] normals=new float[frames==null?0:outputCount*3],tangents=new float[frames==null?0:outputCount*4];
+        int[] colors = new int[fullAttributes ? outputCount : 0], indices = new int[indexCount];
         long[] materials = new long[indexCount / 3];
         Arrays.fill(materials, material);
-        for (int i = 0; i < count; i++) {
-            int p = i * 28;
+        for (int i = 0; i < outputCount; i++) {
+            int source=frames==null?i:frames.sourceVertex(i),p=source*28;
             for (int axis = 0; axis < 3; axis++) positions[i * 3 + axis] = v.getFloat(p + axis * 4);
+            if(frames!=null){for(int axis=0;axis<3;axis++)normals[i*3+axis]=frames.normal(i,axis);
+                for(int axis=0;axis<4;axis++)tangents[i*4+axis]=frames.tangent(i,axis);}
             // API packed RGBA8 has red in the low byte, matching BLOCK's byte order.
             if (colors.length != 0) colors[i] = v.getInt(p + 12);
             if (uv.length != 0) { uv[i * 2] = v.getFloat(p + 16); uv[i * 2 + 1] = v.getFloat(p + 20); }
             if (tiles != null) {
-                var tile = tiles[i / 4];
+                var tile = tiles[source / 4];
                 uv[i * 2] = (uv[i * 2] - tile.u0) / (tile.u1 - tile.u0);
                 uv[i * 2 + 1] = (uv[i * 2 + 1] - tile.v0) / (tile.v1 - tile.v0);
             }
             light[i * 2] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 24)) / 240f, 0f, 1f);
             light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 26)) / 240f, 0f, 1f);
         }
-        for (int i = 0; i < indexCount; i++) indices[i] = index.applyAsInt(i);
+        for (int i = 0; i < indexCount; i++) indices[i] = frames==null?index.applyAsInt(i):frames.index(i);
         if (tiles != null) for (int t = 0; t < materials.length; t++) {
-            int quad = indices[t * 3] / 4;
-            if (indices[t * 3 + 1] / 4 != quad || indices[t * 3 + 2] / 4 != quad) {
+            int a=index.applyAsInt(t*3),b=index.applyAsInt(t*3+1),c=index.applyAsInt(t*3+2),quad=a/4;
+            if (b / 4 != quad || c / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
             var role = meshBlend(layer, tiles[quad]);
             materials[t] = tiles[quad].materialId(role);
         }
         return MeshAsset.builder(id, positions, indices, materials)
-                .textureCoordinates(uv).lightmapCoordinates(light).vertexColorsRgba8(colors).build();
+                .normals(normals).tangents(tangents).textureCoordinates(uv).lightmapCoordinates(light).vertexColorsRgba8(colors).build();
     }
     private static top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode meshBlend(
             net.minecraft.client.renderer.chunk.ChunkSectionLayer layer, AtlasReader.Tile tile) {

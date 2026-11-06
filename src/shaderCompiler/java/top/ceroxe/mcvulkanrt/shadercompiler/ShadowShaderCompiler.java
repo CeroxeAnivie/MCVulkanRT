@@ -27,18 +27,20 @@ public final class ShadowShaderCompiler {
         int[] kinds = {Shaderc.shaderc_raygen_shader, Shaderc.shaderc_miss_shader,
                 Shaderc.shaderc_closesthit_shader, Shaderc.shaderc_anyhit_shader};
         Files.createDirectories(output);
-        StringBuilder manifest = new StringBuilder();
+        int applicationBinding=top.ceroxe.rt.renderer.api.SceneShaderBindings.APPLICATION_DATA;
+        StringBuilder manifest = new StringBuilder("application-data-binding="+applicationBinding+'\n');
         for (int i = 0; i < stages.length; i++) {
             String name = "terrain_shadow." + stages[i];
-            String glsl = compiler.expand(name, new HashSet<>());
+            String glsl = compiler.expand(name, new HashSet<>()).replace("#version 460",
+                    "#version 460\n#define MCVULKANRT_APP_DATA_BINDING "+applicationBinding);
             byte[] binary = compile(glsl, name, kinds[i]);
             Files.write(output.resolve(name + ".spv"), binary);
             manifest.append(name).append(" source=").append(hash(glsl.getBytes(StandardCharsets.UTF_8)))
                     .append(" spirv=").append(hash(binary)).append('\n');
             System.out.println(name + ": " + binary.length + " bytes");
             if (i == 0) {
-                // A disabled transport branch must not reserve the full optical path's
-                // registers/continuation stack. Both variants retain identical surface lighting.
+                // Keep the published surface alias for existing integration checks.
+                // The active shader contains no medium/optical transport in either variant.
                 String specialized = glsl.replace("#version 460", "#version 460\n#define MCVULKANRT_NO_MEDIA 1");
                 String variant = "terrain_shadow_nomedia.rgen";
                 byte[] surfaceBinary = compile(specialized, variant, kinds[i]);

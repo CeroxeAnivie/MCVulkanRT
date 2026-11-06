@@ -27,7 +27,7 @@ public final class GlCosts {
         span.stage=stage;span.frame=RenderCosts.frameNumber();GL33.glQueryCounter(span.start,GL33.GL_TIMESTAMP);return span;
     }
     public static void poll() {
-        if(!initialized) return;
+        if(!initialized || !RenderCosts.enabled()) return;
         // A bounded poll, including when the producer/GPU is behind.
         for(int i=0;i<16&&!pending.isEmpty();i++) {
             var span=pending.getFirst();
