@@ -31,6 +31,7 @@ $taskPid=$taskClient.Id
 $taskFirstSeen=[DateTime]::UtcNow
 $taskCaptured=[System.Collections.Generic.HashSet[string]]::new()
 $taskAttempts=[System.Collections.Generic.List[object]]::new()
+$taskReadyCapturedAt=$null
 function Save-MemoryPhase([string]$phase){
     if(!$taskCaptured.Add($phase)){return}
     $taskStamp=[DateTime]::UtcNow
@@ -47,9 +48,9 @@ try{
         if(!$taskCurrent){break}
         $taskManual=$null
         if(Test-Path -LiteralPath $taskLog){$taskManual=Get-Content -LiteralPath $taskLog -Tail 80 -Encoding UTF8 | Select-String -SimpleMatch @('MANUAL_PLAY:','BENCHMARK_READY:') | Select-Object -Last 1}
-        if($taskManual -and !$taskCaptured.Contains('baseline')){Save-MemoryPhase 'baseline'}
+        if($taskManual -and !$taskCaptured.Contains('baseline')){Save-MemoryPhase 'baseline';$taskReadyCapturedAt=[DateTime]::UtcNow}
         if($taskCurrent.PrivateMemorySize64 -ge $GrowthPrivateBytes -and !$taskCaptured.Contains('growth')){Save-MemoryPhase 'growth'}
-        if($taskManual -and $taskCaptured.Contains('baseline') -and ([DateTime]::UtcNow-$taskFirstSeen) -ge [TimeSpan]::FromSeconds(45) -and !$taskCaptured.Contains('plateau')){Save-MemoryPhase 'plateau'}
+        if($taskManual -and $taskReadyCapturedAt -and ([DateTime]::UtcNow-$taskReadyCapturedAt) -ge [TimeSpan]::FromSeconds(45) -and !$taskCaptured.Contains('plateau')){Save-MemoryPhase 'plateau'}
         if($taskManual -and $taskManual.Line.Contains('RT=DISABLED') -and $taskCaptured.Contains('baseline') -and !$taskCaptured.Contains('after-rt-release')){Save-MemoryPhase 'after-rt-release'}
         Start-Sleep -Milliseconds 500
     }

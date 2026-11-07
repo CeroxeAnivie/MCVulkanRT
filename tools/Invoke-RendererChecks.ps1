@@ -112,10 +112,8 @@ gradle.projectsEvaluated {
 # 8.0.0 enforces precompiled inputs in the native host/session unconditionally.
 $env:RTR_RTXPT_BACKGROUND_WINDOW='1'
 $env:RTR_RTXPT_DISABLE_SIGNAL_REUSE='1'
-# Resource census is intrusive and belongs only to an explicit memory profile.
-# Do not inherit it from a previous profiling shell during normal acceptance.
-$env:RTR_RTXPT_MEMORY_DIAGNOSTICS=$(if($NativeMemoryProfile){'1'}else{'0'})
-$env:RTR_RTXPT_MEMORY_RESOURCE_CENSUS=$(if($NativeMemoryProfile){'1'}else{'0'})
+# Memory profiling uses JVM NMT/JFR and the external VMMap observer. The
+# retired native resource-census switches have no implementation in this API.
 $env:JAVA_TOOL_OPTIONS="$env:JAVA_TOOL_OPTIONS -Dfile.encoding=UTF-8"
 $env:JAVA_TOOL_OPTIONS+=' -XX:-UseJVMCICompiler'
 $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.asyncLighting=$((!$SynchronousLighting).ToString().ToLowerInvariant())"
@@ -156,7 +154,8 @@ $taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;starte
     lightingModel='host-response-ratio-v1';indirectSamples=0;reconstruction='none';encoding='compact-response-unorm8';
     absoluteFpsEligible=($null -ne $taskBaseline -and $taskBaseline.absolute_fps_eligible);
     busyGpuAuthorized=[bool]$AllowBusyGpu;
-    inputContract=[bool]$InputContract;manualWorld=$ManualWorld;nativeMemoryProfile=[bool]$NativeMemoryProfile;nativeResourceCensus=[bool]$NativeMemoryProfile;
+    inputContract=[bool]$InputContract;manualWorld=$ManualWorld;nativeMemoryProfile=[bool]$NativeMemoryProfile;nativeResourceCensus=$false;
+    nativeResourceCensusUnavailable='No supported native resource-census interface';
     nativeMemoryTracking=$(if($NativeMemoryProfile){$NativeMemoryTracking}else{'off'});
     worldPreset=$(if($Mode -eq 'manual'){'existing-isolated-world'}elseif($NormalTerrain){'normal'}else{'amplified'});
     benchmarkRenderDistance=$(if($Mode -eq 'manual'){$null}else{$BenchmarkRenderDistance});
@@ -165,6 +164,7 @@ $taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;starte
 $ErrorActionPreference='Continue'
 & $taskJava '-Xmx64m' '-Dfile.encoding=UTF-8' '-jar' $taskGradle @taskArgs *> (Join-Path $taskOutput 'run.log')
 $taskExit=$LASTEXITCODE
+$taskPrepareExit=$taskExit
 if($taskExit -eq 0 -and $taskPreparedLaunch){
     Move-Item -LiteralPath (Join-Path $taskOutput 'run.log') -Destination (Join-Path $taskOutput 'prepare.log')
     $ErrorActionPreference='Stop'
@@ -177,5 +177,7 @@ if($taskExit -eq 0 -and $taskPreparedLaunch){
         Write-Warning ('Prepared client launch failed: '+$_.Exception.Message)
     }
 }
+$taskResult=@{schema=1;exitCode=$taskExit;preparedLaunch=[bool]$taskPreparedLaunch;prepareExitCode=$taskPrepareExit;finishedUtc=[DateTime]::UtcNow.ToString('o')}
+[IO.File]::WriteAllText((Join-Path $taskOutput 'run-result.json'),($taskResult|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 if(Test-Path -LiteralPath (Join-Path $taskOutput 'run.log')){Get-Content -LiteralPath (Join-Path $taskOutput 'run.log') -Encoding UTF8 -Tail 35}
 exit $taskExit
