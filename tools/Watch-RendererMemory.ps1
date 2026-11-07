@@ -46,7 +46,7 @@ function Save-MemoryPhase([string]$phase){
 $taskAllocationTracer=$null
 try{
     if($NativeAllocationStacks){
-        $taskPython=(Get-Command python -CommandType Application).Source
+        $taskPython=(Get-Command python -CommandType Application|Select-Object -First 1).Source
         $taskAllocationArgs=@('-u',('"'+(Join-Path $PSScriptRoot 'Trace-RendererAllocations.py')+'"'),'--pid',"$taskPid",'--output',('"'+(Join-Path $RunDirectory 'native-allocations.jsonl')+'"'),'--duration-seconds','600')
         $taskAllocationTracer=Start-Process -FilePath $taskPython -ArgumentList $taskAllocationArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $RunDirectory 'native-allocations.stdout.log') -RedirectStandardError (Join-Path $RunDirectory 'native-allocations.stderr.log')
     }
