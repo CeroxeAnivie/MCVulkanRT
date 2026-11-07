@@ -16,9 +16,9 @@ import top.ceroxe.rt.renderer.rtxpt.*;
 /** Native Minecraft image plus the V4 direct-light model executed by RTXPT. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
     private static final Set<NativeLightingPlan.Signal> SIGNALS=Set.of(NativeLightingPlan.Signal.DIRECT_GAIN);
-    // Match the accepted legacy shader: static light is already present in MC's
-    // raster lightmap; only additional dynamic emission may use the boost term.
-    private static final NativeLightingStyle STYLE=NativeLightingStyle.defaults();
+    // Static, held and dropped sources use the same native lightmap response.
+    private static final NativeLightingStyle STYLE=new NativeLightingStyle(
+            NativeLightingStyle.AdditionMode.HOST_RESPONSE_RATIO_V1,0,0,0,0,1,1,1,0,255,1);
     private static volatile long deliveredFrames,tracedFrames;
     private static volatile int shadowWidth,shadowHeight,featureParts;
     private static volatile String activeGpuName;
@@ -34,6 +34,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     public static int shadowWidth(){return shadowWidth;}
     public static int shadowHeight(){return shadowHeight;}
     public static int featureParts(){return featureParts;}
+    private static volatile int featureShadowParts;
+    public static int featureShadowParts(){return featureShadowParts;}
     public static int handParts(){return 0;}
     public static FeatureBounds featureBounds(){return featureBounds;}
     public static String activeGpuName(){return activeGpuName;}
@@ -53,6 +55,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private SparseLightingControl sparse;
     private RtxptAccess diagnostics;
     private RtxptDiagnostics.Monitor snapshotMonitor;
+    private RtxptDiagnostics.GpuMonitor gpuMonitor;
     private RtxptDiagnostics.Level diagnosticLevel;
     private NativeLightingPlan plan;
     private long revision,sequence,session,previousTime,lastDiagnostic;
@@ -108,6 +111,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(requested==diagnosticLevel)return;
         diagnostics.diagnosticLevel(requested);
         snapshotMonitor=requested==RtxptDiagnostics.Level.OFF?null:diagnostics.diagnosticMonitor();
+        gpuMonitor=requested==RtxptDiagnostics.Level.OFF?null:diagnostics.diagnosticGpuMonitor();
         if(requested==RtxptDiagnostics.Level.OFF){RenderCosts.clearProtocolMonitor(session);protocolAttached=false;}
         else RenderCosts.nativeMonitor(session,diagnostics.diagnosticMonitor());
         lighting.lightingWorkStatisticsEnabled(requested==RtxptDiagnostics.Level.DEEP);
@@ -129,6 +133,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             if(Boolean.getBoolean("mcvulkanrt.disabled")) {
                 if(renderer!=null)close();RenderStatus.disabled();return;
             }
+            if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照");return;}
             // Early returns must still honor OFF; unchanged controls need no owner roundtrip.
             if(renderer!=null && (!batchLighting || diagnosticLevel!=requestedDiagnosticLevel()))api.run(this::updateDiagnostics);
             if(terrain.sections().isEmpty()){RenderStatus.waiting("等待地形网格");return;}
@@ -145,7 +150,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             try(var sync=RenderCosts.begin(RenderCosts.Stage.SCENE_SYNC);
                 var phase=RenderCosts.deep()?new RenderPhaseEvent("native-lighting-scene-sync"):null) {
                 transaction=scene.synchronize(terrain,featureFrame,phase,revision);
-                featureParts=scene.featureParts();featureBounds=scene.bounds();
+                featureParts=scene.featureParts();featureShadowParts=scene.featureShadowParts();featureBounds=scene.bounds();
             }
             try(var lights=RenderCosts.begin(RenderCosts.Stage.BLOCK_LIGHTS)) {
                 blocks=Boolean.getBoolean("mcvulkanrt.localLightsDisabled")||Boolean.getBoolean("mcvulkanrt.blockLightsDisabled")
@@ -217,7 +222,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     }
     public static NativeLightingPlan directPlan(int width,int height,NativeLightingPlan.Directional moon) {
         return new NativeLightingPlan(width,height,SIGNALS,0,6,0,STYLE,null,moon)
-                .withEncoding(NativeLightingPlan.Encoding.COMPACT_UNORM8);
+                .withEncoding(NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8);
     }
     @Override public void render(TerrainFrame terrain,CameraFrame camera) {
         var pending=pendingFrame;
@@ -314,12 +319,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             var captured=api.call(()->{
                 if(!protocolAttached){RenderCosts.protocolMonitor(session,diagnostics.protocolMonitor());protocolAttached=true;}
                 var state=renderer.diagnostics();
-                var counters=new RenderCosts.NativeSnapshot(session,sequence,revision,null,diagnostics.diagnosticGpuSnapshot(),
+                var gpu=gpuMonitor.poll();
+                var counters=new RenderCosts.NativeSnapshot(session,sequence,revision,null,gpu,
                     lighting.lightingWorkStatistics(),lighting.lightingStatisticsCollection(),lighting.lightingAttributeUpdateStatistics(),
                     sparse.sparseLightingStatus(),lighting.lightingReconstruction(),lighting.nativeLightingExecution(),
                     diagnostics.preparationStatistics(),diagnostics.nativePreparationStatistics(),diagnostics.dynamicResourceStatistics(),
                     diagnostics.submitStages(),diagnostics.retainedUpdateTimings(),diagnostics.resourceMaintenance(),diagnostics.resourcePressure(),
-                    diagnostics.resourceArenaStatistics(),SpatialLightingDiagnostics.capture(lighting,sparse),diagnostics.uploadMemory());
+                    diagnostics.resourceArenaStatistics(),SpatialLightingDiagnostics.capture(lighting,sparse),diagnostics.uploadMemory(),gpuMonitor.missedScopes());
                 return new DiagnosticCapture(state,counters);
             });
             var timing=captured.renderer().frameGpuTiming();gpuMilliseconds=timing.averageTotalNanos()/1_000_000.0;
@@ -335,9 +341,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(renderer!=null){api.run(()->{renderer.close();FrameWait.closeCurrentThread();});renderer=null;}
         api.close();
         scene.close();sources.reset();FrameWait.closeCurrentThread();
-        lighting=null;sparse=null;diagnostics=null;snapshotMonitor=null;diagnosticLevel=null;plan=null;
+        lighting=null;sparse=null;diagnostics=null;snapshotMonitor=null;gpuMonitor=null;diagnosticLevel=null;plan=null;
         revision=sequence=previousTime=lastDiagnostic=0;presented=executionChecked=false;nativeWidth=nativeHeight=0;
-        featureParts=shadowWidth=shadowHeight=0;gpuMilliseconds=0;activeGpuName=null;
+        featureParts=featureShadowParts=shadowWidth=shadowHeight=0;gpuMilliseconds=0;activeGpuName=null;
         featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
         runtimeDescription="原生底图＋RTXPT 光照，等待场景";
     }

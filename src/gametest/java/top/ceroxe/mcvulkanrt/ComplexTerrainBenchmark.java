@@ -29,10 +29,13 @@ final class ComplexTerrainBenchmark {
     private static final boolean VISIBLE_MOTION = Boolean.getBoolean("mcvulkanrt.visibleMotionDemo");
     private static final boolean VISIBLE_ACCEPTANCE = Boolean.getBoolean("mcvulkanrt.visibleAcceptance");
     private static final boolean FAST_FLIGHT = Boolean.getBoolean("mcvulkanrt.fastFlight");
+    private static final boolean NORMAL_TERRAIN = Boolean.getBoolean("mcvulkanrt.normalTerrain");
+    private static final int RENDER_DISTANCE = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",12);
     private static final boolean SURVIVAL_ROUTE = !FAST_FLIGHT && (VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.inputContract"));
     private static final int MOTION_TICKS = Integer.getInteger("mcvulkanrt.benchmarkTicks",VISIBLE_MOTION ? 1200 : 300);
     private static volatile boolean motionRunning;
     private static int motionTicks;
+    private static int lastFlightJumpTick;
 
     static {
         ClientTickEvents.END_CLIENT_TICK.register(ComplexTerrainBenchmark::moveAndTurn);
@@ -54,7 +57,7 @@ final class ComplexTerrainBenchmark {
             MCVulkanRTClient.LOG.info("BENCHMARK_FRAME_LIMIT: requested=unlimited, configured={}, vsync={}",
                     client.options.framerateLimit().get(),client.options.enableVsync().get());
             client.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
-            client.options.renderDistance().set(12);
+            client.options.renderDistance().set(RENDER_DISTANCE);
             client.options.simulationDistance().set(5);
             client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             client.options.vignette().set(false);
@@ -65,16 +68,19 @@ final class ComplexTerrainBenchmark {
         });
         try (var world = context.worldBuilder().adjustSettings(creator -> {
             var preset = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
-                    .getOrThrow(WorldPresets.AMPLIFIED);
+                    .getOrThrow(NORMAL_TERRAIN ? WorldPresets.NORMAL : WorldPresets.AMPLIFIED);
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(preset));
             creator.setSeed("20261025");
-            if (SURVIVAL_ROUTE) {
-                creator.setGameMode(WorldCreationUiState.SelectedGameMode.SURVIVAL);
+            if (SURVIVAL_ROUTE || Boolean.getBoolean("mcvulkanrt.creativeBenchmark")) {
+                creator.setGameMode(SURVIVAL_ROUTE ? WorldCreationUiState.SelectedGameMode.SURVIVAL
+                        : WorldCreationUiState.SelectedGameMode.CREATIVE);
                 creator.setAllowCommands(true);
             }
         }).create()) {
             try {
-                world.getServer().runCommand(SURVIVAL_ROUTE ? "gamemode survival @a" : "gamemode spectator @a");
+                String gameMode=SURVIVAL_ROUTE ? "survival" : Boolean.getBoolean("mcvulkanrt.creativeBenchmark") ? "creative" : "spectator";
+                world.getServer().runCommand("gamemode "+gameMode+" @a");
+                MCVulkanRTClient.LOG.info("BENCHMARK_GAME_MODE: {}",gameMode);
                 world.getServer().runCommand("time set 9000");
                 world.getServer().runCommand("gamerule minecraft:advance_time false");
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
@@ -92,7 +98,7 @@ final class ComplexTerrainBenchmark {
                     measure(context,"stationary",2560,1600,true);
                     measureMotion(context,true);
                     top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
-                    MCVulkanRTClient.LOG.info("MC_FAST_FLIGHT_CHECK_OK");
+                    MCVulkanRTClient.LOG.info("MC_FAST_FLIGHT_CHECK_OK: preset={}, distance={}",NORMAL_TERRAIN ? "normal" : "amplified",RENDER_DISTANCE);
                     return;
                 }
                 if(Boolean.getBoolean("mcvulkanrt.cpuPerformanceCheck")) {
@@ -175,7 +181,7 @@ final class ComplexTerrainBenchmark {
                 measurePair(context, "ridge", width, height);
                 if (Boolean.getBoolean("mcvulkanrt.validateResize")) resizeRoundTrip(context, width, height);
                 if(Boolean.getBoolean("mcvulkanrt.nativeLightingAcceptance")) verifyDiagnosticsStop(context);
-                MCVulkanRTClient.LOG.info("MCVULKANRT_COMPLEX_BENCHMARK_OK: seed=20261025, preset=amplified, distance=12");
+                MCVulkanRTClient.LOG.info("MCVULKANRT_COMPLEX_BENCHMARK_OK: seed=20261025, preset={}, distance={}",NORMAL_TERRAIN ? "normal" : "amplified",RENDER_DISTANCE);
             } finally {
                 context.runOnClient(client -> FrameProbe.stopIfRunning());
                 RenderStatus.demonstration(null);
@@ -203,11 +209,23 @@ final class ComplexTerrainBenchmark {
                 }
             }
             level.getChunk(x >> 4, z >> 4);
-            double y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (SURVIVAL_ROUTE ? 1 : 16);
+            double y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (SURVIVAL_ROUTE ? 1 : creativeFlight() ? 40 : 16);
+            if (creativeFlight()) {
+                // Creative flight must already be authoritative before the player waits
+                // for terrain. Enabling it after that wait starts on the ground, where
+                // LocalPlayer.aiStep immediately disables it again.
+                var abilities = player.getAbilities();
+                if (!abilities.mayfly) throw new IllegalStateException("Creative flight requires the server flight ability");
+                abilities.flying = true;
+                abilities.setFlyingSpeed(.12f);
+                player.onUpdateAbilities();
+            }
             float pitch = SURVIVAL_ROUTE ? 15 : 45;
             player.teleportTo(level, x + .5, y, z + .5, Set.of(), yaw, pitch, true);
             MCVulkanRTClient.LOG.info("BENCHMARK_VIEW: name={}, position=({}, {}, {}), yaw={}, pitch={}", name, x + .5, y, z + .5, yaw, pitch);
         });
+        if (creativeFlight()) context.waitFor(client -> client.player.getAbilities().flying
+                && !client.player.onGround() && client.player.getAbilities().getFlyingSpeed() == .12f, 200);
         awaitStable(context, name, 5, 2400);
     }
 
@@ -294,15 +312,21 @@ final class ComplexTerrainBenchmark {
                 client.getWindow().setTitle("MCVulkanRT · 动态巡航中：真实前进与转向，持续60秒");
             }
             if (!SURVIVAL_ROUTE) client.player.getAbilities().setFlyingSpeed(FAST_FLIGHT ? .12f : .04f);
+            if (creativeFlight()) {
+                var abilities=client.player.getAbilities();
+                if (!abilities.mayfly || !abilities.flying || client.player.onGround())
+                    throw new IllegalStateException("Creative flight was not ready before sampling");
+            }
             client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
             motionTicks = 0;
+            lastFlightJumpTick = -8;
             motionRunning = true;
             FrameProbe.start(rt, true);
             MCVulkanRTClient.LOG.info("MOTION_START: rt={}, position={}, loadedChunks={}, scene={}",
                     rt, position(client), client.level.getChunkSource().getLoadedChunksCount(), describeScene());
-            MCVulkanRTClient.LOG.info("MOTION_ROUTE: mode={}, flyingSpeed={}, targetHeightAboveTerrain={}, ticks={}",
+            MCVulkanRTClient.LOG.info("MOTION_ROUTE: mode={}, flyingSpeed={}, targetHeightAboveTerrain={}, ticks={}, flying={}",
                     SURVIVAL_ROUTE ? "survival-walk" : FAST_FLIGHT ? "fast-flight" : "spectator-flight",
-                    client.player.getAbilities().getFlyingSpeed(), FAST_FLIGHT ? 40 : 16, MOTION_TICKS);
+                    client.player.getAbilities().getFlyingSpeed(), FAST_FLIGHT ? 40 : 16, MOTION_TICKS,client.player.getAbilities().flying);
         });
         try {
             RealtimeWindow.run(java.time.Duration.ofSeconds(MOTION_TICKS / 20 + 30), () -> !motionRunning);
@@ -349,16 +373,34 @@ final class ComplexTerrainBenchmark {
         client.player.setYRot(client.player.getYRot() + .24f);
         client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
         if (SURVIVAL_ROUTE) client.options.keyJump.setDown(client.player.horizontalCollision);
-        else {
+        else if (creativeFlight()) {
+            // Let vanilla flight physics and normal movement packets own position.
+            // Spectator's old post-tick setPos bypasses creative collision and can
+            // provoke server corrections; it is not valid creative movement.
+            int x = Mth.floor(client.player.getX()), z = Mth.floor(client.player.getZ());
+            double targetY = client.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + 40;
+            boolean climb = client.player.getY() < targetY - 2;
+            // Two jump edges within seven ticks toggle vanilla creative flight.
+            // Keep automatic altitude changes outside that double-tap window.
+            if (climb && !client.options.keyJump.isDown()) {
+                climb = motionTicks - lastFlightJumpTick >= 8;
+                if (climb) lastFlightJumpTick = motionTicks;
+            }
+            client.options.keyJump.setDown(climb);
+            client.options.keyShift.setDown(client.player.getY() > targetY + 2);
+            if (!client.player.getAbilities().flying)
+                throw new AssertionError("Creative flight stopped during the motion sample at tick " + motionTicks);
+        } else {
             int x = Mth.floor(client.player.getX()), z = Mth.floor(client.player.getZ());
             double targetY = client.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (FAST_FLIGHT ? 40 : 16);
             double nextY = client.player.getY() + Math.clamp(targetY - client.player.getY(), -1.0, 1.0);
             client.player.setPos(client.player.getX(), nextY, client.player.getZ());
         }
         if (motionTicks % 50 == 0) MCVulkanRTClient.LOG.info(
-                "MOTION_POINT: tick={}, position={}, loadedChunks={}, renderedAllSections={}, scene={}",
+                "MOTION_POINT: tick={}, position={}, loadedChunks={}, renderedAllSections={}, scene={}, flying={}, onGround={}, collision={}, velocity={}",
                 motionTicks, position(client), client.level.getChunkSource().getLoadedChunksCount(),
-                client.levelRenderer.hasRenderedAllSections(), describeScene());
+                client.levelRenderer.hasRenderedAllSections(), describeScene(), client.player.getAbilities().flying,
+                client.player.onGround(), client.player.horizontalCollision, client.player.getDeltaMovement());
         if (++motionTicks >= MOTION_TICKS) stopMotion(client);
         if (VISIBLE_MOTION && motionTicks % 5 == 0) RenderStatus.demonstration(String.format(Locale.ROOT,
                 "自动巡航 %.1f/60s | XYZ %.1f %.1f %.1f | 朝向 %.1f°",
@@ -370,6 +412,11 @@ final class ComplexTerrainBenchmark {
         client.options.keyUp.setDown(false);
         client.options.keySprint.setDown(false);
         client.options.keyJump.setDown(false);
+        client.options.keyShift.setDown(false);
+    }
+
+    private static boolean creativeFlight() {
+        return FAST_FLIGHT && Boolean.getBoolean("mcvulkanrt.creativeBenchmark");
     }
 
     private static Position position(Minecraft client) {

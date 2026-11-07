@@ -54,8 +54,8 @@ final class LightingFrameCopy implements AutoCloseable {
         try(lease;var scope=RenderCosts.begin(RenderCosts.Stage.EXTERNAL_COPY);var gpu=GlCosts.begin(2)) {
             var frame=lease.frame();
             if(frame.adapterLuid()!=adapter) throw new IllegalStateException("RTXPT and Minecraft must use the same GPU adapter");
-            if(frame.encoding()!=NativeLightingPlan.Encoding.COMPACT_UNORM8 || frame.planes().size()!=1)
-                throw new IllegalStateException("Expected one compact direct-light plane");
+            if(frame.encoding()!=NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8 || frame.planes().size()!=1)
+                throw new IllegalStateException("Expected one compact native-response direct-light plane");
             var key=new Key(frame.generation(),frame.fenceHandle(),frame.planes());
             var imported=imports.get(key);
             if(imported==null) {

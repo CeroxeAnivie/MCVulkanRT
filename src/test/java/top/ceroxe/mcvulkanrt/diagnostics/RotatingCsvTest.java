@@ -7,6 +7,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class RotatingCsvTest {
     @TempDir Path directory;
+    @Test void reusableRowsPreserveUtf8AcrossTheScratchBufferBoundary() throws Exception {
+        Path path=directory.resolve("reused.csv");
+        var row=new StringBuilder("x".repeat(1023)).append("🔥彩光\n");
+        String first=row.toString();
+        try(var out=new RotatingCsv(path,10000,1)) {
+            out.write("value\n");out.write(row);
+            row.setLength(0);row.append("next,灯\n");out.write(row);
+        }
+        assertEquals("value\n"+first+"next,灯\n",Files.readString(path));
+    }
+    @Test void countsExactUtf8BytesWithoutAnEncodedCopy() {
+        for(String value:new String[]{"ascii","彩色光源","🔥","\ud800","\udc00","a\ud800b🔥灯"})
+            assertEquals(value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length,RotatingCsv.utf8Length(value));
+    }
     @Test void retainsBoundedUtf8SegmentsWithHeadersAndNewestRows() throws Exception {
         Path path=directory.resolve("frames.csv");
         try(var out=new RotatingCsv(path,64,3)) {

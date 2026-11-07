@@ -20,12 +20,13 @@ public final class RigidFeatureCapture {
     }
     public record Pending(VertexConsumer builder, int first, FeatureGeometry.Part part) {}
     private static final IdentityHashMap<VertexConsumer, Batch> batches = new IdentityHashMap<>();
+    private static final IdentityHashMap<VertexConsumer, Integer> receiverStarts = new IdentityHashMap<>();
     private static Batch flushing;
     private static int capturedParts;
     private static long capturedTotal;
     private static final boolean VERIFY=Boolean.getBoolean("mcvulkanrt.verifyRigidCapture");
     private RigidFeatureCapture() {}
-    public static void clear() { batches.clear(); flushing = null; capturedParts=0; }
+    public static void clear() { batches.clear(); receiverStarts.clear(); flushing = null; capturedParts=0; }
     public static int capturedParts() { return capturedParts; }
     public static long capturedTotal() { return capturedTotal; }
     public static boolean eligible(VertexConsumer builder) {
@@ -35,8 +36,24 @@ public final class RigidFeatureCapture {
     }
     public static void track(VertexConsumer builder, RenderType type) {
         if (FeatureGeometry.worldFrame() && type != null) batches.computeIfAbsent(builder, ignored -> new Batch(type));
+        trackReceiverOnly(builder);
+    }
+    public static void trackReceiverOnly(VertexConsumer builder) {
+        if (PlayerShadowPolicy.receiverOnly() && batches.containsKey(builder) && builder instanceof BufferBuilderAccess access)
+            receiverStarts.putIfAbsent(builder, access.mcvulkanrt$vertices());
+    }
+    private static void finishReceiverOnly(VertexConsumer builder) {
+        var first = receiverStarts.remove(builder);
+        var batch = batches.get(builder);
+        if (first == null || batch == null) return;
+        int end = ((BufferBuilderAccess)builder).mcvulkanrt$vertices();
+        if (end > first) batch.spans.add(new Span(first, end, null));
+    }
+    public static void finishReceiverOnly() {
+        while (!receiverStarts.isEmpty()) finishReceiverOnly(receiverStarts.keySet().iterator().next());
     }
     public static Pending begin(VertexConsumer builder, PoseStack.Pose pose, RigidModelMesh mesh, int color) {
+        if (PlayerShadowPolicy.receiverOnly()) return null;
         if (!FeatureGeometry.worldFrame() || !(builder instanceof BufferBuilderAccess access)) return null;
         var batch = batches.get(builder);
         if (batch == null) return null; // Wrapped sprite/decal consumers keep the native final-vertex path.
@@ -56,7 +73,7 @@ public final class RigidFeatureCapture {
         transform[11]=(float)(m.m32()+FeatureGeometry.relativeCameraZ());
         try {
             return new Pending(builder, access.mcvulkanrt$vertices(),
-                    new FeatureGeometry.Part(material,mesh.vertices(color),3,new AffineTransform(transform)));
+                    new FeatureGeometry.Part(material,mesh.vertices(color),3,new AffineTransform(transform),FeatureIdentity.part(mesh)));
         } catch (IllegalArgumentException unsupported) { return null; }
     }
     public static void end(Pending pending) {
@@ -66,13 +83,14 @@ public final class RigidFeatureCapture {
         if (end==pending.first || !FeatureGeometry.add(pending.part)) return;
         batches.get(pending.builder).spans.add(new Span(pending.first,end,pending.part));capturedParts++;capturedTotal++;
     }
-    public static void flushing(VertexConsumer builder) { flushing = batches.get(builder); }
+    public static void flushing(VertexConsumer builder) { finishReceiverOnly(builder); flushing = batches.get(builder); }
     public static void flushed(VertexConsumer builder) { batches.remove(builder); flushing = null; }
     static List<Span> spans(int vertexCount) {
         if (flushing==null || flushing.spans.isEmpty()) return List.of();
         int previous=0;
         for (var span:flushing.spans) {
-            if (span.first<previous || span.end>vertexCount || span.first%4!=0 || span.end%4!=0)
+            int primitive = flushing.type.primitiveTopology() == com.mojang.blaze3d.PrimitiveTopology.TRIANGLES ? 3 : 4;
+            if (span.first<previous || span.end>vertexCount || span.first%primitive!=0 || span.end%primitive!=0)
                 throw new IllegalStateException("Rigid capture spans do not match Minecraft's completed buffer");
             previous=span.end;
         }
@@ -83,6 +101,7 @@ public final class RigidFeatureCapture {
         if(!VERIFY) return;
         var format=mesh.drawState().format();int stride=format.getVertexSize();
         for(var span:spans) {
+            if (span.part == null) continue;
             var actual=FeatureVertices.decode(mesh.vertexBuffer().slice(span.first*stride,(span.end-span.first)*stride),
                     format,mesh.drawState().primitiveTopology(),span.end-span.first,
                     FeatureGeometry.relativeCameraX(),FeatureGeometry.relativeCameraY(),FeatureGeometry.relativeCameraZ());

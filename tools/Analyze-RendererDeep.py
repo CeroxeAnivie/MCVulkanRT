@@ -10,6 +10,8 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument('runs', type=Path, nargs='+')
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--allow-truncated-tail', action='store_true',
+                    help='Exclude only an incomplete final record in an active CSV after a crash; preserve and report the original.')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 
@@ -29,6 +31,7 @@ def read_run(directory):
     recording = Path(context['diagnostics'])
     log = (directory/'run.log').read_text(encoding='utf-8-sig')
     inputs = {}
+    truncated_tails = {}
 
     def rows(name):
         paths = sorted((p for p in recording.glob(name+'.*') if p.suffix[1:].isdigit()),
@@ -37,9 +40,21 @@ def read_run(directory):
             if path.exists():
                 with path.open('rb') as stream:
                     inputs[path.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                    size = path.stat().st_size
+                    stream.seek(max(0, size-1))
+                    unterminated_tail = size > 0 and stream.read(1) not in (b'\n', b'\r')
                 with path.open(encoding='utf-8-sig', newline='') as stream:
-                    for row in csv.DictReader(stream):
+                    reader = csv.DictReader(stream)
+                    for row in reader:
                         if None in row or any(v is None for v in row.values()):
+                            line = reader.line_num
+                            if (args.allow_truncated_tail and path == recording/name
+                                    and unterminated_tail and None not in row
+                                    and any(v is None for v in row.values())
+                                    and next(reader, None) is None):
+                                truncated_tails[path.name] = dict(file=str(path), line=line,
+                                    excluded_records=1, reason='Crash left an incomplete final record without a line terminator.')
+                                continue
                             raise ValueError(f'Incomplete CSV in {path}')
                         yield row
 
@@ -117,6 +132,12 @@ def read_run(directory):
     if scope == 'motion-then-manual':
         complete = ('BUILD SUCCESSFUL' in log and 'MC_VISIBLE_ACCEPTANCE_SAMPLED_OK' in log
                     and 'MC_VISIBLE_INSPECTION_FINISHED' in log and len(windows)==1)
+    elif 'MC_FAST_FLIGHT_CHECK_OK' in log:
+        scope = 'movement-only'
+        static_window = ('stationary-2560x1600-rt' if 'mcvulkanrt.movementOnly=true' in context.get('javaToolOptions', '')
+                         else 'valley-2560x1600-rt')
+        complete = ('BUILD SUCCESSFUL' in log and 'MC_FAST_FLIGHT_CHECK_OK' in log
+                    and set(windows) == {static_window, 'dynamic-motion-rt'})
     else:
         complete = 'BUILD SUCCESSFUL' in log and 'MCVULKANRT_COMPLEX_BENCHMARK_OK' in log and len(windows)==3
     return dict(context=context, completed=complete, benchmark_scope=scope, benchmark_windows=windows,
@@ -134,7 +155,7 @@ def read_run(directory):
                 queue_final=queue[-1] if queue else None,
                 slow_scope_groups=slow_scope_groups, owner_work=owner_work,
                 flight_max_missed=max((int(r['missed_since_registration']) for r in flight), default=None),
-                input_sha256=inputs)
+                input_sha256=inputs, excluded_truncated_tails=list(truncated_tails.values()))
 
 
 runs = [read_run(path) for path in args.runs]

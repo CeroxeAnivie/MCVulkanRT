@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 
@@ -19,8 +20,58 @@ def stats(values):
                 p99=ordered[math.ceil(len(ordered) * .99) - 1], maximum=ordered[-1])
 
 
+def memory_summary(events):
+    """JVM-owned NMT categories exclude external allocators and GPU device-local memory."""
+    categories = defaultdict(list)
+    totals, direct = [], []
+    for row in events:
+        kind, details = row["type"], row["details"]
+        if kind in ("jdk.NativeMemoryUsage", "jdk.NativeMemoryUsageTotal"):
+            sample = dict(epoch_ns=int(row["epoch_ns"]), reserved_bytes=int(details["reserved"]),
+                          committed_bytes=int(details["committed"]))
+            if kind == "jdk.NativeMemoryUsageTotal":
+                totals.append(sample)
+            else:
+                categories[details["type"]].append(sample)
+        elif kind == "jdk.DirectBufferStatistics":
+            direct.append(dict(epoch_ns=int(row["epoch_ns"]), count=int(details["count"]),
+                               capacity_bytes=int(details["totalCapacity"]),
+                               used_bytes=int(details["memoryUsed"])))
+
+    def summary(samples, field):
+        if not samples:
+            return dict(samples=0, last=None, maximum_observed_bytes=None)
+        return dict(samples=len(samples), last=max(samples, key=lambda row: row["epoch_ns"]),
+                    maximum_observed_bytes=max(row[field] for row in samples))
+
+    return dict(jvm_tracked_total=summary(totals, "committed_bytes"),
+                jvm_tracked_categories={key: summary(value, "committed_bytes")
+                                        for key, value in categories.items()},
+                java_direct_buffers=summary(direct, "used_bytes"),
+                caveat="NMT includes the Java heap but excludes untracked third-party native allocations. "
+                       "Category peaks need not be simultaneous and must not be added. "
+                       "Reserved address space, committed bytes and task-manager working set differ. "
+                       "Missing samples stay null; they do not prove zero use.")
+
+
+def motion_validity(context, log):
+    results = re.findall(r'MOTION_RESULT: rt=true, ticks=(\d+), distanceBlocks=(\d+)', log)
+    minimum = 64 if context.get("movementMode") in ("fast-flight", "spectator-fixed-route") else None
+    reasons = []
+    if len(results) != 1:
+        reasons.append(f"Expected one RT motion result, found {len(results)}")
+    ticks, distance = map(int, results[0]) if len(results) == 1 else (None, None)
+    if minimum is not None and distance is not None and distance < minimum:
+        reasons.append(f"Only moved {distance} blocks; requires at least {minimum}")
+    if 'BUILD SUCCESSFUL' not in log:
+        reasons.append("Client validation did not complete successfully")
+    return dict(valid=not reasons, ticks=ticks, distance_blocks=distance,
+                minimum_distance_blocks=minimum, reasons=reasons)
+
+
 def analyze(directory):
     context = json.loads((directory / "run.json").read_text(encoding="utf-8-sig"))
+    validity = motion_validity(context, (directory / "run.log").read_text(encoding="utf-8-sig"))
     recording = Path(context["diagnostics"])
 
     def rows(name):
@@ -111,6 +162,7 @@ def analyze(directory):
     heaps = [row["details"] for row in events if row["type"] == "jdk.GCHeapSummary"]
     queue = list(rows("queue-health.csv"))
     return dict(renderer=context["rendererVersion"], initial_gpu_eligible=context["absoluteFpsEligible"],
+                motion_validity=validity, absolute_fps_eligible=context["absoluteFpsEligible"] and validity["valid"],
                 mc_source_identity=hashlib.sha256(json.dumps(context["sources"], sort_keys=True).encode()).hexdigest(),
                 modules=context["modules"], window=window, frame_identity_events=len(frame_ids),
                 captured_frames=len(frames), missing_frame_rows=len(frame_ids - captured_ids),
@@ -129,6 +181,7 @@ def analyze(directory):
                                          bytes=value["bytes"], items=value["items"], reasons=value["reasons"])
                                for key, value in native.items()},
                 gpu_ms={key: stats(value) for key, value in gpu.items()},
+                recording_memory=memory_summary(events), movement_memory=memory_summary(selected_events),
                 jfr_stack_samples={key: value.most_common(12) for key, value in stack_samples.items()},
                 java_heap=dict(gc_summary_samples=len(heaps),
                                max_observed_used_bytes=max((int(row.get("heapUsed", "0")) for row in heaps), default=0),

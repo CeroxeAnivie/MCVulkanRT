@@ -41,7 +41,7 @@ public final class ShadowEntityGeometry {
         // The local camera entity is not guaranteed to be in entitiesForRendering().
         var local=client.getCameraEntity();
         if(client.options.getCameraType().isFirstPerson() && local!=null && !local.isSpectator() && !local.isRemoved()
-                && !EntityLightStates.nativeVisible(local)) {
+                && !EntityLightStates.nativeVisible(local) && !PlayerShadowPolicy.suppressed(local)) {
             float partial=delta.getGameTimeDeltaPartialTick(!client.level.tickRateManager().isEntityFrozen(local));
             var state=dispatcher.extractEntity(local,partial);
             dispatcher.submit(state,camera,state.x-camera.pos.x,state.y-camera.pos.y,state.z-camera.pos.z,pose,submits);

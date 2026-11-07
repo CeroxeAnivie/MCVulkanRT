@@ -18,6 +18,7 @@ final class MinecraftScene implements AutoCloseable {
     private final java.util.ArrayList<LocalBounds> featureLocalBounds = new java.util.ArrayList<>();
     private long attributeGeneration;
     private boolean lookupPending = true;
+    private NativeLightingHostResponse previousHostResponse;
     private long selectionEpoch, atlasRevision = -1;
     private BlockLightIndex.SectionRange receiverLightRange;
     private BlockLightIndex.SectionRange terrainLightRange;
@@ -26,12 +27,15 @@ final class MinecraftScene implements AutoCloseable {
     private TerrainRenderer.FeatureBounds featureBounds = new TerrainRenderer.FeatureBounds(0,0,0,0,0,0,0,0,0);
     int residentCount() { return resident.size(); }
     int featureParts() { return featureParts; }
+    int featureShadowParts() { return features.shadowParts(); }
     TerrainRenderer.FeatureBounds bounds() { return featureBounds; }
     BlockLightIndex.SectionRange lightRange() { return receiverLightRange; }
     long attributeGeneration() { return attributeGeneration; }
     /** Detach immutable deltas before owner work overlaps native Minecraft rendering. */
     NativeLightingPublication prepareAttributes() {
-        if (attributes.isEmpty() && !lookupPending) return null;
+        var response=MinecraftLighting.hostResponse();
+        boolean responsePending=lookupPending || response!=previousHostResponse;
+        if (attributes.isEmpty() && !lookupPending && !responsePending) return null;
         float[] lookup = null;
         if (lookupPending) {
             lookup = new float[512];
@@ -40,8 +44,8 @@ final class MinecraftScene implements AutoCloseable {
             }
         }
         var publication = new NativeLightingPublication(++attributeGeneration,attributes,
-                java.util.List.of(),lookup,null);
-        attributes.clear(); lookupPending=false;
+                java.util.List.of(),lookup,null,responsePending?response:null);
+        attributes.clear(); lookupPending=false;previousHostResponse=response;
         return publication;
     }
     boolean poll(TerrainFrame terrain, FeatureGeometry.Frame features) { return atlas.poll(terrain, features); }

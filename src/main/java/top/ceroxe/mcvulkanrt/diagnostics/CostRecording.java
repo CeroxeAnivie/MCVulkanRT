@@ -31,6 +31,11 @@ public final class CostRecording {
             recording.enable("jdk.ObjectAllocationSample").with("throttle","100/s");
             recording.enable("jdk.ThreadPark").withThreshold(Duration.ofMillis(10));
             recording.enable("jdk.JavaMonitorEnter").withThreshold(Duration.ofMillis(10));
+            if (Boolean.getBoolean("mcvulkanrt.nativeMemoryProfile")) {
+                recording.enable("jdk.NativeMemoryUsage").withPeriod(Duration.ofSeconds(1)).withoutStackTrace();
+                recording.enable("jdk.NativeMemoryUsageTotal").withPeriod(Duration.ofSeconds(1)).withoutStackTrace();
+                recording.enable("jdk.DirectBufferStatistics").withPeriod(Duration.ofSeconds(1)).withoutStackTrace();
+            }
             recording.enable("top.ceroxe.rt.FrameDispatch").withoutStackTrace();
             recording.enable("mcvulkanrt.CostState").withoutStackTrace();
             recording.enable("mcvulkanrt.NativeSubmit").withoutStackTrace();

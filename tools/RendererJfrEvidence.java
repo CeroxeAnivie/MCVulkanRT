@@ -25,8 +25,12 @@ class RendererJfrEvidence {
                 var thread=sample?event.getThread("sampledThread"):event.getThread();
                 boolean relevant=type.equals("jdk.GCPhasePause")||type.equals("jdk.GarbageCollection")
                     ||type.equals("jdk.GCHeapSummary")||type.equals("jdk.ObjectAllocationSample")
+                    ||type.equals("jdk.DirectBufferStatistics")
+                    ||type.equals("jdk.NativeMemoryUsage")||type.equals("jdk.NativeMemoryUsageTotal")
+                    ||type.equals("top.ceroxe.rt.renderer.rtxpt.ResourcePacketMemory")
                     ||type.equals("mcvulkanrt.BenchmarkWindow")||type.equals("mcvulkanrt.SlowFrame")
                     ||type.equals("mcvulkanrt.ReuseDecision")||type.equals("mcvulkanrt.CostState")
+                    ||type.equals("mcvulkanrt.NativeSubmit")
                     ||type.equals("top.ceroxe.rt.FrameDispatch")
                     ||((sample||type.equals("jdk.ThreadPark")||type.equals("jdk.JavaMonitorEnter"))
                        &&thread!=null&&thread.getJavaName()!=null&&names.contains(thread.getJavaName()));
@@ -35,7 +39,11 @@ class RendererJfrEvidence {
                 for(String key:List.of("sequence","revision","frame","intervalMs","rayTracing","streaming","frames","fps","gcId","name","cause",
                         "sceneRevision","submittedSequence","completedSequence","blockLights","pendingLightChunks","loadedChunks",
                         "terrainTriangles","residentMeshes","rtWidth","rtHeight","reused","focused","iconified","throttle",
-                        "when","heapUsed","weight","objectClass")) {
+                        "when","heapUsed","weight","objectClass","count","totalCapacity","memoryUsed",
+                        "type","reserved","committed",
+                        "action","pool","usedBytes","capacityBytes","releasedBytes",
+                        "x","y","z","cameraSequence","terrainBytes","residentInstances",
+                        "nativeWidth","nativeHeight","cpuFrameNs","session","submission","startJavaNs")) {
                     if(event.hasField(key)){
                         Object value=event.getValue(key);
                         if(value instanceof RecordedClass recordedClass)value=recordedClass.getName();

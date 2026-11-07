@@ -21,7 +21,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import top.ceroxe.mcvulkanrt.lighting.EmissionMaterials;
 import top.ceroxe.mcvulkanrt.lighting.HeldItemLights;
 
 /** Prepare native hand submissions once, before world lighting; draw them at MC's normal hand stage. */
@@ -40,13 +39,12 @@ abstract class HeldLightFrameMixin {
     private void prepareHands(DeltaTracker delta, CallbackInfo ci) {
         var camera = gameRenderState.levelRenderState.cameraRenderState;
         HeldItemLights.begin(camera);
+        boolean emittingPlayer = top.ceroxe.mcvulkanrt.bridge.PlayerShadowPolicy.begin();
         mcvulkanrt$handsPrepared = false;
-        if (Boolean.getBoolean("mcvulkanrt.disabled") || !gameRenderState.optionsRenderState.cameraType.isFirstPerson()
+        if (!emittingPlayer || !gameRenderState.optionsRenderState.cameraType.isFirstPerson()
                 || camera.isPanoramicMode || camera.entityRenderState.isSleeping
                 || minecraft.gameMode.getPlayerMode() == GameType.SPECTATOR) return;
         var player = minecraft.player;
-        if (EmissionMaterials.item(player.getMainHandItem(), player).level() == 0
-                && EmissionMaterials.item(player.getOffhandItem(), player).level() == 0) return;
         var pose = new PoseStack();
         pose.mulPose(camera.viewRotationMatrix.invert(new Matrix4f()));
         bobHurt(camera, pose);
