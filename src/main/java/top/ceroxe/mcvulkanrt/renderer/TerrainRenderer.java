@@ -8,7 +8,6 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 import top.ceroxe.mcvulkanrt.RenderStatus;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.mcvulkanrt.diagnostics.RenderCosts;
-import top.ceroxe.mcvulkanrt.diagnostics.SpatialLightingDiagnostics;
 import top.ceroxe.mcvulkanrt.lighting.*;
 import top.ceroxe.rt.renderer.api.*;
 import top.ceroxe.rt.renderer.rtxpt.*;
@@ -23,7 +22,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private static volatile int shadowWidth,shadowHeight,featureParts;
     private static volatile String activeGpuName;
     private static volatile String runtimeDescription="原生底图＋RTXPT 光照，等待场景";
-    private static volatile double gpuMilliseconds;
+    private static volatile double gpuMilliseconds=Double.NaN;
     private static long nextSession;
     public record FeatureBounds(int parts,int vertices,double minX,double minY,double minZ,
                                 double maxX,double maxY,double maxZ,long geometryHash) {}
@@ -54,13 +53,14 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private NativeLightingControl lighting;
     private SparseLightingControl sparse;
     private RtxptAccess diagnostics;
-    private RtxptDiagnostics.Monitor snapshotMonitor;
-    private RtxptDiagnostics.GpuMonitor gpuMonitor;
+    private RtxptDiagnostics.NativeMonitor nativeDiagnostics;
+    private RenderCosts.NativeSnapshot pendingDiagnostic;
+    private long diagnosticOrdinal=-1;
     private RtxptDiagnostics.Level diagnosticLevel;
     private NativeLightingPlan plan;
     private long revision,sequence,session,previousTime,lastDiagnostic;
     private int nativeWidth,nativeHeight;
-    private boolean presented,executionChecked,protocolAttached;
+    private boolean presented,executionChecked;
     private PendingFrame pendingFrame;
     private record DiagnosticCapture(RendererDiagnostics renderer,RenderCosts.NativeSnapshot counters) {}
     private record PreparedSubmission(RenderFrameRequest request,SceneTransaction transaction,
@@ -71,12 +71,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
 
     public static RendererConfig configuration() {
         // Unified API diagnosticLevel gates collection at runtime, including an initially OFF session.
-        return RtxptRenderers.nativeLightingConfiguration().copyBuilder().maxFramesInFlight(2)
+        return RtxptRenderers.nativeLightingConfiguration().copyBuilder()
                 // MC's committed ViewArea contains off-screen shadow contributors as well as
                 // visible terrain. Its full RT vertex payload is larger than MC's 28-byte BLOCK format.
                 // These are admission ceilings, not reserved allocations or a reason to discard meshes.
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L << 20, 256L << 20, 1280L << 20))
-                .cpuFrameReadbackEnabled(false).gpuTimingsEnabled(true).build();
+                .build();
     }
     static RendererConfig configuration(boolean media){return configuration();}
     private void ensureRenderer(NativeLightingPlan requested) {
@@ -86,11 +86,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
                 sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
                 diagnostics=renderer.extension(RtxptAccess.class).orElseThrow();
-                renderer.extension(SceneLightingControl.class).orElseThrow()
-                        .lightingContinuity(SceneLightingControl.Continuity.CONTINUOUS);
                 lighting.lightingReconstruction(reconstruction);
                 session=++nextSession;RenderCosts.sceneSession(session);plan=requested;diagnosticLevel=null;
-                RenderCosts.resetProviderGpu();
+                diagnosticOrdinal=-1;
                 MCVulkanRTClient.LOG.info("RTXPT {} native lighting opened: native MC base, V4 classic direct gain, one UNORM8 signal, GI/RR disabled, GPU-only delivery",
                         RenderStatus.RENDERER_VERSION);
             }
@@ -110,17 +108,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var requested=requestedDiagnosticLevel();
         if(requested==diagnosticLevel)return;
         diagnostics.diagnosticLevel(requested);
-        snapshotMonitor=requested==RtxptDiagnostics.Level.OFF?null:diagnostics.diagnosticMonitor();
-        gpuMonitor=requested==RtxptDiagnostics.Level.OFF?null:diagnostics.diagnosticGpuMonitor();
-        if(requested==RtxptDiagnostics.Level.OFF){RenderCosts.clearProtocolMonitor(session);protocolAttached=false;}
-        else RenderCosts.nativeMonitor(session,diagnostics.diagnosticMonitor());
-        lighting.lightingWorkStatisticsEnabled(requested==RtxptDiagnostics.Level.DEEP);
-        // Dispatch decomposition is raw-only; F9 must never disable RR as a side effect.
-        lighting.lightingDiagnosticDecompositionEnabled(requested==RtxptDiagnostics.Level.DEEP
-                && reconstruction==NativeLightingReconstruction.NONE
-                && Boolean.getBoolean("mcvulkanrt.nativeLightingDeepDispatch"));
         diagnosticLevel=requested;lastDiagnostic=0;
-        if(requested==RtxptDiagnostics.Level.OFF)gpuMilliseconds=0;
+        if(requested==RtxptDiagnostics.Level.OFF)pendingDiagnostic=null;
+        gpuMilliseconds=Double.NaN;
     }
     @Override public boolean presented(){return presented;}
     @Override public void renderHands(TerrainFrame terrain,CameraFrame camera,FeatureGeometry.Frame hands) {
@@ -259,6 +249,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 pause(deadline,"RTXPT lighting admission timed out");
             }
         }
+        if(RenderCosts.enabled() && nativeDiagnostics==null)nativeDiagnostics=diagnostics.nativeDiagnosticMonitor();
         if(!executionChecked) {
             var execution=lighting.nativeLightingExecution();var rr=lighting.lightingReconstruction();
             if(!execution.active() || execution.fullBeautyFrames()!=0 || execution.gridWidth()!=plan.width()
@@ -315,35 +306,38 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         long now=System.nanoTime();
         if(lastDiagnostic!=0 && now-lastDiagnostic<(RenderCosts.deep()?250_000_000L:1_000_000_000L))return;
         lastDiagnostic=now;
+        // Native monitors advance their own cursor. Keep one rejected immutable
+        // snapshot until the bounded writer accepts it instead of losing events.
+        if(pendingDiagnostic!=null) {
+            if(!RenderCosts.nativeSnapshot(pendingDiagnostic))return;
+            diagnosticOrdinal=Math.max(diagnosticOrdinal,pendingDiagnostic.snapshot().nextOrdinal()-1);
+            pendingDiagnostic=null;
+        }
+        long afterOrdinal=diagnosticOrdinal;
         try(var diagnostic=RenderCosts.begin(RenderCosts.Stage.DIAGNOSTIC_STATE)) {
-            var captured=api.call(()->{
-                if(!protocolAttached){RenderCosts.protocolMonitor(session,diagnostics.protocolMonitor());protocolAttached=true;}
-                var state=renderer.diagnostics();
-                var gpu=gpuMonitor.poll();
-                var counters=new RenderCosts.NativeSnapshot(session,sequence,revision,null,gpu,
-                    lighting.lightingWorkStatistics(),lighting.lightingStatisticsCollection(),lighting.lightingAttributeUpdateStatistics(),
-                    sparse.sparseLightingStatus(),lighting.lightingReconstruction(),lighting.nativeLightingExecution(),
-                    diagnostics.preparationStatistics(),diagnostics.nativePreparationStatistics(),diagnostics.dynamicResourceStatistics(),
-                    diagnostics.submitStages(),diagnostics.retainedUpdateTimings(),diagnostics.resourceMaintenance(),diagnostics.resourcePressure(),
-                    diagnostics.resourceArenaStatistics(),SpatialLightingDiagnostics.capture(lighting,sparse),diagnostics.uploadMemory(),gpuMonitor.missedScopes());
-                return new DiagnosticCapture(state,counters);
-            });
-            var timing=captured.renderer().frameGpuTiming();gpuMilliseconds=timing.averageTotalNanos()/1_000_000.0;
-            RenderCosts.providerGpu(timing);
-            RenderCosts.nativeSnapshot(captured.counters(),snapshotMonitor);
+            var captured=api.call(()->new DiagnosticCapture(renderer.diagnostics(),
+                    new RenderCosts.NativeSnapshot(session,sequence,revision,diagnostics.diagnosticSnapshot(afterOrdinal),
+                            nativeDiagnostics==null?null:nativeDiagnostics.poll())));
+            // No supported original RTXPT GPU observer exists. Boundary wall time
+            // is never substituted for a GPU timestamp or a device busy value.
+            gpuMilliseconds=Double.NaN;
+            if(RenderCosts.nativeSnapshot(captured.counters()))
+                diagnosticOrdinal=Math.max(diagnosticOrdinal,captured.counters().snapshot().nextOrdinal()-1);
+            else pendingDiagnostic=captured.counters();
             top.ceroxe.mcvulkanrt.diagnostics.CostRecording.state(captured.renderer(),camera);
         }
     }
     @Override public void close() {
         pendingFrame=null;
-        RenderCosts.clearProtocolMonitor(session);protocolAttached=false;
+        RenderCosts.sceneSession(-1);
         presenter.close();
         if(renderer!=null){api.run(()->{renderer.close();FrameWait.closeCurrentThread();});renderer=null;}
         api.close();
         scene.close();sources.reset();FrameWait.closeCurrentThread();
-        lighting=null;sparse=null;diagnostics=null;snapshotMonitor=null;gpuMonitor=null;diagnosticLevel=null;plan=null;
+        lighting=null;sparse=null;diagnostics=null;nativeDiagnostics=null;pendingDiagnostic=null;
+        diagnosticOrdinal=-1;diagnosticLevel=null;plan=null;
         revision=sequence=previousTime=lastDiagnostic=0;presented=executionChecked=false;nativeWidth=nativeHeight=0;
-        featureParts=featureShadowParts=shadowWidth=shadowHeight=0;gpuMilliseconds=0;activeGpuName=null;
+        featureParts=featureShadowParts=shadowWidth=shadowHeight=0;gpuMilliseconds=Double.NaN;activeGpuName=null;
         featureBounds=new FeatureBounds(0,0,0,0,0,0,0,0,0);
         runtimeDescription="原生底图＋RTXPT 光照，等待场景";
     }

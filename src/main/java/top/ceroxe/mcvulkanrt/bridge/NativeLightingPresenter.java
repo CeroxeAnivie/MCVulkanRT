@@ -17,7 +17,7 @@ import top.ceroxe.rt.renderer.api.*;
 public final class NativeLightingPresenter implements AutoCloseable {
     private static final RenderPipeline PIPELINE=RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt","pipeline/native_lighting"))
-            .withVertexShader("core/screenquad")
+            .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/direct_lighting_vertex"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/direct_lighting"))
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler")
                     .withSampler("NativeSampler").withSampler("DepthSampler").build())
