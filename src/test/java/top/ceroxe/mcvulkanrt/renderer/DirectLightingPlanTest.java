@@ -10,18 +10,20 @@ class DirectLightingPlanTest {
     @Test void directPlanCannotAllocateOrRequestAnIndirectSignal() {
         var plan=TerrainRenderer.directPlan(1280,800,null);
         assertEquals(Set.of(NativeLightingPlan.Signal.DIRECT_GAIN),plan.signals());
-        assertEquals(NativeLightingPlan.Encoding.COMPACT_UNORM8,plan.encoding());
+        assertEquals(NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8,plan.encoding());
         assertEquals(0,plan.giSamples());
         assertEquals(0,plan.giStrength());
     }
-    @Test void onlyAdditionalDynamicLightUsesTheLegacyBoost() {
+    @Test void allSourceLayersUseNativeResponseWithoutLegacyBoost() {
         var style=TerrainRenderer.directPlan(1280,800,null).style();
-        assertEquals(NativeLightingStyle.AdditionMode.DYNAMIC_ONLY_V1,style.additionMode());
-        assertEquals(1,style.directGain(0,0,0,1,0,.25f,0,0,1,0,1));
-        assertEquals(4,style.directGain(0,0,0,1,0,.25f,.25f,0,1,0,1));
-        assertEquals(1,style.directGain(0,.5f,0,1,0,.9f,.25f,0,1,0,1));
-        assertEquals(.25f,style.directGain(1,1,0,1,0,0,0,0,1,0,1),.001f);
-        assertEquals(128,style.encodeGain8(1));
-        assertEquals(1,style.decodeGain8(128));
+        assertEquals(NativeLightingStyle.AdditionMode.HOST_RESPONSE_RATIO_V1,style.additionMode());
+        assertEquals(0,style.localBoost());
+        assertEquals(0,style.localDimming());
+        assertEquals(255,style.maximumGain());
+        var encoding=NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8;
+        assertEquals(128,style.encodeGain8(1,encoding));
+        assertEquals(1,style.decodeGain8(128,encoding));
+        assertEquals(255,style.encodeGain8(255,encoding));
+        assertEquals(255,style.decodeGain8(255,encoding),.001f);
     }
 }

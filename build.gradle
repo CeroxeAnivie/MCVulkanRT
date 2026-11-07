@@ -57,9 +57,18 @@ loom.runs.configureEach {
     if (project.hasProperty('cpuPerformanceCheck')) vmArg '-Dmcvulkanrt.cpuPerformanceCheck=true'
     if (project.hasProperty('cpuCorrectnessCheck')) vmArg '-Dmcvulkanrt.cpuCorrectnessCheck=true'
     if (project.hasProperty('fastFlight')) vmArg '-Dmcvulkanrt.fastFlight=true'
+    if (project.hasProperty('normalTerrain')) vmArg '-Dmcvulkanrt.normalTerrain=true'
+    if (project.hasProperty('benchmarkRenderDistance')) vmArg ('-Dmcvulkanrt.benchmarkRenderDistance=' + project.property('benchmarkRenderDistance'))
     if (['enableMedia', 'labelledMediumTest', 'mediumCostProfile', 'opticalSegmentProfile'].any { project.hasProperty(it) })
         throw new GradleException('The active native-color lighting route keeps medium/optical transport disabled; archived checks are not active acceptance.')
     if (project.hasProperty('debugHud')) vmArg '-Dmcvulkanrt.debugHud=true'
+    // Explicit diagnostic runs only: keep JVM-owned commit distinct from untracked native allocations.
+    if (project.hasProperty('nativeMemoryProfile')) {
+        def nmtLevel = project.findProperty('nativeMemoryTracking') ?: 'detail'
+        if (!(nmtLevel in ['summary', 'detail'])) throw new GradleException('nativeMemoryTracking must be summary or detail')
+        vmArg ('-XX:NativeMemoryTracking=' + nmtLevel)
+        vmArg '-Dmcvulkanrt.nativeMemoryProfile=true'
+    }
     // One explicit switch controls the mod and provider diagnostics in development clients.
     if (!project.hasProperty('disableRenderDiagnostics')) {
         vmArg '-Dmcvulkanrt.costDiagnostics=true'

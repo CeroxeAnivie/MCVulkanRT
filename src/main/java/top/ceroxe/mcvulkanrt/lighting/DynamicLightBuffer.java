@@ -37,14 +37,17 @@ public final class DynamicLightBuffer {
             int p=i*STRIDE;
             if(range!=null&&!range.contains(new BlockLightIndex.Section(section(values[p]),section(values[p+1]),section(values[p+2])))) continue;
             float radius=(float)values[p+7];
+            // Native placed light occupies a unit light cell. Use that same
+            // attenuation support while retaining the observed item's small
+            // visibility radius for the actual shadow-ray endpoint.
             result.add(new top.ceroxe.rt.renderer.api.SparseLightSource((1L<<62)+i,
                     top.ceroxe.rt.renderer.api.SparseLightSource.Shape.BOX,values[p],values[p+1],values[p+2],
-                    radius,radius,radius,0,-1,0,(float)values[p+4],(float)values[p+5],(float)values[p+6],
+                    .5f,.5f,.5f,0,-1,0,(float)values[p+4],(float)values[p+5],(float)values[p+6],
                     (float)(values[p+3]/15),Math.max(.001f,(float)values[p+3]),1,1,-1,
                     top.ceroxe.rt.renderer.api.SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,0,true,
                     top.ceroxe.rt.renderer.api.SparseLightSource.Layer.DYNAMIC,
                     top.ceroxe.rt.renderer.api.SparseLightSource.Attenuation.MANHATTAN_LINEAR)
-                    .withVisibility(top.ceroxe.rt.renderer.api.SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1));
+                    .withVisibility(top.ceroxe.rt.renderer.api.SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1,radius));
         }
         if(sparsePrevious.length<used) sparsePrevious=new double[values.length];
         System.arraycopy(values,0,sparsePrevious,0,used);sparsePreviousCount=count;sparsePreviousRange=range;
