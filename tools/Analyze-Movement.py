@@ -8,6 +8,7 @@ import json
 import math
 import re
 from pathlib import Path
+from renderer_measurement_context import memory_snapshot_interference
 
 
 def stats(values):
@@ -110,6 +111,7 @@ def analyze(directory):
         raise ValueError("No frame identity events in movement window; regenerate JFR evidence")
     frames = [row for row in rows("frames.csv") if row["frame"] in frame_ids]
     submissions = {(row["session"], row["submission"]) for row in frames}
+    interference = memory_snapshot_interference(directory, start, end)
     captured_ids = {row["frame"] for row in frames}
     host = defaultdict(lambda: array("d"))
     host_self = Counter()
@@ -154,6 +156,36 @@ def analyze(directory):
             gpu_seen.add(identity)
             gpu[row["name"]].append(float(row["inclusive_ms"]))
     good = [row for row in attempts.values() if all(row[key] == "false" for key in ("failed", "cancelled", "truncated"))]
+    # Current bridges expose bounded adapter events instead of the retired
+    # upstream-private recorder. Match real session/submission identities.
+    bridge = {}
+    for row in rows("rtxpt-boundary-events.csv"):
+        if (row["session"], row["sequence"]) not in submissions:
+            continue
+        identity = row["session"], row["generation"], row["ordinal"]
+        if identity in bridge and bridge[identity] != row:
+            raise ValueError(f"Conflicting adapter event identity: {identity}")
+        bridge[identity] = row
+    bridge_groups = defaultdict(list)
+    for row in bridge.values():
+        bridge_groups[row["stage"]].append(row)
+    bridge_stages = {name: dict(
+        scope_count=len(data),
+        frames_with_stage=len({(r["session"], r["sequence"]) for r in data}),
+        inclusive_ms=stats([int(r["inclusive_wall_ns"]) / 1e6 for r in data]),
+        self_ms=stats([int(r["self_wall_ns"]) / 1e6 for r in data]),
+        self_total_ms=sum(int(r["self_wall_ns"]) for r in data) / 1e6,
+        items=sum(int(r["items"]) for r in data),
+        bytes=sum(int(r["bytes"]) for r in data))
+        for name, data in bridge_groups.items()}
+    api_groups = defaultdict(list)
+    api_seen = set()
+    for row in rows("rtxpt-api-events.csv"):
+        identity = row["session"], row["ordinal"]
+        if (row["session"], row["sequence"]) in submissions and identity not in api_seen:
+            api_groups[row["stage"]].append(row)
+            api_seen.add(identity)
+    boundary_status = list(rows("rtxpt-boundary-status.csv"))
     stack_samples = defaultdict(Counter)
     allocation_samples = Counter()
     allocation_sites = Counter()
@@ -167,7 +199,10 @@ def analyze(directory):
     heaps = [row["details"] for row in events if row["type"] == "jdk.GCHeapSummary"]
     queue = list(rows("queue-health.csv"))
     return dict(renderer=context["rendererVersion"], initial_gpu_eligible=context["absoluteFpsEligible"],
-                motion_validity=validity, absolute_fps_eligible=context["absoluteFpsEligible"] and validity["valid"],
+                motion_validity=validity,
+                absolute_fps_eligible=(context["absoluteFpsEligible"] and validity["valid"]
+                                       and not interference["interference_detected"]),
+                memory_snapshot_interference=interference,
                 mc_source_identity=hashlib.sha256(json.dumps(context["sources"], sort_keys=True).encode()).hexdigest(),
                 modules=context["modules"], window=window, frame_identity_events=len(frame_ids),
                 captured_frames=len(frames), missing_frame_rows=len(frame_ids - captured_ids),
@@ -185,6 +220,14 @@ def analyze(directory):
                 native_stages={key: dict(inclusive_ms=stats(value["times"]), self_total_ms=value["self_ms"],
                                          bytes=value["bytes"], items=value["items"], reasons=value["reasons"])
                                for key, value in native.items()},
+                bridge_boundary=dict(available=bool(bridge), stages=bridge_stages,
+                    lost_events_max=max((int(r["lost_events"]) for r in boundary_status), default=0),
+                    upstream_internals_expanded=False,
+                    measurement="Adapter boundary wall time includes waits; nested spans overlap, not upstream-internal or GPU-busy time."),
+                api_boundary={name: dict(wall_ms=stats([int(r["duration_wall_ns"]) / 1e6 for r in data]),
+                    failed=sum(r["failed"] == "true" for r in data),
+                    items=sum(int(r["items"]) for r in data), bytes=sum(int(r["bytes"]) for r in data))
+                    for name, data in api_groups.items()},
                 gpu_ms={key: stats(value) for key, value in gpu.items()},
                 recording_memory=memory_summary(events), movement_memory=memory_summary(selected_events),
                 jfr_stack_samples={key: value.most_common(12) for key, value in stack_samples.items()},

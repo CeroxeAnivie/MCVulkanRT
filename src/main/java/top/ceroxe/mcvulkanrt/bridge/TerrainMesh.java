@@ -46,6 +46,9 @@ public final class TerrainMesh {
         return copy(mesh, layer, mesh instanceof TerrainAlbedo.Mesh colors ? colors.mcvulkanrt$takeAlbedo() : null);
     }
     static TerrainMesh copy(MeshData mesh, ChunkSectionLayer layer, int[] quadTints) {
+        return copy(mesh,layer,quadTints,mesh instanceof TerrainFaceCopies.Mesh faces?faces.mcvulkanrt$takeBackFaces():null);
+    }
+    static TerrainMesh copy(MeshData mesh,ChunkSectionLayer layer,int[] quadTints,int[] backFaces) {
         var state = mesh.drawState();
         if (state.format().getVertexSize() != 28 || state.primitiveTopology() != PrimitiveTopology.QUADS) {
             throw new IllegalArgumentException("Unsupported terrain vertex layout/topology");
@@ -68,6 +71,11 @@ public final class TerrainMesh {
                 if (indices[i] < 0 || indices[i] >= count) throw new IllegalArgumentException("Invalid terrain index");
             }
         }
+        if(backFaces!=null&&backFaces.length!=0) {
+            int[] nativeIndices=indices;
+            indices=TerrainFaceCopies.indices(ByteBuffer.wrap(vertices),count,state.indexCount(),
+                    i->nativeIndices==null?i/6*4+QUAD_INDICES[i%6]:nativeIndices[i],backFaces);
+        }
         return new TerrainMesh(vertices, indices, count, layer,
                 mesh instanceof TerrainVertexFrames.Mesh normals ? normals.mcvulkanrt$takeNormals() : null);
     }
@@ -81,7 +89,7 @@ public final class TerrainMesh {
         return this==other || other!=null&&layer==other.layer&&vertexCount==other.vertexCount
                 &&java.util.Arrays.equals(vertices,other.vertices)&&java.util.Arrays.equals(indices,other.indices)&&frames.sameNormals(other.frames);
     }
-    /** RTXPT ignores only the two packed vanilla lightmap coordinates at byte offsets 24..27. */
+    /** Geometry-only comparison for audits; current host-response lighting still requires sameContent. */
     public boolean sameRtxptContent(TerrainMesh other) {
         if(this==other) return true;
         if(other==null || layer!=other.layer || vertexCount!=other.vertexCount
@@ -98,7 +106,7 @@ public final class TerrainMesh {
         }
         return cached;
     }
-    public int indexCount() { return vertexCount / 4 * 6; }
+    public int indexCount() { return indices==null?vertexCount/4*6:indices.length; }
     public int index(int i) {
         java.util.Objects.checkIndex(i, indexCount());
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
