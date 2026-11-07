@@ -219,6 +219,7 @@ final class MinecraftScene implements AutoCloseable {
             this.opaque=opaque;
             TerrainMesh mesh = section.mesh();
             sourceId = mesh.id; id = previous == null ? sourceId : previous.id;
+            if (previous != null) { roles=previous.roles;visibility=previous.visibility; }
             if (previous != null && previous.opaque==opaque) instance = previous.instance;
             location = new MeshLocation(section.x(), section.y(), section.z(), mesh.layer);
             transform = new AffineTransform(new float[]{1,0,0,location.x,0,1,0,location.y,0,0,1,location.z});

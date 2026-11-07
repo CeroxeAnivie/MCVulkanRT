@@ -77,16 +77,16 @@ public final class MeshConverter {
             if (b / 4 != quad || c / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
-            var role = meshBlend(layer, tiles[quad]);
+            var role = meshBlend(layer, tiles[quad].opaque);
             materials[t] = tiles[quad].materialId(role);
         }
         return MeshAsset.builder(id, positions, indices, materials)
                 .normals(normals).tangents(tangents).textureCoordinates(uv).lightmapCoordinates(light).vertexColorsRgba8(colors).build();
     }
-    private static top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode meshBlend(
-            net.minecraft.client.renderer.chunk.ChunkSectionLayer layer, AtlasReader.Tile tile) {
+    static top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode meshBlend(
+            net.minecraft.client.renderer.chunk.ChunkSectionLayer layer, boolean textureOpaque) {
         if (layer.translucent()) return top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.TRANSLUCENT;
-        return layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT || !tile.opaque
+        return layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT || !textureOpaque
                 ? top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.MASKED
                 : top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.OPAQUE;
     }

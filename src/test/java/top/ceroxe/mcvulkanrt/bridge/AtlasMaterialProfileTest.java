@@ -5,6 +5,18 @@ import top.ceroxe.rt.renderer.api.MaterialAsset;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class AtlasMaterialProfileTest {
+    @Test void waterAndGlassRemainTransmissiveWithDistinctOpticsInThePublishedShadowMaterial() {
+        var water=AtlasReader.profile("block/water_flow");
+        var glass=AtlasReader.profile("block/red_stained_glass");
+        var waterMaterial=AtlasReader.material(1,2,water,MaterialAsset.BlendMode.TRANSLUCENT);
+        var glassMaterial=AtlasReader.material(3,4,glass,MaterialAsset.BlendMode.TRANSLUCENT);
+        assertEquals(MaterialAsset.BlendMode.TRANSLUCENT,waterMaterial.blendMode());
+        assertEquals(MaterialAsset.BlendMode.TRANSLUCENT,glassMaterial.blendMode());
+        assertEquals(.96f,waterMaterial.transmission());assertEquals(1.333f,waterMaterial.indexOfRefraction());
+        assertEquals(.94f,glassMaterial.transmission());assertEquals(1.52f,glassMaterial.indexOfRefraction());
+        assertEquals(2,waterMaterial.baseColorTextureId());assertEquals(4,glassMaterial.baseColorTextureId());
+        assertTrue(waterMaterial.doubleSided());assertTrue(glassMaterial.doubleSided());
+    }
     @Test void knownMaterialsGetDistinctOpticalProfilesAndUnknownsStayConservative() {
         var glass=AtlasReader.profile("block/white_stained_glass");
         var water=AtlasReader.profile("block/water_still");

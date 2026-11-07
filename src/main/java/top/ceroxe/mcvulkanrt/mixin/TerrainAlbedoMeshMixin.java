@@ -8,11 +8,15 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.TerrainAlbedo;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
+import top.ceroxe.mcvulkanrt.bridge.TerrainFaceCopies;
 
 @Mixin(MeshData.class)
-abstract class TerrainAlbedoMeshMixin implements TerrainAlbedo.Mesh, TerrainVertexFrames.Mesh {
+abstract class TerrainAlbedoMeshMixin implements TerrainAlbedo.Mesh,TerrainVertexFrames.Mesh,TerrainFaceCopies.Mesh {
     @Unique private int[] mcvulkanrt$tints;
     @Unique private int[] mcvulkanrt$normals;
+    @Unique private int[] mcvulkanrt$backFaces;
+    @Override public void mcvulkanrt$backFaces(int[] value){mcvulkanrt$backFaces=value;}
+    @Override public int[] mcvulkanrt$takeBackFaces(){int[] value=mcvulkanrt$backFaces;mcvulkanrt$backFaces=null;return value;}
     @Override public void mcvulkanrt$normals(int[] value){mcvulkanrt$normals=value;}
     @Override public int[] mcvulkanrt$takeNormals(){int[] value=mcvulkanrt$normals;mcvulkanrt$normals=null;return value;}
     @Override public void mcvulkanrt$albedo(int[] value) { mcvulkanrt$tints = value; }
@@ -22,5 +26,5 @@ abstract class TerrainAlbedoMeshMixin implements TerrainAlbedo.Mesh, TerrainVert
         return value;
     }
     @Inject(method = "close", at = @At("HEAD"))
-    private void release(CallbackInfo ci) { mcvulkanrt$tints = null; mcvulkanrt$normals = null; }
+    private void release(CallbackInfo ci) { mcvulkanrt$tints = null; mcvulkanrt$normals = null;mcvulkanrt$backFaces=null; }
 }

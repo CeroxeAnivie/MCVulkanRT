@@ -10,11 +10,21 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.TerrainAlbedo;
+import top.ceroxe.mcvulkanrt.bridge.TerrainFaceCopies;
 
 @Mixin(BufferBuilder.class)
-abstract class TerrainAlbedoBuilderMixin implements TerrainAlbedo.Buffer {
+abstract class TerrainAlbedoBuilderMixin implements TerrainAlbedo.Buffer,TerrainFaceCopies.Buffer {
     @Shadow private int vertices;
     @Unique private IntArrayList mcvulkanrt$tints;
+    @Unique private IntArrayList mcvulkanrt$backFaces;
+    @Override public void mcvulkanrt$fluidFace(int tintColor,int rasterColor,boolean doubleSided) {
+        if(mcvulkanrt$tints==null)mcvulkanrt$tints=new IntArrayList();
+        TerrainFaceCopies.captureTint(mcvulkanrt$tints,vertices,tintColor,rasterColor,doubleSided);
+        if(doubleSided) {
+            if(mcvulkanrt$backFaces==null)mcvulkanrt$backFaces=new IntArrayList();
+            mcvulkanrt$backFaces.add(vertices+4);
+        }
+    }
 
     @Override public void mcvulkanrt$captureAlbedo() {
         Integer color = TerrainAlbedo.current();
@@ -31,9 +41,11 @@ abstract class TerrainAlbedoBuilderMixin implements TerrainAlbedo.Buffer {
     }
     @Inject(method = "build", at = @At("RETURN"))
     private void attach(CallbackInfoReturnable<MeshData> result) {
-        if (mcvulkanrt$tints == null) return;
         var mesh = result.getReturnValue();
-        if (mesh != null) ((TerrainAlbedo.Mesh)mesh).mcvulkanrt$albedo(mcvulkanrt$tints.toIntArray());
-        mcvulkanrt$tints = null;
+        if(mesh!=null) {
+            if(mcvulkanrt$tints!=null)((TerrainAlbedo.Mesh)mesh).mcvulkanrt$albedo(mcvulkanrt$tints.toIntArray());
+            if(mcvulkanrt$backFaces!=null)((TerrainFaceCopies.Mesh)mesh).mcvulkanrt$backFaces(mcvulkanrt$backFaces.toIntArray());
+        }
+        mcvulkanrt$tints = null;mcvulkanrt$backFaces=null;
     }
 }
