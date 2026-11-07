@@ -54,7 +54,13 @@ if($taskPreparedLaunch){
     $taskArgs+="-PrtxptLaunchDescriptor=$taskDescriptor"
 }
 if($InputContract){$taskArgs+='-PinputContract'}
-if($FastFlight){$taskArgs+='-PfastFlight'}
+if($FastFlight){
+    $taskArgs+='-PfastFlight'
+    if($Mode -in @('deep','off')){
+        $taskArgs+='-PcreativeBenchmark'
+        if(!$VisibleAcceptance){$taskArgs+='-PmovementOnly'}
+    }
+}
 if($NativeMemoryProfile){$taskArgs+=@('-PnativeMemoryProfile',"-PnativeMemoryTracking=$NativeMemoryTracking")}
 if($NormalTerrain){$taskArgs+='-PnormalTerrain'}
 $taskArgs+="-PbenchmarkRenderDistance=$BenchmarkRenderDistance"
@@ -155,6 +161,7 @@ $taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;starte
     absoluteFpsEligible=($null -ne $taskBaseline -and $taskBaseline.absolute_fps_eligible);
     busyGpuAuthorized=[bool]$AllowBusyGpu;
     inputContract=[bool]$InputContract;manualWorld=$ManualWorld;nativeMemoryProfile=[bool]$NativeMemoryProfile;nativeResourceCensus=$false;
+    creativeBenchmark=($FastFlight -and $Mode -in @('deep','off'));movementOnly=($FastFlight -and !$VisibleAcceptance -and $Mode -in @('deep','off'));
     nativeResourceCensusUnavailable='No supported native resource-census interface';
     nativeMemoryTracking=$(if($NativeMemoryProfile){$NativeMemoryTracking}else{'off'});
     worldPreset=$(if($Mode -eq 'manual'){'existing-isolated-world'}elseif($NormalTerrain){'normal'}else{'amplified'});

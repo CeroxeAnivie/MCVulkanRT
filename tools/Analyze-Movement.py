@@ -175,6 +175,10 @@ def analyze(directory):
         inclusive_ms=stats([int(r["inclusive_wall_ns"]) / 1e6 for r in data]),
         self_ms=stats([int(r["self_wall_ns"]) / 1e6 for r in data]),
         self_total_ms=sum(int(r["self_wall_ns"]) for r in data) / 1e6,
+        thread_cpu_ms=stats([int(r["thread_cpu_ns"]) / 1e6 for r in data if int(r["thread_cpu_ns"]) >= 0]),
+        thread_cpu_self_ms=stats([int(r["thread_cpu_self_ns"]) / 1e6 for r in data if int(r["thread_cpu_self_ns"]) >= 0]),
+        thread_cpu_total_ms=sum(max(0, int(r["thread_cpu_ns"])) for r in data) / 1e6,
+        thread_cpu_unavailable_scope_count=sum(int(r["thread_cpu_ns"]) < 0 for r in data),
         items=sum(int(r["items"]) for r in data),
         bytes=sum(int(r["bytes"]) for r in data))
         for name, data in bridge_groups.items()}
@@ -186,6 +190,29 @@ def analyze(directory):
             api_groups[row["stage"]].append(row)
             api_seen.add(identity)
     boundary_status = list(rows("rtxpt-boundary-status.csv"))
+    scene_work = Counter()
+    matched_scene_submissions = set()
+    for row in rows("scene-updates.csv"):
+        identity = row["session"], row["submission"]
+        if identity not in submissions:
+            continue
+        matched_scene_submissions.add(identity)
+        for field in ("mesh_upserts", "texture_upserts", "material_upserts", "light_upserts",
+                      "instance_upserts", "removals", "mesh_vertices", "mesh_triangles",
+                      "normal_meshes", "tangent_meshes"):
+            scene_work[field] += int(row.get(field, 0))
+    timer_gpu = defaultdict(list)
+    timer_status = Counter()
+    timer_path = directory / "native-gpu.csv"
+    if timer_path.exists() and len(needed_sessions) == 1:
+        sequences = {sequence for _, sequence in submissions}
+        with timer_path.open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(line for line in stream if not line.startswith("#")):
+                if row["sequence"] not in sequences:
+                    continue
+                timer_status[row["status"]] += 1
+                if row["status"] == "complete" and row["duration_ms"]:
+                    timer_gpu[row["name"]].append(float(row["duration_ms"]))
     stack_samples = defaultdict(Counter)
     allocation_samples = Counter()
     allocation_sites = Counter()
@@ -229,6 +256,11 @@ def analyze(directory):
                     items=sum(int(r["items"]) for r in data), bytes=sum(int(r["bytes"]) for r in data))
                     for name, data in api_groups.items()},
                 gpu_ms={key: stats(value) for key, value in gpu.items()},
+                scene_work=dict(matched_submissions=len(matched_scene_submissions),
+                                expected_submissions=len(submissions), totals=dict(scene_work)),
+                public_gpu_timer_ms={key: stats(value) for key, value in timer_gpu.items()},
+                public_gpu_timer_status=dict(timer_status),
+                public_gpu_timer_identity_eligible=len(needed_sessions) == 1,
                 recording_memory=memory_summary(events), movement_memory=memory_summary(selected_events),
                 jfr_stack_samples={key: value.most_common(12) for key, value in stack_samples.items()},
                 java_heap=dict(gc_summary_samples=len(heaps),
