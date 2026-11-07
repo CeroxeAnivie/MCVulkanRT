@@ -9,12 +9,11 @@ import org.joml.Vector4d;
 public final class CameraFrame {
     public final long sequence;
     public final int width, height;
-    private final double[] cameraToWorld, projection, nativeInverseProjection;
+    private final double[] cameraToWorld, projection;
 
-    private CameraFrame(long sequence, int width, int height, Matrix4dc camera, Matrix4dc projection, Matrix4dc nativeInverse) {
+    private CameraFrame(long sequence, int width, int height, Matrix4dc camera, Matrix4dc projection) {
         this.sequence = sequence; this.width = width; this.height = height;
         this.cameraToWorld = rowMajor(camera); this.projection = rowMajor(projection);
-        this.nativeInverseProjection = rowMajor(nativeInverse);
     }
 
     public static CameraFrame create(long sequence, int width, int height, Matrix4fc inputProjection,
@@ -31,21 +30,11 @@ public final class CameraFrame {
         for (int column = 0; column < 4; column++) p.set(column, 2, p.get(column, 3) - p.get(column, 2));
         for (double v : rowMajor(camera)) if (!Double.isFinite(v)) throw new IllegalArgumentException("Invalid camera");
         for (double v : rowMajor(p)) if (!Double.isFinite(v)) throw new IllegalArgumentException("Invalid projection");
-        return new CameraFrame(sequence, width, height, camera, p, inverse);
+        return new CameraFrame(sequence, width, height, camera, p);
     }
 
     public double[] cameraToWorld() { return cameraToWorld.clone(); }
     public double[] projection() { return projection.clone(); }
-    /** Inverse of MC's original reverse-Z projection, for native depth/fog reconstruction only. */
-    public double[] nativeInverseProjection() { return nativeInverseProjection.clone(); }
-    /** RTXPT's upstream camera accepts a basis and symmetric vertical FOV. */
-    public top.ceroxe.rt.renderer.api.CameraState rtxptCamera() {
-        return top.ceroxe.rt.renderer.api.CameraState.lookAt(cameraToWorld[3], cameraToWorld[7], cameraToWorld[11],
-                cameraToWorld[3]-cameraToWorld[2], cameraToWorld[7]-cameraToWorld[6], cameraToWorld[11]-cameraToWorld[10])
-                .worldUp(cameraToWorld[1], cameraToWorld[5], cameraToWorld[9])
-                .verticalFieldOfViewDegrees(Math.toDegrees(2 * Math.atan(1 / Math.abs(projection[5]))))
-                .aspectRatio((double)width / height).build();
-    }
     public boolean sameView(CameraFrame other) {
         return other != null && width == other.width && height == other.height
                 && java.util.Arrays.equals(cameraToWorld, other.cameraToWorld)

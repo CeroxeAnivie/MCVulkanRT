@@ -1,3 +1,0 @@
-medium-profile-scatter-one-1920x1080-rt
-complete=true, meshes=1022, triangles=731060, vertices=1462120, media=Statistics[sections=2770, interfaces=2770, triangles=1315373, profiles=3, cachedCells=1188, pending=0, ownedArrayBytes=98449996]
-frames=430, seconds=7.987, FPS=53.84, meanMs=18.575, p50Ms=18.391, p95Ms=20.770, p99Ms=23.085, p999Ms=26.691, maxMs=26.691, RTms=16.260, active=430, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1022..1022, >16.7ms=420, >25ms=1, >33ms=0, >50ms=0, longestSlowRun=80, unexpectedFrames=0, traced=431, reused=0

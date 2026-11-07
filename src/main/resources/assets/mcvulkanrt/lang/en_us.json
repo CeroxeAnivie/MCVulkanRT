@@ -1,5 +1,0 @@
-{
-  "key.mcvulkanrt.hud": "Show/hide RT status HUD",
-  "key.mcvulkanrt.diagnostics": "Toggle RT performance diagnostics",
-  "key.mcvulkanrt.diagnostics_detail": "Switch RT summary/deep diagnostics"
-}

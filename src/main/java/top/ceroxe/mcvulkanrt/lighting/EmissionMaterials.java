@@ -51,22 +51,20 @@ public final class EmissionMaterials {
             var fluidModel = Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(fluid);
             color = EmissionColors.sprite(fluidModel.stillMaterial().sprite());
         }
-        if(level>0 && Boolean.getBoolean("mcvulkanrt.coloredLightTest"))
-            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("EMISSION_MODEL: state={}, parts={}, sprite={}, rgb={}",state,parts.size(),selected==null?"particle":selected.contents().name(),Integer.toHexString(color));
+        if(level>0 && Boolean.getBoolean("mcvulkanrt.v4LightTest"))
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("V4_EMISSION_MODEL: state={}, parts={}, sprite={}, rgb={}",state,parts.size(),selected==null?"particle":selected.contents().name(),Integer.toHexString(color));
         return level == 0 ? NONE : new Emission(level, color);
     }
     public static Emission item(ItemStack stack, net.minecraft.world.entity.Entity owner) {
         if (stack.isEmpty()) return NONE;
-        // A placeable source keeps its authored world emission in every state.
-        // Item-quad self illumination controls how the item looks; it must not
-        // turn, for example, a level-14 placed emitter into a level-15 hand light.
-        if (stack.getItem() instanceof BlockItem block) return block(stack.getOrDefault(DataComponents.BLOCK_STATE,
+        Emission emission = NONE;
+        if (stack.getItem() instanceof BlockItem block) emission = block(stack.getOrDefault(DataComponents.BLOCK_STATE,
                 BlockItemStateProperties.EMPTY).apply(block.getBlock().defaultBlockState()));
-        if (stack.getItem() instanceof BucketItem bucket) return block(bucket.getContent().defaultFluidState().createLegacyBlock());
+        else if (stack.getItem() instanceof BucketItem bucket) emission = block(bucket.getContent().defaultFluidState().createLegacyBlock());
         var client = Minecraft.getInstance();
         client.getItemModelResolver().updateForNonLiving(ITEM_MODEL, stack, ItemDisplayContext.GROUND, owner);
         var access = (ItemEmissionAccess)ITEM_MODEL;
-        int level = 0, color = 0xffffff;
+        int level = emission.level(), color = emission.rgb();
         for (int i=0; i<access.mcvulkanrt$layerCount(); i++) for (var quad : access.mcvulkanrt$layers()[i].prepareQuadList()) {
             if (quad.materialInfo().lightEmission() > level) {
                 level = quad.materialInfo().lightEmission(); color = EmissionColors.sprite(quad.materialInfo().sprite());
