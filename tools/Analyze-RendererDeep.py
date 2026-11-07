@@ -30,6 +30,9 @@ def read_run(directory):
     context = json.loads((directory/'run.json').read_text(encoding='utf-8-sig'))
     recording = Path(context['diagnostics'])
     log = (directory/'run.log').read_text(encoding='utf-8-sig')
+    result_path = directory/'run-result.json'
+    launch_result = json.loads(result_path.read_text(encoding='utf-8-sig')) if result_path.exists() else None
+    process_succeeded = launch_result.get('exitCode') == 0 if launch_result is not None else 'BUILD SUCCESSFUL' in log
     inputs = {}
     truncated_tails = {}
 
@@ -115,6 +118,26 @@ def read_run(directory):
             by_session[r['session']].append(r)
         snapshots[filename] = {s: dict(first=data[0], last=data[-1]) for s, data in by_session.items()}
     scene = list(rows('scene-updates.csv'))
+    api_events = {(r['session'], r['ordinal']): r for r in rows('rtxpt-api-events.csv')}
+    completed_api_frames = {(r['session'], r['sequence']) for r in api_events.values()
+                            if r['stage'] == 'RTXPT_FRAME' and r['failed'] == 'false' and int(r['sequence']) > 1}
+    bridge = {}
+    for row in rows('rtxpt-boundary-events.csv'):
+        key = row['session'], row['generation'], row['ordinal']
+        if key in bridge and bridge[key] != row:
+            raise ValueError(f'Conflicting bridge event identity: {key}')
+        if (row['session'], row['sequence']) in completed_api_frames:
+            bridge[key] = row
+    bridge_groups = collections.defaultdict(list)
+    for row in bridge.values():
+        bridge_groups[row['stage']].append(row)
+    bridge_stats = {name: dict(scope_count=len(data),
+                              frames_with_stage=len({(r['session'], r['sequence']) for r in data}),
+                              scopes_per_completed_frame=len(data)/len(completed_api_frames),
+                              inclusive_ms=stats([int(r['inclusive_wall_ns'])/1e6 for r in data]),
+                              self_ms=stats([int(r['self_wall_ns'])/1e6 for r in data]),
+                              items=sum(int(r['items']) for r in data), bytes=sum(int(r['bytes']) for r in data))
+                    for name, data in bridge_groups.items()}
     queue = list(rows('queue-health.csv'))
     flight = list(rows('rtxpt-flight-status.csv'))
     from renderer_scope_analysis import slow_scope_groups as validate_slow_groups
@@ -130,16 +153,16 @@ def read_run(directory):
                                   details=path.with_suffix('.txt').read_text(encoding='utf-8-sig').splitlines())
     scope = context.get('acceptanceScenario', 'standard')
     if scope == 'motion-then-manual':
-        complete = ('BUILD SUCCESSFUL' in log and 'MC_VISIBLE_ACCEPTANCE_SAMPLED_OK' in log
+        complete = (process_succeeded and 'MC_VISIBLE_ACCEPTANCE_SAMPLED_OK' in log
                     and 'MC_VISIBLE_INSPECTION_FINISHED' in log and len(windows)==1)
     elif 'MC_FAST_FLIGHT_CHECK_OK' in log:
         scope = 'movement-only'
         static_window = ('stationary-2560x1600-rt' if 'mcvulkanrt.movementOnly=true' in context.get('javaToolOptions', '')
                          else 'valley-2560x1600-rt')
-        complete = ('BUILD SUCCESSFUL' in log and 'MC_FAST_FLIGHT_CHECK_OK' in log
+        complete = (process_succeeded and 'MC_FAST_FLIGHT_CHECK_OK' in log
                     and set(windows) == {static_window, 'dynamic-motion-rt'})
     else:
-        complete = 'BUILD SUCCESSFUL' in log and 'MCVULKANRT_COMPLEX_BENCHMARK_OK' in log and len(windows)==3
+        complete = process_succeeded and 'MCVULKANRT_COMPLEX_BENCHMARK_OK' in log and len(windows)==3
     return dict(context=context, completed=complete, benchmark_scope=scope, benchmark_windows=windows,
                 absolute_fps_gain_claim_allowed=bool(context.get('absoluteFpsEligible', False)),
                 caveat=('Initial GPU <=10%; sequential runs still require matching inputs and carry scheduling variance.'
@@ -149,6 +172,10 @@ def read_run(directory):
                 update_submit_ms=stats([int(r['inclusive_ns'])/1e6 for r in good if int(r['sequence'])>1 and r['kind']=='UPDATE']),
                 initial_submit_ms=stats([int(r['inclusive_ns'])/1e6 for r in good if int(r['sequence'])==1]),
                 native_owner_stages=stage_stats, host_stages_ms={k: stats(v) for k,v in host_stages.items()},
+                launch_result=launch_result,
+                bridge_boundary=dict(available=bool(bridge), completed_frames=len(completed_api_frames),
+                                     upstream_internals_expanded=False, stages=bridge_stats,
+                                     measurement='Adapter boundary wall time including waits; nested scopes overlap, not upstream-internal or GPU-busy timing'),
                 gpu_scopes_ms={k: stats(v) for k,v in gpu_scopes.items()},
                 snapshots=snapshots, scene_transaction_count=len(scene),
                 scene_totals={k:sum(int(r[k]) for r in scene) for k in ('mesh_upserts','instance_upserts','removals','mesh_vertices','mesh_triangles')},
