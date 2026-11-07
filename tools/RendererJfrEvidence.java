@@ -43,7 +43,8 @@ class RendererJfrEvidence {
                         "type","reserved","committed",
                         "action","pool","usedBytes","capacityBytes","releasedBytes",
                         "x","y","z","cameraSequence","terrainBytes","residentInstances",
-                        "nativeWidth","nativeHeight","cpuFrameNs","session","submission","startJavaNs")) {
+                        "nativeWidth","nativeHeight","cpuFrameNs","session","submission","startJavaNs",
+                        "terrainCommits","terrainExactMeshReuses","terrainUnchangedCommits")) {
                     if(event.hasField(key)){
                         Object value=event.getValue(key);
                         if(value instanceof RecordedClass recordedClass)value=recordedClass.getName();

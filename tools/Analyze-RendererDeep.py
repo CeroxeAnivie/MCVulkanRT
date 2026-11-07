@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from renderer_measurement_context import memory_snapshot_interference
 
 parser = argparse.ArgumentParser()
 parser.add_argument('runs', type=Path, nargs='+')
@@ -32,6 +33,7 @@ def read_run(directory):
     log = (directory/'run.log').read_text(encoding='utf-8-sig')
     result_path = directory/'run-result.json'
     launch_result = json.loads(result_path.read_text(encoding='utf-8-sig')) if result_path.exists() else None
+    interference = memory_snapshot_interference(directory)
     process_succeeded = launch_result.get('exitCode') == 0 if launch_result is not None else 'BUILD SUCCESSFUL' in log
     inputs = {}
     truncated_tails = {}
@@ -164,8 +166,12 @@ def read_run(directory):
     else:
         complete = process_succeeded and 'MCVULKANRT_COMPLEX_BENCHMARK_OK' in log and len(windows)==3
     return dict(context=context, completed=complete, benchmark_scope=scope, benchmark_windows=windows,
-                absolute_fps_gain_claim_allowed=bool(context.get('absoluteFpsEligible', False)),
-                caveat=('Initial GPU <=10%; sequential runs still require matching inputs and carry scheduling variance.'
+                absolute_fps_gain_claim_allowed=(bool(context.get('absoluteFpsEligible', False))
+                    and not interference['interference_detected']),
+                memory_snapshot_interference=interference,
+                caveat=('Intrusive memory snapshots were captured; FPS/latency are profiling observations. See movement analysis for exact overlap.'
+                        if interference['interference_detected'] else
+                        'Initial GPU <=10%; sequential runs still require matching inputs and carry scheduling variance.'
                         if context.get('absoluteFpsEligible') else 'Initial GPU busy or unavailable; absolute FPS is ineligible.'),
                 submission_count=len(submits), accepted_count=len(good), failed_or_incomplete=len(submits)-len(good),
                 regular_submit_ms=stats([int(r['inclusive_ns'])/1e6 for r in good if int(r['sequence'])>1]),
@@ -197,4 +203,9 @@ for r in runs:
                           updates=r['scene_transaction_count'], submit=r['update_submit_ms'],
                           tlas=r['native_owner_stages'].get('TLAS_ALLOCATE'),
                           upload=r['native_owner_stages'].get('SDK_TLAS_UPLOAD'),
-                          index=r['native_owner_stages'].get('RESOURCE_INDEX'), queue=r['queue_final']), ensure_ascii=False))
+                          index=r['native_owner_stages'].get('RESOURCE_INDEX'), queue=r['queue_final'],
+                          absolute_fps_gain_claim_allowed=r['absolute_fps_gain_claim_allowed'],
+                          bridge={name: dict(count=data['scope_count'], mean_ms=data['inclusive_ms']['mean'],
+                                  p95_ms=data['inclusive_ms']['p95'])
+                                  for name,data in r['bridge_boundary']['stages'].items()
+                                  if name in ('Frame','SceneFullRefresh','Materials','ResourceIndex','TlasAllocate')}), ensure_ascii=False))
