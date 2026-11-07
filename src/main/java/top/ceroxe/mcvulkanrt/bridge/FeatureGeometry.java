@@ -17,7 +17,10 @@ import top.ceroxe.mcvulkanrt.mixin.TextureBindingAccess;
 /** One world-frame scope. Copy the final animated CPU vertices before Minecraft frees them. */
 public final class FeatureGeometry {
     public record Material(Identifier texture, boolean doubleSided, boolean blended) {}
-    public record Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform) {
+    public record Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform,Object identity) {
+        public Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform) {
+            this(material,vertices,visibilityMask,transform,null);
+        }
         public Part(Material material, FeatureVertices vertices, int visibilityMask) {
             this(material,vertices,visibilityMask,AffineTransform.identity());
         }
@@ -27,18 +30,25 @@ public final class FeatureGeometry {
     private static double cameraX, cameraY, cameraZ;
     private static int x, y, z;
     private static long bytes;
+    private static int shadowParts;
+    private static volatile int lastWorldShadowParts;
     private static final List<Part> parts = new ArrayList<>();
     private static final long BUDGET = Math.clamp(Long.getLong("mcvulkanrt.featureMiB", 32L), 8, 256) * 1048576;
     private FeatureGeometry() {}
     public static void begin(CameraRenderState camera) {
         handPass=false;
-        active = true; complete = true; parts.clear(); bytes = 0; RigidFeatureCapture.clear();
+        active = true; complete = true; parts.clear(); bytes = 0; RigidFeatureCapture.clear(); FeatureIdentity.clear();
+        shadowParts = 0;
         cameraX = camera.pos.x; cameraY = camera.pos.y; cameraZ = camera.pos.z;
         x = (int)Math.floor(cameraX / 16) * 16; y = (int)Math.floor(cameraY / 16) * 16;
         z = (int)Math.floor(cameraZ / 16) * 16;
     }
     public static void beginHand(CameraRenderState camera) { begin(camera);handPass=true; }
-    public static void end() { active = false; parts.clear(); RigidFeatureCapture.clear(); }
+    public static void end() {
+        if (!handPass) lastWorldShadowParts = shadowParts;
+        active = false; parts.clear(); RigidFeatureCapture.clear(); FeatureIdentity.clear();
+    }
+    public static int lastWorldShadowParts() { return lastWorldShadowParts; }
     public static boolean worldFrame() { return active; }
     public static Frame snapshot() { return new Frame(x, y, z, List.copyOf(parts), complete); }
     public static int partCount() { return parts.size(); }
@@ -62,7 +72,9 @@ public final class FeatureGeometry {
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature geometry exceeds owned CPU budget {}",BUDGET);
             return false;
         }
-        bytes+=part.vertices().bytes();parts.add(part);return true;
+        bytes+=part.vertices().bytes();parts.add(part);
+        if ((part.visibilityMask() & 2) != 0) shadowParts++;
+        return true;
     }
     public static void capture(RenderType type, MeshData mesh) {
         capture(type,mesh,handPass?16:3);
@@ -90,15 +102,16 @@ public final class FeatureGeometry {
         try {
             // Reject before allocating the copied attribute arrays, not after crossing the budget.
             long count = mesh.drawState().vertexCount();
-            var spans=topology==PrimitiveTopology.QUADS ? RigidFeatureCapture.spans((int)count) : List.<RigidFeatureCapture.Span>of();
+            var spans=RigidFeatureCapture.spans((int)count);
             long remaining=count;
-            for(var span:spans) remaining-=span.end()-span.first();
+            for(var span:spans) if (span.part()!=null) remaining-=span.end()-span.first();
             long estimate = remaining * 52L + (topology == PrimitiveTopology.QUADS ? remaining / 4 * 6 : remaining) * 4L;
             if (estimate > BUDGET - bytes) throw new IllegalStateException("World feature geometry exceeds owned CPU budget " + BUDGET);
             RigidFeatureCapture.verify(mesh,spans);
             int first=0;
             for (var span:spans) {
                 captureRange(type,mesh,texture,visibilityMask,first,span.first());
+                if (span.part()==null) captureRange(type,mesh,texture,1,span.first(),span.end());
                 first=span.end();
             }
             captureRange(type,mesh,texture,visibilityMask,first,(int)count);

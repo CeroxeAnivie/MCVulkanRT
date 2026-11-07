@@ -5,10 +5,11 @@ uniform sampler2D DepthSampler;
 in vec2 texCoord;
 out vec4 fragColor;
 
-// Original classic gain encoding: exact neutral byte 128 and piecewise decoding.
+// COMPACT_RESPONSE_UNORM8: exact neutral byte 128; enough range for a native
+// 1/255 response to reach full brightness without the old 15.65 gain ceiling.
 vec3 decodeGain(vec3 encoded) {
     vec3 code=encoded*255.0;
-    return mix(code/128.0,exp2((code-128.0)/32.0),greaterThan(code,vec3(128.0)));
+    return mix(code/128.0,exp2((code-128.0)*(log2(255.0)/127.0)),greaterThan(code,vec3(128.0)));
 }
 void main() {
     ivec2 nativePixel=ivec2(gl_FragCoord.xy);
@@ -45,7 +46,8 @@ void main() {
     }
     vec4 nativeColor=texelFetch(NativeSampler,nativePixel,0);
     if(all(equal(factor,vec3(1)))){fragColor=nativeColor;return;}
-    // Legacy compose: multiply the actual native color in its original domain.
-    // The RT gain already includes the legacy (1-fog) influence.
+    // Gain is the host lightmap target/original response, including its own
+    // gamma, weather and effect saturation. A second shoulder changes source
+    // brightness depending on whether MC already baked that source.
     fragColor=vec4(nativeColor.rgb*factor,nativeColor.a);
 }

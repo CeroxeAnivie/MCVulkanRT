@@ -30,7 +30,7 @@ public final class AtlasReader implements AutoCloseable {
         }
     }
     public long generation() { return epoch; }
-    /** Explicit client regression check; never used by the rendering hot path. */
+    /** Explicit client regression check; opt-in atlas creation can occur during measured movement. */
     public int validateLookup() {
         int checked=0;
         for(var atlas:atlases.values()) for(var tile:atlas.tiles) {
@@ -78,6 +78,10 @@ public final class AtlasReader implements AutoCloseable {
         var previous=atlases.get(location);
         if(previous!=null && previous.source==nativeAtlas.getTexture()) return previous;
         var atlas=new Atlas(nativeAtlas); atlases.put(location,atlas);
+        if(Boolean.getBoolean("mcvulkanrt.validateAtlasLookup")) {
+            int checked=validateLookup();
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("MC_ATLAS_LOOKUP_EQUIVALENCE_OK: atlas={}, checks={}",location,checked);
+        }
         if(previous!=null) {
             // Scene reset retires old IDs atomically; surviving atlases must be republished too.
             epoch++; dirty.clear();
@@ -221,33 +225,32 @@ public final class AtlasReader implements AutoCloseable {
         final int width,height,gridWidth;
         final List<Tile> tiles;
         final Tile[] grid;
-        final Tile[][] collisions;
+        final SpriteUvIndex candidates;
         Atlas(TextureAtlas atlas) {
             source=atlas.getTexture();width=source.getWidth(0);height=source.getHeight(0);gridWidth=(width+15)/16;
             grid=new Tile[Math.multiplyExact(gridWidth,(height+15)/16)];
-            collisions=new Tile[grid.length][];var entries=new ArrayList<Tile>();
+            var entries=new ArrayList<Tile>();
             for(var sprite:((TextureAtlasAccessor)atlas).mcvulkanrt$sprites()) {
                 var tile=new Tile(sprite);entries.add(tile);int sx=sprite.getX(),sy=sprite.getY();
                 for(int y=sy/16;y<=(sy+tile.height-1)/16;y++) for(int x=sx/16;x<=(sx+tile.width-1)/16;x++) {
-                    int cell=y*gridWidth+x;var previous=grid[cell];
-                    if(previous!=null) {
-                        var before=collisions[cell];
-                        if(before==null) collisions[cell]=new Tile[]{previous,tile};
-                        else {var next=Arrays.copyOf(before,before.length+1);next[before.length]=tile;collisions[cell]=next;}
-                    }
-                    grid[cell]=tile;
+                    grid[y*gridWidth+x]=tile;
                 }
             }
             tiles=List.copyOf(entries);
+            float[] bounds=new float[tiles.size()*4];
+            for(int i=0;i<tiles.size();i++) {
+                var tile=tiles.get(i);int p=i*4;
+                bounds[p]=tile.u0;bounds[p+1]=tile.v0;bounds[p+2]=tile.u1;bounds[p+3]=tile.v1;
+            }
+            candidates=new SpriteUvIndex(width,height,bounds);
         }
         Tile find(float u,float v) {
             int x=Math.clamp((int)(u*width)/16,0,gridWidth-1),y=Math.clamp((int)(v*height)/16,0,(height+15)/16-1);
             var tile=grid[y*gridWidth+x]; if(tile!=null && tile.contains(u,v)) return tile;
-            var candidates=collisions[y*gridWidth+x];
-            if(candidates!=null&&(u*width)%16!=0&&(v*height)%16!=0)
-                for(var candidate:candidates) if(candidate.contains(u,v)) return candidate;
-            // Preserve the previous inclusive-edge behavior for UVs exactly on another cell's border.
-            for(var candidate:tiles) if(candidate.contains(u,v)) return candidate;
+            // Closed-bound candidates preserve the full scan's order, including exact cell edges.
+            for(int index:candidates.candidates(u,v)) {
+                var candidate=tiles.get(index);if(candidate.contains(u,v)) return candidate;
+            }
             throw new IllegalStateException("No native sprite covers atlas UV "+u+","+v);
         }
         private Tile reference(float u,float v) {

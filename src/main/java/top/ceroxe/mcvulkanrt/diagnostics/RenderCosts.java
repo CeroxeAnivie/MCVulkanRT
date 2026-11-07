@@ -45,7 +45,7 @@ public final class RenderCosts {
             RtxptAccess.NativePreparationStatistics nativePreparation,RtxptAccess.DynamicResourceStatistics resources,
             RtxptAccess.SubmitStages submitStages,RtxptAccess.RetainedUpdateTimings retainedUpdates,RtxptAccess.ResourceMaintenance maintenance,
             RtxptAccess.ResourcePressure pressure,RtxptAccess.ResourceArenaStatistics arena,
-            SpatialLightingDiagnostics.Snapshot spatial,RtxptDiagnostics.UploadMemory uploadMemory) {}
+            SpatialLightingDiagnostics.Snapshot spatial,RtxptDiagnostics.UploadMemory uploadMemory,long gpuMissedScopes) {}
     private record ProtocolSource(long session,RtxptDiagnostics.ProtocolMonitor monitor,RtxptDiagnostics.Monitor cpu) {}
     private static volatile ProtocolSource protocolSource;
     /** Session identity copied into scene-update rows so they can be joined without guessing from revision. */
@@ -79,7 +79,7 @@ public final class RenderCosts {
             RtxptAccess.ResourcePressure pressure,RtxptAccess.ResourceArenaStatistics arena,
             SpatialLightingDiagnostics.Snapshot spatial) {
         if(!enabled)return;
-        nativeSnapshot(new NativeSnapshot(session,sequence,revision,cpu,gpu,work,collection,attributes,sources,reconstruction,execution,preparation,nativePreparation,resources,submitStages,retainedUpdates,maintenance,pressure,arena,spatial,null));
+        nativeSnapshot(new NativeSnapshot(session,sequence,revision,cpu,gpu,work,collection,attributes,sources,reconstruction,execution,preparation,nativePreparation,resources,submitStages,retainedUpdates,maintenance,pressure,arena,spatial,null,-1));
     }
     public static void nativeSnapshot(NativeSnapshot snapshot) {
         nativeSnapshot(snapshot,null);
