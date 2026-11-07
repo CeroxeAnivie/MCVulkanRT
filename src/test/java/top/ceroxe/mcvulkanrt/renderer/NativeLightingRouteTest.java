@@ -27,14 +27,14 @@ class NativeLightingRouteTest {
                             new int[]{0,1,2,0,2,3},new long[]{1,1}).build())
                     .upsert(SceneInstance.builder(1,1).build()).build());
             lighting.publishLightingAttributes(new NativeLightingPublication(1,
-                    List.of(NativeLightingPublication.Instance.receiver(1)),List.of(),null,null));
+                    List.of(NativeLightingPublication.Instance.receiver(1)),List.of(),null,null,neutralResponse()));
             for(int index=1;index<=6;index++) {
                 renderer.submit(frame(index,1,index*.01));access.awaitIdle();
                 try(var lease=lighting.acquireLightingFrame().orElseThrow()) {
                     var packet=lease.frame();
                     assertEquals(index,packet.sequence());assertEquals(1,packet.sceneRevision());
                     assertEquals(49,packet.width());assertEquals(33,packet.height());
-                    assertEquals(NativeLightingPlan.Encoding.COMPACT_UNORM8,packet.encoding());
+                    assertEquals(NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8,packet.encoding());
                     assertEquals(1,packet.planes().size());
                     assertEquals(NativeLightingPlan.Signal.DIRECT_GAIN,packet.planes().getFirst().signal());
                     assertEquals(LightingFrameLease.Format.RGBA8_UNORM,packet.planes().getFirst().format());
@@ -48,6 +48,10 @@ class NativeLightingRouteTest {
             assertTrue(work.available());assertEquals(0,work.bounceRays());
             System.out.println("MC_DIRECT_LIGHTING_ROUTE_OK freshFrames=6 singlePlane=true compact=true bounceRays=0 rrFrames=0 beauty=0");
         }
+    }
+    private static NativeLightingHostResponse neutralResponse() {
+        float[] values=new float[16*16*3];java.util.Arrays.fill(values,1);
+        return new NativeLightingHostResponse(values);
     }
     private static RenderFrameRequest frame(long sequence,long revision,double cameraX) {
         var captured=CameraFrame.create(sequence,2560,1600,

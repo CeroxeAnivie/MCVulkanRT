@@ -10,6 +10,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class NativeFlightRecorderTest {
     @TempDir Path directory;
+    @Test void pollsIncrementalEventsAndReportsSubmissionLoss()throws Exception{
+        var snapshot=new RtxptDiagnostics.Snapshot(0,List.of(),new RtxptDiagnostics.Distribution(0,0,0,0,0,0,0,0),
+                0,0,List.of(),List.of(),0,List.of(),0,7,Optional.of(RtxptDiagnostics.Level.DEEP),1,1,1,0);
+        RtxptDiagnostics.Monitor monitor=new RtxptDiagnostics.Monitor(){
+            @Override public RtxptDiagnostics.Snapshot snapshot(){throw new AssertionError("Historical snapshot used");}
+            @Override public RtxptDiagnostics.Snapshot poll(){return snapshot;}
+            @Override public long missedSubmissions(){return 3;}
+        };
+        try(var writer=new NativeFlightRecorder(directory)){writer.poll(1,monitor,10);}
+        var lines=Files.readAllLines(directory.resolve("rtxpt-flight-status.csv"));
+        assertTrue(lines.get(0).endsWith(",missed_submissions"));
+        assertTrue(lines.get(1).endsWith(",3"));
+        assertEquals(lines.get(0).split(",",-1).length,lines.get(1).split(",",-1).length);
+    }
     @Test void capturesActiveNativeCallBeforeOwnerReturnsAndPreservesUnsignedIdentity()throws Exception{
         var active=new RtxptDiagnostics.CpuEvent(3,4,0,88,RtxptDiagnostics.Stage.BLAS_ALLOCATE,
                 10,20,20,1,1,0,RtxptDiagnostics.FLAG_ACTIVE,5,0,0,0,-1,-1,-1L,4,2,4096,3,1,0);

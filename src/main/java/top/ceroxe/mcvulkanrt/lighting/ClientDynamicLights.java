@@ -27,7 +27,7 @@ public final class ClientDynamicLights {
     public static int rejectedSources() { return buffer.rejectedSources(); }
     public static float moonIntensity() { return moonIntensity; }
     public static void moon(float x, float y, float z, float intensity) { moonX=x; moonY=y; moonZ=z; moonIntensity=intensity; }
-    public static void reset() { world=null; EntityLightStates.clear(); HeldItemLights.clear(); buffer=new DynamicLightBuffer(); entities=items=particles=layers=beams=0; moonIntensity=0; }
+    public static void reset() { world=null; EntityLightStates.clear(); HeldItemLights.clear(); top.ceroxe.mcvulkanrt.bridge.PlayerShadowPolicy.clear(); buffer=new DynamicLightBuffer(); entities=items=particles=layers=beams=0; moonIntensity=0; }
     /** World teardown can finish without another world render/capture. */
     public static void synchronizeWorld(net.minecraft.client.multiplayer.ClientLevel level) {
         if(world!=level){reset();world=level;}

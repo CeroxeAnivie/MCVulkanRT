@@ -11,13 +11,22 @@ param(
     [string]$HostContractJar='',
     [switch]$InputContract,
     [switch]$FastFlight,
+    [switch]$NativeMemoryProfile,
+    [ValidateSet('summary','detail')][string]$NativeMemoryTracking='detail',
+    [switch]$NormalTerrain,
+    [ValidateRange(2,32)][int]$BenchmarkRenderDistance=12,
     [string]$ManualWorld='',
+    [ValidateRange(640,7680)][int]$ManualWidth=1600,
+    [ValidateRange(480,4320)][int]$ManualHeight=1000,
+    [ValidateSet('off','summary','deep')][string]$ManualDiagnostics='off',
     [ValidateRange(0,64)][int]$CompilerCount=2
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-if($VisibleAcceptance -and $Mode -notin @('deep','off')){throw 'VisibleAcceptance requires a client acceptance mode.'}
+if($VisibleAcceptance -and $Mode -notin @('deep','off','manual')){throw 'VisibleAcceptance requires a client acceptance mode.'}
+if($Mode -eq 'manual' -and !$VisibleAcceptance){throw 'Manual mode opens a visible client. Use hidden deep/off acceptance unless visible inspection was explicitly requested.'}
 if($VisibleAcceptance -and $IncludeNativeControls){throw 'VisibleAcceptance starts with RT; omit IncludeNativeControls.'}
+if($NativeMemoryProfile -and !($Mode -eq 'deep' -or ($Mode -eq 'manual' -and $ManualDiagnostics -eq 'deep'))){throw 'NativeMemoryProfile requires deep diagnostics.'}
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskOutput=Join-Path $taskRoot "build/renderer-audit/$RunTag"
 if(Test-Path -LiteralPath $taskOutput){throw "Run output already exists: $taskOutput"}
@@ -30,11 +39,15 @@ $taskArgs=@(switch($Mode){
     'deep' {@('runClientGameTest','-PterrainBenchmark','-PcostLevel=deep','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
     'off' {@('runClientGameTest','-PterrainBenchmark','-PdisableRenderDiagnostics','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
     'package' {@('build','verifyRendererRuntime')}
-    'manual' {@('runClient','-PmanualPlay','-PdisableRenderDiagnostics',"-PquickPlayWorld=$ManualWorld",'-PclientWidth=2560','-PclientHeight=1600')}
+    'manual' {@('runClient','-PmanualPlay',"-PquickPlayWorld=$ManualWorld","-PclientWidth=$ManualWidth","-PclientHeight=$ManualHeight");if($ManualDiagnostics -eq 'off'){'-PdisableRenderDiagnostics'}else{"-PcostLevel=$ManualDiagnostics"}}
 })
 if($Mode -eq 'manual' -and (!$ManualWorld -or !(Test-Path -LiteralPath (Join-Path $ManualWorld 'level.dat')))){throw 'Manual mode requires an existing isolated test world.'}
+if($Mode -eq 'manual'){$taskArgs=@('verifyRendererRuntime')+$taskArgs}
 if($InputContract){$taskArgs+='-PinputContract'}
 if($FastFlight){$taskArgs+='-PfastFlight'}
+if($NativeMemoryProfile){$taskArgs+=@('-PnativeMemoryProfile',"-PnativeMemoryTracking=$NativeMemoryTracking")}
+if($NormalTerrain){$taskArgs+='-PnormalTerrain'}
+$taskArgs+="-PbenchmarkRenderDistance=$BenchmarkRenderDistance"
 if($VisibleAcceptance){$taskArgs+='-PvisibleAcceptance'}
 $taskArgs+=@("-Prenderer_version=$RendererVersion",'--no-daemon','--offline','--console=plain','--init-script',(Join-Path $PSScriptRoot 'renderer-repositories.init.gradle'))
 $taskProjectionOverride=$null
@@ -87,7 +100,12 @@ gradle.projectsEvaluated {
     $taskArgs+=@('--init-script',$taskProjectionInit)
 }
 $env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
+$env:RTR_RTXPT_BACKGROUND_WINDOW='1'
 $env:RTR_RTXPT_DISABLE_SIGNAL_REUSE='1'
+# Resource census is intrusive and belongs only to an explicit memory profile.
+# Do not inherit it from a previous profiling shell during normal acceptance.
+$env:RTR_RTXPT_MEMORY_DIAGNOSTICS=$(if($NativeMemoryProfile){'1'}else{'0'})
+$env:RTR_RTXPT_MEMORY_RESOURCE_CENSUS=$(if($NativeMemoryProfile){'1'}else{'0'})
 $env:JAVA_TOOL_OPTIONS="$env:JAVA_TOOL_OPTIONS -Dfile.encoding=UTF-8"
 $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.asyncLighting=$((!$SynchronousLighting).ToString().ToLowerInvariant())"
 $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.batchLighting=$((!$SeparateLightingApply).ToString().ToLowerInvariant())"
@@ -100,7 +118,7 @@ if($Mode -in @('deep','off','native','manual')){
     $taskBaseline=Get-Content -LiteralPath $taskBaselineFile -Raw -Encoding UTF8 | ConvertFrom-Json
     if(!$taskBaseline.absolute_fps_eligible -and !$AllowBusyGpu){throw 'Initial GPU baseline is busy or unavailable; no renderer launched.'}
 }
-if($Mode -in @('deep','off')){
+if($Mode -in @('deep','off') -or ($Mode -eq 'manual' -and $ManualDiagnostics -ne 'off')){
     $taskDiagnostics=Join-Path $taskOutput 'diagnostics'
     $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.benchmarkOutput=$taskBenchmark -Dmcvulkanrt.benchmarkWatchdog=true -Dmcvulkanrt.costDiagnosticDir=$taskDiagnostics"
     if($VisibleAcceptance){
@@ -121,13 +139,16 @@ $taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;starte
     java=$taskJava;javaToolOptions=$env:JAVA_TOOL_OPTIONS;arguments=$taskArgs;modules=$taskArtifacts;sources=$taskSourceIdentity;
     benchmark=$taskBenchmark;diagnostics=$taskDiagnostics;hidden=(!$VisibleAcceptance);signalReuse=$false;compilerCount=$CompilerCount;
     visibleAcceptance=[bool]$VisibleAcceptance;acceptanceReleaseFile=$taskAcceptanceRelease;projectionCandidate=$taskProjectionOverride;
-    acceptanceScenario=$(if($VisibleAcceptance){'motion-then-manual'}else{'standard'});
-    movementMode=$(if($FastFlight){'fast-flight'}elseif($VisibleAcceptance -or $InputContract){'survival-walk'}else{'spectator-fixed-route'});
+    acceptanceScenario=$(if($Mode -eq 'manual'){'manual-normal-terrain'}elseif($VisibleAcceptance){'motion-then-manual'}else{'standard'});
+    movementMode=$(if($Mode -eq 'manual'){'manual-user-controlled'}elseif($FastFlight){'fast-flight'}elseif($VisibleAcceptance -or $InputContract){'survival-walk'}else{'spectator-fixed-route'});
     nativeControls=[bool]$IncludeNativeControls;asyncLighting=(!$SynchronousLighting);batchLighting=(!$SeparateLightingApply);
-    lightingModel='legacy-dynamic-only-v1';indirectSamples=0;reconstruction='none';encoding='compact-unorm8';
+    lightingModel='host-response-ratio-v1';indirectSamples=0;reconstruction='none';encoding='compact-response-unorm8';
     absoluteFpsEligible=($null -ne $taskBaseline -and $taskBaseline.absolute_fps_eligible);
     busyGpuAuthorized=[bool]$AllowBusyGpu;
-    inputContract=[bool]$InputContract;manualWorld=$ManualWorld;
+    inputContract=[bool]$InputContract;manualWorld=$ManualWorld;nativeMemoryProfile=[bool]$NativeMemoryProfile;nativeResourceCensus=[bool]$NativeMemoryProfile;
+    nativeMemoryTracking=$(if($NativeMemoryProfile){$NativeMemoryTracking}else{'off'});
+    worldPreset=$(if($Mode -eq 'manual'){'existing-isolated-world'}elseif($NormalTerrain){'normal'}else{'amplified'});
+    benchmarkRenderDistance=$(if($Mode -eq 'manual'){$null}else{$BenchmarkRenderDistance});
     sparseQueryControls=@{disableRegions=$env:RTR_RTXPT_DISABLE_SPARSE_REGIONS;disableNodeBounds=$env:RTR_RTXPT_DISABLE_SPARSE_NODE_BOUNDS;disableChannelExecutor=$env:RTR_RTXPT_DISABLE_SPARSE_CHANNEL_EXECUTOR;disableUploadCoalescing=$env:RTR_RTXPT_DISABLE_SPARSE_UPLOAD_COALESCING}}
 [IO.File]::WriteAllText((Join-Path $taskOutput 'run.json'),($taskContext | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
 $ErrorActionPreference='Continue'

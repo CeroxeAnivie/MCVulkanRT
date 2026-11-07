@@ -15,26 +15,39 @@ final class FeatureScene {
     FeatureScene() {this(1L<<48,1L<<44);}
     FeatureScene(long meshBase,long materialBase) {this.meshBase=meshBase;this.materialBase=materialBase;}
     private final ArrayList<Entry> entries = new ArrayList<>();
+    private final Map<Object,Entry> identified = new HashMap<>();
+    private final HashSet<Object> usedIdentities = new HashSet<>();
     private final Map<FeatureGeometry.Material, Material> materials = new HashMap<>();
     private final HashSet<FeatureGeometry.Material> usedMaterials = new HashSet<>();
     private int nextMaterial;
+    private long nextFeature;
+    private int shadowParts;
+    int shadowParts() { return shadowParts; }
     private record Material(long id, boolean textured, Object texture, long revision) {}
     private record Image(byte[] rgba, int width, int height) {}
-    private record Entry(FeatureGeometry.Part part, int x, int y, int z, long material, AffineTransform transform) {}
-    int count() { return entries.size(); }
+    private record Entry(long id,FeatureGeometry.Part part, int x, int y, int z, long material, AffineTransform transform) {}
+    int count() { return entries.size()+identified.size(); }
     boolean synchronize(FeatureGeometry.Frame frame, SceneTransaction.Builder transaction, AtlasReader atlas,
             java.util.List<NativeLightingPublication.Instance> attributes) {
         try(var diagnostic=top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.begin(top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.Stage.FEATURE_SYNC)) {
         if (!frame.complete()) throw new IllegalStateException("Incomplete world feature capture");
         boolean changed = false;
         usedMaterials.clear();
+        usedIdentities.clear();
+        shadowParts=0;
         int i=0;
         for (var part : frame.parts()) {
-            Entry old = i < entries.size() ? entries.get(i) : null;
-            long id=meshBase+i;
+            Object identity=part.identity();
+            if(identity!=null && !usedIdentities.add(identity))
+                throw new IllegalStateException("Duplicate feature source identity in the current frame");
+            Entry old = identity!=null?identified.get(identity):i<entries.size()?entries.get(i):null;
+            // IDs belong to retained sources, not to this frame's capture list position.
+            // Unidentified final-vertex batches keep their own fallback slots.
+            long id=old==null?Math.addExact(meshBase,nextFeature++):old.id;
             long material;
             var source=part.material();
             int roles=roles(part);
+            if ((roles&2)!=0) shadowParts++;
             if (old==null || roles(old.part)!=roles)
                 attributes.add(new NativeLightingPublication.Instance(id,roles,1,0,1,1,0,0));
             if (atlas.contains(source.texture())) material=1;
@@ -105,13 +118,22 @@ final class FeatureScene {
                         .transform(transform).build());
                 changed=true;
             } else transform=old.transform;
-            Entry entry=new Entry(part,frame.x(),frame.y(),frame.z(),material,transform);
-            if (i<entries.size()) entries.set(i,entry); else entries.add(entry);
-            i++;
+            Entry entry=new Entry(id,part,frame.x(),frame.y(),frame.z(),material,transform);
+            if(identity!=null) identified.put(identity,entry);
+            else {
+                if (i<entries.size()) entries.set(i,entry); else entries.add(entry);
+                i++;
+            }
         }
         while(entries.size()>i) {
-            int last=entries.size()-1; long id=meshBase+last;
+            int last=entries.size()-1; long id=entries.get(last).id;
             entries.remove(last); transaction.removeInstance(id).removeMesh(id); changed=true;
+        }
+        for(var iterator=identified.entrySet().iterator();iterator.hasNext();) {
+            var entry=iterator.next();
+            if(usedIdentities.contains(entry.getKey()))continue;
+            long id=entry.getValue().id;
+            transaction.removeInstance(id).removeMesh(id);iterator.remove();changed=true;
         }
         // The scene owns textures only while a live feature refers to them. API transactions
         // retire the corresponding GPU assets after in-flight work has released its references.
@@ -129,7 +151,7 @@ final class FeatureScene {
     private static int roles(FeatureGeometry.Part part) {
         // Raster-culled models remain secondary contributors. Blended surfaces stay MC-owned.
         boolean receiver=(part.visibilityMask()&1)!=0 && !part.material().blended();
-        return (receiver?1:0)|2|4|(part.material().doubleSided()?16:0);
+        return (receiver?1:0)|((part.visibilityMask()&2)!=0?2|4:0)|(part.material().doubleSided()?16:0);
     }
     private static Image read(FeatureGeometry.Material source,Object nativeTexture) {
         if(source.texture()==null) return new Image(null,1,1);
@@ -146,5 +168,8 @@ final class FeatureScene {
         top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.warn("Feature texture has no CPU resource; using white RT albedo: {}",source.texture());
         return new Image(null,1,1);
     }
-    void reset() { entries.clear(); materials.clear(); usedMaterials.clear(); nextMaterial=0; }
+    void reset() {
+        entries.clear();identified.clear();usedIdentities.clear();materials.clear();usedMaterials.clear();
+        nextMaterial=shadowParts=0;nextFeature=0;
+    }
 }
