@@ -9,7 +9,6 @@ import java.util.*;
 import java.util.concurrent.locks.LockSupport;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 import top.ceroxe.rt.renderer.api.*;
-import top.ceroxe.rt.renderer.rtxpt.RtxptAccess;
 import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 
 /** Sampled render-thread scopes. Fixed storage, no locks, IO, sorting or allocations on a sampled frame. */
@@ -22,7 +21,7 @@ public final class RenderCosts {
         BLOCK_LIGHTS, LIGHT_PACK, DYNAMIC_LIGHTS, SURFACE_DATA, REUSE_CHECK,
         REQUEST_BUILD, ADMISSION, GPU_WAIT, COPY_COMPOSITE, MASK_PREPARE,
         EXTERNAL_COPY, IMAGE_IMPORT, NATIVE_COPY, COMPOSITE_DRAW, CPU_UPLOAD,
-        DIAGNOSTIC_STATE, BACKGROUND_CAPTURE, RTXPT_SUBMIT, RTXPT_SCENE_EXPORT, RTXPT_NATIVE_FRAME, RTXPT_TRANSFORMS,
+        DIAGNOSTIC_STATE, BACKGROUND_CAPTURE, RTXPT_SUBMIT,
         GL_READY_ENQUEUE, GL_COMPLETION_SIGNAL, GL_FLUSH, GL_RETIRE_WAIT, API_JOIN, API_DISPATCH
     }
     public static final boolean AVAILABLE = Boolean.parseBoolean(System.getProperty("mcvulkanrt.costDiagnostics", "true"));
@@ -36,83 +35,34 @@ public final class RenderCosts {
     private static final Scope[] STACK = new Scope[64];
     private static final Row[] RING = new Row[CAPACITY];
     private static final long[] inclusive = new long[COUNT], exclusive = new long[COUNT], calls = new long[COUNT];
-    private static final String[] GPU_NAMES = {"frame-command-stream", "native-world-and-rt", "D3D12-to-GL-wait-and-copy", "native-color-copy", "composite-draw", "RTXPT-command-range", "native-sky-copy"};
-    public record NativeSnapshot(long session,long sequence,long revision,RtxptDiagnostics.Snapshot cpu,
-            RtxptDiagnostics.GpuSnapshot gpu,NativeLightingControl.WorkStatistics work,
-            NativeLightingControl.StatisticsCollection collection,NativeLightingControl.AttributeUpdateStatistics attributes,
-            SparseLightingControl.UpdateStatus sources,NativeLightingControl.ReconstructionState reconstruction,
-            NativeLightingControl.Execution execution,RtxptAccess.PreparationStatistics preparation,
-            RtxptAccess.NativePreparationStatistics nativePreparation,RtxptAccess.DynamicResourceStatistics resources,
-            RtxptAccess.SubmitStages submitStages,RtxptAccess.RetainedUpdateTimings retainedUpdates,RtxptAccess.ResourceMaintenance maintenance,
-            RtxptAccess.ResourcePressure pressure,RtxptAccess.ResourceArenaStatistics arena,
-            SpatialLightingDiagnostics.Snapshot spatial,RtxptDiagnostics.UploadMemory uploadMemory,long gpuMissedScopes) {}
-    private record ProtocolSource(long session,RtxptDiagnostics.ProtocolMonitor monitor,RtxptDiagnostics.Monitor cpu) {}
-    private static volatile ProtocolSource protocolSource;
-    /** Session identity copied into scene-update rows so they can be joined without guessing from revision. */
+    private static final String[] GPU_NAMES = {"frame-command-stream", "native-world-and-rt", "D3D12-to-GL-wait-and-copy", "native-color-copy", "composite-draw", "unmeasured-provider-slot", "native-sky-copy"};
+    public record NativeSnapshot(long session,long sequence,long revision,RtxptDiagnostics.Snapshot snapshot,
+                                 RtxptDiagnostics.NativeSnapshot boundary) {
+        public NativeSnapshot(long session,long sequence,long revision,RtxptDiagnostics.Snapshot snapshot) {
+            this(session,sequence,revision,snapshot,null);
+        }
+    }
+    /** Session identity copied into scene-update rows for explicit joins. */
     private static volatile long sceneSession = -1;
     public static void sceneSession(long session){sceneSession=session;}
     private static long submissionSequence;
-    /** Explicit join identity for the current host frame, independent of scene revision. */
     public static void submission(long sequence){if(sampled())submissionSequence=sequence;}
-    private static volatile long activeFrameStarted;
-    public static void protocolMonitor(long session,RtxptDiagnostics.ProtocolMonitor monitor){
-        var previous=protocolSource;
-        protocolSource=new ProtocolSource(session,monitor,previous!=null&&previous.session()==session?previous.cpu():null);
-        sceneSession=session;
-    }
-    public static void nativeMonitor(long session,RtxptDiagnostics.Monitor monitor){
-        if(!enabled)return;
-        if(writerThread==null)startWriter();
-        var previous=protocolSource;
-        protocolSource=new ProtocolSource(session,previous!=null&&previous.session()==session?previous.monitor():null,monitor);
-        sceneSession=session;
-    }
-    public static void clearProtocolMonitor(long session){var source=protocolSource;if(source!=null&&source.session()==session){protocolSource=null;sceneSession=-1;}}
     private static volatile long nativeQueued,nativeConsumed;
-    public static void nativeSnapshot(long session,long sequence,long revision,RtxptDiagnostics.Snapshot cpu,
-            RtxptDiagnostics.GpuSnapshot gpu,NativeLightingControl.WorkStatistics work,
-            NativeLightingControl.StatisticsCollection collection,NativeLightingControl.AttributeUpdateStatistics attributes,
-            SparseLightingControl.UpdateStatus sources,NativeLightingControl.ReconstructionState reconstruction,
-            NativeLightingControl.Execution execution,RtxptAccess.PreparationStatistics preparation,
-            RtxptAccess.NativePreparationStatistics nativePreparation,RtxptAccess.DynamicResourceStatistics resources,
-            RtxptAccess.SubmitStages submitStages,RtxptAccess.RetainedUpdateTimings retainedUpdates,RtxptAccess.ResourceMaintenance maintenance,
-            RtxptAccess.ResourcePressure pressure,RtxptAccess.ResourceArenaStatistics arena,
-            SpatialLightingDiagnostics.Snapshot spatial) {
-        if(!enabled)return;
-        nativeSnapshot(new NativeSnapshot(session,sequence,revision,cpu,gpu,work,collection,attributes,sources,reconstruction,execution,preparation,nativePreparation,resources,submitStages,retainedUpdates,maintenance,pressure,arena,spatial,null,-1));
-    }
-    public static void nativeSnapshot(NativeSnapshot snapshot) {
-        nativeSnapshot(snapshot,null);
-    }
-    /** Monitor snapshots are thread-safe; decode their bounded event trees on the writer. */
-    public static void nativeSnapshot(NativeSnapshot snapshot,RtxptDiagnostics.Monitor monitor) {
-        if(!enabled)return;
+    /** Accept immutable owner-thread snapshots; the writer never calls the renderer. */
+    public static boolean nativeSnapshot(NativeSnapshot snapshot) {
+        if(!enabled)return false;
         if(writerThread==null)startWriter();
-        long w=written;if(w-consumed>=CAPACITY || nativeQueued-nativeConsumed>=4){drop(3);return;}
+        long w=written;
+        if(w-consumed>=CAPACITY || nativeQueued-nativeConsumed>=4){drop(3);return false;}
         var row=RING[(int)(w%CAPACITY)];row.clear();row.kind=3;
-        row.nativeSnapshot=snapshot;row.nativeMonitor=monitor;
-        nativeQueued++;publish(w);
+        row.nativeSnapshot=snapshot;
+        nativeQueued++;publish(w);return true;
     }
     private static volatile String[] ranking = new String[0];
-    private static long providerSamples, providerTotal;
     public static String[] ranking() { return ranking.clone(); }
     public static boolean deep() { return enabled && level == Level.DEEP; }
     public static Level level() { return level; }
     public static void level(Level value) { requestedLevel = Objects.requireNonNull(value); }
-    /** Nonoverlapping child intervals measured by the pinned provider. */
-    public static void providerStage(Stage stage, long nanos, long count) {
-        if (!sampled() || count <= 0) return;
-        int index = stage.ordinal();
-        inclusive[index] += nanos; exclusive[index] += nanos; calls[index] += count;
-        if (depth > 0) STACK[depth-1].children += nanos;
-    }
-    public static void providerGpu(top.ceroxe.rt.renderer.api.RendererDiagnostics.FrameGpuTiming timing) {
-        if (!enabled || !timing.enabled() || timing.completedSamples() == 0) return;
-        long count = timing.completedSamples(), total = timing.averageTotalNanos() * count;
-        if (count > providerSamples && total >= providerTotal) gpu(frame,5,total-providerTotal,count-providerSamples);
-        providerSamples = count; providerTotal = total;
-    }
-    public static void resetProviderGpu() { providerSamples=providerTotal=0; }
     /** One bounded metadata row per accepted transaction; no file IO on the render thread. */
     private static void enqueueUpdate(long sequence,long revision,top.ceroxe.rt.renderer.api.SceneTransaction tx) {
         if(!enabled) return;
@@ -199,7 +149,6 @@ public final class RenderCosts {
         owner=Thread.currentThread();
         long now=System.nanoTime();frameInterval=previous==0?0:now-previous;previous=now;
         frame++;
-        activeFrameStarted=now;
         sampling=level==Level.DEEP || frame%STRIDE==0;
         if (!sampling) return;
         if (writerThread==null) startWriter();
@@ -212,12 +161,12 @@ public final class RenderCosts {
     }
     private static void applyControl() {
         if (requestedEnabled == enabled && requestedLevel == level) return;
-        enabled = false; sampling = false; depth = 0;activeFrameStarted=0;
+        enabled = false; sampling = false; depth = 0;
         CostRecording.close(); GlCosts.close(); finish();
         if (writerThread != null && writerThread.isAlive()) return;
         writerThread = null; stopping = false; written = consumed = nativeQueued = nativeConsumed = 0;
         dropped=scopeViolations=highWater=0;Arrays.fill(droppedKinds,0);
-        ranking = new String[0]; resetProviderGpu();
+        ranking = new String[0];
         level = requestedLevel; enabled = requestedEnabled;
         if (enabled) { startWriter(); CostRecording.start(); }
         MCVulkanRTClient.LOG.info("RENDER_COST_CONTROL: enabled={}, level={}; applies to CSV/JFR/GL and live RTXPT diagnostic controls",enabled,level);
@@ -270,7 +219,6 @@ public final class RenderCosts {
         publish(w);
     }
     public static void endFrame() {
-        activeFrameStarted=0;
         if(!AVAILABLE||!sampling) return;
         if(depth!=1) {scopeViolations++;sampling=false;depth=0;return;}
         STACK[0].close();
@@ -311,28 +259,6 @@ public final class RenderCosts {
         return new RotatingCsv(file,Math.clamp(Long.getLong("mcvulkanrt.costCsvMiB",8),1,64)*1024*1024,
                 Math.clamp(Integer.getInteger("mcvulkanrt.costCsvSegments",4),1,16));
     }
-    /** Independent observation must never wait behind the MC CSV/report consumer. */
-    private static final class FlightWorker implements AutoCloseable {
-        private volatile boolean closed;
-        private final Thread thread;
-        FlightWorker(Path folder){
-            thread=new Thread(()->{
-                try(var protocol=new ProtocolFlightRecorder(folder);var cpu=new NativeFlightRecorder(folder)){
-                    while(!closed&&!stopping&&enabled){
-                        var source=protocolSource;
-                        protocol.poll(source==null?0:source.session(),source==null?null:source.monitor(),frame,activeFrameStarted,owner);
-                        cpu.poll(source==null?0:source.session(),source==null?null:source.cpu(),frame);
-                        LockSupport.parkNanos(100_000_000L);
-                    }
-                }catch(IOException failure){MCVulkanRTClient.LOG.error("Independent flight recording failed",failure);}
-            },"MCVulkanRT-flight-writer");
-            thread.setDaemon(true);thread.start();
-        }
-        @Override public void close(){
-            closed=true;LockSupport.unpark(thread);
-            try{thread.join(5000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
-        }
-    }
     private static void writeLoop() {
         long[] totals=new long[COUNT],self=new long[COUNT],counts=new long[COUNT],max=new long[COUNT];
         long[] gpuTotal=new long[GPU_NAMES.length],gpuCount=new long[GPU_NAMES.length];
@@ -343,6 +269,7 @@ public final class RenderCosts {
         var latency = new LatencyWindow[COUNT];for(int i=0;i<COUNT;i++) latency[i]=new LatencyWindow(2048);
         try {
             Files.createDirectories(directory);
+            Files.writeString(directory.resolve("diagnostic-schema.json"), "{\"schema\":3,\"api_event_clock\":\"java_monotonic_ns\",\"api_event_measurement\":\"wall_boundary\",\"rtxpt_frame_includes_waits\":true,\"rtxpt_frame_is_gpu_busy\":false,\"upstream_internals_expanded\":false,\"gpu_timing_source\":\"Minecraft_GL_timestamp_intervals\"}\n");
             var baseline=System.getenv("MCVULKANRT_GPU_BASELINE");
             if(baseline!=null && !baseline.isBlank()) {
                 var source=Path.of(baseline);
@@ -350,7 +277,7 @@ public final class RenderCosts {
                 var csv=source.resolveSibling(source.getFileName().toString().replaceFirst("\\.json$",".csv"));
                 if(Files.isRegularFile(csv)) Files.copy(csv,directory.resolve("gpu-baseline.csv"),StandardCopyOption.REPLACE_EXISTING);
             }
-            try(var out=csv(directory.resolve("frames.csv"));var stages=csv(directory.resolve("cpu-stages.csv"));var gpu=csv(directory.resolve("gpu-stages.csv"));var edits=csv(directory.resolve("scene-updates.csv"));var health=csv(directory.resolve("queue-health.csv"));var nativeWriter=new NativeDiagnosticWriter(directory);var flight=new FlightWorker(directory)) {
+            try(var out=csv(directory.resolve("frames.csv"));var stages=csv(directory.resolve("cpu-stages.csv"));var gpu=csv(directory.resolve("gpu-stages.csv"));var edits=csv(directory.resolve("scene-updates.csv"));var health=csv(directory.resolve("queue-health.csv"));var nativeWriter=new NativeDiagnosticWriter(directory)) {
                 out.write("frame,wall_ns,thread_cpu_ns,previous_interval_ns,reuse_reason_bits,rt_calls,traces,reuses,selected_sections,resident_meshes,feature_parts,scene_revision,medium_revision,external_images,pending_leases,admission_polls,completion_polls,pause_calls,spin_ns,park_ns,bookkeeping_ns,heap_bytes,route_mode,phase,session,submission,start_java_ns,owner_queued_java_ns,owner_started_java_ns,owner_completed_java_ns,owner_thread_cpu_ns,owner_thread_id,owner_scene_apply_ns\n");
                 stages.write("frame,stage,inclusive_ns,self_ns,calls\n");gpu.write("delivery_frame,stage,mean_gpu_ns,completed_samples\n");
                 edits.write("session,submission,revision,environment_changed,reset,mesh_upserts,texture_upserts,material_upserts,light_upserts,instance_upserts,removals,mesh_vertices,mesh_triangles,normal_meshes,tangent_meshes\n");
@@ -360,7 +287,7 @@ public final class RenderCosts {
                     if(c>=written) {LockSupport.parkNanos(100_000_000);continue;}
                     Row r=RING[(int)(c%CAPACITY)];
                     if(r.kind==1) {gpu.write(r.frame+","+GPU_NAMES[r.gpuStage]+","+r.gpuDuration/r.gpuSamples+","+r.gpuSamples+"\n");gpuTotal[r.gpuStage]+=r.gpuDuration;gpuCount[r.gpuStage]+=r.gpuSamples;}
-                    else if(r.kind==3){nativeWriter.write(r.nativeSnapshot,r.nativeMonitor);nativeConsumed++;}
+                    else if(r.kind==3){nativeWriter.write(r.nativeSnapshot);nativeConsumed++;}
                     else if(r.kind==2) edits.write(r.session+","+r.frame+","+r.revision+","+r.environment+","+r.reset+","+r.meshEdits+","+r.textureEdits+","+r.materialEdits+","+r.lightEdits+","+r.instanceEdits+","+r.removals+","+r.meshVertices+","+r.meshTriangles+","+r.normalMeshes+","+r.tangentMeshes+"\n");
                     else {
                         samples++;totalFrames+=r.elapsed;
@@ -398,7 +325,7 @@ public final class RenderCosts {
         Files.writeString(directory.resolve("latency.md"),text);
     }
     private static void writeReport(String file,long samples,long total,long[] inclusive,long[] self,long[] calls,long[] max,long[] gpu,long[] gpuCount) throws IOException {
-        var text=new StringBuilder("# Native-color RTXPT lighting cost measurements: ").append(file).append("\n\nCPU wall time includes waits. Inclusive rows overlap; self rows remove measured children. rtxpt-native-cpu.csv records actual API v5 thread CPU separately from wall time (-1 means unavailable), with session/sequence/revision/thread/scope links. rtxpt-submits.csv separates initial/update/resize/wait/steady submissions. rtxpt-lighting.csv records sparse updates, attributes, RR execution and asynchronous ray counters. Production RR uses the fused evaluator: source traversal and shadows remain unexpanded, not invented independent timings. The optional raw DEEP decomposition changes GPU scheduling and is not a production RR measurement. GPU spans overlap and cannot be added to CPU time. Provider GPU averages include startup work and are not current-frame shader times. Phase reports partition CPU samples only. scene-updates.csv records accepted transactions.\n\n");
+        var text=new StringBuilder("# Native-color RTXPT lighting cost measurements: ").append(file).append("\n\nSchema 3. MC CPU wall time includes waits; inclusive scopes overlap and self scopes remove measured children. rtxpt-api-events.csv contains only public API boundary events: VALIDATION, TRANSLATION, RESOURCES, LIGHTING, ATTRIBUTES and RTXPT_FRAME. RTXPT_FRAME is JNI-boundary wall time including waits, not GPU busy time. The original RTXPT internals are not expanded because no supported internal observer is exposed. No private arena, AS, index, allocation or shader-stage costs are inferred. rtxpt-api-status.csv records cursor, lost events and the explicit upstream_internals_expanded=false limit. GPU rows contain Minecraft/GL timestamp intervals only; they overlap and must not be added to CPU time or interpreted as device busy percentage. Phase reports partition MC CPU samples. scene-updates.csv records accepted transactions.\n\n");
         text.append("Sampled frames: ").append(samples).append("; dropped diagnostic rows: ").append(dropped).append("; invalid scope samples: ").append(scopeViolations).append("; sample stride: ").append(level==Level.DEEP?1:STRIDE).append(".\n\n");
         text.append("|CPU scope (sorted by self)|Mean self ms/frame|Mean inclusive ms/frame|Max inclusive ms|Calls|Self share|\n|---|---:|---:|---:|---:|---:|\n");
         Integer[] order=new Integer[COUNT];for(int i=0;i<COUNT;i++) order[i]=i;
@@ -406,7 +333,7 @@ public final class RenderCosts {
         if(file.equals("costs.md")) ranking = Arrays.stream(order).filter(i -> calls[i] > 0).limit(3)
                 .map(i -> String.format(Locale.ROOT,"%s %.2f ms",Stage.values()[i],self[i]/1e6/Math.max(1,samples))).toArray(String[]::new);
         for(int i:order) if(calls[i]>0) text.append(String.format(Locale.ROOT,"|%s|%.6f|%.6f|%.6f|%d|%.3f%%|%n",Stage.values()[i],self[i]/1e6/Math.max(1,samples),inclusive[i]/1e6/Math.max(1,samples),max[i]/1e6,calls[i],self[i]*100.0/Math.max(1,total)));
-        text.append("\n|GPU timestamp span (GL / RTXPT)|Weighted mean ms|Completed samples|\n|---|---:|---:|\n");
+        text.append("\n|MC / GL GPU timestamp interval|Weighted mean ms|Completed samples|\n|---|---:|---:|\n");
         Integer[] gpuOrder=new Integer[gpu.length];for(int i=0;i<gpu.length;i++)gpuOrder[i]=i;
         Arrays.sort(gpuOrder,Comparator.comparingDouble((Integer i)->gpu[i]/(double)Math.max(1,gpuCount[i])).reversed());
         for(int i:gpuOrder) if(gpuCount[i]>0) text.append(String.format(Locale.ROOT,"|%s|%.6f|%d|%n",GPU_NAMES[i],gpu[i]/1e6/gpuCount[i],gpuCount[i]));
@@ -424,8 +351,7 @@ public final class RenderCosts {
         boolean environment,reset;
         top.ceroxe.mcvulkanrt.RenderStatus.Mode mode;
         NativeSnapshot nativeSnapshot;
-        RtxptDiagnostics.Monitor nativeMonitor;
-        void clear() {kind=0;session=-1;nativeSnapshot=null;nativeMonitor=null;meshVertices=meshTriangles=0;normalMeshes=tangentMeshes=0;}
+        void clear() {kind=0;session=-1;nativeSnapshot=null;meshVertices=meshTriangles=0;normalMeshes=tangentMeshes=0;}
     }
     @jdk.jfr.Name("mcvulkanrt.ReuseDecision") @jdk.jfr.StackTrace(false)
     public static final class ReuseDecision extends jdk.jfr.Event {

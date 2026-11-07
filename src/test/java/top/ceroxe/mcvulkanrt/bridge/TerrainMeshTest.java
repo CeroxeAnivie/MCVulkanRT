@@ -21,7 +21,7 @@ class TerrainMeshTest {
             assertFalse(original.sameContent(quadSnapshot(0,byteOffset,false)),"Changed vertex byte "+byteOffset+" must be submitted");
         assertFalse(original.sameContent(quadSnapshot(0,-1,true)),"Cutout and solid material roles differ");
     }
-    private static TerrainMesh quadSnapshot(int fill,int changedByte,boolean cutout) {
+    static TerrainMesh quadSnapshot(int fill,int changedByte,boolean cutout) {
         try(var buffer=new ByteBufferBuilder(112)) {
             long memory=buffer.reserve(112);MemoryUtil.memSet(memory,fill,112);
             if(changedByte>=0) MemoryUtil.memPutByte(memory+changedByte,(byte)(fill+1));

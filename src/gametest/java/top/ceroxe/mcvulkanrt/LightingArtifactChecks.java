@@ -49,7 +49,7 @@ final class LightingArtifactChecks {
         try {
             var sink=top.ceroxe.mcvulkanrt.bridge.TerrainBridge.class.getDeclaredField("sink");sink.setAccessible(true);
             var presenter=TerrainRenderer.class.getDeclaredField("presenter");presenter.setAccessible(true);
-            var mask=top.ceroxe.mcvulkanrt.bridge.ShadowPresenter.class.getDeclaredField("mask");mask.setAccessible(true);
+            var mask=top.ceroxe.mcvulkanrt.bridge.NativeLightingPresenter.class.getDeclaredField("gain");mask.setAccessible(true);
             var texture=(com.mojang.blaze3d.opengl.GlTexture)mask.get(presenter.get(sink.get(null)));
             int width=texture.getWidth(0),height=texture.getHeight(0);
             var bytes=org.lwjgl.system.MemoryUtil.memAlloc(width*height*4);

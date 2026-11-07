@@ -1,9 +1,9 @@
-#version 330
-uniform sampler2D InSampler;
-uniform sampler2D NativeSampler;
-uniform sampler2D DepthSampler;
-in vec2 texCoord;
-out vec4 fragColor;
+#version 450
+layout(location=0,binding=0) uniform sampler2D InSampler;
+layout(location=1,binding=1) uniform sampler2D NativeSampler;
+layout(location=2,binding=2) uniform sampler2D DepthSampler;
+layout(location=0) in vec2 texCoord;
+layout(location=0) out vec4 fragColor;
 
 // COMPACT_RESPONSE_UNORM8: exact neutral byte 128; enough range for a native
 // 1/255 response to reach full brightness without the old 15.65 gain ceiling.

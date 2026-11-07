@@ -85,8 +85,10 @@ final class StatusHud {
         boolean diagnostics = top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.enabled();
         first = "RT · " + state.detail() + " | 诊断 " + (diagnostics
                 ? (top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.deep() ? "深度" : "摘要") : "关闭");
-        second = diagnostics ? String.format(Locale.ROOT, "FPS %d | RT链 %.2f ms | RT GPU累计均值 %.2f ms",
-                client.getFps(), state.milliseconds(), top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.gpuMilliseconds())
+        double rtGpuMs = top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.gpuMilliseconds();
+        second = diagnostics ? String.format(Locale.ROOT, "FPS %d | RT链 %.2f ms | %s",
+                client.getFps(), state.milliseconds(), Double.isFinite(rtGpuMs)
+                        ? String.format(Locale.ROOT, "RT GPU累计均值 %.2f ms", rtGpuMs) : "RT GPU 未测量")
                 : String.format(Locale.ROOT, "FPS %d | RT链 %.2f ms",client.getFps(),state.milliseconds());
         var timings = FrameTimings.current();
         third = diagnostics ? String.format(Locale.ROOT, "P95 %.1f ms | 峰值 %.1f ms | >50ms %d",
