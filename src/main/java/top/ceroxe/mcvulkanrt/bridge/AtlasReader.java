@@ -20,7 +20,7 @@ public final class AtlasReader implements AutoCloseable {
     private final LinkedHashSet<Tile> dirty=new LinkedHashSet<>();
     private long epoch, selectionEpoch;
     private List<TerrainFrame.Section> previousSections;
-    private Tile[] terrainTiles=new Tile[0];
+    private final IdentityHashMap<Tile,Integer> terrainReferences=new IdentityHashMap<>();
     static final class MeshTiles {
         final Object atlasToken;
         final Tile[] mapping, used;
@@ -51,12 +51,18 @@ public final class AtlasReader implements AutoCloseable {
         prepare(TextureAtlas.LOCATION_BLOCKS);
         // Observe resource replacement even for an atlas whose feature is temporarily invisible.
         for(var location:List.copyOf(atlases.keySet())) prepare(location);
-        if(previousSections==terrain.sections()) {
-            for(var tile:terrainTiles) select(tile);
-        } else {
-            for(var section:terrain.sections()) for(var tile:tiles(section.mesh()).used) select(tile);
-            terrainTiles=selected.toArray(Tile[]::new);previousSections=terrain.sections();
+        if (previousSections != terrain.sections()) {
+            var delta=terrain.delta();
+            if (delta!=null && delta.base()==previousSections) {
+                for(var section:delta.removals()) retainTerrain(section,-1);
+                for(var section:delta.upserts()) retainTerrain(section,1);
+            } else {
+                terrainReferences.clear();
+                for(var section:terrain.sections()) retainTerrain(section,1);
+            }
+            previousSections=terrain.sections();
         }
+        for(var tile:terrainReferences.keySet()) select(tile);
         for(var part:features.parts()) {
             var location=part.material().texture();
             if(location==null || !(Minecraft.getInstance().getTextureManager().getTexture(location) instanceof TextureAtlas)) continue;
@@ -73,6 +79,14 @@ public final class AtlasReader implements AutoCloseable {
         }
     }
 
+    private void retainTerrain(TerrainFrame.Section section,int change) {
+        for(var tile:tiles(section.mesh()).used) {
+            int count=terrainReferences.getOrDefault(tile,0)+change;
+            if(count<0) throw new IllegalStateException("Unmatched terrain tile removal");
+            if(count==0) terrainReferences.remove(tile); else terrainReferences.put(tile,count);
+        }
+    }
+
     private Atlas prepare(Identifier location) {
         var nativeAtlas=(TextureAtlas)Minecraft.getInstance().getTextureManager().getTexture(location);
         var previous=atlases.get(location);
@@ -85,7 +99,7 @@ public final class AtlasReader implements AutoCloseable {
         if(previous!=null) {
             // Scene reset retires old IDs atomically; surviving atlases must be republished too.
             epoch++; dirty.clear();
-            previousSections=null;terrainTiles=new Tile[0];
+            previousSections=null;terrainReferences.clear();
             for(var retained:atlases.values()) for(var tile:retained.tiles) {
                 tile.materialsPublished=false;
                 if(tile.rgba!=null) dirty.add(tile);
@@ -261,6 +275,6 @@ public final class AtlasReader implements AutoCloseable {
         }
     }
     @Override public void close() {
-        epoch++;atlases.clear();selected.clear();dirty.clear();previousSections=null;terrainTiles=new Tile[0];
+        epoch++;atlases.clear();selected.clear();dirty.clear();previousSections=null;terrainReferences.clear();
     }
 }

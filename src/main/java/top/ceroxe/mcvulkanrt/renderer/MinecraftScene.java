@@ -14,6 +14,7 @@ final class MinecraftScene implements AutoCloseable {
     private final Long2ObjectLinkedOpenHashMap<ResidentMesh> resident = new Long2ObjectLinkedOpenHashMap<>(1024);
     private final Map<MeshLocation, ResidentMesh> locations = new java.util.HashMap<>();
     private final FeatureScene features = new FeatureScene();
+    private final SectionBounds terrainBounds = new SectionBounds();
     private final java.util.ArrayList<NativeLightingPublication.Instance> attributes = new java.util.ArrayList<>();
     private final java.util.ArrayList<LocalBounds> featureLocalBounds = new java.util.ArrayList<>();
     private long attributeGeneration;
@@ -57,7 +58,7 @@ final class MinecraftScene implements AutoCloseable {
         boolean changed = false;
         if (atlasRevision != atlas.generation()) {
             transaction.resetScene();
-            resident.clear(); locations.clear();
+            resident.clear(); locations.clear(); terrainBounds.clear();
             previousSections = null; terrainLightRange = null;
             features.reset();
             lookupPending = true;
@@ -74,9 +75,9 @@ final class MinecraftScene implements AutoCloseable {
         int lightMaxY = terrainLightRange == null ? Integer.MIN_VALUE : terrainLightRange.maxY();
         int lightMaxZ = terrainLightRange == null ? Integer.MIN_VALUE : terrainLightRange.maxZ();
         if (previousSections != terrain.sections()) {
-        lightMinX = lightMinY = lightMinZ = Integer.MAX_VALUE;
-        lightMaxX = lightMaxY = lightMaxZ = Integer.MIN_VALUE;
-        for (var s : terrain.sections()) {
+        var delta = terrain.delta();
+        boolean incremental = delta != null && delta.base() == previousSections;
+        for (var s : incremental ? delta.upserts() : terrain.sections()) {
             ResidentMesh retained = resident.getAndMoveToLast(s.mesh().id);
             if(retained!=null&&retained.selectedEpoch==selectedEpoch) continue;
             if (retained == null) {
@@ -92,10 +93,12 @@ final class MinecraftScene implements AutoCloseable {
                 }
                 if (previous != null) {
                     resident.remove(previous.sourceId);
+                    terrainBounds.remove(previous.lightRange);
                     if(phase!=null) phase.meshReplacements++;
                 }
                 locations.put(retained.location, retained);
                 resident.put(s.mesh().id, retained);
+                terrainBounds.add(retained.lightRange);
                 if(retained.instance==null) {
                     transaction.upsert(retained.instance());if(phase!=null) phase.newInstances++;changed=true;
                 }
@@ -106,20 +109,33 @@ final class MinecraftScene implements AutoCloseable {
                 attributes.add(new NativeLightingPublication.Instance(retained.id,roles,s.visibility(),0,1,1,0,0));
                 retained.roles=roles;retained.visibility=s.visibility();
             }
-            var bounds = retained.lightRange;
-            lightMinX = Math.min(lightMinX, bounds.minX()); lightMinY = Math.min(lightMinY, bounds.minY());
-            lightMinZ = Math.min(lightMinZ, bounds.minZ()); lightMaxX = Math.max(lightMaxX, bounds.maxX());
-            lightMaxY = Math.max(lightMaxY, bounds.maxY()); lightMaxZ = Math.max(lightMaxZ, bounds.maxZ());
         }
-        var expired = resident.long2ObjectEntrySet().fastIterator();
-        while (expired.hasNext()) {
-            ResidentMesh retained = expired.next().getValue();
-            if (retained.selectedEpoch == selectedEpoch) continue;
-            transaction.removeInstance(retained.id).removeMesh(retained.id); expired.remove(); changed = true;
-            if(phase!=null) phase.meshRemovals++; locations.remove(retained.location, retained);
+        if (incremental) {
+            for (var removed : delta.removals()) {
+                var retained = resident.remove(removed.mesh().id);
+                // A replacement already transferred its stable API identity to the new native mesh.
+                if (retained == null || retained.selectedEpoch == selectedEpoch) continue;
+                transaction.removeInstance(retained.id).removeMesh(retained.id); changed = true;
+                terrainBounds.remove(retained.lightRange);
+                if (phase != null) phase.meshRemovals++;
+                locations.remove(retained.location, retained);
+            }
+        } else {
+            var expired = resident.long2ObjectEntrySet().fastIterator();
+            while (expired.hasNext()) {
+                ResidentMesh retained = expired.next().getValue();
+                if (retained.selectedEpoch == selectedEpoch) continue;
+                transaction.removeInstance(retained.id).removeMesh(retained.id); expired.remove(); changed = true;
+                terrainBounds.remove(retained.lightRange);
+                if(phase!=null) phase.meshRemovals++; locations.remove(retained.location, retained);
+            }
         }
-        terrainLightRange = new BlockLightIndex.SectionRange(lightMinX,lightMinY,lightMinZ,lightMaxX,lightMaxY,lightMaxZ);
+        terrainLightRange = terrainBounds.range();
         previousSections = terrain.sections();
+        }
+        if (terrainLightRange != null) {
+            lightMinX=terrainLightRange.minX(); lightMinY=terrainLightRange.minY(); lightMinZ=terrainLightRange.minZ();
+            lightMaxX=terrainLightRange.maxX(); lightMaxY=terrainLightRange.maxY(); lightMaxZ=terrainLightRange.maxZ();
         }
         int featureVertices=0; long featureHash=1;
         double minFeatureX=Double.POSITIVE_INFINITY,minFeatureY=minFeatureX,minFeatureZ=minFeatureX;
@@ -222,7 +238,7 @@ final class MinecraftScene implements AutoCloseable {
     private record MeshLocation(int x,int y,int z,net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) { }
     @Override public void close() {
         features.reset(); featureLocalBounds.clear(); attributes.clear(); attributeGeneration=0; lookupPending=true;
-        atlas.close(); resident.clear(); locations.clear();
+        atlas.close(); resident.clear(); locations.clear(); terrainBounds.clear();
         selectionEpoch = 0; atlasRevision = -1; receiverLightRange = null; featureParts = 0;
         previousSections = null; terrainLightRange = null;
         featureBounds = new TerrainRenderer.FeatureBounds(0,0,0,0,0,0,0,0,0);

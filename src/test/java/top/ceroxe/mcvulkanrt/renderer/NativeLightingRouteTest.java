@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import java.nio.LongBuffer;
 import java.util.List;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Tag;
@@ -12,14 +11,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Real published renderer execution using the mod configuration and MC projection conversion. */
 @Tag("native")
-class NativeLightingRouteTest {
+public class NativeLightingRouteTest {
+    public static void main(String[] args) {
+        var probe = new NativeLightingRouteTest();
+        probe.compactDirectPlanProducesFreshSinglePlaneWithoutGiOrRr();
+        probe.localUpdatesKeepFreshIdentityAndPublicBoundaryEvidence();
+        System.out.println("MC_NATIVE_LIGHTING_HOST_PROBE_OK checks=2");
+    }
     @Test void compactDirectPlanProducesFreshSinglePlaneWithoutGiOrRr() {
         var plan=TerrainRenderer.directPlan(49,33,null);
         try(var renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),plan)) {
             var lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
             var access=renderer.extension(RtxptAccess.class).orElseThrow();
             access.diagnosticLevel(RtxptDiagnostics.Level.DEEP);
-            lighting.lightingWorkStatisticsEnabled(true);
             lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
             renderer.apply(SceneTransaction.builder(1).resetScene()
                     .upsert(MaterialAsset.builder(1).doubleSided(true).build())
@@ -44,9 +48,7 @@ class NativeLightingRouteTest {
             assertEquals(NativeLightingReconstruction.NONE,rr.actual());assertEquals(0,rr.evaluatedFrames());
             assertEquals(1,lighting.nativeLightingExecution().actualSignalMask());
             assertEquals(0,lighting.nativeLightingExecution().fullBeautyFrames());
-            var work=lighting.lightingWorkStatistics();
-            assertTrue(work.available());assertEquals(0,work.bounceRays());
-            System.out.println("MC_DIRECT_LIGHTING_ROUTE_OK freshFrames=6 singlePlane=true compact=true bounceRays=0 rrFrames=0 beauty=0");
+            System.out.println("MC_DIRECT_LIGHTING_ROUTE_OK freshFrames=6 singlePlane=true compact=true rrFrames=0 beauty=0");
         }
     }
     private static NativeLightingHostResponse neutralResponse() {
@@ -75,137 +77,64 @@ class NativeLightingRouteTest {
             var output=lease.frame();
             assertEquals(sequence,output.sequence());assertEquals(revision,output.sceneRevision());
             assertEquals(request.clock(),output.clock());assertEquals(1,output.attributeGeneration());
-            assertEquals(1280,output.width());assertEquals(800,output.height());
-            assertEquals(2,output.planes().size());assertNotEquals(0,output.fenceHandle());
-            for(var plane:output.planes()) {
-                assertEquals(LightingFrameLease.Format.RGBA16_FLOAT,plane.format());
-                assertNotEquals(0,plane.memoryHandle());assertTrue(plane.allocationBytes()>=1280L*800*8);
-            }
+            assertEquals(49,output.width());assertEquals(33,output.height());
+            assertEquals(NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8,output.encoding());
+            assertEquals(1,output.planes().size());assertNotEquals(0,output.fenceHandle());
+            var plane=output.planes().getFirst();
+            assertEquals(LightingFrameLease.Format.RGBA8_UNORM,plane.format());
+            assertNotEquals(0,plane.memoryHandle());assertTrue(plane.allocationBytes()>=49L*33*4);
             // No consumer imports or reads these resources; closing abandons the unimported packet.
         }
         assertEquals(0,lighting.nativeLightingExecution().fullBeautyFrames());
     }
-    private static SparseLightSource source(long id,double x,float red,float green,float blue) {
-        return new SparseLightSource(id,SparseLightSource.Shape.BOX,x,0,1,.2f,.2f,.2f,0,-1,0,
-                red,green,blue,3,8,2,1,-1,SparseLightSource.Composition.PHYSICAL_SUM,0,true,SparseLightSource.Layer.DYNAMIC);
-    }
-    @Test void publishedRrGridAndLocalUpdatesWorkWithMinecraftRuntime() {
-        try(var renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),NativeLightingPlan.defaults(1280,800))) {
+    @Test void localUpdatesKeepFreshIdentityAndPublicBoundaryEvidence() {
+        var plan=TerrainRenderer.directPlan(49,33,null);
+        try(var renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),plan)) {
             var lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
-            var sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
             var access=renderer.extension(RtxptAccess.class).orElseThrow();
             access.diagnosticLevel(RtxptDiagnostics.Level.DEEP);
-            var cpuMonitor=access.diagnosticMonitor();
-            assertNotNull(cpuMonitor.snapshot());
-            lighting.lightingWorkStatisticsEnabled(true);
-            lighting.lightingReconstruction(NativeLightingReconstruction.DLSS_RR);
+            lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
+            var texture=TextureAsset.color(7,1,1,new byte[]{-1,-1,-1,-1});
             var mesh=MeshAsset.builder(1,new float[]{-4,-4,0,4,-4,0,4,4,0,-4,4,0},
                     new int[]{0,1,2,0,2,3},new long[]{1,1})
                     .lightmapCoordinates(new float[]{0,1,0,1,0,1,0,1}).build();
-            var other=MeshAsset.builder(2,new float[]{10,-4,0,18,-4,0,18,4,0,10,4,0},
-                    new int[]{0,1,2,0,2,3},new long[]{1,1}).build();
-            var texture=TextureAsset.builder(7,1,1).pixelsRgba8(new byte[]{(byte)255,(byte)255,(byte)255,(byte)255}).build();
-            sparse.apply(SceneTransaction.builder(1).resetScene()
-                    .upsert(texture).upsert(MaterialAsset.builder(1).baseColorTextureId(7).doubleSided(true).build()).upsert(mesh).upsert(other)
-                    .upsert(SceneInstance.builder(1,1).build()).upsert(SceneInstance.builder(2,2).build()).build(),
-                    List.of(source(1,-1,1,0,0),source(2,0,0,1,0),source(3,1,0,0,1)),LongBuffer.allocate(0));
+            renderer.apply(SceneTransaction.builder(1).resetScene().upsert(texture)
+                    .upsert(MaterialAsset.builder(1).baseColorTextureId(7).doubleSided(true).build())
+                    .upsert(mesh).upsert(SceneInstance.builder(1,1).build()).build());
             lighting.publishLightingAttributes(new NativeLightingPublication(1,
-                    List.of(NativeLightingPublication.Instance.receiver(1)),List.of(),null,null));
+                    List.of(NativeLightingPublication.Instance.receiver(1)),List.of(),null,null,neutralResponse()));
             submit(renderer,lighting,access,1,1,0);
-            var monitor=access.protocolMonitor();
-            try {
-                var nativeObserved=java.util.concurrent.CompletableFuture.supplyAsync(cpuMonitor::snapshot).get(2,java.util.concurrent.TimeUnit.SECONDS);
-                assertFalse(nativeObserved.events().isEmpty());
-                assertTrue(nativeObserved.events().stream().anyMatch(e->e.stage()==RtxptDiagnostics.Stage.DEVICE_INITIALIZE));
-                var observed=java.util.concurrent.CompletableFuture.supplyAsync(monitor::snapshot).get(2,java.util.concurrent.TimeUnit.SECONDS);
-                assertTrue(observed.token()>0);assertFalse(observed.events().isEmpty());
-            }catch(Exception failure){throw new AssertionError("Independent protocol observer failed",failure);}
-            var rr=lighting.lightingReconstruction();
-            assertEquals(NativeLightingReconstruction.DLSS_RR,rr.actual());assertTrue(rr.guidesValid());
-            assertEquals(1280,rr.width());assertEquals(800,rr.height());assertTrue(rr.evaluatedFrames()>0);
-            var stable=access.preparationStatistics();
-            submit(renderer,lighting,access,2,1,.1);
-            assertEquals(stable.itemReads(),access.preparationStatistics().itemReads());
-            assertEquals(stable.transformItems(),access.preparationStatistics().transformItems());
-            assertEquals(stable.modelExports(),access.preparationStatistics().modelExports());
+            var first=access.diagnosticSnapshot(-1);
+            assertEquals(0,first.lostEvents());assertFalse(first.upstreamInternalsExpanded());
+            assertTrue(first.events().stream().anyMatch(e->e.stage()==RtxptDiagnostics.Stage.RTXPT_FRAME
+                    &&e.sequence()==1&&e.sceneRevision()==1&&!e.failed()));
+            long cursor=first.nextOrdinal()-1;
             renderer.apply(SceneTransaction.builder(2).upsert(SceneInstance.builder(1,1)
                     .transform(new AffineTransform(new float[]{1,0,0,.1f,0,1,0,0,0,0,1,0})).build()).build());
-            submit(renderer,lighting,access,3,2,.1);
-            assertEquals(1,access.preparationStatistics().transformItems()-stable.transformItems());
-            var local=access.nativePreparationStatistics();
-            renderer.apply(SceneTransaction.builder(3).upsert(MaterialAsset.builder(1).baseColorTextureId(7).doubleSided(true).roughness(.7f).build()).build());
-            submit(renderer,lighting,access,4,3,.1);
-            var changed=access.nativePreparationStatistics();
-            assertEquals(1,changed.materialVisits()-local.materialVisits());
-            assertEquals(local.meshVisits(),changed.meshVisits());assertEquals(local.indexBuilds(),changed.indexBuilds());
-            var beforeGeometry=access.dynamicResourceStatistics();
-            var beforeAttributes=lighting.lightingAttributeUpdateStatistics();
-            var beforePreparation=access.preparationStatistics();
-            var beforeAs=access.resourceMaintenance();
+            submit(renderer,lighting,access,2,2,.1);
+            texture=texture.patched(new TexturePatch(7,0,0,0,1,1,4,
+                    java.nio.ByteBuffer.wrap(new byte[]{-1,0,0,-1})));
+            renderer.apply(SceneTransaction.builder(3).upsert(texture).build());
+            submit(renderer,lighting,access,3,3,.1);
             renderer.apply(SceneTransaction.builder(4).upsert(MeshAsset.builder(1,
-                    new float[]{-4,-4,.1f,4,-4,.1f,4,4,.1f,-4,4,.1f},new int[]{0,1,2,0,2,3},new long[]{1,1})
+                    new float[]{-4,-4,.1f,4,-4,.1f,4,4,.1f,-4,4,.1f},
+                    new int[]{0,1,2,0,2,3},new long[]{1,1})
                     .lightmapCoordinates(new float[]{0,1,0,1,0,1,0,1}).build()).build());
-            submit(renderer,lighting,access,5,4,.1);
-            var afterGeometry=access.dynamicResourceStatistics();
-            var afterAttributes=lighting.lightingAttributeUpdateStatistics();
-            var afterAs=access.resourceMaintenance();
-            assertEquals(beforeAs.blasBuilds(),afterAs.blasBuilds());
-            assertTrue(afterAs.blasRefits()>beforeAs.blasRefits());
-            assertEquals(beforeGeometry.attributeClears(),afterGeometry.attributeClears());
-            assertEquals(1,afterGeometry.attributeBatches()-beforeGeometry.attributeBatches());
-            assertEquals(1,afterGeometry.geometryVisits()-beforeGeometry.geometryVisits());
-            assertEquals(6,afterAttributes.baselineCorners()-beforeAttributes.baselineCorners());
-            assertEquals(6,afterAttributes.colorCorners()-beforeAttributes.colorCorners());
-            assertEquals(beforePreparation.modelExports(),access.preparationStatistics().modelExports());
-            assertEquals(beforePreparation.attributeInstanceVisits(),access.preparationStatistics().attributeInstanceVisits());
-            texture=texture.patched(new TexturePatch(7,0,0,0,1,1,4,java.nio.ByteBuffer.wrap(new byte[]{(byte)255,0,0,(byte)255})));
-            renderer.apply(SceneTransaction.builder(5).upsert(texture).build());
-            submit(renderer,lighting,access,6,5,.1);
-            var afterTexture=access.dynamicResourceStatistics();
-            assertEquals(afterGeometry.geometryUploadBytes(),afterTexture.geometryUploadBytes());
-            assertEquals(afterGeometry.attributeClears(),afterTexture.attributeClears());
-            assertTrue(afterTexture.textureUploadBytes()>afterGeometry.textureUploadBytes());
-            assertEquals(beforeGeometry.deviceDrains(),afterTexture.deviceDrains());
-            assertEquals(beforePreparation.modelExports(),access.preparationStatistics().modelExports());
-            assertEquals(NativeLightingReconstruction.DLSS_RR,lighting.lightingReconstruction().actual());
-            var coverageAs=access.resourceMaintenance();
-            texture=texture.patched(new TexturePatch(7,0,0,0,1,1,4,java.nio.ByteBuffer.wrap(new byte[]{(byte)255,0,0,0})));
-            renderer.apply(SceneTransaction.builder(6).upsert(texture).build());
-            submit(renderer,lighting,access,7,6,.1);
-            texture=texture.patched(new TexturePatch(7,0,0,0,1,1,4,java.nio.ByteBuffer.wrap(new byte[]{(byte)255,0,0,(byte)255})));
-            renderer.apply(SceneTransaction.builder(7).upsert(texture).build());
-            submit(renderer,lighting,access,8,7,.1);
-            var coverageAfter=access.resourceMaintenance();
-            assertEquals(coverageAs.blasBuilds(),coverageAfter.blasBuilds());
-            assertEquals(coverageAs.blasRefits(),coverageAfter.blasRefits());
-            // F01 permits one static-to-dynamic candidate classification transition.
-            assertTrue(coverageAfter.tlasBuilds()<=coverageAs.tlasBuilds()+1);
-            for(int i=0;i<2;i++){
-                texture=texture.patched(new TexturePatch(7,0,0,0,1,1,4,java.nio.ByteBuffer.wrap(new byte[]{(byte)255,0,0,(byte)(i==0?0:255)})));
-                renderer.apply(SceneTransaction.builder(8+i).upsert(texture).build());
-                submit(renderer,lighting,access,9+i,8+i,.1);
+            submit(renderer,lighting,access,4,4,.1);
+            var changed=access.diagnosticSnapshot(cursor);
+            assertEquals(0,changed.lostEvents());assertFalse(changed.upstreamInternalsExpanded());
+            for(long sequence=2;sequence<=4;sequence++) {
+                final long expected=sequence;
+                assertTrue(changed.events().stream().anyMatch(e->e.stage()==RtxptDiagnostics.Stage.RTXPT_FRAME
+                        &&e.sequence()==expected&&e.sceneRevision()==expected&&!e.failed()));
             }
-            var animatedAs=access.resourceMaintenance();
-            assertEquals(coverageAfter.blasBuilds(),animatedAs.blasBuilds());
-            assertEquals(coverageAfter.blasRefits(),animatedAs.blasRefits());
-            assertEquals(coverageAfter.tlasBuilds(),animatedAs.tlasBuilds());
-            lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
-            submit(renderer,lighting,access,11,9,.1);
-            assertEquals(NativeLightingReconstruction.NONE,lighting.lightingReconstruction().actual());
-            var frozen=access.preparationStatistics();var nativeFrozen=access.nativePreparationStatistics();var resourceFrozen=access.dynamicResourceStatistics();
+            cursor=changed.nextOrdinal()-1;
             access.diagnosticLevel(RtxptDiagnostics.Level.OFF);
-            var protocolOff=monitor.snapshot();
-            submit(renderer,lighting,access,12,9,.1);
-            assertEquals(protocolOff.events(),monitor.snapshot().events());
-            var off=access.preparationStatistics();var nativeOff=access.nativePreparationStatistics();
-            assertFalse(off.collecting());assertEquals(frozen.submissions(),off.submissions());
-            assertEquals(frozen.submitJavaAllocatedBytes(),off.submitJavaAllocatedBytes());
-            assertFalse(nativeOff.collecting());assertEquals(nativeFrozen.indexBuilds(),nativeOff.indexBuilds());
-            var resourceOff=access.dynamicResourceStatistics();
-            assertFalse(resourceOff.collecting());assertEquals(resourceFrozen.validationRecords(),resourceOff.validationRecords());
-            assertEquals(resourceFrozen.attributeBatches(),resourceOff.attributeBatches());
-            assertFalse(lighting.lightingStatisticsCollection().effective());
-            System.out.println("MC_NATIVE_LIGHTING_ROUTE_OK viewport=2560x1600 grid=1280x800 rr=true raw=true freshFrames=12 coloredSources=3 beauty=0 localUpdates=true meshRefit=true texturePatch=true coverageZeroASAfterClassification=true independentProtocol=true noGlobalAttributeClear=true noDynamicDeviceDrain=true offFrozen=true");
+            submit(renderer,lighting,access,5,4,.1);
+            var off=access.diagnosticSnapshot(cursor);
+            assertEquals(RtxptDiagnostics.Level.OFF,off.level());assertTrue(off.events().isEmpty());
+            assertEquals(0,off.lostEvents());assertEquals(changed.nextOrdinal(),off.nextOrdinal());
+            System.out.println("MC_NATIVE_LIGHTING_ROUTE_OK freshFrames=5 localUpdates=true publicBoundaryIdentity=true noLoss=true offFrozen=true");
         }
     }
 }

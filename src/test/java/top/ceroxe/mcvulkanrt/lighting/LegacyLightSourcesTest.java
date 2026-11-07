@@ -24,7 +24,9 @@ class LegacyLightSourcesTest {
         assertEquals(SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1,source.visibility());
         assertEquals(SparseLightSource.Attenuation.MANHATTAN_LINEAR,source.attenuation());
         assertEquals(10,source.range());assertEquals(10/15f,source.intensity());
-        assertEquals(.08f,source.halfX());assertEquals(.08f,source.halfY());assertEquals(.08f,source.halfZ());
+        // Field support keeps the source voxel; only the shadow endpoint uses the physical radius.
+        assertEquals(.5f,source.halfX());assertEquals(.5f,source.halfY());assertEquals(.5f,source.halfZ());
+        assertEquals(.08f,source.visibilityRadius());
         assertEquals(SparseLightSource.Layer.DYNAMIC,source.layer());
         buffer.begin();assertTrue(buffer.sparseSources(null).isEmpty());
     }

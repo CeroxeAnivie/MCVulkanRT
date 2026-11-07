@@ -74,10 +74,8 @@ loom.runs.configureEach {
         vmArg '-Dmcvulkanrt.costDiagnostics=true'
         vmArg "-Dmcvulkanrt.costSampleStride=${project.findProperty('costSampleStride') ?: '16'}"
         vmArg "-Dmcvulkanrt.costLevel=${project.findProperty('costLevel') ?: 'summary'}"
-        vmArg '-Dtop.ceroxe.rt.takeoverFlightRecorder.enabled=true'
     } else {
         vmArg '-Dmcvulkanrt.costDiagnostics=false'
-        vmArg '-Dtop.ceroxe.rt.takeoverFlightRecorder.enabled=false'
     }
     if (project.hasProperty('referenceTraversal')) vmArg '-Dmcvulkanrt.referenceTraversal=true'
     vmArg "-Dmcvulkanrt.projectDir=${projectDir.absolutePath}"
@@ -152,14 +150,10 @@ dependencies {
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
     implementation("top.ceroxe.rt:renderer-api:${renderer_version}") { transitive = false }
-    implementation("top.ceroxe.rt:renderer-core:${renderer_version}") { transitive = false }
-    implementation("top.ceroxe.rt:renderer-nvidia:${renderer_version}") { transitive = false }
     implementation("top.ceroxe.rt:renderer-rtxpt:${renderer_version}") { transitive = false }
     // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
     include("top.ceroxe.rt:renderer-api:${renderer_version}") { transitive = false }
-    include("top.ceroxe.rt:renderer-core:${renderer_version}") { transitive = false }
-    include("top.ceroxe.rt:renderer-nvidia:${renderer_version}") { transitive = false }
     include("top.ceroxe.rt:renderer-rtxpt:${renderer_version}") { transitive = false }
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -180,7 +174,7 @@ processResources {
     filesMatching('fabric.mod.json') { expand version: project.version }
     filesMatching('mcvulkanrt-renderer.properties') {
         def runtime = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.find {
-            it.moduleVersion.id.group == 'top.ceroxe.rt' && it.name == 'renderer-core'
+            it.moduleVersion.id.group == 'top.ceroxe.rt' && it.name == 'renderer-rtxpt'
         }
         if (runtime == null) throw new GradleException('RTXPT runtime version unavailable')
         expand renderer_version: runtime.moduleVersion.id.version
@@ -190,35 +184,13 @@ test {
     maxHeapSize = '512m'
     useJUnitPlatform { excludeTags 'native' }
 }
-tasks.register('nativeSmoke', Test) {
-    description = 'Exercise the native Vulkan RT lighting route with Minecraft runtime libraries; no visible client.'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    maxHeapSize = '768m'
-    useJUnitPlatform { includeTags 'native' }
-    testLogging { events 'passed', 'failed'; showStandardStreams = true }
+tasks.register('nativeSmoke') {
+    description = 'Exercise the active direct-lighting route inside the RTXPT JVM host.'
+    dependsOn 'nativeLightingSmoke'
 }
 
-tasks.register('nativeLightingSmoke', Test) {
-    description = 'Exercise the active compact direct-only RTXPT route without a visible client.'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    maxHeapSize = '768m'
-    useJUnitPlatform { includeTags 'native' }
-    filter { includeTestsMatching 'top.ceroxe.mcvulkanrt.renderer.NativeLightingRouteTest.compactDirectPlanProducesFreshSinglePlaneWithoutGiOrRr' }
-    environment 'RTR_RTXPT_REQUIRE_PRECOMPILED', '1'
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
-    testLogging { events 'passed', 'failed'; showStandardStreams = true }
-}
-
-// Compile the mod's own shaders with Minecraft's shaderc during the build. The
-// compiler has no dependency on main output, so processResources stays acyclic.
 sourceSets {
     costTools { }
-    shaderCompiler {
-        compileClasspath = configurations.compileClasspath
-        runtimeClasspath = output + configurations.runtimeClasspath
-    }
 }
 tasks.register('renderCostReport', JavaExec) {
     description = 'Stream bounded render-cost JFR evidence into sorted CPU/GPU/state reports without expanding the recording to JSON.'
@@ -230,29 +202,9 @@ tasks.register('renderCostReport', JavaExec) {
         args project.property('costRecording').toString()
     }
 }
-def shadowShaderOutput = layout.buildDirectory.dir('generated/shadowShaders')
-tasks.register('generateShadowShaders', JavaExec) {
-    dependsOn tasks.named('compileShaderCompilerJava')
-    classpath = sourceSets.shaderCompiler.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.shadercompiler.ShadowShaderCompiler'
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
-    inputs.dir('src/main/resources/assets/mcvulkanrt/rt')
-    inputs.files(configurations.runtimeClasspath)
-    outputs.dir(shadowShaderOutput)
-    args file('src/main/resources/assets/mcvulkanrt/rt').absolutePath,
-            shadowShaderOutput.get().asFile.absolutePath
-}
-sourceSets.main.resources.srcDir(shadowShaderOutput)
-processResources.dependsOn tasks.named('generateShadowShaders')
-tasks.named('sourcesJar') { dependsOn tasks.named('generateShadowShaders') }
-// This legacy test targets the removed 6.x atmosphere/scattering contract.
-sourceSets.test.java.exclude '**/LabelledMediumTest.java'
-
-tasks.register('rendererStartupProbe', JavaExec) {
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererStartupProbe'
-    jvmArgs '--enable-native-access=ALL-UNNAMED'
+tasks.register('rendererStartupProbe') {
+    description = 'Use the active direct-lighting check inside the native JVM host.'
+    dependsOn 'nativeLightingSmoke'
 }
 tasks.register('verifyRendererRuntime') {
     description = 'Verify that all retained renderer modules resolve to the configured version and record their hashes.'
@@ -260,9 +212,9 @@ tasks.register('verifyRendererRuntime') {
         def artifacts = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.findAll {
             it.moduleVersion.id.group == 'top.ceroxe.rt'
         }
-        def modules = ['renderer-api', 'renderer-core', 'renderer-nvidia', 'renderer-rtxpt'] as Set
+        def modules = ['renderer-api', 'renderer-rtxpt'] as Set
         if (artifacts.collect { it.name } as Set != modules || artifacts.any { it.moduleVersion.id.version != renderer_version }) {
-            throw new GradleException('Renderer runtime must contain exactly api/core/nvidia/rtxpt at ' + renderer_version)
+            throw new GradleException('Renderer runtime must contain exactly api/rtxpt at ' + renderer_version)
         }
         def evidence = artifacts.sort { it.name }.collect { artifact ->
             def digest = java.security.MessageDigest.getInstance('SHA-256')
@@ -280,3 +232,17 @@ tasks.register('verifyRendererRuntime') {
         evidence.each { logger.lifecycle("${it.module}:${it.version} SHA256 ${it.sha256}") }
     }
 }
+
+apply from: 'tools/rtxpt-launch.gradle'
+
+def precompiledCompositeOutput=layout.buildDirectory.dir('generated/precompiled-composite')
+tasks.register('compileCompositeShaders', Exec) {
+    inputs.files('src/main/resources/assets/mcvulkanrt/shaders/core/direct_lighting.fsh',
+            'src/main/resources/assets/mcvulkanrt/shaders/core/direct_lighting_vertex.vsh',
+            'tools/Build-CompositeShaders.ps1')
+    outputs.dir(precompiledCompositeOutput)
+    commandLine 'pwsh','-NoProfile','-File','tools/Build-CompositeShaders.ps1',
+            '-OutputDirectory',precompiledCompositeOutput.get().asFile.absolutePath
+}
+sourceSets.main.resources.srcDir(precompiledCompositeOutput)
+tasks.named('processResources') {dependsOn 'compileCompositeShaders'}

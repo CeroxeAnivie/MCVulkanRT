@@ -123,9 +123,6 @@ final class ComplexTerrainBenchmark {
                 if(Boolean.getBoolean("mcvulkanrt.mediumCostProfile")) {
                     profileMediumCost(context);return;
                 }
-                if(Boolean.getBoolean("mcvulkanrt.opticalSegmentProfile")) {
-                    profileOpticalSegments(context);return;
-                }
                 if(Boolean.getBoolean("mcvulkanrt.mixedLoadOnly")) {
                     LoadStressChecks.run(context,world);
                     return;
@@ -431,31 +428,7 @@ final class ComplexTerrainBenchmark {
         if (!Boolean.getBoolean("mcvulkanrt.rtOnly")) measure(context, view, width, height, false);
         measure(context, view, width, height, true);
     }
-    /** Same-process full-quality comparison; no reused frames or lower-quality lanes. */
-    private static void profileOpticalSegments(ClientGameTestContext context) {
-        String reuse=System.getProperty("mcvulkanrt.disableMaskReuse"),unbounded=System.getProperty("mcvulkanrt.unboundedOpticalSegments"),
-                reference=System.getProperty("mcvulkanrt.referenceOpticalTraversal");
-        int width=Integer.getInteger("mcvulkanrt.benchmarkWidth",1920),height=Integer.getInteger("mcvulkanrt.benchmarkHeight",1080);
-        try {
-            System.setProperty("mcvulkanrt.disableMaskReuse","true");
-            context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE&&top.ceroxe.mcvulkanrt.medium.MediumWorld.ready(),72000);
-            boolean equivalent=context.computeOnClient(client->OpticalSegmentChecks.runFrozen());
-            for(String lane:new String[]{"unbounded-a","bounded-a","hardware-a","unbounded-b","bounded-b","hardware-b"}) {
-                System.setProperty("mcvulkanrt.unboundedOpticalSegments",Boolean.toString(lane.startsWith("unbounded")));
-                System.setProperty("mcvulkanrt.referenceOpticalTraversal",Boolean.toString(!lane.startsWith("hardware")));
-                MCVulkanRTClient.LOG.info("OPTICAL_SEGMENT_DIAGNOSTIC: lane={}, settings={}, everyFrameFresh=true",lane,
-                        top.ceroxe.mcvulkanrt.renderer.LightingQuality.current());
-                measure(context,"optical-segment-"+lane,width,height,true);
-            }
-            if(!equivalent) throw new AssertionError("Optical performance data was collected, but image equivalence failed; do not accept this candidate");
-        } finally {
-            context.runOnClient(client -> {});
-            if(reuse==null) System.clearProperty("mcvulkanrt.disableMaskReuse");else System.setProperty("mcvulkanrt.disableMaskReuse",reuse);
-            if(unbounded==null) System.clearProperty("mcvulkanrt.unboundedOpticalSegments");else System.setProperty("mcvulkanrt.unboundedOpticalSegments",unbounded);
-            if(reference==null) System.clearProperty("mcvulkanrt.referenceOpticalTraversal");else System.setProperty("mcvulkanrt.referenceOpticalTraversal",reference);
-        }
-    }
-    /** Diagnostic ablation only: reduced lanes are never acceptance/default performance results. */
+
     private static void profileMediumCost(ClientGameTestContext context) {
         var original=top.ceroxe.mcvulkanrt.renderer.LightingQuality.current();
         String reuse=System.getProperty("mcvulkanrt.disableMaskReuse");
