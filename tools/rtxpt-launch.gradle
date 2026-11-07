@@ -3,6 +3,8 @@ import java.net.URLClassLoader
 import java.util.zip.ZipFile
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
+import groovy.json.JsonOutput
+import java.security.MessageDigest
 
 // Apply after Loom has configured its runs. Never execute the original tasks
 // as dependencies: RTXPT must see native argv, not Java launcher arguments.
@@ -125,6 +127,47 @@ tasks.register('nativeLightingSmoke', Exec) { nativeRun ->
 
 rtxptLaunches.each { spec ->
     def originalProvider = tasks.named(spec.source, JavaExec)
+    tasks.register('prepare'+spec.host.capitalize()) {
+        group = 'fabric'
+        description = 'Prepare the exact native launch, then let Gradle exit before the client starts.'
+        dependsOn {
+            def original = originalProvider.get()
+            original.taskDependencies.getDependencies(original).findAll { it != original }
+        }
+        doLast {
+            def output = providers.gradleProperty('rtxptLaunchDescriptor').orNull
+            if (!output) throw new GradleException('rtxptLaunchDescriptor is required')
+            JavaExec original = originalProvider.get()
+            def launch = launchValues(original, loom.runs.getByName(spec.run))
+            File host = extractedHost(launch.classpathFiles)
+            File jvm = original.javaLauncher.get().metadata.installationPath.file('bin/server/jvm.dll').asFile
+            if (!jvm.isFile()) throw new GradleException('The selected Java toolchain has no jvm.dll')
+            if (!launch.directory.isDirectory() && !launch.directory.mkdirs())
+                throw new GradleException('Cannot create the configured run directory')
+            // Export only task-specific overrides. Never dump the inherited environment.
+            def overrides = [:]
+            def inherited = System.getenv()
+            launch.environment.each { key, value ->
+                if (value != null && inherited[key.toString()] != value.toString())
+                    overrides[key.toString()] = value.toString()
+            }
+            def digest = MessageDigest.getInstance('SHA-256')
+            host.withInputStream { stream ->
+                byte[] buffer = new byte[65536]
+                int count
+                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+            }
+            def descriptor = [schema: 1, sourceTask: spec.source,
+                host: host.absolutePath, hostSha256: digest.digest().encodeHex().toString(),
+                jvm: jvm.absolutePath, main: launch.main, vm: launch.vm, program: launch.program,
+                classpath: launch.classpathFiles.collect { it.absolutePath },
+                directory: launch.directory.absolutePath, environmentOverrides: overrides]
+            File target = file(output)
+            target.parentFile.mkdirs()
+            target.setText(JsonOutput.prettyPrint(JsonOutput.toJson(descriptor)), 'UTF-8')
+            logger.lifecycle('RTXPT_LAUNCH_PREPARED task='+spec.source+' clientStarted=false inheritedEnvironmentExported=false')
+        }
+    }
     tasks.register(spec.host, Exec) { nativeRun ->
         group = 'fabric'
         description = 'Run '+spec.run+' inside the RTXPT JNI Invocation host with Loom classpath and arguments.'
