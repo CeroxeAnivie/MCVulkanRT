@@ -57,6 +57,8 @@ loom.runs.configureEach {
     if (project.hasProperty('cpuPerformanceCheck')) vmArg '-Dmcvulkanrt.cpuPerformanceCheck=true'
     if (project.hasProperty('cpuCorrectnessCheck')) vmArg '-Dmcvulkanrt.cpuCorrectnessCheck=true'
     if (project.hasProperty('fastFlight')) vmArg '-Dmcvulkanrt.fastFlight=true'
+    if (project.hasProperty('creativeBenchmark')) vmArg '-Dmcvulkanrt.creativeBenchmark=true'
+    if (project.hasProperty('movementOnly')) vmArg '-Dmcvulkanrt.movementOnly=true'
     if (project.hasProperty('normalTerrain')) vmArg '-Dmcvulkanrt.normalTerrain=true'
     if (project.hasProperty('benchmarkRenderDistance')) vmArg ('-Dmcvulkanrt.benchmarkRenderDistance=' + project.property('benchmarkRenderDistance'))
     if (['enableMedia', 'labelledMediumTest', 'mediumCostProfile', 'opticalSegmentProfile'].any { project.hasProperty(it) })

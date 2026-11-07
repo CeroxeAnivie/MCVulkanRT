@@ -89,7 +89,7 @@ public final class TerrainMesh {
         return this==other || other!=null&&layer==other.layer&&vertexCount==other.vertexCount
                 &&java.util.Arrays.equals(vertices,other.vertices)&&java.util.Arrays.equals(indices,other.indices)&&frames.sameNormals(other.frames);
     }
-    /** Geometry-only comparison for audits; current host-response lighting still requires sameContent. */
+    /** Exact renderer attributes except lightmap, which has an independent typed baseline channel. */
     public boolean sameRtxptContent(TerrainMesh other) {
         if(this==other) return true;
         if(other==null || layer!=other.layer || vertexCount!=other.vertexCount
@@ -106,6 +106,8 @@ public final class TerrainMesh {
         }
         return cached;
     }
+    /** Native BLOCK QUADS were validated before RT-only back-face copies were omitted. */
+    public int rasterIndexCount() { return vertexCount/4*6; }
     public int indexCount() { return indices==null?vertexCount/4*6:indices.length; }
     public int index(int i) {
         java.util.Objects.checkIndex(i, indexCount());

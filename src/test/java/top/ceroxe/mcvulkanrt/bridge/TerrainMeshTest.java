@@ -66,9 +66,7 @@ class TerrainMeshTest {
         }
     }
     @Test void nativeFluidBackFaceDoesNotApplyTransmissionTwice() {
-        var translucent=java.util.Arrays.stream(net.minecraft.client.renderer.chunk.ChunkSectionLayer.values())
-                .filter(net.minecraft.client.renderer.chunk.ChunkSectionLayer::translucent).findFirst().orElseThrow();
-        try(var buffer=new ByteBufferBuilder(224)) {
+        for (var layer : net.minecraft.client.renderer.chunk.ChunkSectionLayer.values()) try(var buffer=new ByteBufferBuilder(224)) {
             long address=buffer.reserve(224);MemoryUtil.memSet(address,0,224);
             float[] xyz={0,0,0,1,0,0,1,1,0,0,1,0};
             for(int vertex=0;vertex<4;vertex++) {
@@ -81,8 +79,14 @@ class TerrainMeshTest {
             }
             try(var data=new MeshData(buffer.build(),new MeshData.DrawState(
                     DefaultVertexFormat.BLOCK,8,12,PrimitiveTopology.QUADS,IndexType.SHORT))) {
-                var source=TerrainMesh.copy(data,translucent,null,new int[]{4});
+                var source=TerrainMesh.copy(data,layer,null,new int[]{4});
                 assertEquals(8,source.vertexCount);assertEquals(6,source.indexCount());
+                assertEquals(12,source.rasterIndexCount());
+                var fact=source.section(0,0,0,1);
+                var selection=new TerrainReceiverSelection();selection.begin();selection.beginSection();
+                selection.add(fact,data.drawState().indexCount());
+                assertTrue(selection.apply(new TerrainFrame(1,true,java.util.List.of(fact))).complete(),
+                        "Native raster count must not be compared to deduplicated RT topology: "+layer);
                 var asset=top.ceroxe.mcvulkanrt.renderer.MeshConverter.convert(source);
                 assertEquals(2,asset.triangleCount());
                 for(int i=0;i<source.indexCount();i++)assertTrue(source.index(i)<4);

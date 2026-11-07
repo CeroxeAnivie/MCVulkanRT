@@ -11,6 +11,15 @@ public final class CompiledTerrainStream {
     public static void own(RenderSection section) { journal.own(section); }
     public static void retire(RenderSection section) { journal.retire(section); }
     public static void clear() { journal.clear(); }
+    static void beginSelection() { journal.beginSelection(); }
+    /** Return the same complete capture used for this native slot's frame-local observation. */
+    static java.util.List<TerrainFrame.Section> observe(RenderSection section, SectionMesh mesh) {
+        var origin = section.getRenderOrigin();
+        boolean supported = mesh instanceof CompiledTerrain cpu ? cpu.mcvulkanrt$complete() : !mesh.hasRenderableLayers();
+        var meshes = mesh instanceof CompiledTerrain cpu ? cpu.mcvulkanrt$meshes() : java.util.Map.<net.minecraft.client.renderer.chunk.ChunkSectionLayer,TerrainMesh>of();
+        var selected = journal.observe(section,origin.getX(),origin.getY(),origin.getZ(),meshes,supported);
+        return supported ? selected : null;
+    }
 
     /** MC calls this after all layers of the new mesh have finished uploading. */
     public static void committed(RenderSection section, SectionMesh mesh) {

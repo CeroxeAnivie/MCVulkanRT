@@ -14,8 +14,10 @@ final class MinecraftScene implements AutoCloseable {
     private final Long2ObjectLinkedOpenHashMap<ResidentMesh> resident = new Long2ObjectLinkedOpenHashMap<>(1024);
     private final Map<MeshLocation, ResidentMesh> locations = new java.util.HashMap<>();
     private final FeatureScene features = new FeatureScene();
-    private final SectionBounds terrainBounds = new SectionBounds();
+    private final TerrainReceiverDomain terrainReceivers = new TerrainReceiverDomain();
+    private final java.util.ArrayList<ResidentMesh> newResidents = new java.util.ArrayList<>();
     private final java.util.ArrayList<NativeLightingPublication.Instance> attributes = new java.util.ArrayList<>();
+    private final java.util.ArrayList<NativeLightingPublication.MeshBaseline> baselines = new java.util.ArrayList<>();
     private final java.util.ArrayList<LocalBounds> featureLocalBounds = new java.util.ArrayList<>();
     private long attributeGeneration;
     private boolean lookupPending = true;
@@ -24,6 +26,7 @@ final class MinecraftScene implements AutoCloseable {
     private BlockLightIndex.SectionRange receiverLightRange;
     private BlockLightIndex.SectionRange terrainLightRange;
     private java.util.List<TerrainFrame.Section> previousSections;
+    private java.util.List<TerrainFrame.Section> previousReceivers;
     private int featureParts;
     private TerrainRenderer.FeatureBounds featureBounds = new TerrainRenderer.FeatureBounds(0,0,0,0,0,0,0,0,0);
     int residentCount() { return resident.size(); }
@@ -36,7 +39,7 @@ final class MinecraftScene implements AutoCloseable {
     NativeLightingPublication prepareAttributes() {
         var response=MinecraftLighting.hostResponse();
         boolean responsePending=lookupPending || response!=previousHostResponse;
-        if (attributes.isEmpty() && !lookupPending && !responsePending) return null;
+        if (attributes.isEmpty() && baselines.isEmpty() && !responsePending) return null;
         float[] lookup = null;
         if (lookupPending) {
             lookup = new float[512];
@@ -45,21 +48,23 @@ final class MinecraftScene implements AutoCloseable {
             }
         }
         var publication = new NativeLightingPublication(++attributeGeneration,attributes,
-                java.util.List.of(),lookup,null,responsePending?response:null);
-        attributes.clear(); lookupPending=false;previousHostResponse=response;
+                baselines,lookup,null,responsePending?response:null);
+        attributes.clear(); baselines.clear(); lookupPending=false;previousHostResponse=response;
         return publication;
     }
     boolean poll(TerrainFrame terrain, FeatureGeometry.Frame features) { return atlas.poll(terrain, features); }
     void accepted() { atlasRevision = atlas.generation(); atlas.accepted(); }
     SceneTransaction synchronize(TerrainFrame terrain, FeatureGeometry.Frame featureFrame, RenderPhaseEvent phase, long revision) {
         attributes.clear();
+        baselines.clear();
+        newResidents.clear();
         var transaction = SceneTransaction.builder(revision + 1);
         SceneTransaction lastTransaction = null;
         boolean changed = false;
         if (atlasRevision != atlas.generation()) {
             transaction.resetScene();
-            resident.clear(); locations.clear(); terrainBounds.clear();
-            previousSections = null; terrainLightRange = null;
+            resident.clear(); locations.clear(); terrainReceivers.clear();
+            previousSections = previousReceivers = null; terrainLightRange = null;
             features.reset();
             lookupPending = true;
             transaction.upsert(MaterialAsset.builder(1).doubleSided(true)
@@ -74,7 +79,8 @@ final class MinecraftScene implements AutoCloseable {
         int lightMaxX = terrainLightRange == null ? Integer.MIN_VALUE : terrainLightRange.maxX();
         int lightMaxY = terrainLightRange == null ? Integer.MIN_VALUE : terrainLightRange.maxY();
         int lightMaxZ = terrainLightRange == null ? Integer.MIN_VALUE : terrainLightRange.maxZ();
-        if (previousSections != terrain.sections()) {
+        boolean terrainChanged = previousSections != terrain.sections();
+        if (terrainChanged) {
         var delta = terrain.delta();
         boolean incremental = delta != null && delta.base() == previousSections;
         for (var s : incremental ? delta.upserts() : terrain.sections()) {
@@ -82,33 +88,32 @@ final class MinecraftScene implements AutoCloseable {
             if(retained!=null&&retained.selectedEpoch==selectedEpoch) continue;
             if (retained == null) {
                 var previous = locations.get(new MeshLocation(s.x(), s.y(), s.z(), s.mesh().layer));
-                boolean identical=previous!=null&&s.mesh().sameContent(previous.source.get());
-                boolean opaque=identical ? previous.opaque : MeshConverter.opaque(s.mesh(),atlas);
+                var update=terrainUpdate(s.mesh(),previous==null?null:previous.source.get(),previous!=null&&previous.baselineOverridden);
+                boolean opaque=!update.geometry ? previous.opaque : MeshConverter.opaque(s.mesh(),atlas);
                 retained = new ResidentMesh(s, previous, opaque);
+                newResidents.add(retained);
                 // A native recompile replaces content, not the section's renderer identity.
                 // Stable IDs let the API reuse unchanged geometry/BLAS and upload only dirty attributes.
-                if(!identical) {
+                if(update.geometry) {
                     transaction.upsert(MeshConverter.convert(s.mesh(), atlas, retained.id));
                     if(phase!=null) phase.meshUploads++;changed=true;
                 }
+                if(update.baseline) {
+                    queueBaseline(s.mesh(),retained.id);
+                    retained.baselineOverridden=true;
+                    if(phase!=null) phase.meshBaselineUpdates++;
+                }
                 if (previous != null) {
                     resident.remove(previous.sourceId);
-                    terrainBounds.remove(previous.lightRange);
                     if(phase!=null) phase.meshReplacements++;
                 }
                 locations.put(retained.location, retained);
                 resident.put(s.mesh().id, retained);
-                terrainBounds.add(retained.lightRange);
                 if(retained.instance==null) {
                     transaction.upsert(retained.instance());if(phase!=null) phase.newInstances++;changed=true;
                 }
             }
             retained.selectedEpoch=selectedEpoch;
-            int roles=s.mesh().layer.translucent()?22:23;
-            if (retained.roles!=roles || Float.compare(retained.visibility,s.visibility())!=0) {
-                attributes.add(new NativeLightingPublication.Instance(retained.id,roles,s.visibility(),0,1,1,0,0));
-                retained.roles=roles;retained.visibility=s.visibility();
-            }
         }
         if (incremental) {
             for (var removed : delta.removals()) {
@@ -116,7 +121,7 @@ final class MinecraftScene implements AutoCloseable {
                 // A replacement already transferred its stable API identity to the new native mesh.
                 if (retained == null || retained.selectedEpoch == selectedEpoch) continue;
                 transaction.removeInstance(retained.id).removeMesh(retained.id); changed = true;
-                terrainBounds.remove(retained.lightRange);
+                terrainReceivers.forget(retained.id);
                 if (phase != null) phase.meshRemovals++;
                 locations.remove(retained.location, retained);
             }
@@ -126,13 +131,29 @@ final class MinecraftScene implements AutoCloseable {
                 ResidentMesh retained = expired.next().getValue();
                 if (retained.selectedEpoch == selectedEpoch) continue;
                 transaction.removeInstance(retained.id).removeMesh(retained.id); expired.remove(); changed = true;
-                terrainBounds.remove(retained.lightRange);
+                terrainReceivers.forget(retained.id);
                 if(phase!=null) phase.meshRemovals++; locations.remove(retained.location, retained);
             }
         }
-        terrainLightRange = terrainBounds.range();
         previousSections = terrain.sections();
         }
+        if (terrainChanged || previousReceivers != terrain.receivers()) {
+            terrainReceivers.begin();
+            for (var section : terrain.receivers()) {
+                // Transparent color remains MC-owned, while its complete geometry stays secondary.
+                if (section.mesh().layer.translucent()) continue;
+                var retained = resident.get(section.mesh().id);
+                if (retained == null || retained.location.x != section.x() || retained.location.y != section.y()
+                        || retained.location.z != section.z())
+                    throw new IllegalStateException("Native raster receiver has no matching committed terrain mesh");
+                terrainReceivers.select(retained.id,retained.lightRange,section.visibility(),attributes);
+            }
+            for (var retained : newResidents) terrainReceivers.introduce(retained.id,attributes);
+            terrainReceivers.finish(attributes);
+            terrainLightRange = terrainReceivers.range();
+            previousReceivers = terrain.receivers();
+        }
+        newResidents.clear();
         if (terrainLightRange != null) {
             lightMinX=terrainLightRange.minX(); lightMinY=terrainLightRange.minY(); lightMinZ=terrainLightRange.minZ();
             lightMaxX=terrainLightRange.maxX(); lightMaxY=terrainLightRange.maxY(); lightMaxZ=terrainLightRange.maxZ();
@@ -142,6 +163,7 @@ final class MinecraftScene implements AutoCloseable {
         double maxFeatureX=Double.NEGATIVE_INFINITY,maxFeatureY=maxFeatureX,maxFeatureZ=maxFeatureX;
         int featureIndex=0;
         for(var part:featureFrame.parts()) {
+            boolean receiver=(FeatureScene.roles(part)&1)!=0;
             float[] points=part.vertices().positions();
             featureVertices+=points.length/3;
             LocalBounds local=featureIndex<featureLocalBounds.size()?featureLocalBounds.get(featureIndex):null;
@@ -164,9 +186,11 @@ final class MinecraftScene implements AutoCloseable {
                 int x=(int)Math.floor(px/16);
                 int y=(int)Math.floor(py/16);
                 int z=(int)Math.floor(pz/16);
-                lightMinX=Math.min(lightMinX,x-1); lightMaxX=Math.max(lightMaxX,x+1);
-                lightMinY=Math.min(lightMinY,y-1); lightMaxY=Math.max(lightMaxY,y+1);
-                lightMinZ=Math.min(lightMinZ,z-1); lightMaxZ=Math.max(lightMaxZ,z+1);
+                if (receiver) {
+                    lightMinX=Math.min(lightMinX,x-1); lightMaxX=Math.max(lightMaxX,x+1);
+                    lightMinY=Math.min(lightMinY,y-1); lightMaxY=Math.max(lightMaxY,y+1);
+                    lightMinZ=Math.min(lightMinZ,z-1); lightMaxZ=Math.max(lightMaxZ,z+1);
+                }
             }
         }
         while(featureLocalBounds.size()>featureIndex)featureLocalBounds.removeLast();
@@ -187,6 +211,20 @@ final class MinecraftScene implements AutoCloseable {
         }
         return lastTransaction;
     }
+
+    enum TerrainUpdate {
+        UNCHANGED(false,false), BASELINE(false,true), GEOMETRY(true,false), GEOMETRY_AND_BASELINE(true,true);
+        final boolean geometry,baseline;
+        TerrainUpdate(boolean geometry,boolean baseline){this.geometry=geometry;this.baseline=baseline;}
+    }
+    static TerrainUpdate terrainUpdate(TerrainMesh mesh,TerrainMesh previous,boolean baselineOverridden) {
+        if(mesh.sameContent(previous))return TerrainUpdate.UNCHANGED;
+        if(mesh.sameRtxptContent(previous))return TerrainUpdate.BASELINE;
+        // Explicit API baselines persist across mesh upserts. Once activated,
+        // replace them together with every later geometry/layout publication.
+        return baselineOverridden?TerrainUpdate.GEOMETRY_AND_BASELINE:TerrainUpdate.GEOMETRY;
+    }
+    void queueBaseline(TerrainMesh mesh,long residentId) { baselines.add(MeshConverter.baseline(mesh,residentId)); }
 
     private static final class LocalBounds {
         final float[] positions;
@@ -213,13 +251,12 @@ final class MinecraftScene implements AutoCloseable {
         final BlockLightIndex.SectionRange lightRange;
         SceneInstance instance;
         long selectedEpoch;
-        int roles=-1;
-        float visibility=-1;
+        boolean baselineOverridden;
         ResidentMesh(TerrainFrame.Section section, ResidentMesh previous, boolean opaque) {
             this.opaque=opaque;
             TerrainMesh mesh = section.mesh();
             sourceId = mesh.id; id = previous == null ? sourceId : previous.id;
-            if (previous != null) { roles=previous.roles;visibility=previous.visibility; }
+            if (previous != null) baselineOverridden=previous.baselineOverridden;
             if (previous != null && previous.opaque==opaque) instance = previous.instance;
             location = new MeshLocation(section.x(), section.y(), section.z(), mesh.layer);
             transform = new AffineTransform(new float[]{1,0,0,location.x,0,1,0,location.y,0,0,1,location.z});
@@ -238,10 +275,10 @@ final class MinecraftScene implements AutoCloseable {
     }
     private record MeshLocation(int x,int y,int z,net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) { }
     @Override public void close() {
-        features.reset(); featureLocalBounds.clear(); attributes.clear(); attributeGeneration=0; lookupPending=true;
-        atlas.close(); resident.clear(); locations.clear(); terrainBounds.clear();
+        features.reset(); featureLocalBounds.clear(); attributes.clear(); baselines.clear(); attributeGeneration=0; lookupPending=true;
+        atlas.close(); resident.clear(); locations.clear(); terrainReceivers.clear();newResidents.clear();
         selectionEpoch = 0; atlasRevision = -1; receiverLightRange = null; featureParts = 0;
-        previousSections = null; terrainLightRange = null;
+        previousSections = previousReceivers = null; terrainLightRange = null;
         featureBounds = new TerrainRenderer.FeatureBounds(0,0,0,0,0,0,0,0,0);
     }
 }
