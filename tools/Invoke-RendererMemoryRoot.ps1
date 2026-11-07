@@ -2,6 +2,7 @@ param(
     [string]$RunTag='native-memory-root',
     [Parameter(Mandatory=$true)][string]$RendererVersion,
     [switch]$VirtualAllocationTrace,
+    [switch]$NativeAllocationStacks,
     [ValidateSet('deep','manual')][string]$Mode='deep',
     [switch]$VisibleAcceptance,
     [switch]$AllowBusyGpu,
@@ -36,7 +37,9 @@ try {
         if(!$VisibleAcceptance -or !$ManualWorld){throw 'Manual memory run requires explicit visible acceptance and an isolated existing world.'}
         $taskArgs+=@('-VisibleAcceptance','-ManualWorld',('"'+$ManualWorld+'"'),'-ManualDiagnostics','deep','-ManualWidth',"$ManualWidth",'-ManualHeight',"$ManualHeight")
     }else{$taskArgs+=@('-FastFlight','-NormalTerrain','-BenchmarkRenderDistance','16')}
-    $taskObserver=Start-Process -FilePath $taskPowerShell -ArgumentList @('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Watch-RendererMemory.ps1')+'"'),'-RunDirectory',('"'+$taskDirectory+'"'),'-ProjectRoot',('"'+$taskRoot+'"')) -WindowStyle Hidden -PassThru
+    $taskObserverArgs=@('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Watch-RendererMemory.ps1')+'"'),'-RunDirectory',('"'+$taskDirectory+'"'),'-ProjectRoot',('"'+$taskRoot+'"'))
+    if($NativeAllocationStacks){$taskObserverArgs+='-NativeAllocationStacks'}
+    $taskObserver=Start-Process -FilePath $taskPowerShell -ArgumentList $taskObserverArgs -WindowStyle Hidden -PassThru
     $taskChild=Start-Process -FilePath $taskPowerShell -ArgumentList $taskArgs -WindowStyle Hidden -Wait -PassThru
     $taskExit=$taskChild.ExitCode
 } finally {

@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$RunDirectory,
     [Parameter(Mandatory=$true)][string]$ProjectRoot,
-    [long]$GrowthPrivateBytes=7000000000
+    [long]$GrowthPrivateBytes=7000000000,
+    [switch]$NativeAllocationStacks
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -42,7 +43,13 @@ function Save-MemoryPhase([string]$phase){
         $taskAttempts.Add(@{phase=$phase;utc=$taskStamp.ToString('o');success=$false;error=$_.Exception.Message})
     }
 }
+$taskAllocationTracer=$null
 try{
+    if($NativeAllocationStacks){
+        $taskPython=(Get-Command python -CommandType Application).Source
+        $taskAllocationArgs=@('-u',('"'+(Join-Path $PSScriptRoot 'Trace-RendererAllocations.py')+'"'),'--pid',"$taskPid",'--output',('"'+(Join-Path $RunDirectory 'native-allocations.jsonl')+'"'),'--duration-seconds','600')
+        $taskAllocationTracer=Start-Process -FilePath $taskPython -ArgumentList $taskAllocationArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $RunDirectory 'native-allocations.stdout.log') -RedirectStandardError (Join-Path $RunDirectory 'native-allocations.stderr.log')
+    }
     while(Get-Process -Id $taskPid -ErrorAction SilentlyContinue){
         $taskCurrent=Get-Process -Id $taskPid -ErrorAction SilentlyContinue
         if(!$taskCurrent){break}
@@ -55,7 +62,9 @@ try{
         Start-Sleep -Milliseconds 500
     }
 }finally{
+    if($taskAllocationTracer -and !$taskAllocationTracer.WaitForExit(10000)){$taskAllocationTracer.Kill();Write-Warning 'Allocation tracer did not detach within 10 seconds.'}
     if(Test-Path -LiteralPath $RunDirectory){
+        [IO.File]::WriteAllText((Join-Path $RunDirectory 'native-allocation-instrumentation.json'),(@{enabled=[bool]$NativeAllocationStacks;processId=$taskPid;fpsAcceptanceAllowed=!$NativeAllocationStacks;note='Allocation hooks add overhead; this run is attribution, not clean FPS acceptance. Pre-attachment allocations are unknown.'}|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
         $taskSummary=@{processId=$taskPid;firstSeenUtc=$taskFirstSeen.ToString('o');endedUtc=[DateTime]::UtcNow.ToString('o');growthPrivateBytes=$GrowthPrivateBytes;attempts=@($taskAttempts.ToArray());keyboardOrMouseControl=$false;launchedClient=$false;note='VMMap/jcmd snapshots can perturb rendering; correlate snapshot times and exclude them from clean performance comparisons.'}
         [IO.File]::WriteAllText((Join-Path $RunDirectory 'memory-observer.json'),($taskSummary|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
     }
