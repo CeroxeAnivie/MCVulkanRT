@@ -114,3 +114,26 @@ The lean candidate passes all 46 native contract frames, including real sampler/
 Root-directed bridge fixes are in progress; no post-fix FPS or memory success is claimed. Use the same generic streaming load for baseline/candidate, then a hidden actual-client movement run. Keep 10 GiB process-tree protection. All future tests stay hidden unless the user requests a visible window.
 
 The visible firewall dialog was an inbound network authorization prompt, not a shader compiler dialog. Windows refused the attempted application-specific block-rule creation; external network blocking is not yet established. Public component configuration must be checked without changing vendor source.
+
+## Actual crash allocation stacks, 2026-11-07
+
+The administrator capture native-crash-capture-20261107-215057 starts before PID 40068 and includes its native-allocation failure and exit. TraceEvent reports 3,041,122 events, zero lost events, 32,538 allocations, 28,910 frees, and zero commit events without stacks. The retained committed-interval peak is 9,064,181,760 bytes; this is not cumulative allocation, working set or VRAM. The JVM fails a 76,120-byte native malloc (Chunk::new), while Java heap used is 1,639,232 KiB out of 2,478,080 KiB committed. It is not Java heap exhaustion.
+
+The process monitor independently records maximum working set 4,383,256,576 bytes and private bytes 9,266,843,648. Task-manager memory means working set; private/ETW commit is a separate budget. Do not describe the latter as a failure of the already accepted five-GB working-set target. Recorded process-tree peak is 9,500,762,112 bytes.
+
+Matching DLL 5cdb86fe1854a976f874c17cfbc5b7cd40a7b95f394f86ef71e423aa48a7182e and PDB are retained with the trace. DbgHelp resolves 585 local addresses. Complete resolved groups and exact nonoverlapping category sums are in allocation-attribution-resolved.json in that trace directory.
+
+| Peak committed allocation source | Bytes | Code / disposition |
+| --- | ---: | --- |
+| Tracy queues, rpmalloc and tracing | 643,829,760 | Official TRACY_ENABLE=OFF; HUD/CSV/DEEP are independent |
+| Direct attribute buffers | 527,630,336 | EnsureAttributeBuffer, nine retained ranges; not all nine proven unnecessary |
+| Complete beauty render targets | 655,949,824 | RenderTargets::Init, including unused denoising layers and surface data |
+| Environment baking | 403,832,832 | EnvMapBaker::InitBuffers through complete Sample::Render |
+| Light baking | 291,246,080 | LightsBaker::CreateRenderPasses |
+| Shader debug | 123,482,112 | ShaderDebug allocation/copy resources |
+
+Two actual bridge lifetime defects are confirmed: PollRetired previously ran only when another Retire occurred, leaving the final replaced resources resident on stable frames; inactive DEEP/history/encoding/RR binding caches retain strong NVRHI resource references. The fix polls without waiting in every Prepare and transfers only caches referencing retired resources to the existing fenced reclaimer. An actual-NVRHI-type CPU lifetime fixture passes; in-flight copies and submitted bindings keep their required ownership. Do not attribute the whole attribute-buffer category to these defects.
+
+The direct-only bridge now bootstraps/rebuilds through original Sample::RecreateAccelStructs and uses the original scene/material/AS methods without requiring complete beauty render targets, global beauty binding sets, PT baker or ShaderDebug. Output dimensions, direct/GI shader evaluation, captured contributors and consumer lighting semantics are unchanged. Beauty/postprocess requests retain the complete route. This is bridge source, not an upstream rendering patch. Whole-runtime correctness and memory/FPS results are pending the new native build and hidden actual-client run.
+
+User authorization now permits exactly two independently audited upstream exceptions: the previous noninteractive progress-window guard and network-only changes. Neither authorizes shading, sampling, quality or rendering-algorithm modifications. Official-source audit remains 4,426 original files unchanged. The first new build exposed a network-copy source-selection configuration error; no new runtime was produced by that failed attempt. Keep that failure in the build log and repair it before claiming post-fix data.
