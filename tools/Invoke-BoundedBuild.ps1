@@ -5,6 +5,8 @@ Run a build command with a Windows process-tree memory limit.
 The default working directory is the repository root. Explicit relative working directories resolve
 from that root, and relative executable paths resolve from the selected working directory.
 Use -CheckPaths to resolve the command without launching it.
+Use -BackgroundDesktop only for windowed render proofs on a separate desktop.
+This never switches the interactive desktop.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$FilePath,
@@ -12,6 +14,8 @@ param(
     [string]$WorkingDirectory = '',
     [ValidateRange(1, 1024)][double]$MemoryLimitGB = 10,
     [string]$MemoryLogPath = '',
+    [switch]$BackgroundDesktop,
+    [ValidateRange(0,86400)][int]$TimeoutSeconds = 0,
     [switch]$CheckPaths
 )
 $ErrorActionPreference = 'Stop'
@@ -22,11 +26,11 @@ if(!(Test-Path -LiteralPath $buildDirectory -PathType Container)){throw 'The bui
 $executableName=if([IO.Path]::IsPathRooted($FilePath) -or $FilePath.Contains('/') -or $FilePath.Contains('\')){
     [IO.Path]::GetFullPath($(if([IO.Path]::IsPathRooted($FilePath)){$FilePath}else{Join-Path $buildDirectory $FilePath}))
 }else{$FilePath}
-$buildExecutable=(Get-Command $executableName -CommandType Application -ErrorAction Stop).Source
+$buildExecutable=(Get-Command $executableName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $buildMemoryLog=if($MemoryLogPath){[IO.Path]::GetFullPath($(if([IO.Path]::IsPathRooted($MemoryLogPath)){$MemoryLogPath}else{Join-Path $buildDirectory $MemoryLogPath}))}else{''}
 if($buildMemoryLog){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($buildMemoryLog)) | Out-Null}
 if($CheckPaths){
-    [pscustomobject]@{Repository=$repo;Executable=$buildExecutable;WorkingDirectory=$buildDirectory;MemoryLimitGB=$MemoryLimitGB}
+    [pscustomobject]@{Repository=$repo;Executable=$buildExecutable;WorkingDirectory=$buildDirectory;MemoryLimitGB=$MemoryLimitGB;BackgroundDesktop=[bool]$BackgroundDesktop;TimeoutSeconds=$TimeoutSeconds}
     return
 }
 
@@ -95,6 +99,9 @@ public static class RendererBoundedBuild {
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
+    [DllImport("user32.dll", EntryPoint = "CreateDesktopW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr attributes);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool CloseDesktop(IntPtr desktop);
     static string Quote(string value) {
         var text = new StringBuilder("\"");
         int slashes = 0;
@@ -132,10 +139,11 @@ public static class RendererBoundedBuild {
             output.Flush();
         } finally { Marshal.FreeHGlobal(data); }
     }
-    public static int Run(string executable, string[] arguments, string directory, double memoryLimitGB, string memoryLogPath) {
+    public static int Run(string executable, string[] arguments, string directory, double memoryLimitGB, string memoryLogPath, bool backgroundDesktop, int timeoutSeconds) {
         IntPtr job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception();
         var process = new ProcessInfo();
+        IntPtr desktop = IntPtr.Zero;
         StreamWriter memoryLog = null;
         var limits = new ExtendedLimits();
         limits.Basic.Flags = 0x200 | 0x2000; // JOB_MEMORY | KILL_ON_JOB_CLOSE
@@ -151,6 +159,12 @@ public static class RendererBoundedBuild {
             foreach (string arg in arguments) command.Append(' ').Append(Quote(arg));
             var startup = new Startup();
             startup.Size = Marshal.SizeOf(typeof(Startup));
+            if (backgroundDesktop) {
+                startup.Desktop = "RtrBackground_" + Guid.NewGuid().ToString("N");
+                desktop = CreateDesktop(startup.Desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
+                if (desktop == IntPtr.Zero) throw new Win32Exception();
+                Console.WriteLine("Bounded build background desktop: {0}; no desktop switch", startup.Desktop);
+            }
             startup.Flags = 0x100;
             startup.Stdin = GetStdHandle(-10); startup.Stdout = GetStdHandle(-11); startup.Stderr = GetStdHandle(-12);
             if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, true, 0x08000004,
@@ -164,11 +178,22 @@ public static class RendererBoundedBuild {
             Console.WriteLine("Bounded build root PID={0}", process.ProcessId);
             var timer = Stopwatch.StartNew();
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception();
-            while (WaitForSingleObject(process.Process, 1000) == 258) { SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds); }
+            bool timedOut = false;
+            while (WaitForSingleObject(process.Process, 1000) == 258) {
+                SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds);
+                if (timeoutSeconds > 0 && timer.Elapsed.TotalSeconds >= timeoutSeconds) {
+                    timedOut = true;
+                    Console.Error.WriteLine("Process-tree timeout after {0}s; stopping owned processes.", timeoutSeconds);
+                    if (!TerminateProcess(process.Process, 124)) throw new Win32Exception();
+                    WaitForSingleObject(process.Process, 5000);
+                    break;
+                }
+            }
             SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds);
             timer.Stop();
             uint exit;
             if (!GetExitCodeProcess(process.Process, out exit)) throw new Win32Exception();
+            if (timedOut) exit = 124;
             if (QueryInformationJobObject(job, 9, ref limits, size, IntPtr.Zero))
                 Console.WriteLine("Bounded build peak process-tree commit: {0:F3} GB; exit={1}",
                     limits.PeakJobMemory.ToUInt64() / 1e9, exit);
@@ -184,8 +209,9 @@ public static class RendererBoundedBuild {
             if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
             if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
             CloseHandle(job);
+            if (desktop != IntPtr.Zero) CloseDesktop(desktop);
         }
     }
 }
 '@
-exit [RendererBoundedBuild]::Run($buildExecutable, $ArgumentList, $buildDirectory, $MemoryLimitGB, $buildMemoryLog)
+exit [RendererBoundedBuild]::Run($buildExecutable, $ArgumentList, $buildDirectory, $MemoryLimitGB, $buildMemoryLog, [bool]$BackgroundDesktop, $TimeoutSeconds)

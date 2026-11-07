@@ -36,10 +36,10 @@ $taskGradle='D:/.gradle/wrapper/dists/gradle-9.8.2-bin/8wepis63pzuhrlfaiy04bagwu
 $taskArgs=@(switch($Mode){
     'compile' {@('compileJava','compileGametestJava','test','verifyRendererRuntime')}
     'native' {@('nativeLightingSmoke')}
-    'deep' {@('runClientGameTest','-PterrainBenchmark','-PcostLevel=deep','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
-    'off' {@('runClientGameTest','-PterrainBenchmark','-PdisableRenderDiagnostics','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
+    'deep' {@('runRtxptClientGameTest','-PterrainBenchmark','-PcostLevel=deep','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
+    'off' {@('runRtxptClientGameTest','-PterrainBenchmark','-PdisableRenderDiagnostics','-PbenchmarkWidth=2560','-PbenchmarkHeight=1600');if(!$IncludeNativeControls){'-PrtOnly'}}
     'package' {@('build','verifyRendererRuntime')}
-    'manual' {@('runClient','-PmanualPlay',"-PquickPlayWorld=$ManualWorld","-PclientWidth=$ManualWidth","-PclientHeight=$ManualHeight");if($ManualDiagnostics -eq 'off'){'-PdisableRenderDiagnostics'}else{"-PcostLevel=$ManualDiagnostics"}}
+    'manual' {@('runRtxptClient','-PmanualPlay',"-PquickPlayWorld=$ManualWorld","-PclientWidth=$ManualWidth","-PclientHeight=$ManualHeight");if($ManualDiagnostics -eq 'off'){'-PdisableRenderDiagnostics'}else{"-PcostLevel=$ManualDiagnostics"}}
 })
 if($Mode -eq 'manual' -and (!$ManualWorld -or !(Test-Path -LiteralPath (Join-Path $ManualWorld 'level.dat')))){throw 'Manual mode requires an existing isolated test world.'}
 if($Mode -eq 'manual'){$taskArgs=@('verifyRendererRuntime')+$taskArgs}
@@ -99,7 +99,7 @@ gradle.projectsEvaluated {
     [IO.File]::WriteAllText($taskProjectionInit,$taskProjectionScript,[Text.UTF8Encoding]::new($false))
     $taskArgs+=@('--init-script',$taskProjectionInit)
 }
-$env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
+# 8.0.0 enforces precompiled inputs in the native host/session unconditionally.
 $env:RTR_RTXPT_BACKGROUND_WINDOW='1'
 $env:RTR_RTXPT_DISABLE_SIGNAL_REUSE='1'
 # Resource census is intrusive and belongs only to an explicit memory profile.
@@ -107,6 +107,7 @@ $env:RTR_RTXPT_DISABLE_SIGNAL_REUSE='1'
 $env:RTR_RTXPT_MEMORY_DIAGNOSTICS=$(if($NativeMemoryProfile){'1'}else{'0'})
 $env:RTR_RTXPT_MEMORY_RESOURCE_CENSUS=$(if($NativeMemoryProfile){'1'}else{'0'})
 $env:JAVA_TOOL_OPTIONS="$env:JAVA_TOOL_OPTIONS -Dfile.encoding=UTF-8"
+$env:JAVA_TOOL_OPTIONS+=' -XX:-UseJVMCICompiler'
 $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.asyncLighting=$((!$SynchronousLighting).ToString().ToLowerInvariant())"
 $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.batchLighting=$((!$SeparateLightingApply).ToString().ToLowerInvariant())"
 if($CompilerCount){$env:JAVA_TOOL_OPTIONS+=" -XX:CICompilerCount=$CompilerCount"}
@@ -126,7 +127,7 @@ if($Mode -in @('deep','off') -or ($Mode -eq 'manual' -and $ManualDiagnostics -ne
         $env:JAVA_TOOL_OPTIONS+=" -Dmcvulkanrt.acceptanceReleaseFile=$taskAcceptanceRelease"
     }
 }
-$taskModules=@('renderer-api','renderer-core','renderer-nvidia','renderer-rtxpt')
+$taskModules=@('renderer-api','renderer-rtxpt')
 $taskArtifacts=@(foreach($taskModule in $taskModules){
     $taskJar=Join-Path 'D:/.m2/repository/top/ceroxe/rt' "$taskModule/$RendererVersion/$taskModule-$RendererVersion.jar"
     if(!(Test-Path -LiteralPath $taskJar)){throw "Missing Maven Local artifact: $taskJar"}

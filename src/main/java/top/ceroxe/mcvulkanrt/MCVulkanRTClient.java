@@ -34,7 +34,6 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                 finally {
                     try {top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.finish();}
                     finally {
-                        top.ceroxe.mcvulkanrt.renderer.FrameDelivery.shutdownCompletions();
                         top.ceroxe.mcvulkanrt.diagnostics.CostRecording.close();
                     }
                 }
