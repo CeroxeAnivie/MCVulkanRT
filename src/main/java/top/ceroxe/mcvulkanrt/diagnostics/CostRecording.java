@@ -78,6 +78,9 @@ public final class CostRecording {
             e.mediumProfiles=medium.profiles();e.mediumCells=medium.cachedCells();e.mediumPending=medium.pending();e.mediumBytes=medium.ownedArrayBytes();
             var terrain=TerrainBridge.snapshot();
             if(terrain!=null) for(var s:terrain.sections()) {e.terrainTriangles+=s.mesh().indexCount()/3;e.terrainBytes+=s.mesh().ownedArrayBytes();}
+            var capture=top.ceroxe.mcvulkanrt.bridge.CompiledTerrainStream.captureWork();
+            e.terrainCommits=capture.commits();e.terrainExactMeshReuses=capture.exactMeshReuses();
+            e.terrainUnchangedCommits=capture.unchangedCommits();
             e.residentMeshes=diagnostics.residentMeshes();e.residentInstances=diagnostics.residentInstances();
             e.traced=TerrainRenderer.tracedFrames();e.reused=TerrainRenderer.reusedFrames();
             e.blockLights=top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.index().sourceCount();
@@ -109,6 +112,7 @@ public final class CostRecording {
         public double x,y,z;
         public long cameraSequence,sceneRevision,mediumRevision,submittedSequence,completedSequence;
         public long mediumTriangles,mediumBytes,terrainTriangles,terrainBytes,residentMeshes,residentInstances,traced,reused;
+        public long terrainCommits,terrainExactMeshReuses,terrainUnchangedCommits;
         public long gpuSamples,gpuDropped,gpuFailed,lifetimeTraceNs,lifetimePostTraceNs,lifetimeTotalNs,cpuFrameNs;
         public int mediumSections,mediumInterfaces,mediumProfiles,mediumCells,mediumPending,loadedChunks;
         public int blockLights,pendingLightChunks,entityLights,itemLights,particleLights,layerLights,beamLights,rejectedLights;

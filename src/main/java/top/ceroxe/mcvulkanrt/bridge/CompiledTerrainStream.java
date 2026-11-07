@@ -22,10 +22,30 @@ public final class CompiledTerrainStream {
             for (var entry : cpu.mcvulkanrt$meshes().entrySet())
                 sections.add(entry.getValue().section(origin.getX(), origin.getY(), origin.getZ(), 1));
         } else if (mesh.hasRenderableLayers()) supported = false;
-        journal.commit(section, sections, supported);
+        var retained=journal.commit(section, sections, supported);
+        if(retained!=null && mesh instanceof CompiledTerrain cpu) {
+            // Both owners must point at the canonical capture. Retaining it only
+            // in the journal would leave the freshly compiled identical arrays
+            // pinned by our field on the new native SectionMesh as a second copy.
+            boolean replaced=false;
+            for(var value:retained)
+                replaced|=cpu.mcvulkanrt$meshes().get(value.mesh().layer)!=value.mesh();
+            if(replaced) {
+                var captures=new java.util.EnumMap<net.minecraft.client.renderer.chunk.ChunkSectionLayer,TerrainMesh>(
+                        net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
+                for(var value:retained)captures.put(value.mesh().layer,value.mesh());
+                cpu.mcvulkanrt$retainMeshes(captures);
+            }
+        }
     }
     /** Called before unload/reposition releases the old mesh. */
     public static void released(RenderSection section) { journal.release(section); }
     public static int trackedSections() { return journal.size(); }
+    public record CaptureWork(long commits, long exactMeshReuses, long unchangedCommits) {}
+    /** One immutable diagnostic sample; the capture path only advances primitive counters. */
+    public static CaptureWork captureWork() {
+        var work=journal.work();
+        return new CaptureWork(work.commits(),work.exactMeshReuses(),work.unchangedCommits());
+    }
     public static TerrainFrame snapshot(long sequence) { return journal.snapshot(sequence); }
 }

@@ -51,6 +51,10 @@ out=['# 热点修复隐藏快飞对照','',
      f'新：{b["context"]["rendererVersion"]} / {args.new.name}，初始GPU {gb["peak_initial_gpu_percent"]}%。','',
      f'源码相同：{same_sources}；四模块字节相同：{same_modules}。旧轮完成：{a["completed"]}；新轮完成：{b["completed"]}。隐藏运行。差值是实测观测；若加载工作量或视角不同，不可当等工作量AB收益。',
      '实际配置：'+json.dumps({label:{key:run['context'].get(key) for key in ('worldPreset','benchmarkRenderDistance','movementMode','mode','hidden')} for label,run in [('old',a),('new',b)]},ensure_ascii=False)+'。尺寸、速度、tick数与起终点以各run.log为准；原版260表示不限速，VSync=false。','']
+for label, run, movement in [('旧轮', a, ma), ('新轮', b, mb)]:
+    interference = movement.get('memory_snapshot_interference', {})
+    if interference.get('interference_detected'):
+        out.extend([f'{label}内存快照与快飞重叠{interference["overlap_ns"]/1e9:.3f}秒；保留全部帧，FPS和延迟只能作诊断观测，不计算干净优化收益。',''])
 for label,directory in [('旧轮',args.old),('新轮',args.new)]:
     loglines=(directory/'run.log').read_text(encoding='utf-8-sig',errors='replace').splitlines()
     checks=[i for i,line in enumerate(loglines) if 'MC_ATLAS_LOOKUP_EQUIVALENCE_OK:' in line]

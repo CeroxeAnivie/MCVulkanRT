@@ -6,6 +6,7 @@
     "CompiledTerrainMixin",
     "BlockTintCaptureMixin",
     "SectionAlbedoMixin",
+    "FluidFaceCaptureMixin",
     "TerrainAlbedoBuilderMixin",
     "TerrainNormalBuilderMixin",
     "TerrainAlbedoMeshMixin",
