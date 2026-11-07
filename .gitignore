@@ -1,12 +1,9 @@
 .gradle/
 build/
 run/
-run-client/
 out/
 .idea/
 *.iml
 logs/
 hs_err_pid*.log
 replay_pid*.log
-validation/**/*.jar
-__pycache__/

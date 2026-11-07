@@ -2,31 +2,17 @@ plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-repositories {
-    exclusiveContent {
-        forRepository {
-            if (project.hasProperty('rendererRepository')) {
-                maven { url = uri(project.property('rendererRepository')) }
-            } else {
-                mavenLocal()
-            }
-        }
-        filter { includeGroup 'top.ceroxe.rt' }
-    }
-    mavenCentral()
-}
+repositories { mavenCentral() }
 
 loom {
     runs {
         client {
-            runDir 'run-client'
             vmArg '-Xmx3G'
             if (project.hasProperty('jfrProfile')) {
                 vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
             }
             programArgs '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
             if (project.hasProperty('manualPlay')) {
-                runDir 'run-client/manual-inspection'
                 vmArg '-Dmcvulkanrt.manualProbe=true'
                 programArgs '--width', (project.findProperty('clientWidth') ?: '2560'),
                         '--height', (project.findProperty('clientHeight') ?: '1600'), '--offlineDeveloperMode'
@@ -49,61 +35,20 @@ fabricApi.configureTests {
     enableClientGameTests = true
     clearRunDirectory = false
 }
-def parkedRtxptFlags = ['rtxptSmoke', 'rtxptShowcase', 'rtxptHistoryProbe']
-if (parkedRtxptFlags.any { project.hasProperty(it) }) {
-    throw new GradleException('Full-beauty RTXPT checks remain archived under src/rtxpt; the active route uses native lighting packets.')
-}
 loom.runs.configureEach {
-    if (project.hasProperty('cpuPerformanceCheck')) vmArg '-Dmcvulkanrt.cpuPerformanceCheck=true'
-    if (project.hasProperty('cpuCorrectnessCheck')) vmArg '-Dmcvulkanrt.cpuCorrectnessCheck=true'
-    if (project.hasProperty('fastFlight')) vmArg '-Dmcvulkanrt.fastFlight=true'
-    if (project.hasProperty('creativeBenchmark')) vmArg '-Dmcvulkanrt.creativeBenchmark=true'
-    if (project.hasProperty('movementOnly')) vmArg '-Dmcvulkanrt.movementOnly=true'
-    if (project.hasProperty('normalTerrain')) vmArg '-Dmcvulkanrt.normalTerrain=true'
-    if (project.hasProperty('benchmarkRenderDistance')) vmArg ('-Dmcvulkanrt.benchmarkRenderDistance=' + project.property('benchmarkRenderDistance'))
-    if (['enableMedia', 'labelledMediumTest', 'mediumCostProfile', 'opticalSegmentProfile'].any { project.hasProperty(it) })
-        throw new GradleException('The active native-color lighting route keeps medium/optical transport disabled; archived checks are not active acceptance.')
-    if (project.hasProperty('debugHud')) vmArg '-Dmcvulkanrt.debugHud=true'
-    // Explicit diagnostic runs only: keep JVM-owned commit distinct from untracked native allocations.
-    if (project.hasProperty('nativeMemoryProfile')) {
-        def nmtLevel = project.findProperty('nativeMemoryTracking') ?: 'detail'
-        if (!(nmtLevel in ['summary', 'detail'])) throw new GradleException('nativeMemoryTracking must be summary or detail')
-        vmArg ('-XX:NativeMemoryTracking=' + nmtLevel)
-        vmArg '-Dmcvulkanrt.nativeMemoryProfile=true'
-    }
-    // One explicit switch controls the mod and provider diagnostics in development clients.
-    if (!project.hasProperty('disableRenderDiagnostics')) {
-        vmArg '-Dmcvulkanrt.costDiagnostics=true'
-        vmArg "-Dmcvulkanrt.costSampleStride=${project.findProperty('costSampleStride') ?: '16'}"
-        vmArg "-Dmcvulkanrt.costLevel=${project.findProperty('costLevel') ?: 'summary'}"
-    } else {
-        vmArg '-Dmcvulkanrt.costDiagnostics=false'
-    }
-    if (project.hasProperty('referenceTraversal')) vmArg '-Dmcvulkanrt.referenceTraversal=true'
-    vmArg "-Dmcvulkanrt.projectDir=${projectDir.absolutePath}"
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
     if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
     if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
-        if (project.hasProperty('inputContract')) vmArg '-Dmcvulkanrt.inputContract=true'
-        runDir 'run-client/clientGameTest'
         vmArg '-Xmx3G'
         programArgs '--width', project.hasProperty('benchmarkResizeControl') ? '960' : (project.findProperty('benchmarkWidth') ?: '960'),
                 '--height', project.hasProperty('benchmarkResizeControl') ? '540' : (project.findProperty('benchmarkHeight') ?: '540'),
                 '--offlineDeveloperMode', '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
-        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo') || project.hasProperty('motionProbe') || project.hasProperty('loadStress') || project.hasProperty('lightingArtifactCheck') || project.hasProperty('mixedLoadOnly')) {
+        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo') || project.hasProperty('motionProbe')) {
             vmArg '-Dmcvulkanrt.benchmark=true'
-            if (project.hasProperty('visibleAcceptance')) vmArg '-Dmcvulkanrt.visibleAcceptance=true'
             if (project.hasProperty('visibleMotionDemo')) vmArg '-Dmcvulkanrt.visibleMotionDemo=true'
             if (project.hasProperty('performanceProbe')) vmArg '-Dmcvulkanrt.performanceProbe=true'
             if (project.hasProperty('motionProbe')) vmArg '-Dmcvulkanrt.motionProbe=true'
-            if (project.hasProperty('loadStress')) {
-                vmArg '-Dmcvulkanrt.loadStress=true'
-                vmArg '-Dmcvulkanrt.motionProbe=true'
-                vmArg '-Dmcvulkanrt.benchmarkTicks=1200'
-            }
-            if (project.hasProperty('lightingArtifactCheck')) vmArg '-Dmcvulkanrt.lightingArtifactCheck=true'
-            if (project.hasProperty('mixedLoadOnly')) vmArg '-Dmcvulkanrt.mixedLoadOnly=true'
             vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '960'}"
             vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '540'}"
             if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
@@ -111,32 +56,10 @@ loom.runs.configureEach {
         }
         if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
         if (project.hasProperty('localLightTest')) vmArg '-Dmcvulkanrt.localLightTest=true'
-        if (project.hasProperty('coloredLightTest')) vmArg '-Dmcvulkanrt.coloredLightTest=true'
-        if (project.hasProperty('nativeLightingAcceptance')) vmArg '-Dmcvulkanrt.nativeLightingAcceptance=true'
-        if (project.hasProperty('sceneGeometryTest')) vmArg '-Dmcvulkanrt.sceneGeometryTest=true'
-        if (project.hasProperty('entityLightStateTest')) {
-            vmArg '-Dmcvulkanrt.entityLightStateTest=true'
-            vmArg '-Dmcvulkanrt.disabled=true'
-        }
-        if (project.hasProperty('rtxptReconstruction')) vmArg "-Dmcvulkanrt.reconstruction=${project.property('rtxptReconstruction')}"
-        if (project.hasProperty('rtxptShowcase')) vmArg '-Dmcvulkanrt.rtxptShowcase=true'
-        if (project.hasProperty('rtxptSmoke') || project.hasProperty('rtxptShowcase')) {
-            vmArg '-Dmcvulkanrt.rtxptSmoke=true'
-            vmArg '-Dmcvulkanrt.verifyRigidCapture=true'
-        }
-        if (project.hasProperty('rtxptHistoryProbe')) {
-            vmArg '-Dmcvulkanrt.rtxptHistoryProbe=true'
-            vmArg "-Dmcvulkanrt.rtxptHistoryProfile=${project.property('rtxptHistoryProbe')}"
-            if (project.property('rtxptHistoryProbe').toString() == 'native') vmArg '-Dmcvulkanrt.rtxptHistoryNative=true'
-        }
-        if (project.hasProperty('playerLightingTest')) vmArg '-Dmcvulkanrt.playerLightingTest=true'
-        if (project.hasProperty('labelledMediumTest')) vmArg '-Dmcvulkanrt.labelledMediumTest=true'
-        if (project.hasProperty('mediumCostProfile')) vmArg '-Dmcvulkanrt.mediumCostProfile=true'
-        if (project.hasProperty('opticalSegmentProfile')) vmArg '-Dmcvulkanrt.opticalSegmentProfile=true'
+        if (project.hasProperty('v4LightTest')) vmArg '-Dmcvulkanrt.v4LightTest=true'
         if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
-        if (project.hasProperty('rtOnly')) vmArg '-Dmcvulkanrt.rtOnly=true'
         if (project.hasProperty('nativeResizeControl')) {
             vmArg '-Dmcvulkanrt.nativeResizeControl=true'
             vmArg '-Dmcvulkanrt.disabled=true'
@@ -151,12 +74,14 @@ dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    implementation("top.ceroxe.rt:renderer-api:${renderer_version}") { transitive = false }
-    implementation("top.ceroxe.rt:renderer-rtxpt:${renderer_version}") { transitive = false }
+    implementation('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
     // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
-    include("top.ceroxe.rt:renderer-api:${renderer_version}") { transitive = false }
-    include("top.ceroxe.rt:renderer-rtxpt:${renderer_version}") { transitive = false }
+    include('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -172,79 +97,17 @@ tasks.withType(JavaCompile).configureEach {
 }
 processResources {
     inputs.property 'version', project.version
-    inputs.property 'renderer_version', renderer_version
     filesMatching('fabric.mod.json') { expand version: project.version }
-    filesMatching('mcvulkanrt-renderer.properties') {
-        def runtime = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.find {
-            it.moduleVersion.id.group == 'top.ceroxe.rt' && it.name == 'renderer-rtxpt'
-        }
-        if (runtime == null) throw new GradleException('RTXPT runtime version unavailable')
-        expand renderer_version: runtime.moduleVersion.id.version
-    }
 }
 test {
     maxHeapSize = '512m'
     useJUnitPlatform { excludeTags 'native' }
 }
-tasks.register('nativeSmoke') {
-    description = 'Exercise the active direct-lighting route inside the RTXPT JVM host.'
-    dependsOn 'nativeLightingSmoke'
+tasks.register('nativeSmoke', Test) {
+    description = 'Exercise the published renderer with the Minecraft runtime libraries.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = '768m'
+    useJUnitPlatform { includeTags 'native' }
+    testLogging { events 'passed', 'failed'; showStandardStreams = true }
 }
-
-sourceSets {
-    costTools { }
-}
-tasks.register('renderCostReport', JavaExec) {
-    description = 'Stream bounded render-cost JFR evidence into sorted CPU/GPU/state reports without expanding the recording to JSON.'
-    dependsOn tasks.named('compileCostToolsJava')
-    classpath = sourceSets.costTools.runtimeClasspath
-    mainClass = 'RenderCostReport'
-    doFirst {
-        if (!project.hasProperty('costRecording')) throw new GradleException('Pass -PcostRecording=<diagnostic folder or render-cost.jfr>')
-        args project.property('costRecording').toString()
-    }
-}
-tasks.register('rendererStartupProbe') {
-    description = 'Use the active direct-lighting check inside the native JVM host.'
-    dependsOn 'nativeLightingSmoke'
-}
-tasks.register('verifyRendererRuntime') {
-    description = 'Verify that all retained renderer modules resolve to the configured version and record their hashes.'
-    doLast {
-        def artifacts = configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.findAll {
-            it.moduleVersion.id.group == 'top.ceroxe.rt'
-        }
-        def modules = ['renderer-api', 'renderer-rtxpt'] as Set
-        if (artifacts.collect { it.name } as Set != modules || artifacts.any { it.moduleVersion.id.version != renderer_version }) {
-            throw new GradleException('Renderer runtime must contain exactly api/rtxpt at ' + renderer_version)
-        }
-        def evidence = artifacts.sort { it.name }.collect { artifact ->
-            def digest = java.security.MessageDigest.getInstance('SHA-256')
-            artifact.file.withInputStream { stream ->
-                byte[] buffer = new byte[65536]
-                int count
-                while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
-            }
-            [module: artifact.name, version: artifact.moduleVersion.id.version, path: artifact.file.absolutePath,
-             sha256: digest.digest().encodeHex().toString()]
-        }
-        def report = layout.buildDirectory.file('local-renderer-resolution.json').get().asFile
-        report.parentFile.mkdirs()
-        report.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(evidence)) + '\n', 'UTF-8')
-        evidence.each { logger.lifecycle("${it.module}:${it.version} SHA256 ${it.sha256}") }
-    }
-}
-
-apply from: 'tools/rtxpt-launch.gradle'
-
-def precompiledCompositeOutput=layout.buildDirectory.dir('generated/precompiled-composite')
-tasks.register('compileCompositeShaders', Exec) {
-    inputs.files('src/main/resources/assets/mcvulkanrt/shaders/core/direct_lighting.fsh',
-            'src/main/resources/assets/mcvulkanrt/shaders/core/direct_lighting_vertex.vsh',
-            'tools/Build-CompositeShaders.ps1')
-    outputs.dir(precompiledCompositeOutput)
-    commandLine 'pwsh','-NoProfile','-File','tools/Build-CompositeShaders.ps1',
-            '-OutputDirectory',precompiledCompositeOutput.get().asFile.absolutePath
-}
-sourceSets.main.resources.srcDir(precompiledCompositeOutput)
-tasks.named('processResources') {dependsOn 'compileCompositeShaders'}

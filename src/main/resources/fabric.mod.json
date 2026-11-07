@@ -3,7 +3,7 @@
   "id": "mcvulkanrt",
   "version": "${version}",
   "name": "MCVulkanRT",
-  "description": "Hardware ray traced world lighting, posed solid entity geometry and one-bounce diffuse illumination on native Minecraft rendering, using RTRendererAPI.",
+  "description": "Colored hardware ray traced direct lighting from block, entity, item, particle and celestial sources on native Minecraft terrain, using RTRendererAPI.",
   "environment": "client",
   "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },
   "mixins": ["mcvulkanrt.mixins.json"],
