@@ -1,0 +1,97 @@
+# Scene update crash and historical comparison
+
+## Failed run
+
+- Source: baaffda63e95df98402e8855553e9da542d3225c; formal Maven Local 8.0.0, renderer-rtxpt SHA256 5a9c379e7b41ee6a1b87e265c6de75a8f636688c020d3e7c033dc181c39195b9.
+- Evidence: build/renderer-audit/manual-visible-20261107-195808/diagnostics; build/manual-launch/manual-visible-20261107-195808/memory.csv; run-client/manual-inspection/hs_err_pid39328.log.
+- Initial GPU peak 3%; SUMMARY stride 16, manually controlled movement and resize from 1600x1000 to 2560x1494. This is not a controlled static/movement benchmark.
+- JVM exited after 57.47 seconds: G1 could not commit a further 120 MiB. The process-tree job had reached approximately 9.496e9 bytes against its 9.5e9-byte limit; final recorded peak 9,596,911,616 bytes. Host private commit was 8.590 GB, working set 3.865 GB; heap used 1.025 GiB, committed 1.586 GiB. Physical memory and system pagefile still had headroom. This establishes the immediate failure, not yet the native allocation owner.
+
+## Measured hotspots
+
+| Boundary | Count | Mean self ms | P95 self ms |
+| --- | ---: | ---: | ---: |
+| Native Frame | 455 | 26.008 | 102.420 |
+| SceneFullRefresh | 263 | 13.661 | 44.854 |
+| Materials | 57 | 17.757 | 20.904 |
+| BlasBuild | 5304 | 0.331 | 0.673 |
+| ResourcePlan | 301 | 1.980 | 6.644 |
+
+Scopes overlap. ResourcePlan inclusive mean 25.859 ms is not its self cost. These are CPU boundary wall times, not GPU busy times.
+
+| Native frame group | Frames | Mean ms | P95 ms |
+| --- | ---: | ---: | ---: |
+| With full scene refresh | 262 | 42.523 | 123.580 |
+| Without full scene refresh | 193 | 3.589 | 7.502 |
+| With material reload | 57 | 90.969 | 160.292 |
+| Without material reload | 398 | 16.705 | 51.172 |
+
+These groups establish association within this run, not a measured optimization speedup. MC API_JOIN mean 31.109 ms, P95 157.700 ms, 71.3% of measured self time. Owner queue mean only 0.041 ms. API initialization 16,685.476 ms is separate from steady frames.
+
+304 accepted deltas had one reset, 5,321 mesh upserts and 27,921 instance upserts. 4,313 missing-material warnings had only 124 unique material names. API resources currently call native scene.Refresh for topology/material changes; material-set changes invoke SceneReloaded/CreateRenderPassesAndLoadMaterials. Existing BLAS are skipped, so the evidence does not support saying every BLAS is rebuilt every frame.
+
+## V3/V4 comparison
+
+V3 99a34509 / v0.3.1 recorded 286.35 movement FPS, 4284 frames, 4280 traced and one reused. V4 is 493820d4. Old V3 had approximately 700-895 meshes at distance 12; current failed run had approximately 2634 terrain meshes plus 398 feature parts at distance 16, and captures the whole committed ViewArea, including offscreen contributors. FPS cannot be compared as equal workloads. Preserve the newer required semantics while repairing repeated global preparation.
+
+## Fix and validation status
+
+### Why V3/V4 were faster
+
+V3 (99a34509) and V4 (493820d4) both pin API 5.0.0 (API source 5c649d25), not an older RTXPT backend. V4 TerrainRenderer.java:52 supplies ShadowShaders.program(), then the dedicated Vulkan ray-generation pass writes the compact RGBA8 result. API 5 VulkanSceneResidency.java:365-390 distinguishes position/index changes from shading attributes; VulkanSceneAcceleration.java:167-178 and 392-404 skip unchanged AS and enqueue only dirty meshes. No Donut Scene::Refresh or MaterialsBaker exists on that route.
+
+The 8.0 native-lighting adapter instead enters AdvancedPathTracer::Render for nonempty scenes and replaces only SampleRenderCode. The native Sample frame still prepares its scene/material state and runs the beauty-oriented post-processing/presentation tail, although compact lighting signals are separate outputs. This is an integration-cost difference, not evidence that all of the 26.008 ms is a ray-tracing kernel cost.
+
+MC TerrainRenderer.java:266 joins the LightingOwner future; the owner body at 192-200 includes source application, attributes and submitCurrent. API_JOIN is therefore a wait for the whole producer operation, not pure GPU wait (GPU_WAIT is separately measured). The main fix must reduce actual producer work.
+
+The current whole-ViewArea scene also has offscreen contributors, translucent geometry, entities and full shading attributes absent from the V4 main-view SOLID/CUTOUT capture. Keep these proven correctness fixes. Do not recover speed by dropping required contributors, reducing quality, reusing old frames or restoring the archived Vulkan backend.
+
+### Progressive-load check before the lean frame change
+
+Evidence: API build/reports/scene-update-fix/progressive-work-comparison/runs.json. Both old official 8.0.0 and the command-reuse/pose candidate accepted 466/466 fresh frames: 256 admission batches, 30 stationary frames, 180 movement frames; 3,662 meshes and 45,000 sources. GPU was externally busy: no FPS or timing speedup is claimed.
+
+| Actual work | Old | Candidate | Difference | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Bootstrap full refresh (first native frame not monitored) | 255 | 255 | 0 | 0% |
+| Bootstrap TLAS allocation | 255 | 255 | 0 | 0% |
+| Bootstrap BLAS builds | 3,647 | 3,647 | 0 | 0% |
+| Bootstrap BufferUpload scope events | 716 | 828 | +112 | +15.64% |
+| Movement full refresh | 3 | 3 | 0 | 0% |
+| Movement BLAS builds | 183 | 183 | 0 | 0% |
+| Lost / failed native events | 0 / 0 | 0 / 0 | 0 | — |
+
+The upload event count is a diagnostic scope count, not bytes or driver allocation count. Its regression is retained without an unsupported cause. The candidate lifetime command counters show one resource list and one structure list, reused 435 and 257 times respectively. During 30 stationary pose transactions it created/reopened neither list, while updating 240 poses. Old runtime lacks this new counter API; old creation counts must not be invented as measurements. This check did not remove the main full-refresh cost.
+
+### Startup memory repair
+
+The failed job included two build Java processes with 694,886,400 and 223,948,800 bytes private commit (918,835,200 bytes total). They waited for the game through Gradle Exec and were not required for rendering. The new prepareRunRtxptClient/prepareRunRtxptClientGameTest tasks export the exact public Loom launch values and verified packaged host; Invoke-RendererChecks waits for Gradle to exit, then launches that host directly inside the same bounded job. No classpath overlay, dependency override, larger budget, smaller game heap or rendering-semantic change is used. Inherited environment is not dumped into the descriptor.
+
+Preparation/configuration checks passed in 6 seconds without starting a client. Two earlier preparation attempts failed because the local default C: cache had insufficient disk space; the existing D: cache was selected using a session-only JVM property, with no machine-specific project change. Actual game memory and FPS remain to be measured.
+
+### Complete V3/V4 pattern audit
+
+The read-only audit covered the whole old resource-to-present route, rather than selecting isolated historical patches. API source is 5c649d25; current API source references below are the candidate. This is a mechanism-coverage audit, not a claim that native full-refresh cost disappeared or the 180 FPS target was met.
+
+| Pattern | Current coverage | Evidence / limit |
+| --- | --- | --- |
+| Stable mesh identity and no-op publication | Same mechanism | MinecraftScene delta/sameContent; SparseLightingPublisher skips unchanged snapshots |
+| Captured contributors | Correctness expansion retained | CompiledTerrainStream/TerrainCommitJournal retain whole committed ViewArea, offscreen, entity and translucent semantics |
+| Geometry versus shading dirty domains | Same mechanism | resources.h SameGeometry/attribute-only route keeps BLAS for unchanged positions/indices |
+| Dirty BLAS and resident pose | Native equivalent | Original NVRHI build; existing BLAS skipped; poses keep original frame transform refresh |
+| Topology indexing/packing/upload | Native interface limitation | Original Scene.Refresh still runs for topology/material changes; 255 monitored calls for 256 admission batches |
+| Atlas generations and exact texture changes | Same mechanism | AtlasReader compares real pixels/epochs; unchanged generation not reset/reuploaded |
+| Material identity and texture rebinding | Native equivalent | Original material objects and native rebinding; material-set reduction avoids reimport |
+| New/changed material registration | Native interface limitation | Original full bake remains; no public single-material registration hook |
+| Static/dynamic source publication | Same mechanism | BlockLightIndex section cache, DynamicLightBuffer and independent sparse snapshots |
+| Source query implementation | Correctness expansion retained | Generic external tree/regions and dirty upload spans preserve centre/endpoint/L1/channel-max/brightness semantics; not falsely described as the old 27-section algorithm |
+| Direct frame lifecycle | Native equivalent | Exposed native scene/material/AS calls; 465 lean frames, one initialization fallback in the 466-frame pair |
+| Compact gain and clear native base | Same mechanism | DIRECT_GAIN, GI0, RR NONE, UNORM8 and depth-guided four-neighbour composition remain |
+| GPU handoff | Native equivalent | Shared handles, ready/completion semaphores and GPU copy; no CPU pixel readback |
+| Diagnostic switch and output | Correctness expansion retained | OFF early returns and bounded asynchronous output remain; complete mode-overhead comparison is not yet established |
+| Identical-frame reuse / minimal opaque-only attributes | Deliberately not copied | Required fresh frames and richer native material/coverage/entity semantics; old movement had only one reused frame, so reuse is not its main speed explanation |
+
+The lean candidate passes all 46 native contract frames, including real sampler/opacity pixels, dense removal/reindex, attributes, independent diagnostics, OFF, retained leases, previous/current poses and unique-material removal/re-registration. Four prior 8.0.0 PFM outputs are byte-identical. Both same-class progressive runtimes return 466/466 fresh outputs with zero lost/failed native events. Candidate stationary 30/30 and movement 180/180 use lean frames with zero full-frame fallbacks. Upstream audit remains 4,426 unchanged files. GPU is busy, so neither the pair's FPS nor latency differences are promoted as measured benefits. Real-client validation is still pending formal dependency publication.
+
+Root-directed bridge fixes are in progress; no post-fix FPS or memory success is claimed. Use the same generic streaming load for baseline/candidate, then a hidden actual-client movement run. Keep 10 GiB process-tree protection. All future tests stay hidden unless the user requests a visible window.
+
+The visible firewall dialog was an inbound network authorization prompt, not a shader compiler dialog. Windows refused the attempted application-specific block-rule creation; external network blocking is not yet established. Public component configuration must be checked without changing vendor source.

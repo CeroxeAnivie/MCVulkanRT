@@ -42,14 +42,24 @@ $taskArgs=@(switch($Mode){
     'manual' {@('runRtxptClient','-PmanualPlay',"-PquickPlayWorld=$ManualWorld","-PclientWidth=$ManualWidth","-PclientHeight=$ManualHeight");if($ManualDiagnostics -eq 'off'){'-PdisableRenderDiagnostics'}else{"-PcostLevel=$ManualDiagnostics"}}
 })
 if($Mode -eq 'manual' -and (!$ManualWorld -or !(Test-Path -LiteralPath (Join-Path $ManualWorld 'level.dat')))){throw 'Manual mode requires an existing isolated test world.'}
-if($Mode -eq 'manual'){$taskArgs=@('verifyRendererRuntime')+$taskArgs}
+if($Mode -in @('deep','off','manual')){$taskArgs=@('verifyRendererRuntime')+$taskArgs}
+$taskPreparedLaunch=$Mode -in @('deep','off','manual')
+$taskDescriptor=Join-Path $taskOutput 'native-launch.json'
+if($taskPreparedLaunch){
+    $taskArgs=@($taskArgs | ForEach-Object {
+        if($_ -eq 'runRtxptClient'){'prepareRunRtxptClient'}
+        elseif($_ -eq 'runRtxptClientGameTest'){'prepareRunRtxptClientGameTest'}
+        else{$_}
+    })
+    $taskArgs+="-PrtxptLaunchDescriptor=$taskDescriptor"
+}
 if($InputContract){$taskArgs+='-PinputContract'}
 if($FastFlight){$taskArgs+='-PfastFlight'}
 if($NativeMemoryProfile){$taskArgs+=@('-PnativeMemoryProfile',"-PnativeMemoryTracking=$NativeMemoryTracking")}
 if($NormalTerrain){$taskArgs+='-PnormalTerrain'}
 $taskArgs+="-PbenchmarkRenderDistance=$BenchmarkRenderDistance"
 if($VisibleAcceptance){$taskArgs+='-PvisibleAcceptance'}
-$taskArgs+=@("-Prenderer_version=$RendererVersion",'--no-daemon','--offline','--console=plain','--init-script',(Join-Path $PSScriptRoot 'renderer-repositories.init.gradle'))
+$taskArgs+=@("-Prenderer_version=$RendererVersion",'--no-daemon','--max-workers=1','--offline','--console=plain','--init-script',(Join-Path $PSScriptRoot 'renderer-repositories.init.gradle'))
 $taskProjectionOverride=$null
 if($HostContractJar){
     if($ProjectionClasses){throw 'Choose the unified host candidate or the old projection-only candidate.'}
@@ -155,5 +165,17 @@ $taskContext=@{rendererVersion=$RendererVersion;mode=$Mode;runTag=$RunTag;starte
 $ErrorActionPreference='Continue'
 & $taskJava '-Xmx64m' '-Dfile.encoding=UTF-8' '-jar' $taskGradle @taskArgs *> (Join-Path $taskOutput 'run.log')
 $taskExit=$LASTEXITCODE
-Get-Content -LiteralPath (Join-Path $taskOutput 'run.log') -Encoding UTF8 -Tail 35
+if($taskExit -eq 0 -and $taskPreparedLaunch){
+    Move-Item -LiteralPath (Join-Path $taskOutput 'run.log') -Destination (Join-Path $taskOutput 'prepare.log')
+    $ErrorActionPreference='Stop'
+    try{
+        & (Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1') -Descriptor $taskDescriptor -LogPath (Join-Path $taskOutput 'run.log')
+        $taskExit=$LASTEXITCODE
+    }catch{
+        $taskExit=1
+        [IO.File]::WriteAllText((Join-Path $taskOutput 'launch-error.txt'),$_.ToString(),[Text.UTF8Encoding]::new($false))
+        Write-Warning ('Prepared client launch failed: '+$_.Exception.Message)
+    }
+}
+if(Test-Path -LiteralPath (Join-Path $taskOutput 'run.log')){Get-Content -LiteralPath (Join-Path $taskOutput 'run.log') -Encoding UTF8 -Tail 35}
 exit $taskExit
