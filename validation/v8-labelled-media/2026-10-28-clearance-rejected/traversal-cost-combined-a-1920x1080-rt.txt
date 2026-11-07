@@ -1,3 +1,0 @@
-traversal-cost-combined-a-1920x1080-rt
-complete=true, meshes=1017, triangles=727464, vertices=1454928, media=Statistics[sections=2768, interfaces=2768, triangles=1072614, profiles=3, cachedCells=986, pending=0, ownedArrayBytes=81709144], sunlightProofColumns=841
-frames=207, seconds=7.996, FPS=25.89, meanMs=38.628, p50Ms=38.305, p95Ms=42.360, p99Ms=43.306, p999Ms=44.229, maxMs=44.229, RTms=35.933, active=207, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1017..1017, >16.7ms=207, >25ms=207, >33ms=207, >50ms=0, longestSlowRun=207, unexpectedFrames=0, traced=208, reused=0

@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="top.ceroxe.mcvulkanrt.diagnostics.ProtocolFlightRecorderTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-11-05T16:16:36.196Z" hostname="test-host" time="0.028">
-  <properties/>
-  <testcase name="recordsStalledHostBeforeFrameReturnsAndBoundsRepeatedFailures()" classname="top.ceroxe.mcvulkanrt.diagnostics.ProtocolFlightRecorderTest" time="0.016"/>
-  <testcase name="deduplicatesEventsAndResetsOrdinalForNewToken()" classname="top.ceroxe.mcvulkanrt.diagnostics.ProtocolFlightRecorderTest" time="0.01"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

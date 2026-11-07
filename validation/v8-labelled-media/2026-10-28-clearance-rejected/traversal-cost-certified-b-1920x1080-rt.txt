@@ -1,3 +1,0 @@
-traversal-cost-certified-b-1920x1080-rt
-complete=true, meshes=1017, triangles=727462, vertices=1454924, media=Statistics[sections=2770, interfaces=2770, triangles=1074748, profiles=3, cachedCells=1180, pending=0, ownedArrayBytes=81851976], sunlightProofColumns=841
-frames=212, seconds=8.006, FPS=26.48, meanMs=37.763, p50Ms=37.678, p95Ms=39.951, p99Ms=41.229, p999Ms=41.654, maxMs=41.654, RTms=34.652, active=212, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1017..1017, >16.7ms=212, >25ms=212, >33ms=212, >50ms=0, longestSlowRun=212, unexpectedFrames=0, traced=213, reused=0

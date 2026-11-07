@@ -1,3 +1,0 @@
-traversal-cost-partitioned-b-1920x1080-rt
-complete=true, meshes=1017, triangles=727462, vertices=1454924, media=Statistics[sections=2770, interfaces=2770, triangles=1074748, profiles=3, cachedCells=1180, pending=0, ownedArrayBytes=81851976], sunlightProofColumns=841
-frames=198, seconds=7.977, FPS=24.82, meanMs=40.286, p50Ms=40.154, p95Ms=42.164, p99Ms=42.988, p999Ms=44.301, maxMs=44.301, RTms=37.124, active=198, waiting=0, fallback=0, loadedChunks=637..637, RTSections=1017..1017, >16.7ms=198, >25ms=198, >33ms=198, >50ms=0, longestSlowRun=198, unexpectedFrames=0, traced=199, reused=0

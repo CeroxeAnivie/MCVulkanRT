@@ -1,1 +1,0 @@
-GL_GUIDED_RECONSTRUCTION PASS synthetic=true grids=8x4,9x5 host=19x11 assertions=2508 identity,depth,normal,thin,invalid,coverage,checker compactAndHdr=true
