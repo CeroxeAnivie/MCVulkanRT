@@ -4,6 +4,7 @@ param(
     [switch]$VirtualAllocationTrace,
     [ValidateSet('deep','manual')][string]$Mode='deep',
     [switch]$VisibleAcceptance,
+    [switch]$AllowBusyGpu,
     [string]$ManualWorld='',
     [int]$ManualWidth=1600,
     [int]$ManualHeight=1000
@@ -30,11 +31,12 @@ if($VirtualAllocationTrace){
 try {
     $taskPowerShell=(Get-Command pwsh -CommandType Application).Source
     $taskArgs=@('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Invoke-RendererChecks.ps1')+'"'),'-RendererVersion',$RendererVersion,'-Mode',$Mode,'-RunTag',$RunTag,'-NativeMemoryProfile','-NativeMemoryTracking','detail')
+    if($AllowBusyGpu){$taskArgs+='-AllowBusyGpu'}
     if($Mode -eq 'manual'){
         if(!$VisibleAcceptance -or !$ManualWorld){throw 'Manual memory run requires explicit visible acceptance and an isolated existing world.'}
         $taskArgs+=@('-VisibleAcceptance','-ManualWorld',('"'+$ManualWorld+'"'),'-ManualDiagnostics','deep','-ManualWidth',"$ManualWidth",'-ManualHeight',"$ManualHeight")
-        $taskObserver=Start-Process -FilePath $taskPowerShell -ArgumentList @('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Watch-RendererMemory.ps1')+'"'),'-RunDirectory',('"'+$taskDirectory+'"'),'-ProjectRoot',('"'+$taskRoot+'"')) -WindowStyle Hidden -PassThru
     }else{$taskArgs+=@('-FastFlight','-NormalTerrain','-BenchmarkRenderDistance','16')}
+    $taskObserver=Start-Process -FilePath $taskPowerShell -ArgumentList @('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Watch-RendererMemory.ps1')+'"'),'-RunDirectory',('"'+$taskDirectory+'"'),'-ProjectRoot',('"'+$taskRoot+'"')) -WindowStyle Hidden -PassThru
     $taskChild=Start-Process -FilePath $taskPowerShell -ArgumentList $taskArgs -WindowStyle Hidden -Wait -PassThru
     $taskExit=$taskChild.ExitCode
 } finally {
