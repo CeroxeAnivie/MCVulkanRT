@@ -30,7 +30,7 @@ if($VirtualAllocationTrace){
     [IO.File]::WriteAllText($taskTraceReceipt,(@{started=$taskTracing;ownerProcessId=$PID;profile='VirtualAllocation';trace=$taskTrace;startedUtc=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 }
 try {
-    $taskPowerShell=(Get-Command pwsh -CommandType Application).Source
+    $taskPowerShell=(Get-Command pwsh -CommandType Application|Select-Object -First 1).Source
     $taskArgs=@('-NoProfile','-File',('"'+(Join-Path $PSScriptRoot 'Invoke-RendererChecks.ps1')+'"'),'-RendererVersion',$RendererVersion,'-Mode',$Mode,'-RunTag',$RunTag,'-NativeMemoryProfile','-NativeMemoryTracking','detail')
     if($AllowBusyGpu){$taskArgs+='-AllowBusyGpu'}
     if($Mode -eq 'manual'){
