@@ -1,6 +1,9 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.SectionMesh;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -18,9 +21,13 @@ public final class TerrainBridge {
     private static long projectionSequence, frameSequence;
     private static CameraFrame camera;
     private static TerrainFrame frame;
+    private static final TerrainReceiverSelection receivers = new TerrainReceiverSelection();
+    private static final ChunkSectionLayer[] CAPTURED_LAYERS = java.util.Arrays.stream(ChunkSectionLayer.values())
+            .filter(layer -> !layer.translucent()).toArray(ChunkSectionLayer[]::new);
     private static Object world;
     private static Sink sink;
     private static boolean worldPresented;
+    private static long lastSceneWaitReport;
     private static EnvironmentState environment = EnvironmentState.neutral();
     private static DistanceFogState fog = DistanceFogState.disabled();
 
@@ -89,8 +96,29 @@ public final class TerrainBridge {
                     state.viewRotationMatrix, state.pos.x, state.pos.y, state.pos.z);
         } catch (RuntimeException failure) { camera = null; }
     }
+    public static void beginSelection() { receivers.begin(); CompiledTerrainStream.beginSelection(); frame = null; }
+    /** Observe the same mesh, uploaded layer slices and fade that MC is about to rasterize. */
+    public static void select(SectionRenderDispatcher.RenderSection section, SectionMesh mesh, SectionRenderDispatcher dispatcher) {
+        receivers.beginSection();
+        var observed = CompiledTerrainStream.observe(section,mesh);
+        for (var layer : CAPTURED_LAYERS) {
+            var draw = mesh.getSectionDraw(layer);
+            var slice = dispatcher.getRenderSectionSlice(mesh, layer);
+            if (draw == null || slice == null || (draw.hasCustomIndexBuffer() && slice.indexBuffer() == null)) continue;
+            TerrainFrame.Section capture = null;
+            if (observed != null) for (var fact : observed) if (fact.mesh().layer == layer) { capture=fact; break; }
+            receivers.add(capture, draw.indexCount());
+        }
+    }
+    public static void visibility(float value) { receivers.visibility(value); }
+    /** Called immediately before MC releases the selection/section-upload lock. No API work here. */
+    public static void freezeSelection() {
+        if (frame == null) frame = receivers.apply(CompiledTerrainStream.snapshot(++frameSequence));
+    }
     public static void endSelection() {
-        frame = CompiledTerrainStream.snapshot(++frameSequence);
+        // With no section dispatcher MC takes no lock and invokes no unlock hook.
+        // That empty/bootstrap branch still gets one immutable frame, never a previous frame.
+        if (frame == null) freezeSelection();
         updateWorld();
         if(sink!=null&&frame!=null&&frame.complete()&&camera!=null&&Minecraft.getInstance().level!=null) {
             try {sink.prepareFrame(frame,camera);}
@@ -119,6 +147,16 @@ public final class TerrainBridge {
         if (sink == null) return;
         try {
             if (frame == null || !frame.complete() || camera == null || client.level == null) {
+                if (top.ceroxe.mcvulkanrt.diagnostics.RenderCosts.deep()) {
+                    long now=System.nanoTime();
+                    if (now-lastSceneWaitReport>=1_000_000_000L) {
+                        lastSceneWaitReport=now;
+                        MCVulkanRTClient.LOG.info("RT_SCENE_WAIT: frame={}, complete={}, camera={}, world={}, resident={}, receivers={}, missingCaptures={}, rasterMismatches={}",
+                                frame!=null,frame!=null&&frame.complete(),camera!=null,client.level!=null,
+                                frame==null?0:frame.sections().size(),frame==null?0:frame.receivers().size(),
+                                receivers.missingCaptures(),receivers.rasterMismatches());
+                    }
+                }
                 RenderStatus.waiting("等待完整场景"); return;
             }
             if(handPass) sink.renderHands(frame,camera,FeatureGeometry.snapshot());
@@ -136,13 +174,13 @@ public final class TerrainBridge {
     public static void reset() {
         try { if (sink != null) sink.close(); }
         finally { CompiledTerrainStream.clear(); }
-        frame = null; camera = null; finalProjection = null; handProjection=null;handPass=false; world = null; worldPresented=false;
+        frame = null; camera = null; finalProjection = null; handProjection=null;handPass=false; world = null; worldPresented=false;receivers.clear();
         environment=EnvironmentState.neutral();fog=DistanceFogState.disabled();
         FeatureGeometry.end();
         RenderStatus.waiting("等待世界");
     }
     public static void close() {
         try { if (sink != null) sink.close(); }
-        finally { sink=null;frame=null;worldPresented=false;CompiledTerrainStream.clear(); }
+        finally { sink=null;frame=null;worldPresented=false;CompiledTerrainStream.clear();receivers.clear(); }
     }
 }

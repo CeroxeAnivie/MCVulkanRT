@@ -159,7 +159,7 @@ def read_run(directory):
                     and 'MC_VISIBLE_INSPECTION_FINISHED' in log and len(windows)==1)
     elif 'MC_FAST_FLIGHT_CHECK_OK' in log:
         scope = 'movement-only'
-        static_window = ('stationary-2560x1600-rt' if 'mcvulkanrt.movementOnly=true' in context.get('javaToolOptions', '')
+        static_window = ('stationary-2560x1600-rt' if context.get('movementOnly', False) or 'mcvulkanrt.movementOnly=true' in context.get('javaToolOptions', '')
                          else 'valley-2560x1600-rt')
         complete = (process_succeeded and 'MC_FAST_FLIGHT_CHECK_OK' in log
                     and set(windows) == {static_window, 'dynamic-motion-rt'})

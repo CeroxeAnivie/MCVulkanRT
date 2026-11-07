@@ -29,7 +29,7 @@ class RendererJfrEvidence {
                     ||type.equals("jdk.NativeMemoryUsage")||type.equals("jdk.NativeMemoryUsageTotal")
                     ||type.equals("top.ceroxe.rt.renderer.rtxpt.ResourcePacketMemory")
                     ||type.equals("mcvulkanrt.BenchmarkWindow")||type.equals("mcvulkanrt.SlowFrame")
-                    ||type.equals("mcvulkanrt.ReuseDecision")||type.equals("mcvulkanrt.CostState")
+                    ||type.equals("mcvulkanrt.ReuseDecision")||type.equals("mcvulkanrt.CostState")||type.equals("mcvulkanrt.SceneChange")
                     ||type.equals("mcvulkanrt.NativeSubmit")
                     ||type.equals("top.ceroxe.rt.FrameDispatch")
                     ||((sample||type.equals("jdk.ThreadPark")||type.equals("jdk.JavaMonitorEnter"))
@@ -44,7 +44,9 @@ class RendererJfrEvidence {
                         "action","pool","usedBytes","capacityBytes","releasedBytes",
                         "x","y","z","cameraSequence","terrainBytes","residentInstances",
                         "nativeWidth","nativeHeight","cpuFrameNs","session","submission","startJavaNs",
-                        "terrainCommits","terrainExactMeshReuses","terrainUnchangedCommits")) {
+                        "terrainCommits","terrainExactMeshReuses","terrainUnchangedCommits",
+                        "operation","payloadBytes","reasonMask","meshUploads","meshBaselineUpdates","meshReplacements",
+                        "meshRemovals","newInstances","maskChanges","fadeOnlyChanges","sceneApplied")) {
                     if(event.hasField(key)){
                         Object value=event.getValue(key);
                         if(value instanceof RecordedClass recordedClass)value=recordedClass.getName();

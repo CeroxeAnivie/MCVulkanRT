@@ -11,6 +11,10 @@ final class TerrainCommitJournal {
     private final IdentityHashMap<Object, Entry> live = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Boolean> owned = new IdentityHashMap<>();
     private final IdentityHashMap<Object, Entry> pending = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, Entry> published = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, Entry> observed = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, Boolean> previousObserved = new IdentityHashMap<>();
+    private final IdentityHashMap<Object, Boolean> candidates = new IdentityHashMap<>();
     private List<TerrainFrame.Section> snapshot = List.of();
     private TerrainFrame.Delta delta;
     private boolean complete = true;
@@ -20,9 +24,10 @@ final class TerrainCommitJournal {
     synchronized Work work() { return new Work(commits, exactMeshReuses, unchangedCommits); }
 
     synchronized void own(Object slot) { owned.put(slot, Boolean.TRUE); }
-    synchronized void retire(Object slot) { owned.remove(slot); release(slot); }
+    synchronized void retire(Object slot) { owned.remove(slot); observed.remove(slot); release(slot); }
     synchronized void clear() {
         owned.clear(); live.clear(); pending.clear(); snapshot=List.of(); delta=null; complete=true;
+        published.clear(); observed.clear(); previousObserved.clear(); candidates.clear();
         commits=exactMeshReuses=unchangedCommits=0;
     }
     synchronized List<TerrainFrame.Section> commit(Object slot, List<TerrainFrame.Section> sections, boolean supported) {
@@ -82,29 +87,61 @@ final class TerrainCommitJournal {
         if (previous != null) pending.putIfAbsent(slot, previous);
     }
     synchronized int size() { return live.size(); }
+    synchronized void beginSelection() { observed.clear(); }
+    /** Freeze the actual native mesh read for this slot, including empty and secondary-only layers.
+     * Empty CompileTask publication can swap the native mesh before acquiring MC's copy lock.
+     * Therefore the render selection, not that lock alone, pairs the current frame's facts. */
+    synchronized List<TerrainFrame.Section> observe(Object slot, int x, int y, int z,
+            java.util.Map<?,TerrainMesh> meshes, boolean supported) {
+        if (!owned.containsKey(slot)) return null;
+        Entry entry = matching(live.get(slot),x,y,z,meshes,supported);
+        if (entry == null) entry = matching(published.get(slot),x,y,z,meshes,supported);
+        if (entry == null) {
+            var sections = new ArrayList<TerrainFrame.Section>(meshes.size());
+            for (var mesh : meshes.values()) sections.add(mesh.section(x,y,z,1));
+            entry = new Entry(List.copyOf(sections),supported);
+        }
+        observed.put(slot,entry);
+        return entry.sections;
+    }
+    private static Entry matching(Entry entry,int x,int y,int z,java.util.Map<?,TerrainMesh> meshes,boolean supported) {
+        if (entry == null || entry.complete != supported || entry.sections.size() != meshes.size()) return null;
+        for (var section : entry.sections)
+            if (section.x()!=x || section.y()!=y || section.z()!=z || meshes.get(section.mesh().layer)!=section.mesh()) return null;
+        return entry;
+    }
     synchronized TerrainFrame snapshot(long sequence) {
-        if (!pending.isEmpty()) {
+        if (!pending.isEmpty() || !observed.isEmpty() || !previousObserved.isEmpty()) {
+            candidates.clear();
+            for (var slot : pending.keySet()) candidates.put(slot,Boolean.TRUE);
+            for (var slot : observed.keySet()) candidates.put(slot,Boolean.TRUE);
+            for (var slot : previousObserved.keySet()) candidates.put(slot,Boolean.TRUE);
             var upserts = new ArrayList<TerrainFrame.Section>();
             var removals = new ArrayList<TerrainFrame.Section>();
             boolean changed = false;
-            for (var item : pending.entrySet()) {
-                Entry current = live.getOrDefault(item.getKey(), EMPTY);
-                if (current.equals(item.getValue())) continue;
+            for (var slot : candidates.keySet()) {
+                Entry current = owned.containsKey(slot) ? observed.getOrDefault(slot,live.getOrDefault(slot,EMPTY)) : EMPTY;
+                Entry before = published.getOrDefault(slot,EMPTY);
+                if (current.equals(before)) continue;
                 changed = true;
                 // Canonical unchanged layers remain owned by the same native slot.
                 // Do not remove and re-add their tile references or visit them in
                 // scene synchronization just because another layer recompiled.
-                for(var old:item.getValue().sections)
+                for(var old:before.sections)
                     if(!current.sections.contains(old)) removals.add(old);
                 for(var next:current.sections)
-                    if(!item.getValue().sections.contains(next)) upserts.add(next);
+                    if(!before.sections.contains(next)) upserts.add(next);
+                if (current.equals(EMPTY)) published.remove(slot); else published.put(slot,current);
             }
             pending.clear();
+            previousObserved.clear();
+            for (var slot : observed.keySet()) previousObserved.put(slot,Boolean.TRUE);
+            observed.clear(); candidates.clear();
             if (changed) {
                 delta = new TerrainFrame.Delta(snapshot, upserts, removals);
                 var sections = new ArrayList<TerrainFrame.Section>();
                 complete = true;
-                for (var entry : live.values()) {
+                for (var entry : published.values()) {
                     complete &= entry.complete;
                     sections.addAll(entry.sections);
                 }

@@ -148,7 +148,7 @@ final class FeatureScene {
 
         }
     }
-    private static int roles(FeatureGeometry.Part part) {
+    static int roles(FeatureGeometry.Part part) {
         // Raster-culled models remain secondary contributors. Blended surfaces stay MC-owned.
         boolean receiver=(part.visibilityMask()&1)!=0 && !part.material().blended();
         return (receiver?1:0)|((part.visibilityMask()&2)!=0?2|4:0)|(part.material().doubleSided()?16:0);
