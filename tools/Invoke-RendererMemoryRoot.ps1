@@ -14,8 +14,8 @@ $taskRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskDirectory=Join-Path $taskRoot "build/renderer-audit/$RunTag"
 if(Test-Path -LiteralPath $taskDirectory){throw "Run exists: $taskDirectory"}
 $taskTrace=Join-Path $taskRoot "build/renderer-audit/$RunTag.etl"
-$env:RTR_RTXPT_MEMORY_DIAGNOSTICS='1'
-$env:RTR_RTXPT_MEMORY_LOG=Join-Path $taskRoot "build/renderer-audit/$RunTag-native.log"
+# Current memory evidence is external VMMap plus JVM NMT/JFR. The native
+# bridge does not expose the retired resource-census environment switches.
 $taskObserver=$null
 $taskTracing=$false
 $taskTraceReceipt=Join-Path $taskRoot "build/renderer-audit/$RunTag-etw.json"

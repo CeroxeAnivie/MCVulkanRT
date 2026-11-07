@@ -1,5 +1,24 @@
 # Scene update crash and historical comparison
 
+## Stable geometry repair: current evidence
+
+Hidden run `lean-native-memory-20261107-210401` used the formal lean runtime but failed with native `IllegalStateException: bad allocation`. RT disabled; 2,423 fallback frames invalidate the overall 119.67 FPS as an RT score. Its 2,480 completed native frames performed 2,480 SceneFullRefresh and 2,480 TlasAllocate operations. Both Gradle JVMs had already retired under the new launcher.
+
+Code cause: position-only entity mesh changes replaced MeshInfo/leaves despite unchanged indices, groups, materials, layouts and capacity. This dirtied the entire graph. The earlier generic workload exercised poses but missed continuous geometry deformation. The bridge now retains identities, uses the original immutable-buffer uploader and NVRHI BLAS build, then the original bounds/table/TLAS update. Real topology/material/coverage changes retain the full path; pooled/compacted or asynchronously unsafe predecessors retire behind both queues. No upstream source was modified.
+
+| Same-class workload work | Old | New | Difference | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Stationary full refresh / TLAS allocation | 30 / 30 | 0 / 0 | -30 / -30 | -100% / -100% |
+| Moving full refresh / TLAS allocation | 180 / 180 | 8 / 8 | -172 / -172 | -95.56% / -95.56% |
+| Required BLAS builds, stationary / moving | 30 / 363 | 30 / 363 | 0 / 0 | 0% / 0% |
+| Lost / failed native events | 0 / 0 | 0 / 0 | 0 / 0 | — |
+
+API evidence: `build/reports/scene-update-fix/stable-geometry-comparison/runs.json`; identical class bytes, 3,662 meshes, 45,000 sources, 210 continuous deformations, 466/466 fresh frames on both runtimes. GPU initially exceeded 10%; timing/throughput gains are not claimed. Four directed contract frames confirm hit-away-hit, retained second BLAS address, distinct vertex buffer and a full refresh on true index change. Formal publication and real-client validation remain pending.
+
+Memory: VMMap untracked PrivateData grew 4,697,460,736 to 4,866,142,208 bytes, including +159,035,392 bytes WRITECOMBINE. WC committed 2.898 GB but private working set was only 88.22 MB; these are different measures. All three VMMap captures have zero allocation stacks; NMT malloc code addresses are not allocation addresses. Native allocator ownership remains unproven.
+
+Administrator VirtualAllocation was stopped on user request and saved successfully: `build/renderer-audit/native-allocation-root/native-allocations.etl`, 219,152,384 bytes, UTC 13:28:40.805–13:31:12.642. The recording process exited. This interval does not cover the earlier failed run. Windows denied closing the remaining elevated PowerShell shell; it is no longer recording.
+
 ## Failed run
 
 - Source: baaffda63e95df98402e8855553e9da542d3225c; formal Maven Local 8.0.0, renderer-rtxpt SHA256 5a9c379e7b41ee6a1b87e265c6de75a8f636688c020d3e7c033dc181c39195b9.

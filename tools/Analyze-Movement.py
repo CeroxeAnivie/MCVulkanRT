@@ -54,7 +54,7 @@ def memory_summary(events):
                        "Missing samples stay null; they do not prove zero use.")
 
 
-def motion_validity(context, log):
+def motion_validity(context, log, launch_result=None):
     results = re.findall(r'MOTION_RESULT: rt=true, ticks=(\d+), distanceBlocks=(\d+)', log)
     minimum = 64 if context.get("movementMode") in ("fast-flight", "spectator-fixed-route") else None
     reasons = []
@@ -63,7 +63,10 @@ def motion_validity(context, log):
     ticks, distance = map(int, results[0]) if len(results) == 1 else (None, None)
     if minimum is not None and distance is not None and distance < minimum:
         reasons.append(f"Only moved {distance} blocks; requires at least {minimum}")
-    if 'BUILD SUCCESSFUL' not in log:
+    process_succeeded = (launch_result.get('exitCode') == 0
+                         and (not launch_result.get('preparedLaunch')
+                              or launch_result.get('prepareExitCode') == 0)) if launch_result is not None else 'BUILD SUCCESSFUL' in log
+    if not process_succeeded:
         reasons.append("Client validation did not complete successfully")
     return dict(valid=not reasons, ticks=ticks, distance_blocks=distance,
                 minimum_distance_blocks=minimum, reasons=reasons)
@@ -71,7 +74,9 @@ def motion_validity(context, log):
 
 def analyze(directory):
     context = json.loads((directory / "run.json").read_text(encoding="utf-8-sig"))
-    validity = motion_validity(context, (directory / "run.log").read_text(encoding="utf-8-sig"))
+    result_path = directory / "run-result.json"
+    launch_result = json.loads(result_path.read_text(encoding="utf-8-sig")) if result_path.exists() else None
+    validity = motion_validity(context, (directory / "run.log").read_text(encoding="utf-8-sig"), launch_result)
     recording = Path(context["diagnostics"])
 
     def rows(name):
