@@ -4,6 +4,4 @@ struct TerrainPayload {
     uint primitive;
     vec2 attributes;
     float distance;
-    uint kind; // 0: receiver; 1: diffuse; 2: shadow.
-    vec3 transmission;
 };

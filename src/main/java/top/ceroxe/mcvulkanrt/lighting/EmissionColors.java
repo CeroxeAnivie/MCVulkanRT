@@ -20,7 +20,7 @@ public final class EmissionColors {
     }
     public static int sprite(TextureAtlasSprite sprite) {
         if (sprite == null) return 0xffffff;
-        return SPRITES.computeIfAbsent(sprite.contents(),contents->infer(((top.ceroxe.mcvulkanrt.bridge.SpritePixels)(Object)contents).mcvulkanrt$image()));
+        return SPRITES.computeIfAbsent(sprite.contents(),contents->infer(((top.ceroxe.mcvulkanrt.mixin.SpriteImageAccess)(Object)contents).mcvulkanrt$image()));
     }
     public static int texture(Identifier texture) {
         return CACHE.computeIfAbsent(texture, EmissionColors::read);

@@ -6,19 +6,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MeshConverterTest {
-    @Test void translucentLayerCannotBecomeAnOpaqueOrAlphaTestedShadow() {
-        var translucent=java.util.Arrays.stream(net.minecraft.client.renderer.chunk.ChunkSectionLayer.values())
-                .filter(net.minecraft.client.renderer.chunk.ChunkSectionLayer::translucent).findFirst().orElseThrow();
-        for(boolean textureOpaque:new boolean[]{false,true})
-            assertEquals(top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.TRANSLUCENT,
-                    MeshConverter.meshBlend(translucent,textureOpaque));
-        assertEquals(top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.OPAQUE,
-                MeshConverter.meshBlend(net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID,true));
-        assertEquals(top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.MASKED,
-                MeshConverter.meshBlend(net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID,false));
-        assertEquals(top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.MASKED,
-                MeshConverter.meshBlend(net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT,true));
-    }
     @Test void blockVertexAbiAndPackedColorArePreserved() {
         ByteBuffer bytes = ByteBuffer.allocate(3 * 28).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < 3; i++) {

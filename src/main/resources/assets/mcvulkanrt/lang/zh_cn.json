@@ -1,5 +1,0 @@
-{
-  "key.mcvulkanrt.hud": "显示／隐藏 RT 状态 HUD",
-  "key.mcvulkanrt.diagnostics": "开启／关闭 RT 性能诊断",
-  "key.mcvulkanrt.diagnostics_detail": "切换 RT 摘要／深度诊断"
-}
