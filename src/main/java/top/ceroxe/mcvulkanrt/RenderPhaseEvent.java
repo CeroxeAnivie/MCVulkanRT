@@ -20,7 +20,7 @@ public final class RenderPhaseEvent extends Event implements AutoCloseable {
     public long payloadBytes;
     public int selectedLights, indexedLights;
     public int reasonMask;
-    public int meshUploads, meshReplacements, meshRemovals, newInstances, maskChanges, fadeOnlyChanges;
+    public int meshUploads, meshBaselineUpdates, meshReplacements, meshRemovals, newInstances, maskChanges, fadeOnlyChanges;
     public boolean sceneApplied;
     public RenderPhaseEvent(String operation) {
         this.operation = operation;

@@ -31,6 +31,19 @@ public final class MeshConverter {
                 atlas.mapping(mesh), true, mesh.layer,mesh.frames());
         }
     }
+    static top.ceroxe.rt.renderer.api.NativeLightingPublication.MeshBaseline baseline(TerrainMesh mesh,long residentId) {
+        var frames=mesh.frames();var vertices=mesh.vertices();
+        float[] coordinates=new float[frames.vertexCount()*2];
+        for(int vertex=0;vertex<frames.vertexCount();vertex++) {
+            int source=frames.sourceVertex(vertex)*28;
+            coordinates[vertex*2]=lightmap(vertices,source+24);
+            coordinates[vertex*2+1]=lightmap(vertices,source+26);
+        }
+        return new top.ceroxe.rt.renderer.api.NativeLightingPublication.MeshBaseline(residentId,coordinates);
+    }
+    private static float lightmap(ByteBuffer vertices,int offset) {
+        return Math.clamp(Short.toUnsignedInt(vertices.getShort(offset))/240f,0f,1f);
+    }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
         return decode(id, v, count, indexCount, index, material, null, true);
@@ -68,8 +81,8 @@ public final class MeshConverter {
                 uv[i * 2] = (uv[i * 2] - tile.u0) / (tile.u1 - tile.u0);
                 uv[i * 2 + 1] = (uv[i * 2 + 1] - tile.v0) / (tile.v1 - tile.v0);
             }
-            light[i * 2] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 24)) / 240f, 0f, 1f);
-            light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + 26)) / 240f, 0f, 1f);
+            light[i * 2] = lightmap(v,p+24);
+            light[i * 2 + 1] = lightmap(v,p+26);
         }
         for (int i = 0; i < indexCount; i++) indices[i] = frames==null?index.applyAsInt(i):frames.index(i);
         if (tiles != null) for (int t = 0; t < materials.length; t++) {
