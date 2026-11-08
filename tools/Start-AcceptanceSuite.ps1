@@ -1,0 +1,57 @@
+<# Starts only an already prepared suite. Windowed manual inspection needs -ShowWindow. #>
+param(
+    [Parameter(Mandatory=$true)][string]$Descriptor,
+    [switch]$ShowWindow,
+    [ValidateRange(0,43200)][int]$TimeoutSeconds=600
+)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$path=[IO.Path]::GetFullPath($Descriptor,$repo)
+$directory=Split-Path -Parent $path
+$manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenFastFlight','WindowedManual','LightingCorrectness')){throw 'Unknown acceptance suite'}
+if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
+$visible=$manifest.suite -eq 'WindowedManual'
+if($visible -and !$ShowWindow){throw 'This is a visible manual suite; pass -ShowWindow when you want its window opened'}
+if(!$visible -and $ShowWindow){throw 'Automatic suites remain hidden; prepare WindowedManual for human inspection'}
+$log=Join-Path $directory 'client.log'
+if(Test-Path -LiteralPath $log){throw 'This suite already ran; prepare a fresh suite to preserve its evidence'}
+$launcher=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json
+$flags=@($launcher.vm)
+$actualVisible=($flags -contains '-Dmcvulkanrt.visibleAcceptance=true') -or ($flags -contains '-Dmcvulkanrt.visibleMotionDemo=true')
+if($actualVisible -ne $visible){throw 'Launch visibility differs from the suite manifest'}
+if($visible -and !(($flags -contains '-Dmcvulkanrt.normalTerrain=true') -and ($flags -contains '-Dmcvulkanrt.creativeBenchmark=true'))){throw 'Manual acceptance requires normal terrain and creative mode'}
+# Always record pre-launch GPU load. Busy GPUs still permit work/correctness analysis,
+# but their wall-clock latency and FPS are not performance references.
+$gpuSamples=@()
+$gpuReadFailure=$null
+$gpuCommand=Get-Command nvidia-smi -CommandType Application -ErrorAction SilentlyContinue
+if($gpuCommand){
+    try{
+        for($sample=0;$sample -lt 3;$sample++){
+            $gpuLines=@(& $gpuCommand.Source --query-gpu=timestamp,index,uuid,utilization.gpu,clocks.current.graphics,memory.used --format=csv,noheader,nounits)
+            if($LASTEXITCODE -ne 0){throw 'nvidia-smi could not read pre-launch GPU load'}
+            $devices=@($gpuLines|ConvertFrom-Csv -Header @('timestamp','index','uuid','utilization_percent','graphics_mhz','memory_mib'))
+            if($devices.Count -eq 0){throw 'No GPU samples returned'}
+            foreach($device in $devices){
+                $gpuLoad=0
+                if(![int]::TryParse($device.utilization_percent.Trim(),[ref]$gpuLoad)){throw 'GPU utilization is unavailable'}
+                $gpuSamples+=[pscustomobject]@{sample=$sample;timestamp=$device.timestamp.Trim();index=$device.index.Trim();uuid=$device.uuid.Trim();utilizationPercent=$gpuLoad;graphicsMHz=$device.graphics_mhz.Trim();memoryMiB=$device.memory_mib.Trim()}
+            }
+            if($sample -lt 2){Start-Sleep -Seconds 1}
+        }
+    }catch{$gpuReadFailure=$_.Exception.Message}
+}else{$gpuReadFailure='nvidia-smi is unavailable'}
+$referenceEligible=($null -eq $gpuReadFailure) -and $gpuSamples.Count -ge 3 -and @($gpuSamples|Where-Object {$_.utilizationPercent -gt 10}).Count -eq 0
+$referenceMode=if($referenceEligible){'performance-reference'}else{'internal-work-only'}
+$referencePolicy=[ordered]@{schema=1;recordedUtc=[DateTime]::UtcNow.ToString('o');thresholdPercent=10;mode=$referenceMode;latencyAndFpsReferenceEligible=$referenceEligible;gpuReadFailure=$gpuReadFailure;samples=$gpuSamples}
+[IO.File]::WriteAllText((Join-Path $directory 'reference-policy.json'),($referencePolicy|ConvertTo-Json -Depth 6)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+if($gpuSamples.Count -gt 0){$gpuSamples|Export-Csv -LiteralPath (Join-Path $directory 'gpu-before.csv') -NoTypeInformation -Encoding utf8}
+Write-Output ('BENCHMARK_REFERENCE_MODE: '+$referenceMode+'; pre-launch GPU >10% or unavailable means internal work only; samples='+($gpuSamples.utilizationPercent -join ','))
+$env:RTR_RTXPT_BACKGROUND_WINDOW='1'
+$env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
+$pwsh=(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
+$arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1'),'-Descriptor',$path,'-LogPath',$log)
+& (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds $TimeoutSeconds
+exit $LASTEXITCODE

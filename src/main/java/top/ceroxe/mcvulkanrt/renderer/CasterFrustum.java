@@ -1,0 +1,42 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import org.joml.Matrix4d;
+import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
+import top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume;
+
+/** Necessary plane tests for the whole swept caster AABB, never a view-only entity test. */
+final class CasterFrustum {
+    private final double[][] planes=new double[6][4];
+    private boolean valid=true;
+    CasterFrustum(CameraFrame camera){
+        double[] view=camera.cameraToWorld(),projection=camera.projection();
+        Matrix4d v=new Matrix4d(),p=new Matrix4d();
+        for(int row=0;row<4;row++)for(int col=0;col<4;col++){v.set(col,row,view[row*4+col]);p.set(col,row,projection[row*4+col]);}
+        p.mul(v.invert());
+        for(int col=0;col<4;col++){
+            planes[0][col]=p.get(col,3)+p.get(col,0);planes[1][col]=p.get(col,3)-p.get(col,0);
+            planes[2][col]=p.get(col,3)+p.get(col,1);planes[3][col]=p.get(col,3)-p.get(col,1);
+            planes[4][col]=p.get(col,2);planes[5][col]=p.get(col,3)-p.get(col,2);
+        }
+        for(var plane:planes){double length=Math.sqrt(plane[0]*plane[0]+plane[1]*plane[1]+plane[2]*plane[2]);
+            if(!Double.isFinite(length)||length<1e-20){valid=false;continue;}for(int a=0;a<4;a++)plane[a]/=length;
+            for(double n:plane)valid&=Double.isFinite(n);
+        }
+    }
+    boolean mayCast(double[] box,ShadowCasterVolume.Direction sun,ShadowCasterVolume.Direction moon){
+        if(!valid)return true;for(int i=0;i<6;i++)if(!Double.isFinite(box[i]))return true;
+        return intersects(box,ShadowCasterVolume.LOCAL_REACH,null)||sun.active()&&intersects(box,.004,sun)||moon.active()&&intersects(box,.004,moon);
+    }
+    private boolean intersects(double[] box,double padding,ShadowCasterVolume.Direction towardsLight){
+        double near=0,far=Double.POSITIVE_INFINITY;
+        if(towardsLight!=null&&(!Double.isFinite(towardsLight.x())||!Double.isFinite(towardsLight.y())||!Double.isFinite(towardsLight.z())||towardsLight.x()*towardsLight.x()+towardsLight.y()*towardsLight.y()+towardsLight.z()*towardsLight.z()==0))return true;
+        for(var p:planes){
+            double support=p[3];for(int a=0;a<3;a++)support+=p[a]*box[p[a]>=0?a+3:a]+Math.abs(p[a])*padding;
+            // A visible receiver lies in caster - t*towardsLight, t>=0. All six planes must admit the SAME t.
+            double speed=towardsLight==null?0:-(p[0]*towardsLight.x()+p[1]*towardsLight.y()+p[2]*towardsLight.z());
+            if(speed==0){if(support< -1e-7)return false;}
+            else if(speed>0)near=Math.max(near,(-support-1e-7)/speed);else far=Math.min(far,(-support-1e-7)/speed);
+            if(far<near)return false;
+        }return far>=near;
+    }
+}
