@@ -1,0 +1,43 @@
+<# Launch the exact Loom-prepared client only after the build JVMs exit. #>
+param(
+    [Parameter(Mandatory=$true)][string]$Descriptor,
+    [Parameter(Mandatory=$true)][string]$LogPath
+)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$launch=Get-Content -LiteralPath $Descriptor -Raw -Encoding UTF8 | ConvertFrom-Json
+if($launch.schema -ne 1){throw 'Unsupported prepared launch schema'}
+foreach($path in @($launch.host,$launch.jvm)){
+    if(!(Test-Path -LiteralPath $path -PathType Leaf)){throw 'A prepared native launch input is missing'}
+}
+if((Get-FileHash -LiteralPath $launch.host -Algorithm SHA256).Hash.ToLowerInvariant() -ne $launch.hostSha256){
+    throw 'The prepared native host changed after runtime verification'
+}
+if(!$launch.main -or !(Test-Path -LiteralPath $launch.directory -PathType Container)){throw 'Incomplete prepared launch'}
+if(@($launch.vm).Count -gt 4096 -or @($launch.program).Count -gt 4096 -or @($launch.classpath).Count -eq 0){throw 'Invalid prepared argument count'}
+foreach($path in $launch.classpath){if(!(Test-Path -LiteralPath $path)){throw 'A prepared classpath entry is missing'}}
+# Inherit the calling shell, applying only explicitly configured task overrides.
+foreach($key in @(Get-ChildItem Env: | Where-Object Name -like 'RTR_JVM_*' | Select-Object -ExpandProperty Name)){
+    [Environment]::SetEnvironmentVariable($key,$null,'Process')
+}
+foreach($item in $launch.environmentOverrides.PSObject.Properties){
+    [Environment]::SetEnvironmentVariable($item.Name,[string]$item.Value,'Process')
+}
+$env:RTR_JVM_DLL=$launch.jvm
+$env:RTR_JVM_CLASSPATH=$launch.classpath -join [IO.Path]::PathSeparator
+$env:RTR_JVM_MAIN=$launch.main
+$env:RTR_JVM_OPTION_COUNT=(@($launch.vm).Count).ToString()
+for($i=0;$i -lt @($launch.vm).Count;$i++){[Environment]::SetEnvironmentVariable('RTR_JVM_OPTION_'+$i,[string]$launch.vm[$i],'Process')}
+$env:RTR_JVM_ARG_COUNT=(@($launch.program).Count).ToString()
+for($i=0;$i -lt @($launch.program).Count;$i++){[Environment]::SetEnvironmentVariable('RTR_JVM_ARG_'+$i,[string]$launch.program[$i],'Process')}
+$ownerPath=Join-Path (Split-Path -Parent $Descriptor) 'native-launch-owner.json'
+[IO.File]::WriteAllText(($ownerPath+'.tmp'),
+    (@{processId=$PID;host=$launch.host;hostSha256=$launch.hostSha256;startedUtc=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+[IO.File]::Move(($ownerPath+'.tmp'),$ownerPath,$true)
+Push-Location -LiteralPath $launch.directory
+try{
+    $ErrorActionPreference='Continue'
+    & $launch.host *> $LogPath
+    $clientExit=$LASTEXITCODE
+}finally{Pop-Location}
+exit $clientExit

@@ -1,379 +1,128 @@
 plugins {
-    id 'fabric-loom' version '1.13.6'
-    id 'maven-publish'
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-group = project.mod_group
-version = project.mod_version
-
-base { archivesName = project.archives_base_name }
+repositories { mavenCentral() }
 
 loom {
-    noIntermediateMappings()
-    enableTransitiveAccessWideners = false
+    runs {
+        client {
+            vmArg '-Xmx3G'
+            if (project.hasProperty('jfrProfile')) {
+                vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
+            }
+            programArgs '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+            if (project.hasProperty('manualPlay')) {
+                vmArg '-Dmcvulkanrt.manualProbe=true'
+                programArgs '--width', (project.findProperty('clientWidth') ?: '2560'),
+                        '--height', (project.findProperty('clientHeight') ?: '1600'), '--offlineDeveloperMode'
+                if (project.hasProperty('quickPlayWorld')) {
+                    programArgs '--quickPlaySingleplayer', project.property('quickPlayWorld').toString()
+                }
+            }
+            if (project.hasProperty('clientSmoke')) {
+                vmArg '-Dmcvulkanrt.verifyMixins=true'
+                programArgs '--width', '960', '--height', '540', '--offlineDeveloperMode'
+            }
+        }
+    }
+}
+
+fabricApi.configureTests {
+    createSourceSet = true
+    modId = 'mcvulkanrt-tests'
+    enableGameTests = false
+    enableClientGameTests = true
+    clearRunDirectory = false
+}
+loom.runs.configureEach {
+    if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
+    if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
+    if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
+    if (name == 'clientGameTest') {
+        vmArg '-Xmx3G'
+        if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
+        for (flag in ['acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','lightBrightnessTest','movementOnly','rtOnly']) {
+            if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
+        }
+        for (propertyName in ['acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
+            if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
+        }
+        if (project.hasProperty('acceptanceSuite')) {
+            vmArg '-Dmcvulkanrt.benchmarkWidth=' + (project.findProperty('benchmarkWidth') ?: '2560')
+            vmArg '-Dmcvulkanrt.benchmarkHeight=' + (project.findProperty('benchmarkHeight') ?: '1600')
+        }
+        programArgs '--width', project.hasProperty('benchmarkResizeControl') ? '960' : (project.findProperty('benchmarkWidth') ?: '960'),
+                '--height', project.hasProperty('benchmarkResizeControl') ? '540' : (project.findProperty('benchmarkHeight') ?: '540'),
+                '--offlineDeveloperMode', '--graphicsBackend', (project.findProperty('mcBackend') ?: 'OPENGL')
+        if (project.hasProperty('terrainBenchmark') || project.hasProperty('performanceProbe') || project.hasProperty('visibleMotionDemo') || project.hasProperty('motionProbe')) {
+            vmArg '-Dmcvulkanrt.benchmark=true'
+            if (project.hasProperty('visibleMotionDemo')) vmArg '-Dmcvulkanrt.visibleMotionDemo=true'
+            if (project.hasProperty('performanceProbe')) vmArg '-Dmcvulkanrt.performanceProbe=true'
+            if (project.hasProperty('motionProbe')) vmArg '-Dmcvulkanrt.motionProbe=true'
+            vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '960'}"
+            vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '540'}"
+            if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
+            if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
+        }
+        if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
+        if (project.hasProperty('localLightTest')) vmArg '-Dmcvulkanrt.localLightTest=true'
+        if (project.hasProperty('v4LightTest')) vmArg '-Dmcvulkanrt.v4LightTest=true'
+        if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
+        if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
+        if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
+        if (project.hasProperty('nativeResizeControl')) {
+            vmArg '-Dmcvulkanrt.nativeResizeControl=true'
+            vmArg '-Dmcvulkanrt.disabled=true'
+        }
+        if (project.hasProperty('jfrProfile')) {
+            vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
+        }
+    }
 }
 
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings files('gradle/mappings/minecraft-26.2-empty-named.jar')
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-    // G3 uses the public Maven Central 3.1.14 contract exclusively.
-    // G1/G2 remain API-neutral; only the isolated renderer package imports these types.
-    compileOnly "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
-    testImplementation "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
-    testImplementation "top.ceroxe.rt:renderer-core:${project.rt_renderer_version}"
-    testRuntimeOnly "top.ceroxe.rt:renderer-nvidia:${project.rt_renderer_version}"
-    include "top.ceroxe.rt:renderer-api:${project.rt_renderer_version}"
-    include "top.ceroxe.rt:renderer-core:${project.rt_renderer_version}"
-    include "top.ceroxe.rt:renderer-nvidia:${project.rt_renderer_version}"
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    implementation('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    // Compile the project-owned API5 backend mixins; runtime/artifact versions stay unchanged.
+    compileOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    runtimeOnly('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
+    // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
+    // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
+    include('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 java {
-    toolchain { languageVersion = JavaLanguageVersion.of(project.java_version as int) }
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
     withSourcesJar()
 }
-
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.release = project.java_version as int
-    options.compilerArgs.addAll(['-Xlint:deprecation', '-Xlint:unchecked'])
+    options.release = 25
 }
-
-def nativeRuntimeJvmArgs = ['--enable-native-access=ALL-UNNAMED', '--sun-misc-unsafe-memory-access=allow']
-tasks.withType(JavaExec).configureEach { jvmArgs nativeRuntimeJvmArgs }
-tasks.withType(Test).configureEach { jvmArgs nativeRuntimeJvmArgs }
-
-def buildRevision = providers.exec {
-    commandLine 'git', 'rev-parse', '--verify', '--short=12', 'HEAD'
-    ignoreExitValue = true
-}.standardOutput.asText.map { output ->
-    def revision = output.trim()
-    revision.isEmpty() ? 'unknown' : revision
-}.getOrElse('unknown')
-
-def resourceProperties = [
-        version             : project.version,
-        mod_id              : project.mod_id,
-        mod_name            : project.mod_name,
-        minecraft           : project.minecraft_version,
-        loader_version      : project.loader_version,
-        java_version        : project.java_version,
-        build_revision      : buildRevision,
-        build_epoch_millis  : System.currentTimeMillis().toString()
-].asImmutable()
-
-tasks.withType(ProcessResources).configureEach {
-    filteringCharset = 'UTF-8'
-    inputs.properties(resourceProperties)
-    filesMatching(['fabric.mod.json', 'mcvulkanrt-build.properties']) {
-        expand(resourceProperties)
-    }
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand version: project.version }
 }
-
-tasks.named('test') { failOnNoDiscoveredTests = false }
-
-tasks.register('borrowedCaptureArchitectureSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies synchronous borrowed-capture ownership and fail-closed invariants.'
-    dependsOn tasks.named('testClasses')
+test {
+    maxHeapSize = '512m'
+    useJUnitPlatform { excludeTags 'native' }
+}
+tasks.register('nativeSmoke', Test) {
+    description = 'Exercise the published renderer with the Minecraft runtime libraries.'
+    testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.capture.BorrowedCaptureArchitectureSelfTest'
+    maxHeapSize = '768m'
+    useJUnitPlatform { includeTags 'native' }
+    testLogging { events 'passed', 'failed'; showStandardStreams = true }
 }
 
-tasks.register('mixinTargetBytecodeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies CFR physical terminal targets and their bytecode descriptors.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.capture.MixinTargetBytecodeSelfTest'
-}
-
-tasks.register('semanticPackageSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies G2 bounded package, lease, replay, and frame-fact contracts.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.semantic.SemanticPackageSelfTest'
-}
-
-tasks.register('s3PackagePreviewSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies the optional package-only S3 browser preview runtime.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.s3.S3PackagePreviewSelfTest'
-}
-
-tasks.register('g3PackageProjectionSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies that G3 rejects incomplete G2 packages at its package-only boundary.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.RendererApiPackageProjectionSelfTest'
-}
-
-tasks.register('g3Stage1SingleTriangleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies the package-only G3 stage 1 single-triangle scene contract.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3Stage1SingleTriangleSelfTest'
-}
-
-tasks.named('check') { dependsOn tasks.named('g3Stage1SingleTriangleSelfTest') }
-
-tasks.register('g3RetainedSceneSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies retained BLAS/TLAS identity and rollback lifecycle.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3RetainedSceneSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3RetainedSceneSelfTest') }
-
-tasks.register('g3MultiGeometryAbiSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies multi-geometry BLAS metadata and shader-index ABI.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryAbiSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3MultiGeometryAbiSelfTest') }
-
-tasks.register('g3MultiGeometryApiNativeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the optional hardware stage-4 multi-geometry RTAPI execution gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryApiNativeSelfTest'
-}
-
-tasks.register('g3GenerationLifecycleApiNativeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the optional hardware stage-5 AS dependency retirement gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3MultiGeometryApiNativeSelfTest'
-    systemProperty 'mcvulkanrt.g3.stage5.native', 'true'
-}
-
-tasks.register('g3GenerationLifecycleSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies evidence-gated resource generation retirement and rollback.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3GenerationLifecycleSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3GenerationLifecycleSelfTest') }
-
-tasks.register('g3FullDrawPackageAdmissionSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies bounded stage-6 full-draw package admission from the G2 source.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawPackageAdmissionSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3FullDrawPackageAdmissionSelfTest') }
-
-tasks.register('g3FullDrawBatchNativeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the optional hardware stage-6 bounded full-draw batch gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawBatchNativeSelfTest'
-}
-
-tasks.register('g3FullDrawTraceNativeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the optional hardware stage-6 bounded TLAS/trace/output gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3FullDrawTraceNativeSelfTest'
-}
-
-tasks.register('g3ProceduralGraphicsApiNativeSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Runs the optional hardware gate for generic vertexless procedural graphics.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3ProceduralGraphicsApiNativeSelfTest'
-}
-
-tasks.register('g3ExecutionEvidenceSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies the fail-closed RendererAPI execution evidence gate.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3ExecutionEvidenceSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3ExecutionEvidenceSelfTest') }
-
-tasks.register('g3PreflightSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Verifies the offline, deterministic G3 preflight gate used before smoke.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3PreflightSelfTest'
-}
-tasks.named('check') { dependsOn tasks.named('g3PreflightSelfTest') }
-
-tasks.register('g3PreflightPublication', JavaExec) {
-    group = 'verification'
-    description = 'Runs the real publication preflight used before a G3 smoke launch.'
-    dependsOn tasks.named('testClasses')
-    classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'top.ceroxe.mcvulkanrt.renderer.G3PreflightCli'
-    def publicationPath = providers.gradleProperty('publicationPath')
-    doFirst {
-        if (!publicationPath.isPresent() || publicationPath.get().isBlank()) {
-            throw new GradleException('publicationPath is required')
-        }
-        args publicationPath.get()
-    }
-}
-
-tasks.register('verifyBorrowedCaptureSources') {
-    group = 'verification'
-    description = 'Verifies G1 physical coverage and rejects deferred/copying capture mechanisms.'
-    inputs.files(fileTree('src/main/java'))
-    doLast {
-        def encoderMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.java').getText('UTF-8')
-        def commandEncoderMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTCommandEncoderMixin.java').getText('UTF-8')
-        def requiredTargets = [
-                ['method = "createRenderPass"', 1],
-                ['method = "clearColorTexture"', 1],
-                ['method = "clearColorAndDepthTextures(', 2],
-                ['method = "clearDepthTexture"', 1],
-                ['method = "writeToBuffer"', 1],
-                ['method = "copyToBuffer"', 1],
-                ['method = "writeToTexture"', 1],
-                ['method = "copyBufferToTexture"', 1],
-                ['method = "copyTextureToBuffer(', 1],
-                ['method = "copyTextureToTexture"', 1],
-                ['method = "presentTexture"', 1],
-                ['method = "drawFromBuffers"', 1],
-                ['method = "executeDraw"', 1],
-                ['method = "executeDraws"', 1],
-                ['method = "executeDrawIndirect"', 1],
-                ['method = "lambda$executeDrawMultiple$0"', 1],
-                ['method = "submitRenderPass"', 1],
-                ['method = "createFence"', 1],
-                ['method = "awaitSubmit"', 1],
-                ['method = "submit"', 1]
-        ]
-        requiredTargets.each { target ->
-            def actual = encoderMixin.count(target[0])
-            if (actual != target[1]) {
-                throw new GradleException("Physical capture target mismatch: token=${target[0]}, expected=${target[1]}, actual=${actual}")
-            }
-        }
-        def nativeImageDescriptor = 'method = "writeToTexture(Lcom/mojang/blaze3d/textures/GpuTexture;Lcom/mojang/blaze3d/platform/NativeImage;IIII)V"'
-        if (commandEncoderMixin.count(nativeImageDescriptor) != 2) {
-            throw new GradleException('NativeImage texture capture must cover HEAD and RETURN of the physical overload')
-        }
-        def nativeImageCaptureStart = commandEncoderMixin.indexOf(nativeImageDescriptor)
-        def nativeImageCaptureEnd = commandEncoderMixin.indexOf('@Inject', nativeImageCaptureStart + 1)
-        if (nativeImageCaptureEnd < 0) nativeImageCaptureEnd = commandEncoderMixin.length()
-        def nativeImageCaptureBlock = commandEncoderMixin.substring(nativeImageCaptureStart, nativeImageCaptureEnd)
-        if (nativeImageCaptureBlock.count('@At("HEAD")') != 1) {
-            throw new GradleException('NativeImage texture capture must be installed at the physical overload entry')
-        }
-        if (!encoderMixin.contains('BorrowedCaptureRuntime.get().submitted(currentSubmitIndex - 1L);')) {
-            throw new GradleException('G1 terminal submit publication is missing')
-        }
-        def deviceMixin = file('src/main/java/top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.java').getText('UTF-8')
-        if (deviceMixin.count('method = "compilePipeline"') != 1
-                || deviceMixin.count('method = "compileShader"') != 1
-                || deviceMixin.count('method = "clearPipelineCache"') != 1) {
-            throw new GradleException('Pipeline executable capture target mismatch')
-        }
-        def captureSourceFiles = []
-        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/capture').matching { include '**/*.java' }.files)
-        captureSourceFiles.addAll(fileTree('src/main/java/top/ceroxe/mcvulkanrt/mixin').matching {
-            include '**/*.java'
-            // G3 host-boundary hooks are intentionally absent through stage 5.
-        }.files)
-        def captureSources = captureSourceFiles.collect { it.getText('UTF-8') }.join('\n')
-        [
-                'System.arraycopy', 'Arrays.copyOf', 'ByteBuffer.allocate', 'MemoryUtil.memAlloc',
-                'CompletableFuture', 'ExecutorService', 'BlockingQueue', 'ConcurrentLinkedQueue',
-                'new Thread(', 'RendererApiRuntime', 'RtCaptureCoordinator'
-        ].each { token ->
-            if (captureSources.contains(token)) {
-                throw new GradleException("G1 source contains forbidden mechanism or removed phase type: ${token}")
-            }
-        }
-        def targetPackageMixins = fileTree('src/main/java/com/mojang').matching { include '**/MCVulkanRT*.java' }.files
-        if (!targetPackageMixins.isEmpty()) throw new GradleException("Mixin sources must not occupy a Minecraft target package: ${targetPackageMixins}")
-        logger.lifecycle("BORROWED_CAPTURE_SOURCES_VERIFIED physicalTargets=${requiredTargets.size()} forbiddenHits=0")
-    }
-}
-
-tasks.register('verifyCaptureCandidate') {
-    group = 'verification'
-    description = 'Checks that the remapped candidate contains the complete G1/G2 relay and pre-runtime G3 stage gates.'
-    dependsOn tasks.named('remapJar')
-    doLast {
-        def candidate = tasks.named('remapJar').get().archiveFile.get().asFile
-        def archive = new java.util.zip.ZipFile(candidate)
-        try {
-            def required = [
-                    'fabric.mod.json', 'mcvulkanrt.mixins.json', 'mcvulkanrt.buffers.mixins.json',
-                    'top/ceroxe/mcvulkanrt/MCVulkanRTClient.class',
-                    'top/ceroxe/mcvulkanrt/capture/BorrowedCaptureRuntime.class',
-                    'top/ceroxe/mcvulkanrt/capture/BorrowedSubmissionObserver.class',
-                    'top/ceroxe/mcvulkanrt/capture/CaptureSurface.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlCommandEncoderMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTCommandEncoderMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlDeviceMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlProgramMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlRenderPassMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlPersistentTransientMemoryMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlFallbackTransientMemoryMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlBufferDirectMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlFenceMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlQueryPoolMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlSamplerMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTGlTextureViewMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTTextureBindingMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTLevelRendererMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/opengl/MCVulkanRTFogRendererMixin.class',
-                    'top/ceroxe/mcvulkanrt/mixin/buffers/MCVulkanRTMappedViewMixin.class',
-                    'top/ceroxe/mcvulkanrt/bridge/SemanticCaptureCoordinator.class',
-                    'top/ceroxe/mcvulkanrt/semantic/SemanticFramePackage.class',
-                    'top/ceroxe/mcvulkanrt/semantic/SemanticEventArena.class',
-                    'top/ceroxe/mcvulkanrt/semantic/NativeReadLease.class',
-                    'top/ceroxe/mcvulkanrt/renderer/G3Stage1SingleTriangle.class',
-                    'top/ceroxe/mcvulkanrt/renderer/G3RetainedScene.class',
-                    'top/ceroxe/mcvulkanrt/renderer/G3MultiGeometryAbi.class',
-            ]
-            required.each { path ->
-                if (archive.getEntry(path) == null) throw new GradleException("G1 candidate is missing ${path}")
-            }
-            def forbidden = archive.entries().find { entry ->
-                        entry.name.startsWith('top/ceroxe/mcvulkanrt/legacy/')
-                        || entry.name.startsWith('mcvulkanrt/legacy-rtpack/')
-            }
-            if (forbidden != null) throw new GradleException("Candidate contains removed legacy entry ${forbidden.name}")
-            def targetPackageMixin = archive.entries().find { entry -> entry.name.startsWith('com/mojang/') && entry.name.contains('MCVulkanRT') }
-            if (targetPackageMixin != null) throw new GradleException("Capture candidate places a mixin in a Minecraft target package: ${targetPackageMixin.name}")
-        } finally {
-            archive.close()
-        }
-        logger.lifecycle("G1_G2_CAPTURE_CANDIDATE_VERIFIED path=${candidate} bytes=${candidate.length()}")
-    }
-}
-
-tasks.register('captureAuditCheck') {
-    group = 'verification'
-    description = 'Runs all G1 host-side submission-capture mechanical gates before Minecraft smoke.'
-    dependsOn tasks.named('borrowedCaptureArchitectureSelfTest')
-    dependsOn tasks.named('mixinTargetBytecodeSelfTest')
-    dependsOn tasks.named('verifyBorrowedCaptureSources')
-    dependsOn tasks.named('verifyCaptureCandidate')
-}
-
-tasks.named('check') { dependsOn tasks.named('captureAuditCheck') }
-tasks.named('check') { dependsOn tasks.named('semanticPackageSelfTest') }
+apply from: 'tools/acceptance-launch.gradle'

@@ -1,24 +1,68 @@
 package top.ceroxe.mcvulkanrt;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import top.ceroxe.mcvulkanrt.capture.BorrowedCaptureRuntime;
-import top.ceroxe.mcvulkanrt.bridge.SemanticCaptureCoordinator;
-import top.ceroxe.mcvulkanrt.renderer.G3PackageRuntime;
+import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
-/** Installs the synchronous terminal relay before Minecraft creates its first GPU device. */
 public final class MCVulkanRTClient implements ClientModInitializer {
-    private static final Logger LOGGER = LoggerFactory.getLogger("MCVulkanRT/Client");
+    public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
 
-    @Override
-    public void onInitializeClient() {
-        // G2 must receive the first G1 event, so install its observer before
-        // the relay reports itself or Minecraft creates a device.
-        SemanticCaptureCoordinator.install();
-        BorrowedCaptureRuntime.install();
-        G3PackageRuntime.install();
-        LOGGER.info("G1/G2 terminal capture initialized; mode={}",
-                BorrowedCaptureRuntime.highObservationEnabled() ? "high-observation" : "ordinary");
+    @Override public void onInitializeClient() {
+        TerrainBridge.install(new TerrainRenderer());
+        // The RT status HUD is user-controlled through a standard rebindable key.
+        StatusHud.register();
+        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+            TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
+        }));
+        if (Boolean.getBoolean("mcvulkanrt.manualProbe")) {
+            int[] ticks = {0};
+            ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                if (client.player == null || ++ticks[0] % 100 != 0) return;
+                var target = client.gameRenderer.mainRenderTarget();
+                var terrain = TerrainBridge.snapshot();
+                long sourceBytes = terrain == null ? 0 : terrain.sections().stream()
+                        .mapToLong(section -> section.mesh().ownedArrayBytes()).sum();
+                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}, particleLights={}, layerLights={}, rejectedLights={}",
+                        client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot(),
+                        client.player.getXRot(), client.mouseHandler.isMouseGrabbed(),
+                        client.gui.screen() == null ? "game" : client.gui.screen().getClass().getSimpleName(), client.isPaused(),
+                        target.width, target.height, RenderStatus.current().mode(), sourceBytes / 1048576,
+                        (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576,
+                        FrameTimings.current(), top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.index().sourceCount(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.particleSources(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.layerSources(),
+                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.rejectedSources());
+            });
+        }
+        if (Boolean.getBoolean("mcvulkanrt.verifyMixins")) {
+            ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+                try {
+                    for (String target : new String[]{
+                            "net.minecraft.client.renderer.chunk.CompiledSectionMesh",
+                            "net.minecraft.client.renderer.chunk.ChunkSectionsToRender",
+                            "net.minecraft.client.renderer.LevelRenderer",
+                            "net.minecraft.client.renderer.GameRenderer"}) {
+                        Class.forName(target, false, getClass().getClassLoader());
+                    }
+                    if (!top.ceroxe.mcvulkanrt.bridge.CompiledTerrain.class.isAssignableFrom(
+                            net.minecraft.client.renderer.chunk.CompiledSectionMesh.class)) {
+                        throw new IllegalStateException("Terrain mixin was not applied");
+                    }
+                    LOG.info("MCVULKANRT_MIXIN_SMOKE_OK: all four targets transformed in real Fabric client");
+                } catch (ClassNotFoundException failure) { throw new IllegalStateException(failure); }
+                finally { client.stop(); }
+            });
+        }
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
+                com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
+        LOG.info("MCVulkanRT: native Minecraft controls with colored hardware-RT terrain direct light (Minecraft 26.2)");
     }
 }
