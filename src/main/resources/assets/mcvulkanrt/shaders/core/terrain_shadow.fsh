@@ -6,7 +6,7 @@ in vec2 texCoord;
 out vec4 fragColor;
 vec3 decodeGain(vec3 encoded) {
     vec3 code=encoded*255.0;
-    return mix(code/128.0,exp2((code-128.0)/32.0),greaterThan(code,vec3(128.0)));
+    return mix(code/128.0,exp2((code-128.0)*(log2(255.0)/127.0)),greaterThan(code,vec3(128.0)));
 }
 void main() {
     // Minecraft uses reverse depth: untouched sky has zero depth.

@@ -1,6 +1,16 @@
-# MCVulkanRT 0.4.0
+# MCVulkanRT 1.0.0
 
 Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形增加彩色硬件光追直接光与遮挡。
+
+## 1.0.0 正式版范围
+
+保留本轮验收的非介质光追改动：原版发光来源采集、地形/玩家/实体投影、屏外遮挡候选与原生编译调度、动画纹理及法线一致性、原生 lightmap 响应，以及减少重复资产上传的缓存和交付优化。原版继续负责纹理、几何绘制、相机、输入和玩法；本模组增加光追直接光与遮挡，不加入介质、反射、折射、GI 或路径追踪。光源颜色从原生资源和渲染状态提取，其中颜色与强度转换仍有近似，不能称为物理完整光输运。
+
+正式安装不接管玩家输入，不修改游戏模式、移动速度、FOV、帧率/VSync、世界时间/天气、物品或存档规则。保留可控的光追状态 HUD，默认显示；按 **H** 显隐，可在游戏的按键设置里重绑定。可用 `-Dmcvulkanrt.hideHud=true` 默认隐藏，之后仍可通过按键开启。阶段计时和详细日志默认关闭。自动飞行、摇头、受控世界、窗口几何/鼠标回调修复和深度人工诊断只属于独立的 gametest，均不打入正式 JAR。
+
+成品：`build/libs/mcvulkanrt-1.0.0.jar`。依赖的 renderer-api、renderer-core、renderer-nvidia 全部保持 **5.0.0**，不修改独立 API 仓库或其产物。发布核对见 [docs/release-1.0.0.md](docs/release-1.0.0.md)。
+
+下文的 0.4.0、第三版与第二版段落是历史记录；其功能边界及性能数字不代表 1.0.0 的重新测量。
 
 ## 第四版：彩色直接光（等待人眼验收）
 
@@ -110,7 +120,7 @@ gradlew.bat runClient -PmanualPlay -PlowLatencyGc
 gradlew.bat runClient -PmanualPlay
 ```
 
-将 `build/libs/mcvulkanrt-0.4.0.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
+将 `build/libs/mcvulkanrt-1.0.0.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
 
 需要测试 MC Vulkan 显示时可以加 `-PmcBackend=VULKAN`。本机该后端在 RT 从未开启的对照中仍出现窗口切换后的 `VK_ERROR_DEVICE_LOST`；0.3.1 推荐 OpenGL 显示以避开这条已知失败路径，硬件 RT 本身不受这个选择影响。
 

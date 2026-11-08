@@ -21,7 +21,7 @@ abstract class CompiledTerrainMixin implements CompiledTerrain {
         try {
             var copies = new EnumMap<ChunkSectionLayer, TerrainMesh>(ChunkSectionLayer.class);
             results.renderedLayers.forEach((layer, mesh) -> {
-                if (!layer.translucent()) copies.put(layer, TerrainMesh.copy(mesh, layer == ChunkSectionLayer.CUTOUT));
+                if (!layer.translucent()) copies.put(layer, TerrainMesh.copy(mesh, layer));
             });
             mcvulkanrt$meshes = Map.copyOf(copies);
             mcvulkanrt$complete = true;

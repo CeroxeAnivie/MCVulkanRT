@@ -5,6 +5,28 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DynamicLightBufferTest {
+    @Test void visualPowerChangesRgbWithoutShrinkingReachAndInvalidatesExactReuse() {
+        var lights=new DynamicLightBuffer();
+        assertTrue(lights.addObserved(this,1,2,3,15,0xff8000,.08f,.25f));
+        var first=lights.finish(null);var bytes=first.bytes();
+        for(int bucket=0;bucket<=bytes.getInt(4);bucket++) {
+            int record=(16+bucket*8)*4;
+            if(bytes.getInt(record+16)==0)continue;
+            int source=bytes.getInt(record+12)*4;
+            assertEquals(15,bytes.getFloat(source+12));
+            assertEquals(.25f,bytes.getFloat(source+16));
+            assertEquals(.25f*128/255,bytes.getFloat(source+20),.000001);
+            assertEquals(.08f,bytes.getFloat(source+28));
+        }
+        lights.begin();lights.addObserved(this,1,2,3,15,0xff8000,.08f,.25f);
+        assertSame(first,lights.finish(null));
+        lights.begin();lights.addObserved(this,1,2,3,15,0xff8000,.08f,.5f);
+        assertNotSame(first,lights.finish(null));
+        lights.begin();assertFalse(lights.addObserved(this,1,2,3,15,0xff8000,.08f,0));
+        assertEquals(0,lights.sourceCount());
+        assertFalse(lights.addObserved(this,1,2,3,15,0xff8000,.08f,Float.NaN));
+        assertEquals(1,lights.rejectedSources());
+    }
     @Test void exactPositionsColorsDenseBucketsAndLifecycleArePreserved() {
         var lights=new DynamicLightBuffer();
         lights.add(-16.25,-.125,31.75,13.5f,0x12abfe,.125f);

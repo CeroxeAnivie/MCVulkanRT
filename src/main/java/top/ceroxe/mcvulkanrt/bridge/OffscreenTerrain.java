@@ -1,0 +1,550 @@
+package top.ceroxe.mcvulkanrt.bridge;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.RotatingSectionStorage;
+import net.minecraft.client.SectionUpdateTracker;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.SectionPos;
+import net.minecraft.client.renderer.chunk.SectionMesh;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
+
+/** Native mesh update index; never scans the whole ViewArea on an ordinary frame. */
+public final class OffscreenTerrain {
+    private static volatile RotatingSectionStorage<RenderSection> owner;
+    private static volatile long lastStorageMoveNanos;
+    private static final IdentityHashMap<RenderSection,Entry> slots=new IdentityHashMap<>();
+    private static final Long2ObjectOpenHashMap<Entry> nodes=new Long2ObjectOpenHashMap<>();
+    private static final Long2ObjectOpenHashMap<ArrayList<Entry>> columns=new Long2ObjectOpenHashMap<>();
+    private static final LongOpenHashSet changedColumns=new LongOpenHashSet();
+    private static final ArrayList<Entry> compilePending=new ArrayList<>();
+    private static final ConcurrentLinkedQueue<DirtySection> sourceChanges=new ConcurrentLinkedQueue<>();
+    private static final IdentityHashMap<RenderSection,Boolean> compileVisible=new IdentityHashMap<>();
+    private static final Long2ObjectOpenHashMap<ColumnReadiness> columnReadiness=new Long2ObjectOpenHashMap<>();
+    private static ClientLevel ownerLevel;
+    private static SectionUpdateTracker compileTracker;
+    private static long compileSubmissions,compileSourceChecks,compileColumnChecks,compileNeighborChecks;
+    private static RenderSection[] previousCompileVisible=new RenderSection[0];
+    private static int waitingLoaded,waitingNeighbors,waitingVisible;
+    private static final TerrainMesh[] NO_MESHES=new TerrainMesh[0];
+    private static final ShadowCasterVolume.Box[] NO_BOUNDS=new ShadowCasterVolume.Box[0];
+    private static final ShadowCasterVolume.Certificate[] NO_PROOFS=new ShadowCasterVolume.Certificate[0];
+    private static final ArrayList<Entry> compiled=new ArrayList<>();
+    private static final Long2ObjectOpenHashMap<CasterColumn> casterColumnsByNode=new Long2ObjectOpenHashMap<>();
+    private static final ArrayList<CasterColumn> casterColumns=new ArrayList<>();
+    private static final ArrayList<CasterColumn> casterIndexDirty=new ArrayList<>();
+    private static final LongOpenHashSet casterIndexRemoved=new LongOpenHashSet();
+    private static ShadowCasterVolume.CasterIndex casterIndex=new ShadowCasterVolume.CasterIndex();
+    private static final ConcurrentLinkedQueue<RenderSection> dirty=new ConcurrentLinkedQueue<>();
+    private static final IdentityHashMap<RenderSection,Boolean> updates=new IdentityHashMap<>();
+    private static final LongOpenHashSet selected=new LongOpenHashSet();
+    private static final LongOpenHashSet workingSelected=new LongOpenHashSet();
+    private static final Long2ObjectOpenHashMap<TerrainFrame.Section> receiverSelection=new Long2ObjectOpenHashMap<>();
+    private static final ArrayList<TerrainFrame.Section> extras=new ArrayList<>();
+    private static long[] previousIds=new long[0];
+    private static int[] previousOrigins=new int[0];
+    private static int previousSize=-1;
+    private static long revision,casterRevision,cachedRevision=-1,rebuilds,drained,receiverRebuilds,casterColumnQueries,receiverLeavesChanged;
+    private static int candidateMeshes;
+    private static int incompleteSlots;
+    private static long rebuildNanos;
+    private static long reportedDirectionChanges;
+    private static final boolean AUDIT=Boolean.getBoolean("mcvulkanrt.cacheAudit");
+    private static ShadowCasterVolume.Direction sun=new ShadowCasterVolume.Direction(0,0,0,true);
+    private static ShadowCasterVolume.Direction moon=new ShadowCasterVolume.Direction(0,0,0,true);
+    private static ShadowCasterVolume.Direction cachedSun,cachedMoon;
+    private static ShadowCasterVolume receiverVolume;
+    private static boolean selectionReady;
+    private OffscreenTerrain() {}
+
+    public static void own(RotatingSectionStorage<RenderSection> sections) {
+        owner=null;clear();
+        ownerLevel=Minecraft.getInstance().level;
+        // One initial enumeration per native ViewArea, not once per frame.
+        sections.forEach(section->{var entry=new Entry(section);slots.put(section,entry);refresh(entry);});
+        owner=sections;revision++;
+    }
+    public static void release(RotatingSectionStorage<RenderSection> sections) {
+        if(owner==sections){
+            if(AUDIT)top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("OFFSCREEN_INDEX: {}",statistics());
+            owner=null;clear();
+        }
+    }
+    /** Can be called by native upload workers; all indexing still happens on the render thread. */
+    public static void changed(RenderSection section) { if(owner!=null)dirty.add(section); }
+    /** ViewArea slot rotation is spatial motion, not a change of camera yaw/pitch. */
+    public static void moved(RenderSection section) {
+        if(owner!=null)lastStorageMoveNanos=System.nanoTime();
+        changed(section);
+    }
+    public static boolean stationaryStorage(long now) {
+        return owner!=null&&now-lastStorageMoveNanos>=500_000_000L;
+    }
+    /** Native dirty events wake only their slot; no separate compile task or dirty-state ownership. */
+    public static void sourceChanged(SectionUpdateTracker tracker,int x,int y,int z) {
+        if(owner!=null)sourceChanges.add(new DirtySection(tracker,SectionPos.asLong(x,y,z)));
+    }
+    public static void lighting(double sunX,double sunY,double sunZ,boolean daylight,
+            double moonX,double moonY,double moonZ,boolean moonlight) {
+        selectionReady=false;
+        sun=new ShadowCasterVolume.Direction(sunX,sunY,sunZ,daylight);
+        moon=new ShadowCasterVolume.Direction(moonX,moonY,moonZ,moonlight);
+    }
+    private static void clear() {
+        lastStorageMoveNanos=System.nanoTime();
+        dirty.clear();updates.clear();slots.clear();compiled.clear();selected.clear();extras.clear();
+        workingSelected.clear();receiverSelection.clear();casterColumnsByNode.clear();casterColumns.clear();columnReadiness.clear();
+        casterIndexDirty.clear();casterIndexRemoved.clear();casterIndex=new ShadowCasterVolume.CasterIndex();
+        nodes.clear();columns.clear();changedColumns.clear();compilePending.clear();sourceChanges.clear();compileVisible.clear();
+        ownerLevel=null;compileTracker=null;
+        previousCompileVisible=new RenderSection[0];
+        waitingLoaded=waitingNeighbors=waitingVisible=0;
+        previousSize=-1;cachedRevision=-1;candidateMeshes=0;
+        incompleteSlots=0;
+        receiverVolume=null;selectionReady=false;
+        reportedDirectionChanges=0;
+    }
+    private static void refresh(Entry entry) {
+        SectionMesh mesh=entry.nativeSection.getSectionMesh();
+        long node=entry.nativeSection.getSectionNode();
+        var origin=entry.nativeSection.getRenderOrigin();int x=origin.getX(),y=origin.getY(),z=origin.getZ();
+        if(entry.mesh==mesh&&entry.node==node&&entry.x==x&&entry.y==y&&entry.z==z)return;
+        boolean meshChanged=entry.mesh!=mesh,originChanged=entry.x!=x||entry.y!=y||entry.z!=z;
+        boolean hadGeometry=entry.meshes.length!=0;
+        if(entry.node!=node) {
+            if(nodes.get(entry.node)==entry)nodes.remove(entry.node);
+            moveColumn(entry,column(node));entry.node=node;nodes.put(node,entry);
+        }
+        wake(entry);
+        entry.mesh=mesh;entry.x=x;entry.y=y;entry.z=z;
+        boolean complete=mesh==CompiledSectionMesh.EMPTY||mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete();
+        if(!complete&&!entry.incomplete)incompleteSlots++;
+        else if(complete&&entry.incomplete)incompleteSlots--;
+        entry.incomplete=!complete;
+        if(meshChanged)entry.meshes=mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete()
+                ?terrain.mcvulkanrt$meshes().values().toArray(TerrainMesh[]::new):NO_MESHES;
+        if(meshChanged||originChanged) {
+            entry.bounds=entry.meshes.length==0?NO_BOUNDS:new ShadowCasterVolume.Box[entry.meshes.length];
+            if(entry.meshProofs.length!=entry.meshes.length) {
+                entry.meshProofs=entry.meshes.length==0?NO_PROOFS:new ShadowCasterVolume.Certificate[entry.meshes.length];
+                for(int i=0;i<entry.meshProofs.length;i++)entry.meshProofs[i]=new ShadowCasterVolume.Certificate();
+            }
+            entry.combinedBounds=null;
+            for(int i=0;i<entry.meshes.length;i++) {
+                var bounds=box(entry.meshes[i],x,y,z);entry.bounds[i]=bounds;
+                entry.combinedBounds=entry.combinedBounds==null?bounds:entry.combinedBounds.union(bounds);
+            }
+        }
+        if(entry.meshes.length==0&&entry.index>=0) {
+            int index=entry.index,last=compiled.size()-1;
+            Entry moved=compiled.remove(last);
+            if(index!=last){compiled.set(index,moved);moved.index=index;}
+            entry.index=-1;
+        }else if(entry.meshes.length!=0&&entry.index<0){entry.index=compiled.size();compiled.add(entry);}
+        updateCasterColumn(entry);
+        // Empty/reset slot lifecycle changes do not change any actual caster geometry.
+        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0))casterRevision++;
+        revision++;
+    }
+    private static void updateCasterColumn(Entry entry) {
+        CasterColumn previous=entry.casterColumn,next=null;
+        if(entry.meshes.length!=0) {
+            next=casterColumnsByNode.get(entry.column);
+            if(next==null) {
+                next=new CasterColumn(entry.column);next.index=casterColumns.size();
+                casterColumns.add(next);casterColumnsByNode.put(entry.column,next);
+            }
+        }
+        if(previous!=next) {
+            if(previous!=null) {
+                int last=previous.entries.size()-1;Entry moved=previous.entries.remove(last);
+                if(entry.casterIndex!=last){previous.entries.set(entry.casterIndex,moved);moved.casterIndex=entry.casterIndex;}
+                markCasterDirty(previous);
+                if(previous.entries.isEmpty()) {
+                    int lastColumn=casterColumns.size()-1;CasterColumn movedColumn=casterColumns.remove(lastColumn);
+                    if(previous.index!=lastColumn){casterColumns.set(previous.index,movedColumn);movedColumn.index=previous.index;}
+                    casterColumnsByNode.remove(previous.node);
+                    previous.index=-1;casterIndexRemoved.add(previous.node);
+                }
+            }
+            entry.casterColumn=next;entry.casterIndex=-1;
+            if(next!=null){entry.casterIndex=next.entries.size();next.entries.add(entry);}
+        }
+        if(next!=null)markCasterDirty(next);
+    }
+    private static void markCasterDirty(CasterColumn column) {
+        column.dirty=true;column.resultsDirty=true;
+        if(!column.indexDirty){column.indexDirty=true;casterIndexDirty.add(column);}
+    }
+    private static long syncCasterIndex() {
+        long operations=0;
+        for(var iterator=casterIndexRemoved.iterator();iterator.hasNext();){casterIndex.remove(iterator.nextLong());operations++;}
+        casterIndexRemoved.clear();
+        for(var column:casterIndexDirty) {
+            column.indexDirty=false;
+            if(column.index>=0&&!column.entries.isEmpty()){column.scope=casterIndex.put(column.node,column.bounds());operations++;}
+        }
+        casterIndexDirty.clear();return operations;
+    }
+    private static void drain() {
+        RenderSection section;while((section=dirty.poll())!=null)updates.put(section,Boolean.TRUE);
+        for(var changed:updates.keySet()) {var entry=slots.get(changed);if(entry!=null){refresh(entry);drained++;}}
+        updates.clear();
+    }
+    private static void wake(Entry entry) {
+        if(entry.waitReason==1)waitingLoaded--;else if(entry.waitReason==2)waitingNeighbors--;else if(entry.waitReason==3)waitingVisible--;
+        entry.waitReason=0;
+        if(entry.pendingIndex<0){entry.pendingIndex=compilePending.size();compilePending.add(entry);}
+    }
+    private static void sleep(Entry entry) {
+        int index=entry.pendingIndex,last=compilePending.size()-1;
+        Entry moved=compilePending.remove(last);
+        if(index!=last){compilePending.set(index,moved);moved.pendingIndex=index;}
+        entry.pendingIndex=-1;
+    }
+    private static void waitFor(Entry entry,int reason) {
+        sleep(entry);entry.waitReason=reason;
+        if(reason==1)waitingLoaded++;else if(reason==2)waitingNeighbors++;else if(reason==3)waitingVisible++;
+    }
+    private static long column(long node) {return SectionPos.asLong(SectionPos.x(node),0,SectionPos.z(node));}
+    private static void moveColumn(Entry entry,long nextColumn) {
+        if(entry.columnIndex>=0) {
+            var previous=columns.get(entry.column);int last=previous.size()-1;var moved=previous.remove(last);
+            if(entry.columnIndex!=last){previous.set(entry.columnIndex,moved);moved.columnIndex=entry.columnIndex;}
+            if(previous.isEmpty())columns.remove(entry.column);
+        }
+        var next=columns.get(nextColumn);
+        if(next==null){next=new ArrayList<>();columns.put(nextColumn,next);}
+        entry.column=nextColumn;entry.columnIndex=next.size();next.add(entry);
+    }
+    /**
+     * Only augments the native extraction candidate list. MC still owns region snapshots, native
+     * neighbor checks, setNotDirty, scheduling, cancellation and mesh publication. Unknown new
+     * geometry has no sound finite AABB: it is conservatively a possible caster until compiled.
+     */
+    public static ObjectArrayList<RenderSection> compilationCandidates(ObjectArrayList<RenderSection> visible,
+            ClientLevel level,SectionUpdateTracker tracker) {
+        long start=ComponentTiming.start(),beforeChecks=compileSourceChecks,beforeSubmissions=compileSubmissions;
+        long beforeColumns=compileColumnChecks,beforeNeighbors=compileNeighborChecks;
+        try{return collectCompilationCandidates(visible,level,tracker);}
+        finally {
+            // Include the per-extraction scratch cleanup in the same module timing boundary.
+            columnReadiness.clear();
+            ComponentTiming.end("offscreen.schedule",start);
+            ComponentTiming.count("offscreen.sourceChecks",compileSourceChecks-beforeChecks);
+            ComponentTiming.count("offscreen.compileCandidates",compileSubmissions-beforeSubmissions);
+            ComponentTiming.count("offscreen.sourceColumns",compileColumnChecks-beforeColumns);
+            ComponentTiming.count("offscreen.neighborColumns",compileNeighborChecks-beforeNeighbors);
+        }
+    }
+    private static ObjectArrayList<RenderSection> collectCompilationCandidates(ObjectArrayList<RenderSection> visible,
+            ClientLevel level,SectionUpdateTracker tracker) {
+        if(owner==null||level==null||level!=ownerLevel||tracker==null)return visible;
+        long phase=ComponentTiming.start();drain();ComponentTiming.end("offscreen.scheduleDrain",phase);
+        phase=ComponentTiming.start();
+        if(compileTracker!=tracker) {
+            compileTracker=tracker;
+            for(var entry:slots.values())wake(entry);
+        }
+        DirtySection changed;
+        while((changed=sourceChanges.poll())!=null)if(changed.tracker==tracker) {
+            var entry=nodes.get(changed.node);if(entry!=null)wake(entry);
+            changedColumns.add(column(changed.node));
+        }
+        // Native readiness is column-wide. Only a changed column's eight neighbors can unlock;
+        // many per-y native dirty notices collapse to one column event in this extraction.
+        long wakeColumns=0,wakeSlots=0;
+        for(var iterator=changedColumns.iterator();iterator.hasNext()&&(waitingLoaded!=0||waitingNeighbors!=0);) {
+            long changedColumn=iterator.nextLong();int x=SectionPos.x(changedColumn),z=SectionPos.z(changedColumn);
+            for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++) {
+                long key=SectionPos.asLong(x+dx,0,z+dz);var nearby=columns.get(key);
+                if(nearby==null)continue;
+                var readiness=columnReadiness.get(key);
+                if(readiness!=null&&readiness.wakeVisited)continue;
+                if(readiness==null){readiness=new ColumnReadiness();columnReadiness.put(key,readiness);}
+                readiness.wakeVisited=true;wakeColumns++;
+                for(var entry:nearby){wakeSlots++;if(entry.waitReason==1||entry.waitReason==2)wake(entry);}
+            }
+        }
+        changedColumns.clear();
+        ComponentTiming.end("offscreen.scheduleEvents",phase);
+        ComponentTiming.count("offscreen.wakeColumns",wakeColumns);ComponentTiming.count("offscreen.wakeSlots",wakeSlots);
+        phase=ComponentTiming.start();
+        if(!sameCompileVisible(visible)) {
+            compileVisible.clear();for(var section:visible)compileVisible.put(section,Boolean.TRUE);
+            for(var section:previousCompileVisible)if(!compileVisible.containsKey(section)) {
+                var entry=slots.get(section);if(entry!=null&&entry.waitReason==3)wake(entry);
+            }
+            previousCompileVisible=visible.toArray(RenderSection[]::new);
+        }
+        ComponentTiming.end("offscreen.scheduleVisible",phase);
+        if(compilePending.isEmpty())return visible;
+        phase=ComponentTiming.start();
+        ObjectArrayList<RenderSection> result=null;
+        for(int i=compilePending.size()-1;i>=0;i--) {
+            var entry=compilePending.get(i);var section=entry.nativeSection;
+            if(section.getSectionNode()!=entry.node){changed(section);sleep(entry);continue;}
+            var state=tracker.getDirtyState(entry.node);
+            if(state==null||!state.isDirty()){sleep(entry);continue;}
+            // Native extraction may still defer a visible UNCOMPILED slot for missing neighbors.
+            // Keep it pending so leaving the visible set cannot lose its future offscreen work.
+            if(compileVisible.containsKey(section)){waitFor(entry,3);continue;}
+            compileSourceChecks++;
+            ColumnReadiness ready=columnReadiness.get(entry.column);
+            if(ready==null){ready=new ColumnReadiness();columnReadiness.put(entry.column,ready);}
+            if(!ready.sourceResolved) {
+                ready.chunk=level.getChunk(SectionPos.x(entry.node),SectionPos.z(entry.node),ChunkStatus.FULL,false);
+                ready.sourceResolved=true;compileColumnChecks++;
+            }
+            var chunk=ready.chunk;
+            if(chunk==null){waitFor(entry,1);continue;}
+            int index=chunk.getSectionIndexFromSectionY(SectionPos.y(entry.node));
+            // Match SectionCopy's native empty path. Debug worlds synthesize blocks from air.
+            if(!level.isDebug()&&(index<0||index>=chunk.getSections().length||chunk.getSection(index).hasOnlyAir())) {
+                sleep(entry);continue;
+            }
+            // MC hasAllNeighbors depends only on x/z FULL chunks and zero-node column lighting.
+            if(ready.neighbors==0){ready.neighbors=(byte)(tracker.hasAllNeighbors(level,entry.node)?2:1);compileNeighborChecks++;}
+            if(ready.neighbors==1){waitFor(entry,2);continue;}
+            if(result==null){result=new ObjectArrayList<>(visible.size()+compilePending.size());result.addAll(visible);}
+            result.add(section);compileSubmissions++;sleep(entry);
+        }
+        ComponentTiming.end("offscreen.scheduleCandidates",phase);
+        return result==null?visible:result;
+    }
+    private static boolean sameCompileVisible(ObjectArrayList<RenderSection> visible) {
+        if(previousCompileVisible.length!=visible.size())return false;
+        for(int i=0;i<visible.size();i++)if(previousCompileVisible[i]!=visible.get(i))return false;
+        return true;
+    }
+    public static void append(List<TerrainFrame.Section> target) {
+        long start=ComponentTiming.start();
+        try{appendCasters(target);}
+        finally{ComponentTiming.end("offscreen.select",start);}
+    }
+    private static void appendCasters(List<TerrainFrame.Section> target) {
+        if(owner==null||target.isEmpty())return;
+        long phase=ComponentTiming.start();drain();ComponentTiming.end("offscreen.nativeDrain",phase);
+        phase=ComponentTiming.start();
+        boolean selectionChanged=!sameSelection(target),lightingChanged=!sun.equals(cachedSun)||!moon.equals(cachedMoon);
+        ComponentTiming.end("offscreen.receiverMatch",phase);
+        boolean receiversChanged=selectionChanged||lightingChanged;
+        phase=ComponentTiming.start();
+        if(selectionChanged)rebuildReceivers(target);
+        else if(lightingChanged) {
+            receiverVolume.directions(sun,moon);cachedSun=sun;cachedMoon=moon;receiverRebuilds++;
+            ComponentTiming.count("offscreen.receiverRebuilds",1);
+            ComponentTiming.count("offscreen.receiverDirectionUpdates",1);
+        }
+        ComponentTiming.end("offscreen.receiverUpdate",phase);
+        if(receiversChanged||casterRevision!=cachedRevision)rebuildExtras();
+        phase=ComponentTiming.start();target.addAll(extras);ComponentTiming.end("offscreen.publish",phase);
+        selectionReady=true;
+    }
+    private static boolean sameSelection(List<TerrainFrame.Section> target) {
+        if(previousSize!=target.size())return false;
+        boolean ordered=true;
+        for(int i=0;i<target.size();i++) {
+            var section=target.get(i);int p=i*3;
+            if(previousIds[i]!=section.mesh().id||previousOrigins[p]!=section.x()
+                    ||previousOrigins[p+1]!=section.y()||previousOrigins[p+2]!=section.z()){ordered=false;break;}
+        }
+        if(ordered)return true;
+        // Native visible traversal order may change without changing a single receiver geometry.
+        // Match every immutable mesh ID and exact origin; never use a probabilistic set hash.
+        if(receiverSelection.size()!=target.size())return false;
+        for(var section:target) {
+            var previous=receiverSelection.get(section.mesh().id);
+            if(previous==null||previous.x()!=section.x()||previous.y()!=section.y()||previous.z()!=section.z())return false;
+        }
+        rememberSelectionOrder(target);
+        return true;
+    }
+    private static void rememberSelectionOrder(List<TerrainFrame.Section> target) {
+        int size=target.size();
+        if(previousIds.length<size){previousIds=new long[size];previousOrigins=new int[size*3];}
+        for(int i=0;i<size;i++) {
+            var section=target.get(i);int p=i*3;
+            previousIds[i]=section.mesh().id;previousOrigins[p]=section.x();
+            previousOrigins[p+1]=section.y();previousOrigins[p+2]=section.z();
+        }
+        previousSize=size;
+    }
+    private static ShadowCasterVolume.Box box(TerrainMesh mesh,int x,int y,int z) {
+        return new ShadowCasterVolume.Box(x+(double)mesh.minX,y+(double)mesh.minY,z+(double)mesh.minZ,
+                x+(double)mesh.maxX,y+(double)mesh.maxY,z+(double)mesh.maxZ);
+    }
+    private static void rebuildReceivers(List<TerrainFrame.Section> target) {
+        if(receiverVolume==null)receiverVolume=new ShadowCasterVolume(sun,moon);
+        else receiverVolume.directions(sun,moon);
+        selected.clear();rememberSelectionOrder(target);long changed=0;
+        for(var section:target)selected.add(section.mesh().id);
+        for(var iterator=receiverSelection.long2ObjectEntrySet().fastIterator();iterator.hasNext();) {
+            var previous=iterator.next();
+            if(!selected.contains(previous.getLongKey())) {
+                receiverVolume.removeReceiver(previous.getLongKey());iterator.remove();changed++;
+            }
+        }
+        for(var section:target) {
+            var previous=receiverSelection.get(section.mesh().id);
+            if(previous==null||previous.x()!=section.x()||previous.y()!=section.y()||previous.z()!=section.z()) {
+                receiverVolume.setReceiver(section.mesh().id,box(section.mesh(),section.x(),section.y(),section.z()));
+                receiverSelection.put(section.mesh().id,section);changed++;
+            }
+        }
+        cachedSun=sun;cachedMoon=moon;receiverRebuilds++;receiverLeavesChanged+=changed;
+        ComponentTiming.count("offscreen.receiverRebuilds",1);
+        ComponentTiming.count("offscreen.receiverGeometryUpdates",1);
+        ComponentTiming.count("offscreen.receiverLeavesChanged",changed);
+    }
+    private static void rebuildExtras() {
+        long started=AUDIT?System.nanoTime():0;
+        long phase=ComponentTiming.start();
+        var volume=receiverVolume;workingSelected.clear();workingSelected.addAll(selected);
+        extras.clear();candidateMeshes=0;long columnQueries=0,columnRejected=0,entryQueries=0,entryRejected=0,meshVisits=0,cacheHits=0,outputVisits=0;
+        ComponentTiming.end("offscreen.casterScratch",phase);
+        long scopeStarted=ComponentTiming.start(),indexOperations=syncCasterIndex(),beforeReverse=casterIndex.nodeVisits();
+        var beforeProof=volume.proofStatistics();volume.beginQueries();
+        try {
+            casterIndex.prepare(volume);
+            ComponentTiming.end("offscreen.changeScope",scopeStarted);
+            phase=ComponentTiming.start();
+            for(var column:casterColumns) {
+                if(!column.resultsDirty&&column.resultOwner==volume&&column.scope.unchangedSince(volume,column.resultEpoch))cacheHits++;
+                else {
+                    column.results.clear();columnQueries++;
+                    if(!volume.mayCast(column.bounds(),column.proof,column.scope))columnRejected++;
+                    else for(var entry:column.entries) {
+                        entryQueries++;
+                        if(!volume.mayCast(entry.combinedBounds,entry.proof,column.scope)){entryRejected++;continue;}
+                        // Cache the exact geometric answer, including current primary meshes.
+                        // Primary membership is filtered only during current-frame publication.
+                        for(int i=0;i<entry.meshes.length;i++) {
+                            var mesh=entry.meshes[i];meshVisits++;candidateMeshes++;
+                            boolean retained=entry.bounds[i].equals(entry.combinedBounds)
+                                    ||volume.mayCast(entry.bounds[i],entry.meshProofs[i],column.scope);
+                            if(retained)column.results.add(mesh.section(entry.x,entry.y,entry.z,-1));
+                        }
+                    }
+                    column.resultsDirty=false;
+                }
+                column.resultOwner=volume;column.resultEpoch=volume.queryEpoch();
+                for(var section:column.results){outputVisits++;if(workingSelected.add(section.mesh().id))extras.add(section);}
+            }
+            ComponentTiming.end("offscreen.casterWalk",phase);
+        }finally{volume.endQueries();}
+        var afterProof=volume.proofStatistics();
+        ComponentTiming.count("offscreen.fastAccepted",afterProof.fastAccepted()-beforeProof.fastAccepted());
+        ComponentTiming.count("offscreen.fastRejected",afterProof.fastRejected()-beforeProof.fastRejected());
+        ComponentTiming.count("offscreen.fullQueries",afterProof.fullQueries()-beforeProof.fullQueries());
+        ComponentTiming.count("offscreen.deltaQueries",afterProof.deltaQueries()-beforeProof.deltaQueries());
+        ComponentTiming.count("offscreen.scopedRejected",afterProof.scopedRejected()-beforeProof.scopedRejected());
+        ComponentTiming.count("offscreen.casterIndexSyncOps",indexOperations);
+        ComponentTiming.count("offscreen.changeMarkedColumns",casterIndex.affectedColumns());
+        ComponentTiming.count("offscreen.resultChangedColumns",casterIndex.changedColumns());
+        ComponentTiming.count("offscreen.reverseNodeVisits",casterIndex.nodeVisits()-beforeReverse);
+        ComponentTiming.count("offscreen.directionChanges",afterProof.directionChanges()-reportedDirectionChanges);
+        reportedDirectionChanges=afterProof.directionChanges();
+        cachedRevision=casterRevision;rebuilds++;casterColumnQueries+=columnQueries;
+        ComponentTiming.count("offscreen.casterRebuilds",1);
+        ComponentTiming.count("offscreen.casterColumnQueries",columnQueries);
+        // Candidates now count fresh exact layer decisions; cached results need no predicates.
+        ComponentTiming.count("offscreen.casterCandidates",candidateMeshes);
+        ComponentTiming.count("offscreen.casterColumnRejected",columnRejected);
+        ComponentTiming.count("offscreen.casterEntryQueries",entryQueries);
+        ComponentTiming.count("offscreen.casterEntryRejected",entryRejected);
+        ComponentTiming.count("offscreen.casterMeshVisits",meshVisits);
+        ComponentTiming.count("offscreen.casterCacheHits",cacheHits);
+        ComponentTiming.count("offscreen.casterOutputVisits",outputVisits);
+        ComponentTiming.count("offscreen.retainedCasters",extras.size());
+        if(AUDIT)rebuildNanos+=System.nanoTime()-started;
+    }
+    public record Statistics(long revision,int nativeSlots,int compiledSlots,int incompleteNativeSlots,int candidateMeshes,int requiredMeshes,long rebuilds,long nativeUpdates,long rebuildNanos,int compilePendingSlots,int waitingLoaded,int waitingNeighbors,long compileSubmissions,long compileSourceChecks,int waitingVisible,long receiverRebuilds,long casterColumnQueries,long compileColumnChecks,long compileNeighborChecks) {}
+    /** Advances only when drained native meshes/origins change; camera yaw does not invalidate it. */
+    public static long sourceRevision(){return revision;}
+
+    /** Constant-time native-lifetime check after append drained slot events; never loads a chunk. */
+    public static boolean retainsSource(TerrainMesh source,int x,int y,int z) {
+        // Custom integrations without a native owner remain bounded by the asset budget.
+        if(owner==null)return true;
+        var entry=nodes.get(SectionPos.asLong(x>>4,y>>4,z>>4));
+        if(entry==null||entry.x!=x||entry.y!=y||entry.z!=z)return false;
+        for(var current:entry.meshes)if(current==source)return true;
+        return false;
+    }
+
+    /** Diagnostic query after append drained native lifecycle events; never requests a chunk load. */
+    public enum SourceState { UNKNOWN, UNLOADED, OUTSIDE_VIEW, INCOMPLETE, EMPTY_LAYER, RECOMPILED, CURRENT }
+    public static SourceState sourceState(TerrainMesh source,int x,int y,int z){
+        if(owner==null||ownerLevel==null)return SourceState.UNKNOWN;
+        if(ownerLevel.getChunk(x>>4,z>>4,ChunkStatus.FULL,false)==null)return SourceState.UNLOADED;
+        var entry=nodes.get(SectionPos.asLong(x>>4,y>>4,z>>4));
+        if(entry==null||entry.x!=x||entry.y!=y||entry.z!=z)return SourceState.OUTSIDE_VIEW;
+        if(entry.incomplete)return SourceState.INCOMPLETE;
+        for(var current:entry.meshes)if(current==source)return SourceState.CURRENT;
+        for(var current:entry.meshes)if(current.layer==source.layer)return SourceState.RECOMPILED;
+        return SourceState.EMPTY_LAYER;
+    }
+
+    public static Statistics statistics(){return new Statistics(revision,slots.size(),compiled.size(),incompleteSlots,candidateMeshes,extras.size(),rebuilds,drained,rebuildNanos,compilePending.size()+waitingLoaded+waitingNeighbors+waitingVisible,waitingLoaded,waitingNeighbors,compileSubmissions,compileSourceChecks,waitingVisible,receiverRebuilds,casterColumnQueries,compileColumnChecks,compileNeighborChecks);}
+    /** False also includes native empty-but-not-yet-compiled slots; never advertise a full ViewArea from cached meshes. */
+    public static boolean nativeCoverageComplete(){return owner!=null&&incompleteSlots==0;}
+    /** World-space AABB broad phase for terrain or entity casters, after this frame's terrain selection. */
+    public static boolean mayCast(ShadowCasterVolume.Box worldBounds) {
+        // Capture can happen before prepareChunkRenders. Never cull it using last frame's receivers.
+        return !selectionReady||receiverVolume==null||receiverVolume.mayCast(worldBounds);
+    }
+    public static boolean mayCast(double minX,double minY,double minZ,double maxX,double maxY,double maxZ) {
+        return mayCast(new ShadowCasterVolume.Box(minX,minY,minZ,maxX,maxY,maxZ));
+    }
+    private static final class Entry {
+        final RenderSection nativeSection;
+        SectionMesh mesh;
+        TerrainMesh[] meshes=NO_MESHES;
+        ShadowCasterVolume.Box[] bounds=NO_BOUNDS;
+        ShadowCasterVolume.Box combinedBounds;
+        final ShadowCasterVolume.Certificate proof=new ShadowCasterVolume.Certificate();
+        ShadowCasterVolume.Certificate[] meshProofs=NO_PROOFS;
+        CasterColumn casterColumn;int casterIndex=-1;
+        int x,y,z,index=-1,pendingIndex=-1,columnIndex=-1,waitReason;
+        long column;
+        long node=Long.MIN_VALUE;
+        boolean incomplete;
+        Entry(RenderSection section){nativeSection=section;}
+    }
+    private static final class ColumnReadiness {
+        ChunkAccess chunk;byte neighbors;boolean sourceResolved,wakeVisited;
+    }
+    private static final class CasterColumn {
+        final long node;final ArrayList<Entry> entries=new ArrayList<>();
+        int index;boolean dirty=true,indexDirty;ShadowCasterVolume.Box bounds;
+        ShadowCasterVolume.ChangeScope scope;
+        final ArrayList<TerrainFrame.Section> results=new ArrayList<>();
+        boolean resultsDirty=true;ShadowCasterVolume resultOwner;long resultEpoch;
+        final ShadowCasterVolume.Certificate proof=new ShadowCasterVolume.Certificate();
+        CasterColumn(long node){this.node=node;}
+        ShadowCasterVolume.Box bounds() {
+            if(!dirty)return bounds;
+            var initial=entries.getFirst().combinedBounds;
+            double minX=initial.minX(),minY=initial.minY(),minZ=initial.minZ();
+            double maxX=initial.maxX(),maxY=initial.maxY(),maxZ=initial.maxZ();
+            for(int i=1;i<entries.size();i++) {
+                var box=entries.get(i).combinedBounds;
+                minX=Math.min(minX,box.minX());minY=Math.min(minY,box.minY());minZ=Math.min(minZ,box.minZ());
+                maxX=Math.max(maxX,box.maxX());maxY=Math.max(maxY,box.maxY());maxZ=Math.max(maxZ,box.maxZ());
+            }
+            bounds=new ShadowCasterVolume.Box(minX,minY,minZ,maxX,maxY,maxZ);dirty=false;return bounds;
+        }
+    }
+    private record DirtySection(SectionUpdateTracker tracker,long node) {}
+}
