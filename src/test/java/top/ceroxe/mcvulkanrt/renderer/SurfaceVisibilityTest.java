@@ -15,7 +15,7 @@ class SurfaceVisibilityTest {
         for (int i = 0; i < 300; i++) table.allocate();
         var hidden = table.finish();
         assertEquals(.25f, before.bytes().getFloat(first * 4), "In-flight publication must remain immutable");
-        for (int key = 1; key <= 301; key++) assertEquals(-1f, hidden.bytes().getFloat(key * 4));
+        for (int key = 1; key <= 301; key++) assertEquals(-2f, hidden.bytes().getFloat(key * 4));
         table.release(first);
         assertEquals(first, table.allocate(), "Retired slots must be reused instead of growing forever");
         table.begin(); table.select(first, 1);

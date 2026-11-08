@@ -14,7 +14,14 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class TerrainGameTest implements FabricClientGameTest {
+    public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);}
+
     @Override public void runTest(ClientGameTestContext context) {
+        if(Boolean.getBoolean("mcvulkanrt.manualGeometryCheck")){top.ceroxe.mcvulkanrt.benchmark.ManualGeometryChecks.run(context);return;}
+        if(Boolean.getBoolean("mcvulkanrt.certificateGpuFixture")){FrameTlasCertificateGameTest.run(context);return;}
+        if(Boolean.getBoolean("mcvulkanrt.atlasAnimationBridgeTest")){AtlasAnimationBridgeChecks.run(context);return;}
+        if(Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")){LightBrightnessChecks.run(context);return;}
+        if(Boolean.getBoolean("mcvulkanrt.acceptanceSuite")){AcceptanceBenchmark.run(context);return;}
         if (Boolean.getBoolean("mcvulkanrt.buildLightGallery")) { LightGalleryGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.v4LightTest")) { ColoredLightGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.localLightTest")) {

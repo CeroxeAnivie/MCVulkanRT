@@ -9,11 +9,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ParticleEmissionTest {
     @Test void emissiveLayersRetainContinuousIntensityWithoutIntegerStepsOrMinimumFlash() {
-        assertEquals(0, EmissionLayer.Emission.alpha(0, 0xffffff).level());
-        assertEquals(.015f, EmissionLayer.Emission.alpha(.001f, 0xffffff).level(), .000001);
-        assertEquals(7.5f, EmissionLayer.Emission.alpha(.5f, 0xffffff).level());
-        assertEquals(7.515f, EmissionLayer.Emission.alpha(.501f, 0xffffff).level(), .000001);
-        assertEquals(15, EmissionLayer.Emission.alpha(2, 0xffffff).level());
+        assertEquals(0, EmissionLayer.Emission.alpha(0, 0xffffff).power());
+        assertEquals(.001f, EmissionLayer.Emission.alpha(.001f, 0xffffff).power(), .000001);
+        assertEquals(.5f, EmissionLayer.Emission.alpha(.5f, 0xffffff).power());
+        assertEquals(.501f, EmissionLayer.Emission.alpha(.501f, 0xffffff).power(), .000001);
+        assertEquals(1, EmissionLayer.Emission.alpha(2, 0xffffff).power());
+        assertEquals(15, EmissionLayer.Emission.alpha(.001f, 0xffffff).level(), "Alpha changes power, not authored reach");
+    }
+    @Test void particlePowerUsesActualAreaAlphaAndNativeLightWithoutRoomSizedBirthFlashes() {
+        assertEquals(0, ParticleEmission.power(240,.1f,1,0,100,0));
+        assertEquals(.04f, ParticleEmission.power(240,.1f,1,50,100,0), .000001);
+        assertEquals(.01f, ParticleEmission.power(240,.1f,.25f,50,100,0), .000001);
+        assertEquals(0, ParticleEmission.power(0xf00000,.5f,1,50,100,0));
+        assertEquals(0, ParticleEmission.power(240,.5f,1,100,100,0));
+        assertEquals(0, ParticleEmission.power(240,Float.NaN,1,50,100,0));
     }
     @Test void everyNativeByteIsBoundedMonotonicAndIndependentOfSkyLight() {
         var target = new DynamicLightBuffer();

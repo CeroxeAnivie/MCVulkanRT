@@ -35,6 +35,7 @@ public final class ShadowPresenter implements AutoCloseable {
     private GpuTexture nativeColor;
     private GpuTextureView nativeView;
     private GpuFrameCopy gpu;
+    private Boolean reportedBarrier;
 
     public RendererGpuDevice enableGpu() {
         if (Boolean.getBoolean("mcvulkanrt.cpuDelivery")) return null;
@@ -72,7 +73,9 @@ public final class ShadowPresenter implements AutoCloseable {
     public boolean present(GpuFrameLease lease) {
         var d = lease.descriptor();
         if (!prepareMask(d.width(), d.height())) { lease.close(); return false; }
+        long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         gpu.copy(lease, ((GlTexture)mask).glId());
+        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.externalCopy",started);
         return composite();
     }
 
@@ -104,25 +107,48 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     private boolean composite() {
+        long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
+        try {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
-        if (nativeColor == null || nativeColor.getWidth(0) != target.width || nativeColor.getHeight(0) != target.height) {
+        boolean barrier=canCompositeInPlace(target.getColorTexture());
+        if(reportedBarrier==null||reportedBarrier!=barrier){MCVulkanRTClient.LOG.info("NATIVE_COMPOSITE_PATH: samePixelBarrier={}, fullColorCopy={}",barrier,!barrier);reportedBarrier=barrier;}
+        if (!barrier&&(nativeColor == null || nativeColor.getWidth(0) != target.width || nativeColor.getHeight(0) != target.height)) {
             closeNative();
             nativeColor = RenderSystem.getDevice().createTexture(() -> "MCVulkanRT native color snapshot",
                     GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM,
                     target.width, target.height, 1, 1);
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
-        encoder.copyTextureToTexture(target.getColorTexture(), nativeColor, 0, 0, 0, 0, 0, target.width, target.height);
+        if(barrier){
+            // The full-screen triangle reads NativeSampler ONLY at the pixel it writes.
+            // ARB_texture_barrier permits exactly one same-texel read/write per invocation.
+            nativeColorBarrier();
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("delivery.inPlaceComposites",1);
+        }else{
+            long copyStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
+            encoder.copyTextureToTexture(target.getColorTexture(), nativeColor, 0, 0, 0, 0, 0, target.width, target.height);
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.nativeColorCopy",copyStarted);
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("delivery.nativeColorCopiedBytes",4L*target.width*target.height);
+        }
         try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain direct light", target.getColorTextureView(), Optional.empty())) {
             pass.setPipeline(PIPELINE);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
-            pass.bindTexture("NativeSampler", nativeView, sampler);
+            pass.bindTexture("NativeSampler", barrier?target.getColorTextureView():nativeView, sampler);
             pass.draw(3, 1, 0, 0);
         }
         return true;
+        } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.compositeInclusive",started);}
+    }
+    private static boolean canCompositeInPlace(GpuTexture color){
+        if(!(color instanceof GlTexture)||Boolean.getBoolean("mcvulkanrt.forceNativeColorCopy"))return false;
+        var caps=org.lwjgl.opengl.GL.getCapabilities();return caps.OpenGL45||caps.GL_ARB_texture_barrier;
+    }
+    public static void nativeColorBarrier(){
+        if(org.lwjgl.opengl.GL.getCapabilities().OpenGL45)org.lwjgl.opengl.GL45.glTextureBarrier();
+        else org.lwjgl.opengl.ARBTextureBarrier.glTextureBarrier();
     }
 
     @Override public void close() {

@@ -7,6 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
 final class StatusHud {
+    private static boolean visible=!Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
     private static RenderStatus.Mode mode;
     private static String first = "", second = "", third = "", fourth = "", gpu = "";
@@ -14,7 +15,11 @@ final class StatusHud {
     private static boolean slow;
     private StatusHud() {}
     static void register() {
+        var toggle=net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.registerKeyMapping(
+            new net.minecraft.client.KeyMapping("key.mcvulkanrt.hud",org.lwjgl.glfw.GLFW.GLFW_KEY_H,net.minecraft.client.KeyMapping.Category.DEBUG));
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client->{while(toggle.consumeClick())visible=!visible;});
         HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, Identifier.fromNamespaceAndPath("mcvulkanrt", "status"), (graphics, delta) -> {
+            if(!visible)return;
             Minecraft client = Minecraft.getInstance();
             if (client.level == null) return;
             var state = RenderStatus.current();

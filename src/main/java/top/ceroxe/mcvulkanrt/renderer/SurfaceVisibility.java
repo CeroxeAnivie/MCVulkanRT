@@ -8,7 +8,7 @@ import top.ceroxe.rt.renderer.api.ResourceData;
 
 /** Render-thread-owned, bounded by peak resident instances; each publication owns immutable bytes. */
 final class SurfaceVisibility {
-    private static final int HIDDEN = Float.floatToRawIntBits(-1f);
+    private static final int HIDDEN = Float.floatToRawIntBits(-2f);
     private static final ResourceData DEFAULTS = new ResourceData(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN));
     private final IntArrayList free = new IntArrayList();
     private int next = 1;
@@ -19,14 +19,14 @@ final class SurfaceVisibility {
     int allocate() {
         int key = free.isEmpty() ? next++ : free.removeInt(free.size() - 1);
         if (key >= working.length) working = Arrays.copyOf(working, Math.multiplyExact(working.length, 2));
-        // May grow after begin(); all unselected newly allocated slots must remain hidden.
+        // -2 means inactive cache; -1 is a selected shadow-only caster. Slots start inactive.
         working[key] = HIDDEN;
         return key;
     }
     void release(int key) { working[key] = HIDDEN; free.add(key); }
     void begin() { Arrays.fill(working, HIDDEN); }
     void select(int key, float visibility) {
-        if (!Float.isFinite(visibility) || visibility < 0 || visibility > 1) throw new IllegalArgumentException("Invalid section fade");
+        if (!Float.isFinite(visibility) || (visibility < 0 && visibility != -1f) || visibility > 1) throw new IllegalArgumentException("Invalid section fade");
         working[key] = Float.floatToRawIntBits(visibility);
     }
     ResourceData finish() {

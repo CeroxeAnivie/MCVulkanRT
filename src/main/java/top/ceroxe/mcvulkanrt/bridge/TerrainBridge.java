@@ -24,6 +24,9 @@ public final class TerrainBridge {
     private static Object world;
     private static final List<TerrainFrame.Section> selected = new ArrayList<>();
     private static final ChunkSectionLayer[] CAPTURED_LAYERS = {ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT};
+    private static boolean worldPresented;
+    public static boolean worldPresented(){return worldPresented;}
+    public static void beginWorld(){worldPresented=false;}
     private static int candidateStart;
     private static boolean complete;
     private static Sink sink;
@@ -31,6 +34,7 @@ public final class TerrainBridge {
     private static DistanceFogState fog = DistanceFogState.disabled();
 
     public interface Sink extends AutoCloseable {
+        default void prepare(TerrainFrame terrain,CameraFrame camera) {}
         void render(TerrainFrame terrain, CameraFrame camera);
         @Override void close();
     }
@@ -52,6 +56,8 @@ public final class TerrainBridge {
         float moonlight=sky.skybox==net.minecraft.world.level.dimension.DimensionType.Skybox.OVERWORLD
                 ? Math.max(0,(float)Math.cos(moonAngle))*sky.rainBrightness*phase : 0;
         top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.moon(-(float)Math.sin(moonAngle),(float)Math.cos(moonAngle),0,moonlight);
+        OffscreenTerrain.lighting(-(float)Math.sin(angle),(float)Math.cos(angle),0,daylight>0,
+                -(float)Math.sin(moonAngle),(float)Math.cos(moonAngle),0,moonlight>0);
         var f = state.cameraRenderState.fogData;
         fog = DistanceFogState.builder().color(clamp(f.color.x), clamp(f.color.y), clamp(f.color.z))
                 .opacity(clamp(f.color.w)).sphericalRange(f.environmentalStart, f.environmentalEnd)
@@ -82,17 +88,25 @@ public final class TerrainBridge {
             if (!(mesh instanceof CompiledTerrain terrain) || !terrain.mcvulkanrt$complete()) { complete = false; continue; }
             TerrainMesh cpuMesh = terrain.mcvulkanrt$meshes().get(layer);
             if (cpuMesh == null || cpuMesh.indexCount() != draw.indexCount()) { complete = false; continue; }
-            selected.add(cpuMesh.section(origin.getX(), origin.getY(), origin.getZ(), 1));
+            selected.add(cpuMesh.section(origin.getX(), origin.getY(), origin.getZ(), layer.translucent()?-1:1));
         }
     }
     public static void visibility(float value) {
         if (value == 1f) return;
         for (int i = candidateStart; i < selected.size(); i++) {
             var s = selected.get(i);
+            if(s.visibility()<0)continue;
             selected.set(i, s.mesh().section(s.x(), s.y(), s.z(), value));
         }
     }
-    public static void endSelection() { frame = new TerrainFrame(++frameSequence, complete, selected); }
+    public static void endSelection() {
+        OffscreenTerrain.append(selected);
+        frame = new TerrainFrame(++frameSequence, complete, selected);
+        if(frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
+            try{sink.prepare(frame,camera);}
+            catch(RuntimeException|LinkageError failure){MCVulkanRTClient.LOG.error("Early current-frame RT preparation failed",failure);close();RenderStatus.failed();}
+        }
+    }
     public static void afterOpaque() {
         var client = Minecraft.getInstance();
         if (client.level != world) { world = client.level; frame = null; if (sink != null) sink.close(); }
@@ -100,7 +114,8 @@ public final class TerrainBridge {
         if (frame == null || !frame.complete() || camera == null || client.level == null) {
             RenderStatus.waiting("等待完整场景"); return;
         }
-        try { sink.render(frame, camera); }
+        try { long delivered=top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.deliveredFrames();
+            sink.render(frame, camera);worldPresented=top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.deliveredFrames()>delivered; }
         catch (RuntimeException | LinkageError failure) {
             MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure); close();
             RenderStatus.failed();

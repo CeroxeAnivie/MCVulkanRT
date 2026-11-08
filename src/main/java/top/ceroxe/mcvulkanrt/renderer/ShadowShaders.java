@@ -15,14 +15,14 @@ public final class ShadowShaders {
                 .shader(ShaderStage.RAY_MISS, read("terrain_shadow.rmiss"))
                 .shader(ShaderStage.RAY_CLOSEST_HIT, read("terrain_shadow.rchit"))
                 .shader(ShaderStage.RAY_ANY_HIT, read("terrain_shadow.rahit"))
-                .dataBindingCount(3).build();
+                .dataBindingCount(4).build();
     }
     private static String read(String name) {
         String path = "assets/mcvulkanrt/rt/" + name;
         try (var stream = ShadowShaders.class.getClassLoader().getResourceAsStream(path)) {
             if (stream == null) throw new IllegalStateException("Missing shader: " + path);
             String source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-            for (String include : new String[]{"terrain_payload.glsl", "terrain_surfaces.glsl"}) {
+            for (String include : new String[]{"terrain_payload.glsl", "terrain_surfaces.glsl", "terrain_lightmap.glsl"}) {
                 String directive = "#include \"" + include + "\"";
                 if (source.contains(directive)) source = source.replace(directive, read(include));
             }

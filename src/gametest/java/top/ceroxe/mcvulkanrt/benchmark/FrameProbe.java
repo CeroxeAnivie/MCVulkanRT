@@ -45,7 +45,12 @@ public final class FrameProbe {
         reuseAtStart = top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.reusedFrames();
         window = new Window(); window.rayTracing = enabled; window.streaming = streamingAllowed; window.begin();
     }
+    private static final boolean MANUAL_DIAGNOSTICS=Boolean.getBoolean("mcvulkanrt.manualSlowDiagnostics");
     public static void frame() {
+        if (MANUAL_DIAGNOSTICS && ManualInputControl.active()) {
+            ManualFrameDiagnostics.frame();
+            return;
+        }
         if (!running) return;
         long now = System.nanoTime();
         if (last != 0) {
@@ -75,6 +80,8 @@ public final class FrameProbe {
         int sections = RenderStatus.current().sections();
         loadedMin = Math.min(loadedMin, loaded); loadedMax = Math.max(loadedMax, loaded);
         sectionsMin = Math.min(sectionsMin, sections); sectionsMax = Math.max(sectionsMax, sections);
+        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.traceFrame(last==0?0:now-last,
+            client.player==null?0:client.player.getYRot(),client.player==null?0:client.player.getXRot());
         last = now;
         if (slowFrame.isEnabled()) slowFrame.begin();
     }

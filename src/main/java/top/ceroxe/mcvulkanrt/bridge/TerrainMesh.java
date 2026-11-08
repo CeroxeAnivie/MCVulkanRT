@@ -13,18 +13,22 @@ public final class TerrainMesh {
     public final long id = NEXT_ID.incrementAndGet();
     private final byte[] vertices;
     private final int[] indices;
+    private final TerrainVertexFrames frames;
     public final int vertexCount;
     public final boolean cutout;
+    public final net.minecraft.client.renderer.chunk.ChunkSectionLayer layer;
     public final float minX, minY, minZ, maxX, maxY, maxZ;
     // Render-thread caches live with the immutable source, avoiding a global map retaining chunks.
     private TerrainFrame.Section selected, fading;
 
-    private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, boolean cutout) {
+    private TerrainMesh(byte[] vertices, int[] indices, int vertexCount, net.minecraft.client.renderer.chunk.ChunkSectionLayer layer, float[] normals) {
         this.vertices = vertices;
         this.indices = indices;
         this.vertexCount = vertexCount;
-        this.cutout = cutout;
+        this.layer = layer;
+        this.cutout = layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT;
         var data = ByteBuffer.wrap(vertices).order(ByteOrder.LITTLE_ENDIAN);
+        frames = TerrainVertexFrames.borrow(normals, data, vertexCount, indices == null);
         float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0;
         float x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
         for (int i = 0; i < vertexCount; i++) {
@@ -37,6 +41,9 @@ public final class TerrainMesh {
     }
 
     public static TerrainMesh copy(MeshData mesh, boolean cutout) {
+        return copy(mesh,cutout?net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT:net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID);
+    }
+    public static TerrainMesh copy(MeshData mesh, net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {
         var state = mesh.drawState();
         if (state.format().getVertexSize() != 28 || state.primitiveTopology() != PrimitiveTopology.QUADS) {
             throw new IllegalArgumentException("Unsupported terrain vertex layout/topology");
@@ -58,7 +65,8 @@ public final class TerrainMesh {
                 if (indices[i] < 0 || indices[i] >= count) throw new IllegalArgumentException("Invalid terrain index");
             }
         }
-        return new TerrainMesh(vertices, indices, count, cutout);
+        return new TerrainMesh(vertices, indices, count, layer,
+                mesh instanceof TerrainVertexFrames.Mesh normal ? normal.mcvulkanrt$takeNormals() : null);
     }
 
     public ByteBuffer vertices() { return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN); }
@@ -70,11 +78,13 @@ public final class TerrainMesh {
         }
         return cached;
     }
+    public boolean textured(){return cutout || layer.translucent();}
+    public TerrainVertexFrames frames() { return frames; }
     public int indexCount() { return vertexCount / 4 * 6; }
     public int index(int i) {
         java.util.Objects.checkIndex(i, indexCount());
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return vertices.length + (indices == null ? 0L : indices.length * 4L); }
+    public long ownedArrayBytes() { return vertices.length + (indices == null ? 0L : indices.length * 4L) + frames.bytes(); }
 }

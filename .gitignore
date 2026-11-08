@@ -7,3 +7,12 @@ out/
 logs/
 hs_err_pid*.log
 replay_pid*.log
+
+# Minecraft development runtime data; never part of the project or release.
+/data/
+/downloads/
+/saves/
+/screenshots/
+/options.txt
+/command_history.txt
+/usercache.json

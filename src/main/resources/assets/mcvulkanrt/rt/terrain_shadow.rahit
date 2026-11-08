@@ -12,7 +12,8 @@ void main() {
     // Match Minecraft's raster culling for the visible receiver. Occlusion rays
     // remain double-sided, including walls whose opposite face was mesh-culled.
     bool shadow = (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT) != 0u;
-    if (!shadow && terrainVisibility(gl_InstanceCustomIndexEXT) < 0.0) {
+    float visibility = terrainVisibility(gl_InstanceCustomIndexEXT);
+    if (visibility < -1.0 || (!shadow && visibility < 0.0)) {
         ignoreIntersectionEXT;
         return;
     }
@@ -37,6 +38,8 @@ void main() {
         float alpha = gsUnpackRgba8(gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_WORD]).a;
         uint textureSlot = gsMaterials.words[material + GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
         if (textureSlot != GS_INVALID_SLOT) alpha *= gsSampleTextureFootprint(textureSlot, uv, footprint.xy, footprint.zw).a;
+        if(gsOptionalOffsetPresent(mesh,GPU_SCENE_MESH_COLOR_OFFSET_WORD))
+            alpha*=gsVertexColor(mesh,indices.x).a*barycentrics.x+gsVertexColor(mesh,indices.y).a*barycentrics.y+gsVertexColor(mesh,indices.z).a*barycentrics.z;
         if (alpha < uintBitsToFloat(gsMaterials.words[material + GPU_SCENE_MATERIAL_ALPHA_CUTOFF_WORD])) {
             ignoreIntersectionEXT;
             return;

@@ -26,12 +26,16 @@ public final class ClientDynamicLights {
     public static int beamSources() { return beams; }
     public static int rejectedSources() { return buffer.rejectedSources(); }
     public static float moonIntensity() { return moonIntensity; }
+    public static top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume.Direction shadowMoon(){return new top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume.Direction(moonX,moonY,moonZ,moonIntensity>0);}
     public static void moon(float x, float y, float z, float intensity) { moonX=x; moonY=y; moonZ=z; moonIntensity=intensity; }
-    public static void reset() { world=null; buffer=new DynamicLightBuffer(); entities=items=particles=layers=beams=0; moonIntensity=0; }
+    public static void reset() { world=null; EntityLightStates.clear(); HeldItemLights.clear(); top.ceroxe.mcvulkanrt.bridge.PlayerShadowPolicy.clear(); buffer=new DynamicLightBuffer(); entities=items=particles=layers=beams=0; moonIntensity=0; }
+    public static void synchronizeWorld(net.minecraft.client.multiplayer.ClientLevel level) {
+        if(world!=level){reset();world=level;}
+    }
     @SuppressWarnings({"rawtypes", "unchecked"})
     public static DynamicLightBuffer capture(BlockLightIndex.SectionRange range) {
         var client = Minecraft.getInstance();
-        if (world != client.level) { reset(); world=client.level; }
+        synchronizeWorld(client.level);
         buffer.begin(); entities=items=particles=layers=beams=0;
         if (client.level == null || Boolean.getBoolean("mcvulkanrt.localLightsDisabled")
                 || Boolean.getBoolean("mcvulkanrt.dynamicLightsDisabled")) return buffer;
@@ -41,7 +45,9 @@ public final class ClientDynamicLights {
         for (var entity : client.level.entitiesForRendering()) {
             if (entity.isRemoved()) continue;
             var position = entity.getPosition(partial);
+            var submittedItem=HeldItemLights.position(entity,EquipmentSlot.MAINHAND);
             var renderer = dispatcher.getRenderer(entity);
+            LivingEntityRenderState state=null;
             int level;
             try (var probe = IntrinsicLightProbe.open()) {
                 level = ((EntityLightAccess)renderer).mcvulkanrt$intrinsicLight(entity, BlockPos.containing(entity.getLightProbePosition(partial)));
@@ -50,18 +56,17 @@ public final class ClientDynamicLights {
                 int color = 0xffffff;
                 if (entity.isOnFire()) color=EmissionMaterials.block(Blocks.FIRE.defaultBlockState()).rgb();
                 else if (renderer instanceof LivingEntityRenderer living) {
-                    var state=(LivingEntityRenderState)living.createRenderState(entity, partial);
+                    state=EntityLightStates.get(living,entity,partial);
                     color=EmissionColors.texture(living.getTextureLocation(state));
                 }
                 if (buffer.addObserved(entity,position.x(), position.y()+entity.getBbHeight()*.55, position.z(), Math.clamp(level,0,15),color,.12f)) entities++;
             }
             if(renderer instanceof LivingEntityRenderer living) {
-                LivingEntityRenderState state=null;
                 for(var layer:((LivingLayersAccess)living).mcvulkanrt$layers()) if(layer instanceof EmissionLayer light) {
-                    if(state==null) state=(LivingEntityRenderState)living.createRenderState(entity,partial);
+                    if(state==null) state=EntityLightStates.get(living,entity,partial);
                     var emission=light.mcvulkanrt$emission(state);
                     if(emission.level()!=0) {
-                        if (buffer.addObserved(layer,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f)) layers++;
+                        if (buffer.addObserved(layer,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f,emission.power())) layers++;
                     }
                 }
             }
@@ -88,12 +93,14 @@ public final class ClientDynamicLights {
             if (entity instanceof LivingEntity living) {
                 for (var slot : EQUIPMENT) {
                     var stack=living.getItemBySlot(slot);
-                    if (!stack.isEmpty()) addItem(stack,entity,position.x(),position.y()+living.getBbHeight()*.65,position.z());
+                    var held=HeldItemLights.position(entity,slot);
+                    if (!stack.isEmpty()) addItem(stack,entity,held==null?position.x():held.x,
+                            held==null?position.y()+living.getBbHeight()*.65:held.y,held==null?position.z():held.z);
                 }
-            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,position.x(),position.y()+.15,position.z());
-            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,position.x(),position.y(),position.z());
+            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y()+.15:submittedItem.y,submittedItem==null?position.z():submittedItem.z);
+            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
             else if (entity instanceof Display.ItemDisplay display && display.itemRenderState()!=null)
-                addItem(display.itemRenderState().itemStack(),entity,position.x(),position.y(),position.z());
+                addItem(display.itemRenderState().itemStack(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
             else if (entity instanceof Display.BlockDisplay display && display.blockRenderState()!=null) {
                 var emission=EmissionMaterials.block(display.blockRenderState().blockState());
                 buffer.addObserved(entity,position.x()+.5,position.y()+.5,position.z()+.5,emission.level(),emission.rgb(),.25f);
@@ -105,7 +112,7 @@ public final class ClientDynamicLights {
             for (var group : ((ParticleEngineAccess)client.particleEngine).mcvulkanrt$groups().values()) {
                 for (var particle : ((ParticleGroupAccess)group).mcvulkanrt$particles()) {
                     int before=buffer.sourceCount();
-                    ((ParticleEmitter)particle).mcvulkanrt$capture(buffer,partial);
+                    ((ParticleEmitter)particle).mcvulkanrt$capture(buffer,partial,range);
                     particles+=buffer.sourceCount()-before;
                 }
             }

@@ -95,7 +95,8 @@ public final class GpuFrameCopy implements AutoCloseable {
         long deadline = System.nanoTime() + 2_000_000_000L;
         while (!pending.isEmpty()) {
             var next = pending.getFirst();
-            int result = glClientWaitSync(next.fence, GL_SYNC_FLUSH_COMMANDS_BIT, wait ? 1_000_000L : 0L);
+            // copy() already flushed this fence; zero-time polls need no extra driver flush.
+            int result = glClientWaitSync(next.fence, wait?GL_SYNC_FLUSH_COMMANDS_BIT:0, wait ? 1_000_000L : 0L);
             if (result == GL_WAIT_FAILED) throw new IllegalStateException("External copy fence failed");
             if (result == GL_TIMEOUT_EXPIRED) {
                 if (!wait) return;

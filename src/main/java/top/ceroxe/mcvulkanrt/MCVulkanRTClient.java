@@ -14,6 +14,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         TerrainBridge.install(new TerrainRenderer());
+        // The RT status HUD is user-controlled through a standard rebindable key.
         StatusHud.register();
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());

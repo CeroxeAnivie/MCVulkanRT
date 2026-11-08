@@ -52,6 +52,25 @@ public final class DynamicLightBuffer {
         return count != before;
     }
 
+    /** Keep authored reach separate from visual power without changing V4's shader record. */
+    public boolean addObserved(Object source, double x, double y, double z, float level, int rgb, float radius, float power) {
+        if (!Float.isFinite(power) || power < 0 || power > 1) {
+            rejected++;
+            long now = System.nanoTime();
+            if (now >= nextWarning) {
+                nextWarning = now + 5_000_000_000L;
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.warn("Rejected light observation: source={}, power={}",
+                        source == null ? "unknown" : source.getClass().getName(), power);
+            }
+            return false;
+        }
+        if (power == 0 && valid(x, y, z, level, radius)) return false;
+        if (!addObserved(source, x, y, z, level, rgb, radius)) return false;
+        int base = (count - 1) * STRIDE;
+        for (int channel = 4; channel <= 6; channel++) values[base + channel] *= power;
+        return true;
+    }
+
     private static boolean valid(double x, double y, double z, float level, float radius) {
         return coordinate(x) && coordinate(y) && coordinate(z) && Float.isFinite(level)
                 && Float.isFinite(radius) && level >= 0 && level <= 15 && radius >= 0 && radius <= .5f;
