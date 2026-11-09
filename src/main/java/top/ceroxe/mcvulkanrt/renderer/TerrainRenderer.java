@@ -52,6 +52,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private boolean lightsDisabled;
     private boolean reported;
     private CameraFrame lastCamera;
+    private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE;
+    private boolean motionHadSources;
+    private static boolean compatibleShadowSky(EnvironmentState a,EnvironmentState b) {
+        if(b==null)return false;
+        double x=a.sunDirectionX()-b.sunDirectionX(),y=a.sunDirectionY()-b.sunDirectionY(),z=a.sunDirectionZ()-b.sunDirectionZ();
+        return x*x+y*y+z*z<1e-6 && Math.abs(a.sunIntensity()-b.sunIntensity())<.01;
+    }
     private long lastRevision = -1;
     private EnvironmentState lastEnvironment;
     private DistanceFogState lastFog;
@@ -167,6 +174,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var terrain=pending.terrain();var camera=pending.camera();int width=pending.width(),height=pending.height();
         var request=pending.request();long currentSequence=request.sequence();long started=System.nanoTime();
         try {
+            // Dynamic light/sky changes must not carry a stationary old shadow.
+            // The local current-ray stencil validates selection churn; actual source edits reset history.
+            boolean movingSources=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.hasMovingSources();
+            presenter.frameCamera(camera,compatibleShadowSky(pending.environment(),lastEnvironment)
+                && motionLightRevision==lightRevision && motionSourceRevision==OffscreenTerrain.sourceRevision()
+                && lastLights!=null && (pending.lights().get(2)==lastLights.get(2) || (!movingSources&&!motionHadSources)));
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             boolean presented = interop == null ? FrameDelivery.present(renderer, request, timeout, presenter::present)
                     : FrameDelivery.presentGpu(renderer, interop, request, timeout, presenter::present, presenter::retire,pending.gpu());
@@ -177,6 +190,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             deliveredFrames++;
             tracedFrames++;
+            motionLightRevision=lightRevision;motionSourceRevision=OffscreenTerrain.sourceRevision();motionHadSources=movingSources;
             features.submitted(request.primitiveBatch());
             if ((currentSequence & 63L) == 0) top.ceroxe.mcvulkanrt.RenderGpuTimingEvent.record(renderer, currentSequence);
             lastCamera = camera; lastRevision = request.minimumSceneRevision(); lastEnvironment = pending.environment(); lastFog = pending.fog(); lastLights = pending.lights(); lastPrimitives=request.primitiveBatch();

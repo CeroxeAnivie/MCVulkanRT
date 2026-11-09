@@ -1,0 +1,275 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "gpuscene_common.glsl"
+#include "terrain_payload.glsl"
+#include "terrain_surfaces.glsl"
+#include "terrain_lightmap.glsl"
+#include "terrain_coverage.glsl"
+
+layout(set = 0, binding = GPU_SCENE_BINDING_TLAS) uniform accelerationStructureEXT sceneTlas;
+layout(set = 0, binding = GPU_SCENE_BINDING_OUTPUT_IMAGE, rgba8) uniform writeonly image2D outputImage;
+layout(location = 0) rayPayloadEXT TerrainPayload payload;
+layout(set = 0, binding = 33, std430) readonly buffer BlockLightWords { uint words[]; } blockLights;
+layout(set = 0, binding = 35, std430) readonly buffer DynamicLightWords { uint words[]; } dynamicLights;
+vec3 receiverDx=vec3(0.0),receiverDy=vec3(0.0);
+vec3 receiverPosition,receiverNormal;
+bool receiverReady=false;
+bool complexMask=false;
+
+void prepareReceiver() {
+    if(receiverReady || TERRAIN_COVERAGE_FILTER==0)return;
+    receiverReady=true;
+    vec3 origin=gsFrameCameraPosition(),delta=receiverPosition-origin;
+    vec2 pixel=vec2(gl_LaunchIDEXT.xy);ivec2 extent=imageSize(outputImage);
+    vec3 dx=gsRayDirectionAtSample(pixel+vec2(1.5,.5),extent);
+    vec3 dy=gsRayDirectionAtSample(pixel+vec2(.5,1.5),extent);
+    float plane=dot(delta,receiverNormal),nx=dot(dx,receiverNormal),ny=dot(dy,receiverNormal);
+    receiverDx=abs(nx)>1e-6?dx*(plane/nx)-delta:vec3(0.0);
+    receiverDy=abs(ny)>1e-6?dy*(plane/ny)-delta:vec3(0.0);
+}
+
+float shadowSample(vec3 origin,vec3 direction,float end,float lightDistance,bool filteringEnabled) {
+    payload.instance=0xffffffffu;
+    payload.footprintX=receiverDx;payload.footprintY=receiverDy;
+    payload.lightDistance=lightDistance;payload.coverage=0.0;payload.partialHits=0u;
+    payload.filtering=filteringEnabled?1u:0u;payload.complexMask=0u;
+    traceRayEXT(sceneTlas,gl_RayFlagsTerminateOnFirstHitEXT,0x2,0,0,0,origin,.001,direction,end,0);
+    complexMask=complexMask || payload.complexMask!=0u;
+    return payload.instance!=0xffffffffu?1.0:(payload.partialHits==1u?payload.coverage:0.0);
+}
+float shadowCoverage(vec3 origin,vec3 direction,float end,float lightDistance) {
+    prepareReceiver();
+    float center=shadowSample(origin,direction,end,lightDistance,TERRAIN_COVERAGE_FILTER==1);
+    if(TERRAIN_COVERAGE_FILTER==0 || payload.partialHits<2u) return center;
+    // Actual rays preserve correlation between overlapping cutouts; never multiply mean alphas.
+    const vec2 offsets[4]=vec2[](vec2(.125,.375),vec2(-.125,-.375),vec2(.375,-.125),vec2(-.375,.125));
+    float sum=0.0;
+    for(int i=0;i<4;i++) {
+        vec3 offset=receiverDx*offsets[i].x+receiverDy*offsets[i].y;
+        vec3 ray=lightDistance>0.0?normalize(direction*lightDistance-offset):direction;
+        float limit=lightDistance>0.0?max(.002,length(direction*lightDistance-offset)-(lightDistance-end)):end;
+        sum+=shadowSample(origin+offset,ray,limit,lightDistance,false);
+    }
+    return sum*.25;
+}
+
+float fogAmount(float distance, uint startWord, uint endWord) {
+    float start = uintBitsToFloat(gsFrame.words[startWord]);
+    float end = uintBitsToFloat(gsFrame.words[endWord]);
+    return distance <= start ? 0.0 : distance >= end ? 1.0 : (distance - start) / (end - start);
+}
+
+uint lightHash(ivec3 section) {
+    uint value = uint(section.x) * 73856093u ^ uint(section.y) * 19349663u ^ uint(section.z) * 83492791u;
+    return value ^ (value >> 16u);
+}
+
+// Immutable application data uses the public per-frame storage buffer binding.
+uint lightSection(uint data, uint mask, ivec3 section) {
+    uint bucket = lightHash(section) & mask;
+    for (uint probe = 0u; probe <= mask; ++probe) {
+        uint record = data + 4u + bucket * 8u;
+        if (blockLights.words[record + 4u] == 0u) return 0u;
+        ivec3 key = ivec3(blockLights.words[record], blockLights.words[record + 1u], blockLights.words[record + 2u]);
+        if (all(equal(key, section))) return record;
+        bucket = (bucket + 1u) & mask;
+    }
+    return 0u;
+}
+
+float nativeLightStrength(float level, vec3 distanceToCenter) {
+    // Native Minecraft combines block sources by maximum level, not by adding radiance.
+    // Distance to the emitting unit cell gives a conservative straight-line upper bound.
+    return max(0.0, level - dot(max(abs(distanceToCenter) - vec3(0.5), vec3(0.0)), vec3(1.0))) / 15.0;
+}
+
+vec3 localLighting(vec3 position, vec3 normal, float nativeLevel) {
+    uint data = 0u;
+    if (blockLights.words[data] != 0x4d434c32u || blockLights.words[data + 2u] == 0u) return vec3(nativeLevel);
+    uint mask = blockLights.words[data + 1u];
+    ivec3 center = ivec3(floor(position / 16.0));
+    vec3 visible = vec3(0.0);
+    bool candidate = false;
+    // Nearby native sources only. All sources in range are eligible; no fixed light-count cap.
+    // Once a visible source supplies the native brightness, weaker sources cannot change the mask.
+    for (int shell = 0; shell <= 1; ++shell) {
+        for (int y = -shell; y <= shell; ++y) for (int z = -shell; z <= shell; ++z) for (int x = -shell; x <= shell; ++x) {
+            if (max(abs(x), max(abs(y), abs(z))) != shell) continue;
+            ivec3 section = center + ivec3(x, y, z);
+            uint record = lightSection(data, mask, section);
+            if (record == 0u) continue;
+            vec3 low = vec3(section) * 16.0;
+            vec3 distanceToSection = max(max(low - position, position - (low + vec3(16.0))), vec3(0.0));
+            float upper = max(0.0, float(blockLights.words[record + 5u]) - dot(distanceToSection, vec3(1.0))) / 15.0;
+            if (all(lessThanEqual(vec3(upper), visible))) continue;
+            uint offset = data + blockLights.words[record + 3u], count = blockLights.words[record + 4u];
+            for (uint i = 0u; i < count; ++i) {
+                uint source = blockLights.words[offset + i * 2u];
+                uint rgb = blockLights.words[offset + i * 2u + 1u];
+                vec3 color = vec3(float((rgb >> 16u) & 255u), float((rgb >> 8u) & 255u), float(rgb & 255u)) / 255.0;
+                vec3 lightPosition = low + vec3(float(source & 15u), float((source >> 4u) & 15u), float((source >> 8u) & 15u)) + vec3(0.5);
+                vec3 delta = lightPosition - position;
+                float strength = nativeLightStrength(float(source >> 12u), delta);
+                if (strength <= 0.0 || all(lessThanEqual(color * strength, visible))) continue;
+                candidate = true;
+                if (max(abs(delta.x), max(abs(delta.y), abs(delta.z))) <= 0.505) { visible = max(visible, color * strength); continue; }
+                vec3 rayOrigin=position+normal*.003;
+                vec3 rayDelta=lightPosition-rayOrigin;
+                float distance=length(rayDelta);
+                vec3 direction=rayDelta/distance;
+                if (dot(normal, direction) <= 0.0001) continue;
+                // Stop at the light block's near surface, so opaque glowstone can illuminate.
+                float end = distance - 0.5 / max(abs(direction.x), max(abs(direction.y), abs(direction.z))) - 0.004;
+                float blocked=end>.005?shadowCoverage(rayOrigin,direction,end,distance):0.0;
+                visible=max(visible,color*strength*(1.0-blocked));
+            }
+        }
+    }
+    // A missing source (e.g. initial chunk capture still pending) must preserve native lighting.
+    return candidate ? visible : vec3(nativeLevel);
+}
+
+vec3 dynamicLighting(vec3 position, vec3 normal) {
+    if (dynamicLights.words[0] != 0x4d434432u || dynamicLights.words[2] == 0u) return vec3(0.0);
+    uint mask = dynamicLights.words[1];
+    ivec3 center = ivec3(floor(position / 16.0));
+    vec3 visible = vec3(0.0);
+    for (int y=-1; y<=1; ++y) for (int z=-1; z<=1; ++z) for (int x=-1; x<=1; ++x) {
+        ivec3 section = center + ivec3(x,y,z);
+        uint bucket = lightHash(section) & mask;
+        uint record = 0u;
+        for (uint probe=0u; probe<=mask; ++probe) {
+            uint next = 16u + bucket * 8u;
+            if (dynamicLights.words[next+4u] == 0u) break;
+            ivec3 key = ivec3(dynamicLights.words[next], dynamicLights.words[next+1u], dynamicLights.words[next+2u]);
+            if (all(equal(key,section))) { record=next; break; }
+            bucket=(bucket+1u)&mask;
+        }
+        if (record==0u) continue;
+        uint count=dynamicLights.words[record+4u], offset=dynamicLights.words[record+3u];
+        for (uint i=0u; i<count; ++i) {
+            uint base=offset+i*8u;
+            vec3 source=vec3(uintBitsToFloat(dynamicLights.words[base]),uintBitsToFloat(dynamicLights.words[base+1u]),uintBitsToFloat(dynamicLights.words[base+2u]))+vec3(section)*16.0;
+            float level=uintBitsToFloat(dynamicLights.words[base+3u]);
+            vec3 color=vec3(uintBitsToFloat(dynamicLights.words[base+4u]),uintBitsToFloat(dynamicLights.words[base+5u]),uintBitsToFloat(dynamicLights.words[base+6u]));
+            float radius=uintBitsToFloat(dynamicLights.words[base+7u]);
+            vec3 delta=source-position;
+            float strength=max(0.0,level-dot(max(abs(delta)-vec3(radius),vec3(0.0)),vec3(1.0)))/15.0;
+            if (strength<=0.0 || all(lessThanEqual(color*strength,visible))) continue;
+            float distance=length(delta);
+            if (distance<=radius+.005) { visible=max(visible,color*strength); continue; }
+            vec3 rayOrigin=position+normal*.003;
+            vec3 rayDelta=source-rayOrigin;
+            float rayDistance=length(rayDelta);
+            vec3 direction=rayDelta/rayDistance;
+            if (dot(normal,direction)<=.0001) continue;
+            float blocked=shadowCoverage(rayOrigin,direction,max(.002,rayDistance-radius-.004),rayDistance);
+            visible=max(visible,color*strength*(1.0-blocked));
+        }
+    }
+    return visible;
+}
+
+// Exact byte 128 means gain 1. The high half carries up to 15.65x without an HDR interop image.
+vec3 encodeGain(vec3 gain) {
+    gain=clamp(gain,vec3(0.0),vec3(255.0));
+    if(all(lessThanEqual(gain,vec3(1.0)))) return gain*(128.0/255.0);
+    return mix(gain*128.0,128.0+(127.0/log2(255.0))*log2(max(gain,vec3(1.0))),greaterThan(gain,vec3(1.0)))/255.0;
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_LaunchIDEXT.xy), extent = imageSize(outputImage);
+    if (any(greaterThanEqual(pixel, extent))) return;
+    float daylight = clamp(uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_SUN_INTENSITY_WORD]), 0.0, 1.0);
+    vec3 factor = vec3(1.0);
+    {
+        vec3 origin = gsFrameCameraPosition();
+        vec3 direction = gsRayDirectionAtSample(vec2(pixel) + vec2(0.5), extent);
+        payload.instance = 0xffffffffu;
+        payload.filtering=0u;payload.complexMask=0u;
+        traceRayEXT(sceneTlas, gl_RayFlagsNoOpaqueEXT, 0x1, 0, 0, 0, origin, 0.001, direction, 1.0e20, 0);
+        if (payload.instance != 0xffffffffu) {
+            complexMask=payload.complexMask!=0u;
+            uint instance = payload.instance;
+            uint mesh = gsMeshBase(gsInstanceMeshSlot(instance));
+            uvec3 indices = gsTriangleIndices(mesh, payload.primitive);
+            vec3 b = gsBarycentrics(payload.attributes);
+            // Captured terrain instances have identity rotation/scale and section-origin translation.
+            uint t = GPU_SCENE_INSTANCE_TRANSFORM_WORD;
+            vec3 translation = vec3(uintBitsToFloat(gsInstanceWord(instance, t + 3u)),
+                                    uintBitsToFloat(gsInstanceWord(instance, t + 7u)),
+                                    uintBitsToFloat(gsInstanceWord(instance, t + 11u)));
+            vec3 p0 = gsPosition(mesh, indices.x) + translation;
+            vec3 p1 = gsPosition(mesh, indices.y) + translation;
+            vec3 p2 = gsPosition(mesh, indices.z) + translation;
+            vec3 position = origin + direction * payload.distance;
+            vec3 normal = normalize(cross(p1 - p0, p2 - p0));
+            receiverPosition=position;receiverNormal=normal;
+            if(TERRAIN_COVERAGE_FILTER==1) {
+                // Classify only the final visible receiver, reusing its existing
+                // geometry/differentials instead of repeating this in primary any-hit.
+                uint material=gsTriangleMaterialSlot(mesh,payload.primitive)*GPU_SCENE_MATERIAL_RECORD_WORDS;
+                uint blend=(gsMaterials.words[material+GPU_SCENE_MATERIAL_FLAGS_WORD]>>1u)&7u;
+                uint textureSlot=gsMaterials.words[material+GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
+                if(blend==GPU_SCENE_BLEND_MASKED && textureSlot!=GS_INVALID_SLOT) {
+                    prepareReceiver();
+                    uint base=textureSlot*GPU_SCENE_TEXTURE_RECORD_WORDS;
+                    vec2 size=vec2(gsTextures.words[base+GPU_SCENE_TEXTURE_WIDTH_WORD],gsTextures.words[base+GPU_SCENE_TEXTURE_HEIGHT_WORD]);
+                    vec2 uv=gsTriangleTexcoord(mesh,indices,b);
+                    vec2 du=gsTriangleTexcoord(mesh,indices,gsWorldBarycentrics(position+receiverDx,p0,p1,p2))-uv;
+                    vec2 dv=gsTriangleTexcoord(mesh,indices,gsWorldBarycentrics(position+receiverDy,p0,p1,p2))-uv;
+                    complexMask=max(length(du*size),length(dv*size))>1.25;
+                }
+            }
+            if(gsOptionalOffsetPresent(mesh,GPU_SCENE_MESH_NORMAL_OFFSET_WORD)){
+                vec3 n0=gsNormal(mesh,indices.x),n1=gsNormal(mesh,indices.y),n2=gsNormal(mesh,indices.z);
+                if(dot(n0,n0)>1e-12&&dot(n1,n1)>1e-12&&dot(n2,n2)>1e-12){
+                    vec3 authored=n0*b.x+n1*b.y+n2*b.z;
+                    if(dot(authored,authored)>1e-12)normal=normalize(authored);
+                }
+            }
+            if (dot(normal, direction) > 0.0) normal = -normal;
+            vec2 light = clamp(gsLightmapCoordinate(mesh, indices.x) * b.x
+                + gsLightmapCoordinate(mesh, indices.y) * b.y + gsLightmapCoordinate(mesh, indices.z) * b.z, 0.0, 1.0);
+            vec3 d0 = p0 - origin, d1 = p1 - origin, d2 = p2 - origin;
+            float spherical = dot(vec3(length(d0), length(d1), length(d2)), b);
+            float cylindrical = dot(vec3(max(length(d0.xz), abs(d0.y)), max(length(d1.xz), abs(d1.y)),
+                                         max(length(d2.xz), abs(d2.y))), b);
+            vec3 toSun = -normalize(gsFrameVec3(GPU_SCENE_FRAME_SUN_DIRECTION_WORD));
+            float blockLight = light.x, skyLight = light.y;
+            float visibility = max(0.0, terrainVisibility(instance));
+            float fog = max(fogAmount(spherical, GPU_SCENE_FRAME_FOG_SPHERICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_SPHERICAL_END_WORD),
+                            fogAmount(cylindrical, GPU_SCENE_FRAME_FOG_CYLINDRICAL_START_WORD,
+                                          GPU_SCENE_FRAME_FOG_CYLINDRICAL_END_WORD));
+            fog *= uintBitsToFloat(gsFrame.words[GPU_SCENE_FRAME_FOG_COLOR_WORD + 3u]);
+            vec3 local = localLighting(position, normal, blockLight);
+            vec3 dynamic = dynamicLighting(position,normal);
+            vec3 directLocal=max(local,dynamic);
+            float influence=visibility*(1.0-fog);
+            // Keep native AO and shading. Replace its achromatic local contribution, then
+            // amplify native texture color for genuinely new illumination (held items, particles).
+            vec3 blockedSky=vec3(0.0);
+            // Preserve local block lighting and existing ambient/AO; replace only part of the direct sky contribution.
+            float direct = 0.55 * daylight * skyLight * (1.0 - blockLight) * visibility * (1.0 - fog);
+            if (direct > 0.001 && dot(normal, toSun) > 0.001) {
+                float blocked=shadowCoverage(position+normal*.003,toSun,1.0e20,0.0);
+                blockedSky+=vec3(.55*daylight*(1.0-blockLight)*blocked);
+            }
+            vec3 moon=vec3(uintBitsToFloat(dynamicLights.words[4]),uintBitsToFloat(dynamicLights.words[5]),uintBitsToFloat(dynamicLights.words[6]));
+            float moonlight=uintBitsToFloat(dynamicLights.words[7])*.18*skyLight*(1.0-blockLight)*influence;
+            if(moonlight>.001 && dot(normal,moon)>.001) {
+                float blocked=shadowCoverage(position+normal*.003,moon,1.0e20,0.0);
+                blockedSky+=uintBitsToFloat(dynamicLights.words[7])*.18*(1.0-blockLight)*vec3(.8,.9,1.0)*blocked;
+            }
+            // Exact unchanged light levels imply unit gain for every native response table.
+            if (any(notEqual(directLocal,vec3(blockLight))) || any(notEqual(blockedSky,vec3(0.0)))) {
+                vec3 baseline=nativeLightResponse(blockLight,skyLight);
+                vec3 corrected=correctedLightResponse(directLocal,vec3(skyLight)*(vec3(1.0)-clamp(blockedSky,0.0,1.0)));
+                factor=mix(vec3(1.0),nativeLightGain(corrected,baseline),influence);
+            }
+        }
+    }
+    imageStore(outputImage, pixel, vec4(encodeGain(factor), complexMask?0.0:1.0));
+}
