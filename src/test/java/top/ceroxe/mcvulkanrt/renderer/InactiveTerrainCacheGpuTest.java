@@ -109,7 +109,7 @@ class InactiveTerrainCacheGpuTest {
             if (stream == null) throw new IOException("Missing production shader: "+name);
             result = new String(stream.readAllBytes(),StandardCharsets.UTF_8);
         }
-        for (String include : new String[]{"terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl"}) {
+        for (String include : new String[]{"terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl","terrain_coverage.glsl"}) {
             String directive = "#include "+(char)34+include+(char)34;
             if (result.contains(directive)) result = result.replace(directive,source(include));
         }

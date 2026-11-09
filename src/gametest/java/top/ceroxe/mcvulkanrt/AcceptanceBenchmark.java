@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt;
 
+import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -96,6 +98,10 @@ final class AcceptanceBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
                 view(context, world, 0, 0, 135, "valley");
+                if(Boolean.getBoolean("mcvulkanrt.reloadRegression")) {
+                    resourceReloadRegression(context);
+                    return;
+                }
                 if(MANUAL_ONLY){
                     context.waitFor(client -> RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE,72000);
                     holdForVisualInspection(context);
@@ -104,6 +110,7 @@ final class AcceptanceBenchmark {
                 measure(context,"stationary",Integer.getInteger("mcvulkanrt.benchmarkWidth",2560),Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),true);
                 measureMotion(context,true);
                 if(Boolean.getBoolean("mcvulkanrt.cameraShakeTest")) measureCameraShake(context);
+                if(Boolean.getBoolean("mcvulkanrt.heightMotionTest")) measureHeightMotion(context);
                 if(VISIBLE_ACCEPTANCE)holdForVisualInspection(context);
                 MCVulkanRTClient.LOG.info("MATCHED_LOAD_COMPLETE: normal seed=20261025 creative speed=.12 ticks={} time=9000 weather=clear view={} simulation=5 native={}x{} shadow={}x{} scale={}",
                         MOTION_TICKS,RENDER_DISTANCE,Integer.getInteger("mcvulkanrt.benchmarkWidth",2560),
@@ -263,6 +270,37 @@ final class AcceptanceBenchmark {
     private static float shakeYaw;
     private static final boolean STALL_REGRESSION=Boolean.getBoolean("mcvulkanrt.stallRegression");
     private static final int SHAKE_SECONDS=STALL_REGRESSION?30:15;
+    private static volatile boolean heightMoving;
+    private static long heightStarted;
+    private static double heightBase;
+    static void updateHeightMotion(Minecraft client){
+        if(!heightMoving || client.player==null)return;
+        double t=(System.nanoTime()-heightStarted)/1e9;
+        if(t>=15){heightMoving=false;return;}
+        double y=heightBase+6*Math.sin(2*Math.PI*t/5);
+        client.player.setPos(client.player.getX(),y,client.player.getZ());
+        client.player.yo=y;client.player.yOld=y;
+        client.player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+    }
+    private static void measureHeightMotion(ClientGameTestContext context){
+        context.runOnClient(client->{
+            stopMotion(client);client.player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+            client.player.setXRot(65);client.player.xRotO=65;
+            heightBase=client.player.getY();
+        });
+        waitSeconds(context,3);
+        context.runOnClient(client->{
+            heightStarted=System.nanoTime();heightMoving=true;FrameProbe.start(true,true);
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.nameWindow("height-rt");
+            MCVulkanRTClient.LOG.info("HEIGHT_MOTION_START: seconds=15 amplitude=6 period=5 pitch=65 position={}",position(client));
+        });
+        try{RealtimeWindow.run(java.time.Duration.ofSeconds(35),()->!heightMoving);}
+        finally{context.runOnClient(client->heightMoving=false);}
+        var result=context.computeOnClient(client->FrameProbe.stop());
+        write("height-motion-rt","seconds=15 amplitude=6 period=5 pitch=65",result);
+        MCVulkanRTClient.LOG.info("HEIGHT_MOTION_RESULT: {}",result.summary());
+        if(result.unexpectedFrames()!=0||result.fallbackFrames()!=0)throw new AssertionError("Unexpected height-motion state: "+result.summary());
+    }
     static void updateCameraShake(Minecraft client){
         if(!shaking||client.player==null)return;
         double t=(System.nanoTime()-shakeStarted)/1e9;
@@ -396,6 +434,21 @@ final class AcceptanceBenchmark {
             vertices+=section.mesh().vertexCount;
         }
         return "complete="+terrain.complete()+", meshes="+terrain.sections().size()+", triangles="+triangles+", vertices="+vertices;
+    }
+    private static void resourceReloadRegression(ClientGameTestContext context) {
+        for(int cycle=0;cycle<2;cycle++) {
+            long before=TerrainRenderer.deliveredFrames();
+            var reload=context.computeOnClient(client->client.reloadResourcePacks());
+            context.waitFor(client->reload.isDone(),2400);
+            reload.join();
+            context.waitFor(client->{
+                if(RenderStatus.current().mode()==RenderStatus.Mode.FALLBACK)
+                    throw new AssertionError("RT failed after resource reload: "+RenderStatus.current());
+                return RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE
+                        && TerrainRenderer.deliveredFrames()>before+5;
+            },2400);
+            MCVulkanRTClient.LOG.info("RT_LANGUAGE_RELOAD_REGRESSION_OK: cycle={}, delivered={}",cycle,TerrainRenderer.deliveredFrames());
+        }
     }
     private static void holdForVisualInspection(ClientGameTestContext context) {
         String releaseFile=System.getProperty("mcvulkanrt.acceptanceReleaseFile");

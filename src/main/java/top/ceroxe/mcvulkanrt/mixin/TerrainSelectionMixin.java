@@ -24,6 +24,9 @@ abstract class TerrainSelectionMixin {
     @Shadow private SectionRenderDispatcher sectionRenderDispatcher;
     @Shadow @Final private LevelRenderState levelRenderState;
 
+    @Inject(method = "invalidateCompiledGeometry", at = @At("RETURN"))
+    private void resourcesReady(CallbackInfo ci) { TerrainBridge.endResourceReload(); }
+
     @Inject(method = "render", at = @At("HEAD"))
     private void camera(GraphicsResourceAllocator allocator, DeltaTracker delta, boolean outline, CameraRenderState camera,
             Matrix4fc view, GpuBufferSlice fog, Vector4f color, boolean sky, CallbackInfo ci) {

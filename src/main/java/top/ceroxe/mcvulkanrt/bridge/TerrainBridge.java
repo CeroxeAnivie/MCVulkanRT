@@ -25,6 +25,7 @@ public final class TerrainBridge {
     private static final List<TerrainFrame.Section> selected = new ArrayList<>();
     private static final ChunkSectionLayer[] CAPTURED_LAYERS = {ChunkSectionLayer.SOLID, ChunkSectionLayer.CUTOUT};
     private static boolean worldPresented;
+    private static boolean resourceReloading;
     public static boolean worldPresented(){return worldPresented;}
     public static void beginWorld(){worldPresented=false;}
     private static int candidateStart;
@@ -102,7 +103,7 @@ public final class TerrainBridge {
     public static void endSelection() {
         OffscreenTerrain.append(selected);
         frame = new TerrainFrame(++frameSequence, complete, selected);
-        if(frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
+        if(!resourceReloading&&frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
             try{sink.prepare(frame,camera);}
             catch(RuntimeException|LinkageError failure){MCVulkanRTClient.LOG.error("Early current-frame RT preparation failed",failure);close();RenderStatus.failed();}
         }
@@ -111,6 +112,7 @@ public final class TerrainBridge {
         var client = Minecraft.getInstance();
         if (client.level != world) { world = client.level; frame = null; if (sink != null) sink.close(); }
         if (sink == null) return;
+        if (resourceReloading) { RenderStatus.waiting("等待资源与区块同步"); return; }
         if (frame == null || !frame.complete() || camera == null || client.level == null) {
             RenderStatus.waiting("等待完整场景"); return;
         }
@@ -120,6 +122,20 @@ public final class TerrainBridge {
             MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure); close();
             RenderStatus.failed();
         }
+    }
+    /** Atlas UVs change before vanilla retires the compiled terrain using the old layout. */
+    public static void beginResourceReload() {
+        resourceReloading = true;
+        reset();
+        MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: atlasReplacing=true, waitingForNativeGeometry=true");
+    }
+    /** Called only after vanilla has replaced its compiler, cleared uploads and retired the old ViewArea. */
+    public static void endResourceReload() {
+        if (!resourceReloading) return;
+        resourceReloading = false;
+        frame = null;
+        selected.clear();
+        MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: nativeGeometryInvalidated=true, automaticResume=true");
     }
     public static void reset() {
         if (sink != null) sink.close();

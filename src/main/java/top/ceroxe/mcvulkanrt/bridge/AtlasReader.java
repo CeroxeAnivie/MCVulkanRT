@@ -104,9 +104,10 @@ public final class AtlasReader implements AutoCloseable {
         long started=ComponentTiming.start();
         try{
             for(var tile:dirty){
-                transaction.upsert(TextureAsset.builder(tile.id,tile.width,tile.height).pixelsRgba8(tile.rgba)
+                var opacity=ShadowOpacityMips.build(tile.width,tile.height,tile.rgba);
+                transaction.upsert(TextureAsset.builder(tile.id,tile.width,tile.height).mipChainRgba8(opacity.levels(),opacity.rgba())
                     .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.LINEAR).build());
-                ComponentTiming.count("atlas.uploadBytes",tile.rgba.length);
+                ComponentTiming.count("atlas.uploadBytes",opacity.rgba().length);
             }
             for(var tile:materialDirty){int missing=tile.requiredVariants&~tile.publishedVariants;
                 for(int side=0;side<2;side++)if((missing&(1<<side))!=0){

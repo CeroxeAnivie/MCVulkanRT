@@ -20,7 +20,7 @@ class PrimaryRayCullingGpuTest {
         String text;try(var stream=PrimaryRayCullingGpuTest.class.getClassLoader().getResourceAsStream("assets/mcvulkanrt/rt/"+name)){
             if(stream==null)throw new IllegalStateException(name);text=new String(stream.readAllBytes(),StandardCharsets.UTF_8);
         }
-        for(var include:List.of("terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl")){
+        for(var include:List.of("terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl","terrain_coverage.glsl")){
             var directive="#include "+(char)34+include+(char)34;
             if(text.contains(directive))text=text.replace(directive,source(include));
         }return text;
