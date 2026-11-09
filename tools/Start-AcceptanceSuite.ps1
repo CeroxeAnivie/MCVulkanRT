@@ -53,5 +53,22 @@ $env:RTR_RTXPT_BACKGROUND_WINDOW='1'
 $env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
 $pwsh=(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
 $arguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1'),'-Descriptor',$path,'-LogPath',$log)
-& (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds $TimeoutSeconds
-exit $LASTEXITCODE
+# Sample outside the render/JVM process: one driver query per second, no frame callbacks.
+$gpuSampler=$null
+if($gpuCommand){
+    try{
+        $query='--query-gpu=timestamp,utilization.gpu,utilization.memory,clocks.current.graphics,clocks.current.memory,power.draw,temperature.gpu,memory.used,clocks_event_reasons.active,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown'
+        $gpuSampler=Start-Process -FilePath $gpuCommand.Source -ArgumentList @($query,'--format=csv,noheader,nounits','-lms','1000') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $directory 'gpu-during.csv') -RedirectStandardError (Join-Path $directory 'gpu-sampler-errors.txt')
+        Write-Output 'BENCHMARK_GPU_TELEMETRY: intervalMs=1000; utilization, clocks, power, temperature, VRAM and limit reasons'
+    }catch{Write-Warning ('GPU sampler unavailable; client will continue: '+$_.Exception.Message)}
+}
+try{
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds $TimeoutSeconds
+    $clientExit=$LASTEXITCODE
+}finally{
+    if($gpuSampler){
+        if(!$gpuSampler.HasExited){Stop-Process -Id $gpuSampler.Id -ErrorAction SilentlyContinue}
+        $gpuSampler.Dispose()
+    }
+}
+exit $clientExit

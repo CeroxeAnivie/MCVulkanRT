@@ -61,7 +61,9 @@
     "DynamicTextureMixin",
     "RendererRangeArenaMixin",
     "RendererSceneLifetimeMixin",
-    "RendererFramePrimitiveLifetimeMixin"
+    "RendererFramePrimitiveLifetimeMixin",
+    "RendererShadowTimingMixin",
+    "RendererPendingAssetsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

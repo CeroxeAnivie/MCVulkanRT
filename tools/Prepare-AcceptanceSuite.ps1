@@ -5,6 +5,7 @@ param(
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
     [ValidateRange(2,32)][int]$RenderDistance=12,
+    [ValidateRange(1,5)][int]$ShadowScale=3,
     [string]$JvmHost='',
     [string]$GradleExecutable='',
     [string]$InitScript='',
@@ -31,7 +32,7 @@ if(!(Test-Path -LiteralPath $GradleExecutable -PathType Leaf)){throw 'Gradle exe
 $arguments=@('--offline','--no-daemon','--no-parallel','--max-workers=1','--console=plain','prepareAcceptanceClient',
     '-PacceptanceSuite','-PrtOnly',"-PacceptanceRunDirectory=$runDirectory","-PbenchmarkOutput=$reports",
     "-PacceptanceLaunchDescriptor=$descriptor","-PacceptanceJvmHost=$JvmHost","-PbenchmarkWidth=$Width","-PbenchmarkHeight=$Height",
-    "-PbenchmarkRenderDistance=$RenderDistance",'-PshadowScale=2')
+    "-PbenchmarkRenderDistance=$RenderDistance","-PshadowScale=$ShadowScale")
 if($InitScript){$arguments+=@('-I',[IO.Path]::GetFullPath($InitScript,$repo))}
 switch($Suite){
     'HiddenFastFlight' {$arguments+=@('-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
@@ -39,7 +40,7 @@ switch($Suite){
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
 }
 $plan=[ordered]@{schema=1;suite=$Suite;descriptor=$descriptor;directory=$output;runDirectory=$runDirectory;
-    reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;
+    reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;shadowScale=$ShadowScale;
     windowVisible=$Suite -eq 'WindowedManual';clientStarted=$false;gradleArguments=$arguments}
 if($PlanOnly){[pscustomobject]$plan;return}
 if(Test-Path -LiteralPath $output){throw 'Use a fresh OutputDirectory; results are never overwritten'}
