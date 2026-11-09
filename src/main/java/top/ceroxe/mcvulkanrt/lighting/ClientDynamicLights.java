@@ -19,6 +19,7 @@ public final class ClientDynamicLights {
     private static float moonX, moonY, moonZ, moonIntensity;
     private static final EquipmentSlot[] EQUIPMENT = EquipmentSlot.values();
     private ClientDynamicLights() {}
+    public static boolean hasMovingSources() { return buffer.sourceCount()>0; }
     public static int entitySources() { return entities; }
     public static int itemSources() { return items; }
     public static int particleSources() { return particles; }

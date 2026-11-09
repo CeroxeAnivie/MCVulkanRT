@@ -8,6 +8,7 @@
     "ProjectionMixin",
     "FrameTimingsMixin",
     "TextureAtlasAccessor",
+    "TextureAtlasReloadMixin",
     "BlockEmissionMixin",
     "EntityLightAccess",
     "EntityLightMixin",

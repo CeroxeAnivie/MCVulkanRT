@@ -15,12 +15,12 @@ import top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Compare the complete old GPU program, including real occlusion, rather than a CPU formula. */
+/** Isolate the neutral-response optimization while both GPU programs use current visibility. */
 @Tag("native")
 class NeutralLightGainGpuTest {
-    @Test void unchangedLightFastPathMatchesOriginalShaderForEveryPixel() throws Exception {
+    @Test void neutralFastPathMatchesUnconditionalLightingForEveryPixel() throws Exception {
         String current=source("assets/mcvulkanrt/rt/terrain_shadow.rgen");
-        String reference=source("assets/mcvulkanrt/reference/r11/terrain_shadow.rgen");
+        String reference=current.replace("if (any(notEqual(directLocal,vec3(blockLight))) || any(notEqual(blockedSky,vec3(0.0)))) {", "{");
         assertNotEquals(reference,current,"The test must compare distinct GPU programs");
         var original=SceneShaderProgram.builder().shader(ShaderStage.RAY_GENERATION,reference)
                 .shader(ShaderStage.RAY_MISS,source("assets/mcvulkanrt/rt/terrain_shadow.rmiss"))
@@ -87,7 +87,7 @@ class NeutralLightGainGpuTest {
             if(input==null)throw new IOException("Missing shader fixture: "+path);
             text=new String(input.readAllBytes(),StandardCharsets.UTF_8);
         }
-        for(String include:new String[]{"terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl"}) {
+        for(String include:new String[]{"terrain_payload.glsl","terrain_surfaces.glsl","terrain_lightmap.glsl","terrain_coverage.glsl"}) {
             String directive="#include "+(char)34+include+(char)34;
             if(text.contains(directive))text=text.replace(directive,source("assets/mcvulkanrt/rt/"+include));
         }

@@ -22,20 +22,57 @@ import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 
 /** GPU-first shadow-mask delivery and native-color composition, with scoped CPU fallback. */
 public final class ShadowPresenter implements AutoCloseable {
+    private static final boolean MOTION=!Boolean.getBoolean("mcvulkanrt.disableShadowMotion");
+    private static final boolean RECONSTRUCTION=!Boolean.getBoolean("mcvulkanrt.disableShadowReconstruction");
     private static final RenderPipeline PIPELINE = RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"))
             .withVertexShader("core/screenquad")
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
-            .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler").build())
+            .withShaderDefine("SHADOW_RECONSTRUCTION",RECONSTRUCTION?1:0)
+            .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler").withSampler("ReconstructionSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),
                     GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
+    private static final RenderPipeline RECONSTRUCTION_PIPELINE=RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt","pipeline/shadow_reconstruct"))
+            .withVertexShader("core/screenquad")
+            .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/shadow_reconstruct"))
+            .withShaderDefine("SHADOW_MOTION",MOTION?1:0)
+            .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("HistorySampler").withUniform("ShadowMotion",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build())
+            .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL))
+            .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
     private GpuTexture mask;
     private GpuTextureView maskView;
+    private GpuTexture reconstruction;
+    private GpuTextureView reconstructionView;
+    private boolean reconstructionDirty=true;
+    private GpuTexture history;
+    private GpuTextureView historyView;
+    private CameraFrame currentCamera,historyCamera;
+    private boolean motionValid;
+    private long historyNanos;
+    private final ByteBuffer motionData=ByteBuffer.allocateDirect(80).order(java.nio.ByteOrder.nativeOrder());
+
+    /** Called for the exact RT/native-depth pair, after successful scene preparation. */
+    public void frameCamera(CameraFrame camera,boolean compatible) {
+        currentCamera=camera;
+        motionValid=compatible && historyCamera!=null;
+    }
+    private void writeMotion() {
+        var transform=new org.joml.Matrix4d();
+        if(motionValid) transform=ShadowMotion.previousFromCurrent(currentCamera,historyCamera);
+        motionData.clear();
+        for(int c=0;c<4;c++)for(int r=0;r<4;r++)motionData.putFloat((float)transform.get(c,r));
+        long now=System.nanoTime();
+        float correction=historyNanos==0?.025f:(float)Math.clamp((now-historyNanos)*8e-9,.002,.15);
+        motionData.putFloat(motionValid?1:0).putFloat(correction).putFloat(0).putFloat(0).flip();
+        historyNanos=now;
+    }
     private GpuTexture nativeColor;
     private GpuTextureView nativeView;
     private GpuFrameCopy gpu;
     private Boolean reportedBarrier;
+
 
     public RendererGpuDevice enableGpu() {
         if (Boolean.getBoolean("mcvulkanrt.cpuDelivery")) return null;
@@ -75,6 +112,7 @@ public final class ShadowPresenter implements AutoCloseable {
         if (!prepareMask(d.width(), d.height())) { lease.close(); return false; }
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         gpu.copy(lease, ((GlTexture)mask).glId());
+        reconstructionDirty=true;
         top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.externalCopy",started);
         return composite();
     }
@@ -88,6 +126,7 @@ public final class ShadowPresenter implements AutoCloseable {
             mapped.data().put(rgba.duplicate());
             encoder.copyBufferToTexture(mapped.slice(), 0, 0, width, height, mask, 0, 0, width, height, 0, 0);
         }
+        reconstructionDirty=true;
         return composite();
     }
 
@@ -102,6 +141,17 @@ public final class ShadowPresenter implements AutoCloseable {
             mask = RenderSystem.getDevice().createTexture(() -> "MCVulkanRT shadow mask",
                     GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
             maskView = RenderSystem.getDevice().createTextureView(mask);
+            if(RECONSTRUCTION) {
+                reconstruction=RenderSystem.getDevice().createTexture(()->"MCVulkanRT coarse shadow reconstruction",
+                        GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);
+                reconstructionView=RenderSystem.getDevice().createTextureView(reconstruction);
+                if(MOTION) {
+                    history=RenderSystem.getDevice().createTexture(()->"MCVulkanRT previous shadow geometry",
+                        GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);
+                    historyView=RenderSystem.getDevice().createTextureView(history);
+                }
+            }
+            reconstructionDirty=true;
         }
         return true;
     }
@@ -111,6 +161,29 @@ public final class ShadowPresenter implements AutoCloseable {
         try {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
         var encoder = RenderSystem.getDevice().createCommandEncoder();
+        if(RECONSTRUCTION && reconstructionDirty) {
+            long reconstructionStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
+            writeMotion();
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count(motionValid?"delivery.shadowMotionEnabled":"delivery.shadowMotionReset",1);
+            if(MOTION) {
+                var swap=reconstruction;reconstruction=history;history=swap;
+                var swapView=reconstructionView;reconstructionView=historyView;historyView=swapView;
+            }
+            var motionUniform=encoder.transientMemory().uploadGpu(motionData,256,GpuBuffer.USAGE_UNIFORM);
+            try(var pass=encoder.createRenderPass(()->"MCVulkanRT coarse shadow edge analysis",reconstructionView,Optional.empty())) {
+                pass.setPipeline(RECONSTRUCTION_PIPELINE);
+                var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+                pass.bindTexture("InSampler",maskView,sampler);
+                pass.bindTexture("DepthSampler",target.getDepthTextureView(),sampler);
+                pass.bindTexture("HistorySampler",MOTION?historyView:maskView,sampler);
+                pass.setUniform("ShadowMotion",motionUniform);
+                pass.draw(3,1,0,0);
+            }
+            reconstructionDirty=false;
+            historyCamera=currentCamera;
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.shadowReconstruction",reconstructionStarted);
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("delivery.reconstructedShadowPixels",(long)mask.getWidth(0)*mask.getHeight(0));
+        }
         boolean barrier=canCompositeInPlace(target.getColorTexture());
         if(reportedBarrier==null||reportedBarrier!=barrier){MCVulkanRTClient.LOG.info("NATIVE_COMPOSITE_PATH: samePixelBarrier={}, fullColorCopy={}",barrier,!barrier);reportedBarrier=barrier;}
         if (!barrier&&(nativeColor == null || nativeColor.getWidth(0) != target.width || nativeColor.getHeight(0) != target.height)) {
@@ -137,6 +210,7 @@ public final class ShadowPresenter implements AutoCloseable {
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
             pass.bindTexture("NativeSampler", barrier?target.getColorTextureView():nativeView, sampler);
+            pass.bindTexture("ReconstructionSampler",RECONSTRUCTION?reconstructionView:maskView,sampler);
             pass.draw(3, 1, 0, 0);
         }
         return true;
@@ -163,6 +237,11 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     private void closeMask() {
+        historyCamera=null;motionValid=false;historyNanos=0;
+        if(historyView!=null){historyView.close();historyView=null;}
+        if(history!=null){history.close();history=null;}
+        if(reconstructionView!=null){reconstructionView.close();reconstructionView=null;}
+        if(reconstruction!=null){reconstruction.close();reconstruction=null;}
         if (maskView != null) { maskView.close(); maskView = null; }
         if (mask != null) { mask.close(); mask = null; }
     }
