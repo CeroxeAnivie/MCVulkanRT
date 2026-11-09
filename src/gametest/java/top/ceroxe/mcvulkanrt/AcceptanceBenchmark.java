@@ -32,7 +32,7 @@ final class AcceptanceBenchmark {
     private static final boolean FAST_FLIGHT = Boolean.getBoolean("mcvulkanrt.fastFlight");
     private static final boolean NORMAL_TERRAIN = VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.normalTerrain");
     private static final boolean CREATIVE_MODE = VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.creativeBenchmark");
-    private static final int RENDER_DISTANCE = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",12);
+    private static final int RENDER_DISTANCE = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",MCVulkanRTClient.DEFAULT_RENDER_DISTANCE);
     private static final boolean SURVIVAL_ROUTE = !VISIBLE_ACCEPTANCE && !FAST_FLIGHT && Boolean.getBoolean("mcvulkanrt.inputContract");
     private static final int MOTION_TICKS = Integer.getInteger("mcvulkanrt.benchmarkTicks",VISIBLE_MOTION ? 1200 : 300);
     private static volatile boolean motionRunning;
@@ -105,7 +105,11 @@ final class AcceptanceBenchmark {
                 measureMotion(context,true);
                 if(Boolean.getBoolean("mcvulkanrt.cameraShakeTest")) measureCameraShake(context);
                 if(VISIBLE_ACCEPTANCE)holdForVisualInspection(context);
-                MCVulkanRTClient.LOG.info("MATCHED_LOAD_COMPLETE: normal seed=20261025 creative speed=.12 ticks=300 time=9000 weather=clear view=12 simulation=5 native=2560x1600 shadow=1280x800");
+                MCVulkanRTClient.LOG.info("MATCHED_LOAD_COMPLETE: normal seed=20261025 creative speed=.12 ticks={} time=9000 weather=clear view={} simulation=5 native={}x{} shadow={}x{} scale={}",
+                        MOTION_TICKS,RENDER_DISTANCE,Integer.getInteger("mcvulkanrt.benchmarkWidth",2560),
+                        Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),
+                        top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowWidth(),top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowHeight(),
+                        top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
             } finally {
                 context.runOnClient(client -> FrameProbe.stopIfRunning());
                 if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");

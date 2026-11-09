@@ -11,11 +11,18 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
+    public static final int DEFAULT_RENDER_DISTANCE = 12;
 
     @Override public void onInitializeClient() {
         TerrainBridge.install(new TerrainRenderer());
         // The RT status HUD is user-controlled through a standard rebindable key.
         StatusHud.register();
+        // Requested startup default; the player can still change it in video settings.
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
+            LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}",
+                    DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
+        });
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
