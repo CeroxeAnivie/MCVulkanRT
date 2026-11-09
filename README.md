@@ -1,4 +1,4 @@
-# MCVulkanRT 1.0.0
+# MCVulkanRT 1.0.1
 
 Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形增加彩色硬件光追直接光与遮挡。
 
@@ -6,9 +6,10 @@ Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形
 
 保留本轮验收的非介质光追改动：原版发光来源采集、地形/玩家/实体投影、屏外遮挡候选与原生编译调度、动画纹理及法线一致性、原生 lightmap 响应，以及减少重复资产上传的缓存和交付优化。原版继续负责纹理、几何绘制、相机、输入和玩法；本模组增加光追直接光与遮挡，不加入介质、反射、折射、GI 或路径追踪。光源颜色从原生资源和渲染状态提取，其中颜色与强度转换仍有近似，不能称为物理完整光输运。
 
-正式安装不接管玩家输入，不修改游戏模式、移动速度、FOV、帧率/VSync、世界时间/天气、物品或存档规则。保留可控的光追状态 HUD，默认显示；按 **H** 显隐，可在游戏的按键设置里重绑定。可用 `-Dmcvulkanrt.hideHud=true` 默认隐藏，之后仍可通过按键开启。阶段计时和详细日志默认关闭。自动飞行、摇头、受控世界、窗口几何/鼠标回调修复和深度人工诊断只属于独立的 gametest，均不打入正式 JAR。
+正式安装不接管玩家输入，不修改游戏模式、移动速度、FOV、帧率/VSync、世界时间/天气、物品或存档规则。1.0.1 按用户要求在客户端启动时将视距设为固定默认值 **12**，进入后仍可通过原版视频设置调整，不逐帧锁定；模拟距离保持玩家设置。保留可控的光追状态 HUD，默认显示；按 **H** 显隐，可在游戏的按键设置里重绑定。可用 `-Dmcvulkanrt.hideHud=true` 默认隐藏，之后仍可通过按键开启。阶段计时和详细日志默认关闭。自动飞行、摇头、受控世界、窗口几何/鼠标回调修复和深度人工诊断只属于独立的 gametest，均不打入正式 JAR。
 
-成品：`build/libs/mcvulkanrt-1.0.0.jar`。依赖的 renderer-api、renderer-core、renderer-nvidia 全部保持 **5.0.0**，不修改独立 API 仓库或其产物。发布核对见 [docs/release-1.0.0.md](docs/release-1.0.0.md)。
+1.0.1 将默认阴影分辨率设为窗口宽高各三分之一，向上取整；原版颜色、深度与输出仍保持原生尺寸。成品：`build/libs/mcvulkanrt-1.0.1.jar`。依赖的 renderer-api、renderer-core、renderer-nvidia 全部保持 **5.0.0**，不修改独立 API 仓库或其产物。1.0.0 发布核对保留在 [docs/release-1.0.0.md](docs/release-1.0.0.md)。
+
 
 下文的 0.4.0、第三版与第二版段落是历史记录；其功能边界及性能数字不代表 1.0.0 的重新测量。
 
@@ -76,7 +77,7 @@ Minecraft 继续绘制原版地形颜色、纹理、AO/lightmap、天空、日�
 
 与首版替换整帧 RT 颜色相比，这条路径保留原版画面，只增加追踪得到的地形光源遮挡。阴影强度用太阳亮度、sky/block lightmap、区块淡入和雾权重混合，属于保留原版风格的光照近似；几何遮挡本身由硬件光追计算。
 
-原版颜色、纹理、深度和输出始终使用原生尺寸；默认阴影遮罩宽高各采样一半，例如原生2560×1600对应1280×800、约四分之一射线和遮罩像素。合成时用原版深度对附近四个阴影样本加权，减少跨物体边缘混合；从未缩放原版颜色。它会减少细小阴影的细节，不等价于逐像素阴影，也不是时域复用或插帧。`-Dmcvulkanrt.shadowScale=1` 可恢复原生逐像素阴影，范围1–4；开发任务可用 `-PshadowScale=1`。HUD明确同时显示原生画面与阴影尺寸。尺寸用向上取整覆盖奇数宽高的窗口边界。
+原版颜色、纹理、深度和输出始终使用原生尺寸；1.0.1 默认阴影遮罩宽高各采样三分之一，例如原生2560×1494对应854×498、约九分之一射线和遮罩像素。合成时用原版深度对附近四个阴影样本加权，减少跨物体边缘混合；从未缩放原版颜色。它会减少细小阴影的细节，不等价于逐像素阴影，也不是时域复用或插帧。`-Dmcvulkanrt.shadowScale=1` 可恢复原生逐像素阴影，范围1–5；开发任务可用 `-PshadowScale=1`。HUD明确同时显示原生画面与阴影尺寸。尺寸用向上取整覆盖奇数宽高的窗口边界。
 
 编译区块时复制 CPU mesh；绘制时取 MC 实际选择的 SOLID/CUTOUT 区块层、最终投影与相机。mesh/BLAS 保留，实例按帧更新。离屏 cache 默认额外预算 16 MiB、最多保留 3 秒，减少转镜头时重复上传。这个预算是估算值，不是整个 RT 场景的内存上限；可见场景仍必须完整驻留。
 
@@ -88,7 +89,7 @@ Windows OpenGL 主路径通过公开 VulkanFrameInterop 导入 Win32 external me
 
 尺寸、完整相机/投影、场景修订、环境、雾和光源数据完全相同时复用上一张相同采样设置的 mask；任何输入改变均重新追踪。原版颜色、深度和交互每帧照常更新，不降低原版输出尺寸。基准分别报告 traced/reused，静止缓存成绩不能代表持续移动性能。
 
-帧交付校验 sequence、scene revision 和尺寸，GPU 导入额外核对格式、布局、分配与 completion 合约，避免旧图覆盖新深度。退出世界关闭资源；缺少完整输入、颜色附件尺寸不符或 RT 失败时保留原版画面。自定义 shader、应用数据与交付均使用 API 5.0.0 的公开接口，不对 API 内部类使用 Mixin、反射或私有 ABI 指纹。CPU 回读还验证 RGBA8_UNORM、TOP_LEFT 和 row stride。
+帧交付校验 sequence、scene revision 和尺寸，GPU 导入额外核对格式、布局、分配与 completion 合约，避免旧图覆盖新深度。退出世界关闭资源；缺少完整输入、颜色附件尺寸不符或 RT 失败时保留原版画面。自定义 shader、应用数据与交付使用 API 5.0.0 的公开接口；当前项目另有针对 API5 的内部 Mixin/包内桥接，用于资产表复用与驻留，不能视为兼容任意 API 版本。桥接不改动嵌套的 API JAR。CPU 回读还验证 RGBA8_UNORM、TOP_LEFT 和 row stride。
 
 ## 方块光源
 
@@ -120,7 +121,7 @@ gradlew.bat runClient -PmanualPlay -PlowLatencyGc
 gradlew.bat runClient -PmanualPlay
 ```
 
-将 `build/libs/mcvulkanrt-1.0.0.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
+将 `build/libs/mcvulkanrt-1.0.1.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
 
 需要测试 MC Vulkan 显示时可以加 `-PmcBackend=VULKAN`。本机该后端在 RT 从未开启的对照中仍出现窗口切换后的 `VK_ERROR_DEVICE_LOST`；0.3.1 推荐 OpenGL 显示以避开这条已知失败路径，硬件 RT 本身不受这个选择影响。
 
@@ -133,7 +134,7 @@ gradlew.bat runClient -PmanualPlay
 - `-Dmcvulkanrt.offscreenCacheMiB=16`：额外离屏 mesh cache 的估算预算，范围 0–128 MiB。
 - `-Dmcvulkanrt.cpuDelivery=true`：诊断时强制使用 CPU 帧交付。
 - `-Dmcvulkanrt.disableMaskReuse=true`：诊断时每帧重新追踪，不复用静止 mask。
-- `-Dmcvulkanrt.shadowScale=2`：仅阴影宽高的采样除数，范围1–4；1为原生阴影采样。
+- `-Dmcvulkanrt.shadowScale=3`：仅阴影宽高的采样除数，默认3，范围1–5；1为原生阴影采样。
 - `-Dmcvulkanrt.spinWaitMicros=1500`：GPU等待和场景提交各自的短自旋预算，范围0–5000微秒，0关闭。预算耗尽即恢复退避休眠；不创建额外线程，但会增加渲染线程的CPU占用。
 
 左上角 HUD 显示接管状态、MC 实测 FPS、RT 接入段耗时、阴影与原生尺寸、最近 240 帧的 P95/峰值/超过 50 ms 的数量，以及已加载区块数和渲染队列状态。文字和统计格式化每 250ms 刷新。RT 毫秒包括场景更新、交付等待、复制与合成提交，不能当作纯 GPU 时间。JFR 的 mcvulkanrt.GpuTiming 定期记录 API 公开的累计 GPU timestamp，供区分 GPU 追踪与 CPU 交付成本。模组不额外限制 FPS，遵循游戏帧率/VSync 设置。
