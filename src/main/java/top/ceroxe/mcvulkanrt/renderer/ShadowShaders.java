@@ -22,10 +22,12 @@ public final class ShadowShaders {
         try (var stream = ShadowShaders.class.getClassLoader().getResourceAsStream(path)) {
             if (stream == null) throw new IllegalStateException("Missing shader: " + path);
             String source = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-            for (String include : new String[]{"terrain_payload.glsl", "terrain_surfaces.glsl", "terrain_lightmap.glsl"}) {
+            for (String include : new String[]{"terrain_payload.glsl", "terrain_surfaces.glsl", "terrain_lightmap.glsl", "terrain_coverage.glsl"}) {
                 String directive = "#include \"" + include + "\"";
                 if (source.contains(directive)) source = source.replace(directive, read(include));
             }
+            source=source.replace("#define TERRAIN_COVERAGE_FILTER 1", "#define TERRAIN_COVERAGE_FILTER "
+                    +(Boolean.getBoolean("mcvulkanrt.disableCoverageFilter")?"0":"1"));
             return source;
         } catch (IOException failure) { throw new IllegalStateException("Could not read shader: " + path, failure); }
     }

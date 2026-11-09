@@ -56,6 +56,7 @@ public final class FrameProbe {
         if (last != 0) {
             if (count == intervals.length) throw new IllegalStateException("Benchmark sample capacity exceeded");
             long duration = now - last;
+            ShadowPathComparison.recordFrame(duration);
             intervals[count++] = duration; total += duration;
             var state = RenderStatus.current();
             if (duration > 8_000_000L && slowFrame.isEnabled()) {

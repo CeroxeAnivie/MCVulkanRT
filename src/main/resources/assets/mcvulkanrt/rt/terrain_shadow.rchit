@@ -7,7 +7,6 @@ hitAttributeEXT vec2 hitAttributes;
 
 void main() {
     payload.instance = gl_InstanceCustomIndexEXT;
-    payload.primitive = gl_PrimitiveID;
-    payload.attributes = hitAttributes;
-    payload.distance = gl_HitTEXT;
+    payload.state = gl_PrimitiveID;
+    payload.footprintX = vec3(hitAttributes, gl_HitTEXT);
 }
