@@ -10,7 +10,7 @@ $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenFastFlight','WindowedManual','LightingCorrectness')){throw 'Unknown acceptance suite'}
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenFastFlight','WindowedManual','LightingCorrectness','NativeTests')){throw 'Unknown acceptance suite'}
 if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
 $visible=$manifest.suite -eq 'WindowedManual'
 if($visible -and !$ShowWindow){throw 'This is a visible manual suite; pass -ShowWindow when you want its window opened'}

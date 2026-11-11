@@ -112,7 +112,7 @@ final class FeatureScene {
                 if(material==null){material=new Material(MATERIAL_BASE+nextMaterial++,null);materials.put(source,material);}
             }else if(material==null||material.image!=image){
                 long id=material==null?MATERIAL_BASE+nextMaterial++:material.id;
-                var builder=MaterialAsset.builder(id).doubleSided(source.doubleSided()).shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f);
+                var builder=MaterialAsset.builder(id).doubleSided(source.doubleSided()).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f);
                 if(image.rgba!=null){transaction.upsert(TextureAsset.builder(id,image.width,image.height).pixelsRgba8(image.rgba).colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).build());builder.baseColorTextureId(id);}
                 transaction.upsert(builder.build());material=new Material(id,image);materials.put(source,material);changed=true;
             }

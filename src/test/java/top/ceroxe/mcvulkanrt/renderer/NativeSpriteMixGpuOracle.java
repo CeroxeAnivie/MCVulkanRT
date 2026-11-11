@@ -1,64 +1,56 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import java.time.Duration;
-import top.ceroxe.rt.renderer.api.*;
+import java.nio.ByteBuffer;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GLCapabilities;
+import static org.lwjgl.opengl.GL45C.*;
 
-/** Native sprite shader mix(current,next,progress), with actual GPU rgba8 conversion as oracle. */
+/** Independent hidden GL mix oracle, including actual RGBA8 GPU conversion. */
 final class NativeSpriteMixGpuOracle implements AutoCloseable {
-    private static final String HEADER="""
-            #version 460
-            #extension GL_EXT_ray_tracing : require
-            #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-            struct MixHit { uint instance; uint primitive; };
-            """;
-    private static SceneShaderProgram program(){
-        String ray=HEADER+"""
-                #include "gpuscene_common.glsl"
-                layout(set=0,binding=GPU_SCENE_BINDING_TLAS) uniform accelerationStructureEXT sceneTlas;
-                layout(set=0,binding=GPU_SCENE_BINDING_OUTPUT_IMAGE,rgba8) uniform writeonly image2D outputImage;
-                layout(location=0) rayPayloadEXT MixHit hit;
-                void main(){
-                    hit.instance=0xffffffffu;
-                    traceRayEXT(sceneTlas,gl_RayFlagsOpaqueEXT,0xff,0,0,0,vec3(0,0,4),.001,vec3(0,0,-1),10.,0);
-                    if(hit.instance==0xffffffffu){imageStore(outputImage,ivec2(gl_LaunchIDEXT.xy),vec4(1,0,1,1));return;}
-                    uint mesh=gsMeshBase(gsInstanceMeshSlot(hit.instance));
-                    uint material=gsTriangleMaterialSlot(mesh,hit.primitive)*GPU_SCENE_MATERIAL_RECORD_WORDS;
-                    uint current=gsMaterials.words[material+GPU_SCENE_MATERIAL_BASE_COLOR_TEXTURE_WORD];
-                    uint next=gsMaterials.words[material+GPU_SCENE_MATERIAL_NORMAL_TEXTURE_WORD];
-                    float progress=uintBitsToFloat(gsMaterials.words[material+GPU_SCENE_MATERIAL_ALPHA_CUTOFF_WORD]);
-                    vec2 uv=(vec2(gl_LaunchIDEXT.xy)+vec2(.5))/vec2(gl_LaunchSizeEXT.xy);
-                    vec4 currentColor=gsSampleTextureLevel(current,uv,0u);
-                    vec4 nextColor=gsSampleTextureLevel(next,uv,0u);
-                    imageStore(outputImage,ivec2(gl_LaunchIDEXT.xy),mix(currentColor,nextColor,progress));
-                }
-                """;
-        return SceneShaderProgram.builder().shader(ShaderStage.RAY_GENERATION,ray)
-                .shader(ShaderStage.RAY_CLOSEST_HIT,HEADER+"""
-                    layout(location=0) rayPayloadInEXT MixHit hit;
-                    void main(){hit.instance=gl_InstanceCustomIndexEXT;hit.primitive=gl_PrimitiveID;}
-                    """)
-                .shader(ShaderStage.RAY_MISS,HEADER+"""
-                    layout(location=0) rayPayloadInEXT MixHit hit;
-                    void main(){hit.instance=0xffffffffu;}
-                    """)
-                .shader(ShaderStage.RAY_ANY_HIT,HEADER+"void main(){}\n").build();
+    private final long window;
+    private final GLCapabilities capabilities;
+    private final int program;
+    NativeSpriteMixGpuOracle() {
+        if(!GLFW.glfwInit())throw new IllegalStateException("GLFW initialization failed");
+        GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR,4);GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR,5);
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
+        window=GLFW.glfwCreateWindow(32,32,"Hidden sprite mix oracle",0,0);
+        if(window==0)throw new IllegalStateException("Hidden mix context unavailable");
+        GLFW.glfwMakeContextCurrent(window);capabilities=GL.createCapabilities();
+        int shader=glCreateShader(GL_COMPUTE_SHADER);
+        glShaderSource(shader,"""
+            #version 450
+            layout(local_size_x=1,local_size_y=1) in;
+            layout(binding=0) uniform sampler2D currentFrame;
+            layout(binding=1) uniform sampler2D nextFrame;
+            layout(rgba8,binding=0) writeonly uniform image2D result;
+            uniform float progress;
+            void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+                imageStore(result,p,mix(texelFetch(currentFrame,p,0),texelFetch(nextFrame,p,0),progress));}
+            """);
+        glCompileShader(shader);if(glGetShaderi(shader,GL_COMPILE_STATUS)!=GL_TRUE)throw new AssertionError(glGetShaderInfoLog(shader));
+        program=glCreateProgram();glAttachShader(program,shader);glLinkProgram(program);glDeleteShader(shader);
+        if(glGetProgrami(program,GL_LINK_STATUS)!=GL_TRUE)throw new AssertionError(glGetProgramInfoLog(program));
     }
-    private final Renderer renderer;
-    private long sequence,revision;
-    NativeSpriteMixGpuOracle(){renderer=Renderer.open(RendererConfig.builder().sceneShaders(program()).temporalRendering(TemporalRenderingOptions.disabled()).build());}
-    byte[] render(byte[] current,byte[] next,int size,int nativeProgress)throws Exception{
-        var transaction=SceneTransaction.builder(revision+1)
-                .upsert(TextureAsset.builder(101,size,size).pixelsRgba8(current).colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).build())
-                .upsert(TextureAsset.builder(102,size,size).pixelsRgba8(next).colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).build())
-                .upsert(MaterialAsset.builder(201).baseColorTextureId(101).normalTextureId(102).alphaCutoff(nativeProgress/1000f).doubleSided(true).build());
-        if(revision==0)transaction.upsert(MeshAsset.builder(301,new float[]{-5,-5,0,5,-5,0,0,5,0},new int[]{0,1,2},new long[]{201})
-                .textureCoordinates(new float[]{0,0,1,0,.5f,1}).normals(new float[]{0,0,1,0,0,1,0,0,1}).build())
-                .upsert(SceneInstance.builder(401,301).visibilityMask(255).build());
-        revision=renderer.apply(transaction.build()).acceptedSceneRevision();
-        var request=RenderFrameRequest.builder(++sequence,size,size,CameraState.lookAt(0,0,4,0,0,0).build()).minimumSceneRevision(revision).build();
-        var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));
-        if(frame.renderedSceneRevision()!=revision)throw new AssertionError("Native mix GPU oracle used stale assets");
-        byte[] bytes=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(bytes);return bytes;
+    private void current(){GLFW.glfwMakeContextCurrent(window);GL.setCapabilities(capabilities);}
+    private static int texture(int size,byte[] pixels) {
+        int texture=glCreateTextures(GL_TEXTURE_2D);glTextureStorage2D(texture,1,GL_RGBA8,size,size);
+        if(pixels!=null){var data=ByteBuffer.allocateDirect(pixels.length).put(pixels).flip();glTextureSubImage2D(texture,0,0,0,size,size,GL_RGBA,GL_UNSIGNED_BYTE,data);}
+        return texture;
     }
-    public void close(){renderer.close();}
+    byte[] render(byte[] current,byte[] next,int size,int nativeProgress) {
+        if(current.length!=size*size*4||next.length!=current.length||nativeProgress<0||nativeProgress>1000)throw new IllegalArgumentException("Invalid sprite mix fixture");
+        current();int a=texture(size,current),b=texture(size,next),output=texture(size,null);
+        try {
+            glUseProgram(program);glUniform1f(glGetUniformLocation(program,"progress"),nativeProgress/1000f);
+            glBindTextureUnit(0,a);glBindTextureUnit(1,b);glBindImageTexture(0,output,0,false,0,GL_WRITE_ONLY,GL_RGBA8);
+            glDispatchCompute(size,size,1);glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
+            var pixels=ByteBuffer.allocateDirect(current.length);glGetTextureImage(output,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+            if(glGetError()!=GL_NO_ERROR)throw new AssertionError("GL sprite mix failed");
+            byte[] result=new byte[current.length];pixels.get(result);return result;
+        } finally {glDeleteTextures(a);glDeleteTextures(b);glDeleteTextures(output);}
+    }
+    @Override public void close(){current();glDeleteProgram(program);GLFW.glfwMakeContextCurrent(0);GL.setCapabilities(null);GLFW.glfwDestroyWindow(window);}
 }

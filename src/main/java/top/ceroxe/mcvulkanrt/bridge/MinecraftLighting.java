@@ -12,6 +12,8 @@ public final class MinecraftLighting {
     private static final NativeLightmapResponse.PackedCache cache=new NativeLightmapResponse.PackedCache();
     // Version word 1 means one packed RGBA8 word per native texel. The zero header is the startup fallback.
     private static volatile ResourceData data = new ResourceData(ByteBuffer.allocate(16));
+    private static volatile top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse;
+    public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     private MinecraftLighting() {}
     public static void capture(LightmapRenderState state) {
         if (!state.needsUpdate) {
@@ -37,6 +39,12 @@ public final class MinecraftLighting {
             bytes.putInt(0x4d434c4d).putInt(16).putInt(16).putInt(1);
             cache.writeTo(bytes);
             bytes.flip(); data=new ResourceData(bytes);
+            float[] values=new float[NativeLightmapResponse.TEXELS*3];
+            for(int sky=0;sky<16;sky++)for(int block=0;block<16;block++) {
+                int packed=cache.texel(block,sky);
+                for(int c=0;c<3;c++)values[(sky*16+block)*3+c]=((packed>>>(c*8))&255)/255f;
+            }
+            hostResponse=new top.ceroxe.rt.renderer.api.NativeLightingHostResponse(values);
         } finally {ComponentTiming.end("lightmap.encode",encodeStarted);}
         if(ComponentTiming.ENABLED) {
             ComponentTiming.count("lightmap.publications",1);

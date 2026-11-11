@@ -1,0 +1,69 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import java.nio.*;
+import java.util.*;
+import org.junit.jupiter.api.Test;
+import top.ceroxe.mcvulkanrt.lighting.*;
+import top.ceroxe.rt.renderer.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class NativeLightSourcesTest {
+    private static ResourceData packed(BlockLightIndex index){return new ResourceData(ByteBuffer.wrap(index.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));}
+    private static SparseLightSource at(List<SparseLightSource> sources,double x){return sources.stream().filter(source->source.x()==x).findFirst().orElseThrow();}
+    @Test void unchangedSnapshotReusesItsListAndOverlappingPositionKeepsItsIdentity() {
+        var translator=new NativeLightSources();var index=new BlockLightIndex();
+        index.set(-17,32,63,12,0x804020);index.set(1,2,3,15);
+        var firstBytes=packed(index);var first=translator.blocks(firstBytes);
+        assertSame(first,translator.blocks(firstBytes));
+        var source=at(first,-16.5);assertEquals(32.5,source.y());assertEquals(63.5,source.z());
+        assertEquals(128/255f,source.red());assertEquals(64/255f,source.green());assertEquals(32/255f,source.blue());
+        assertEquals(.5f,source.halfX());assertEquals(SparseLightSource.Layer.STATIC,source.layer());
+        index.set(-17,32,63,9,0x123456);index.set(1,2,3,0);index.set(100,2,3,7);
+        var second=translator.blocks(packed(index));assertEquals(source.id(),at(second,-16.5).id());
+        assertNotEquals(source.red(),at(second,-16.5).red());assertEquals(2,second.size());
+        assertThrows(UnsupportedOperationException.class,()->first.clear());
+    }
+    @Test void aLongFlightRetainsOnlyCurrentPositionsAndReturningSourcesGetFreshIds() throws Exception {
+        var translator=new NativeLightSources();var index=new BlockLightIndex();
+        var ids=NativeLightSources.class.getDeclaredField("blockIds");ids.setAccessible(true);
+        var scratch=NativeLightSources.class.getDeclaredField("blockIdScratch");scratch.setAccessible(true);
+        long first=-1;
+        for(int step=0;step<512;step++) {
+            index.clear();index.set(step*16,0,0,15);
+            var current=translator.blocks(packed(index));if(step==0)first=current.getFirst().id();
+            assertEquals(1,((Map<?,?>)ids.get(translator)).size(),"Retired chunks must not accumulate source identities");
+            assertEquals(0,((Map<?,?>)scratch.get(translator)).size());
+        }
+        index.clear();assertTrue(translator.blocks(packed(index)).isEmpty());
+        assertEquals(0,((Map<?,?>)ids.get(translator)).size());
+        index.set(0,0,0,15);assertNotEquals(first,translator.blocks(packed(index)).getFirst().id());
+        translator.reset();assertEquals(0,((Map<?,?>)ids.get(translator)).size());
+    }
+    @Test void dynamicMovementAndRetirementDoNotRebuildTheStaticSnapshot() {
+        var translator=new NativeLightSources();var index=new BlockLightIndex();index.set(0,0,0,15);
+        var bytes=packed(index);var blocks=translator.blocks(bytes);var dynamic=new DynamicLightBuffer();
+        dynamic.begin();dynamic.add(-32.25,16.5,.125,12,0xff4080,.125f);
+        var firstBytes=dynamic.finish(null);var first=translator.dynamic(firstBytes);assertSame(first,translator.dynamic(firstBytes));
+        var source=first.getFirst();assertEquals(-32.25,source.x());assertEquals(16.5,source.y());assertEquals(.125,source.z());
+        assertEquals(.125f,source.halfX());assertEquals(12,source.range());assertEquals(.8f,source.intensity());
+        assertEquals(SparseLightSource.Layer.DYNAMIC,source.layer());assertTrue(source.id()>blocks.getFirst().id());
+        assertEquals(SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1,source.visibility());
+        dynamic.begin();dynamic.add(20,1,1,15,0xffffff,0);
+        assertEquals(20,translator.dynamic(dynamic.finish(null)).getFirst().x());assertSame(blocks,translator.blocks(bytes));
+        dynamic.begin();assertTrue(translator.dynamic(dynamic.finish(null)).isEmpty());assertSame(blocks,translator.blocks(bytes));
+    }
+    @Test void sourceRecordsPreserveV5ManhattanReachAndPerChannelMaximumComposition() {
+        for(boolean dynamic:new boolean[]{false,true})for(float level:new float[]{1,7,15})for(float radius:new float[]{0,.125f,.5f}) {
+            var source=NativeLightSources.source(1,0,0,0,radius,level,1,.5f,.25f,dynamic);
+            assertEquals(SparseLightSource.Shape.BOX,source.shape());assertEquals(SparseLightSource.Attenuation.MANHATTAN_LINEAR,source.attenuation());
+            assertEquals(SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,source.composition());assertEquals(0,source.group());
+            assertEquals(dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,source.visibility());
+            for(float x:new float[]{0,.1f,1,4,16})for(float y:new float[]{0,.5f,3}) {
+                double old=Math.max(0,level-Math.max(Math.abs(x)-radius,0)-Math.max(Math.abs(y)-radius,0))/15;
+                double distance=Math.max(Math.abs(x-source.x())-source.halfX(),0)+Math.max(Math.abs(y-source.y())-source.halfY(),0);
+                double api=source.intensity()*Math.max(1-distance/source.range(),0);
+                assertEquals(old,api,1e-7,"Source conversion changed V5 falloff");
+            }
+        }
+    }
+}
