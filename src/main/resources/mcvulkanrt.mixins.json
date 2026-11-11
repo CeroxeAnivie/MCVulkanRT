@@ -59,12 +59,7 @@
     "LightmapCaptureMixin",
     "TerrainNormalBuilderMixin",
     "TerrainNormalMeshMixin",
-    "DynamicTextureMixin",
-    "RendererRangeArenaMixin",
-    "RendererSceneLifetimeMixin",
-    "RendererFramePrimitiveLifetimeMixin",
-    "RendererShadowTimingMixin",
-    "RendererPendingAssetsMixin"
+    "DynamicTextureMixin"
   ],
   "injectors": {
     "defaultRequire": 1

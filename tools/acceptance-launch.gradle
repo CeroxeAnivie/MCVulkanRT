@@ -4,7 +4,7 @@ import java.security.MessageDigest
 // Export Loom's actual JavaExec inputs; never start Minecraft inside the build JVM.
 tasks.register('prepareAcceptanceClient') {
     group = 'verification'
-    description = 'Prepare an API 5.0.0 acceptance launch without opening a client.'
+    description = 'Prepare an API 8.0.0 acceptance launch without opening a client.'
     def clientTask = tasks.named('runClientGameTest')
     dependsOn { clientTask.get().taskDependencies.getDependencies(clientTask.get()) }
     doLast {
@@ -18,11 +18,13 @@ tasks.register('prepareAcceptanceClient') {
         def jvm = new File(javaHome, 'bin/server/jvm.dll')
         if (!jvm.isFile()) throw new GradleException('Java 25 jvm.dll is missing: ' + jvm)
         def classpath = run.classpath.files.collect { it.absolutePath }
-        for (module in ['renderer-api','renderer-core','renderer-nvidia']) {
+        for (module in ['renderer-api','renderer-rtxpt']) {
             def matches = classpath.findAll { new File(it).name.startsWith(module + '-') && it.endsWith('.jar') }
-            if (matches.size() != 1 || new File(matches[0]).name != module + '-5.0.0.jar')
-                throw new GradleException('Acceptance requires exactly ' + module + ' 5.0.0: ' + matches)
+            if (matches.size() != 1 || new File(matches[0]).name != module + '-8.0.0.jar')
+                throw new GradleException('Acceptance requires exactly ' + module + ' 8.0.0: ' + matches)
         }
+        def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
+        if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on acceptance classpath: ' + retired)
         def vm = run.allJvmArgs.collect { it.toString() }
         // Loom writes its classpath-only argfile in exec(), after this preparation task.
         // Export the already resolved run.classpath without requiring a game launch first.
@@ -51,6 +53,46 @@ tasks.register('prepareAcceptanceClient') {
         def target = file(outputPath)
         target.parentFile.mkdirs()
         target.setText(JsonOutput.prettyPrint(JsonOutput.toJson(descriptor)) + '\n', 'UTF-8')
-        logger.lifecycle('ACCEPTANCE_LAUNCH_PREPARED API=5.0.0 clientStarted=false descriptor=' + target)
+        logger.lifecycle('ACCEPTANCE_LAUNCH_PREPARED API=8.0.0 clientStarted=false descriptor=' + target)
+    }
+}
+
+// Native RTXPT initialization requires the host executable, so never run this in a Gradle Test worker.
+tasks.register('prepareNativeTests') {
+    group = 'verification'
+    description = 'Prepare hidden API 8 native JUnit tests without starting a JVM host or GPU work.'
+    dependsOn tasks.named('testClasses')
+    doLast {
+        def outputPath = project.findProperty('acceptanceLaunchDescriptor')
+        def hostPath = project.findProperty('acceptanceJvmHost')
+        if (!outputPath || !hostPath) throw new GradleException('Supply acceptanceLaunchDescriptor and acceptanceJvmHost')
+        def host = file(hostPath)
+        if (!host.isFile()) throw new GradleException('Native JVM host is missing: ' + host)
+        def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }.get().metadata.installationPath.asFile
+        def jvm = new File(javaHome, 'bin/server/jvm.dll')
+        if (!jvm.isFile()) throw new GradleException('Java 25 jvm.dll is missing: ' + jvm)
+        def classpath = sourceSets.test.runtimeClasspath.files.collect { it.absolutePath }
+        for (module in ['renderer-api','renderer-rtxpt']) {
+            def matches = classpath.findAll { new File(it).name.startsWith(module + '-') && it.endsWith('.jar') }
+            if (matches.size() != 1 || new File(matches[0]).name != module + '-8.0.0.jar')
+                throw new GradleException('Native tests require exactly ' + module + ' 8.0.0: ' + matches)
+        }
+        def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
+        if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on native test classpath: ' + retired)
+        def target = file(outputPath)
+        def directory = project.hasProperty('acceptanceRunDirectory') ? file(project.property('acceptanceRunDirectory')) : project.projectDir
+        def reports = project.hasProperty('nativeTestReports') ? file(project.property('nativeTestReports')) : new File(target.parentFile,'reports')
+        directory.mkdirs(); target.parentFile.mkdirs()
+        def program = [reports.absolutePath]
+        program.addAll(sourceSets.test.output.classesDirs.files.collect { it.absolutePath })
+        def selected = project.findProperty('nativeTestClasses')
+        def vm = ['-Xmx2g','-Dfile.encoding=UTF-8','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED']
+        if (selected) vm.add('-Dmcvulkanrt.nativeTestClasses=' + selected)
+        def sha = MessageDigest.getInstance('SHA-256').digest(host.bytes).encodeHex().toString()
+        def descriptor = [schema:1, sourceTask:'prepareNativeTests', host:host.absolutePath, hostSha256:sha,
+            jvm:jvm.absolutePath, main:'top.ceroxe.mcvulkanrt.renderer.NativeTestMain', vm:vm, program:program,
+            classpath:classpath, directory:directory.absolutePath, environmentOverrides:[:]]
+        target.setText(JsonOutput.prettyPrint(JsonOutput.toJson(descriptor)) + '\n', 'UTF-8')
+        logger.lifecycle('NATIVE_TESTS_PREPARED API=8.0.0 gpuStarted=false descriptor=' + target)
     }
 }

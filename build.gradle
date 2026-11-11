@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-repositories { mavenCentral() }
+repositories { mavenLocal(); mavenCentral() }
 
 loom {
     runs {
@@ -85,19 +85,15 @@ dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    implementation('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
-    // Compile the project-owned API5 backend mixins; runtime/artifact versions stay unchanged.
-    compileOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
-    runtimeOnly('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
-    runtimeOnly('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
+    implementation('top.ceroxe.rt:renderer-api:8.0.0') { transitive = false }
+    implementation('top.ceroxe.rt:renderer-rtxpt:8.0.0') { transitive = false }
     // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
-    include('top.ceroxe.rt:renderer-api:5.0.0') { transitive = false }
-    include('top.ceroxe.rt:renderer-core:5.0.0') { transitive = false }
-    include('top.ceroxe.rt:renderer-nvidia:5.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-api:8.0.0') { transitive = false }
+    include('top.ceroxe.rt:renderer-rtxpt:8.0.0') { transitive = false }
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation 'org.junit.platform:junit-platform-launcher'
 }
 
 java {
@@ -116,13 +112,11 @@ test {
     maxHeapSize = '512m'
     useJUnitPlatform { excludeTags 'native' }
 }
-tasks.register('nativeSmoke', Test) {
-    description = 'Exercise the published renderer with the Minecraft runtime libraries.'
-    testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
-    maxHeapSize = '768m'
-    useJUnitPlatform { includeTags 'native' }
-    testLogging { events 'passed', 'failed'; showStandardStreams = true }
+tasks.register('nativeSmoke') {
+    description = 'Use the native JVM host to exercise the published renderer.'
+    doLast {
+        throw new GradleException('Prepare with tools/Prepare-NativeTests.ps1, then run tools/Start-AcceptanceSuite.ps1 -Descriptor <launch.json>. Native RTXPT tests require the host executable.')
+    }
 }
 
 apply from: 'tools/acceptance-launch.gradle'
