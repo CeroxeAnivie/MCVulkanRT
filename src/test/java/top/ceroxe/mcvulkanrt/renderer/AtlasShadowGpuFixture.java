@@ -12,13 +12,13 @@ public final class AtlasShadowGpuFixture implements AutoCloseable {
     public static final int SIZE=48;
     public static final int[] INDICES={0,1,2,2,3,0};
     public static final float[] BLOCKER={-1.8f,-2,1,-.4f,-2,1,-.4f,2,1,-1.8f,2,1};
-    private final Renderer renderer;
+    private final NativeTestRenderer renderer;
     private final List<ResourceData> data;
     private long sequence,revision;
     private final byte[] clear;
     public AtlasShadowGpuFixture()throws Exception{this(TerrainRenderer.configuration());}
     public AtlasShadowGpuFixture(RendererConfig configuration)throws Exception{
-        renderer=Renderer.open(configuration);
+        renderer=NativeTestRenderer.open(configuration);
         var p=new NativeLightmapResponse.Parameters(1,1,1,1,0,1,1,1,.04f,.04f,.04f,0,0,0,1,1,1,0);
         var response=ByteBuffer.allocate(16+NativeLightmapResponse.TEXELS*4).order(ByteOrder.LITTLE_ENDIAN);
         response.putInt(0x4d434c4d).putInt(16).putInt(16).putInt(1);for(int value:NativeLightmapResponse.packed(p))response.putInt(value);response.flip();
@@ -38,7 +38,7 @@ public final class AtlasShadowGpuFixture implements AutoCloseable {
     public static TextureAsset texture(long id,int size,byte[] pixels){return TextureAsset.builder(id,size,size).pixelsRgba8(pixels)
             .colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).build();}
     public static MaterialAsset masked(long id,long texture,boolean sided){return MaterialAsset.builder(id).baseColorTextureId(texture).doubleSided(sided)
-            .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).build();}
+            .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).build();}
     public static MeshAsset blocker(long id,long material,int[] colors){return MeshAsset.builder(id,BLOCKER,INDICES,new long[]{material,material})
             .textureCoordinates(new float[]{0,0,1,0,1,1,0,1}).vertexColorsRgba8(colors).build();}
     public static FramePrimitiveBatch caster(long mesh){return FramePrimitiveBatch.builder().add(PrimitiveInstance.builder(mesh).visibilityMask(2).build()).build();}

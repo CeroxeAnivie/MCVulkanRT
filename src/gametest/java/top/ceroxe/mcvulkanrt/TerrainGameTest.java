@@ -18,7 +18,6 @@ public final class TerrainGameTest implements FabricClientGameTest {
 
     @Override public void runTest(ClientGameTestContext context) {
         if(Boolean.getBoolean("mcvulkanrt.manualGeometryCheck")){top.ceroxe.mcvulkanrt.benchmark.ManualGeometryChecks.run(context);return;}
-        if(Boolean.getBoolean("mcvulkanrt.certificateGpuFixture")){FrameTlasCertificateGameTest.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.atlasAnimationBridgeTest")){AtlasAnimationBridgeChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")){LightBrightnessChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.acceptanceSuite")){AcceptanceBenchmark.run(context);return;}

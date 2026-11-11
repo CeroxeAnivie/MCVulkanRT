@@ -23,7 +23,7 @@ class ShadowShadersTest {
         return code<=128 ? code/128.0 : Math.pow(2,(code-128)*Math.log(255)/Math.log(2)/127.0);
     }
     @Test void coloredDynamicLightIlluminatesDarkTerrainAndRespectsTheActualBlocker() throws Exception {
-        try(var renderer=Renderer.open(TerrainRenderer.configuration())) {
+        try(var renderer=NativeTestRenderer.open(TerrainRenderer.configuration())) {
             var receiver=MeshAsset.triangles(1,new float[]{-5,-5,0,5,-5,0,5,5,0,-5,5,0},new int[]{0,1,2,2,3,0},1);
             var blocker=MeshAsset.triangles(2,new float[]{-1.8f,-2,1,-.4f,-2,1,-.4f,2,1,-1.8f,2,1},new int[]{0,1,2,2,3,0},1);
             long revision=renderer.apply(SceneTransaction.builder(1).upsert(MaterialAsset.builder(1).doubleSided(true).build())
@@ -71,7 +71,7 @@ class ShadowShadersTest {
         }
     }
     @Test void publishedProgramTracesLocalOcclusionAndReceivesUpdatedData() throws Exception {
-        try (var renderer = Renderer.open(TerrainRenderer.configuration())) {
+        try (var renderer = NativeTestRenderer.open(TerrainRenderer.configuration())) {
             // Camera sees a receiver at z=0. A side blocker crosses the ray to the emitter,
             // while leaving the center camera ray clear.
             var material = MaterialAsset.builder(1).doubleSided(false).build();

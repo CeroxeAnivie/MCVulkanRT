@@ -112,7 +112,7 @@ public final class AtlasReader implements AutoCloseable {
             for(var tile:materialDirty){int missing=tile.requiredVariants&~tile.publishedVariants;
                 for(int side=0;side<2;side++)if((missing&(1<<side))!=0){
                     transaction.upsert(MaterialAsset.builder(tile.materialId(side!=0)).baseColorTextureId(tile.id).doubleSided(side!=0)
-                        .shadingModel(MaterialAsset.ShadingModel.LIGHTMAP_MODULATED).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).build());
+                        .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).build());
                     ComponentTiming.count("atlas.materialsPublished",1);
                 }
             }
