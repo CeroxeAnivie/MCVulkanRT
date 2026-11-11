@@ -30,7 +30,7 @@ class VisualCorrectnessSmokeTest {
             .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
             .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE).cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
     }
-    private static double[] render(Renderer renderer,long sequence,long revision,DynamicLightBuffer dynamic,ResourceData nativeResponse)throws Exception{
+    private static double[] render(NativeTestRenderer renderer,long sequence,long revision,DynamicLightBuffer dynamic,ResourceData nativeResponse)throws Exception{
         var block=new ResourceData(ByteBuffer.wrap(new BlockLightIndex().pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
         var request=RenderFrameRequest.builder(sequence,32,32,CameraState.exactProjection(projection())).minimumSceneRevision(revision)
             .shaderData(List.of(block,SurfaceVisibility.defaults(),dynamic.finish(null),nativeResponse)).build();
@@ -48,7 +48,7 @@ class VisualCorrectnessSmokeTest {
     @Test void nativeCutoutVertexAlphaUpdatesEveryGpuShadowPixel()throws Exception{AtlasOpacityGpuChecks.capturedVertexAlpha();}
     @Test void nativeAtlasReloadAssetsArePresentInTheFirstGpuFrame()throws Exception{AtlasOpacityGpuChecks.reloadedAssetsFirstFrame();}
     @Test void capturedNormalsAndNativeDayNightVisionBlackResponseAreUsed()throws Exception{
-        try(var renderer=Renderer.open(TerrainRenderer.configuration())){
+        try(var renderer=NativeTestRenderer.open(TerrainRenderer.configuration())){
             long revision=renderer.apply(SceneTransaction.builder(1).upsert(MaterialAsset.builder(1).build())
                 .upsert(receiver(false,new float[]{-1,0,0,-1,0,0,-1,0,0,-1,0,0}))
                 .upsert(SceneInstance.builder(1,1).visibilityMask(3).build()).build()).acceptedSceneRevision();

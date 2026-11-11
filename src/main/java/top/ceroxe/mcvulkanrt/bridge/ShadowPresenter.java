@@ -15,9 +15,7 @@ import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import com.mojang.blaze3d.opengl.GlTexture;
-import top.ceroxe.rt.renderer.api.Renderer;
-import top.ceroxe.rt.renderer.api.RendererGpuDevice;
-import top.ceroxe.rt.renderer.api.interop.vulkan.GpuFrameLease;
+import top.ceroxe.rt.renderer.api.LightingFrameLease;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 
 /** GPU-first shadow-mask delivery and native-color composition, with scoped CPU fallback. */
@@ -70,51 +68,29 @@ public final class ShadowPresenter implements AutoCloseable {
     }
     private GpuTexture nativeColor;
     private GpuTextureView nativeView;
-    private GpuFrameCopy gpu;
+    private LightingFrameCopy gpu;
     private Boolean reportedBarrier;
 
 
-    public RendererGpuDevice enableGpu() {
-        if (Boolean.getBoolean("mcvulkanrt.cpuDelivery")) return null;
-        var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-        if (!(target.getColorTexture() instanceof GlTexture)) return null;
-        try {
-            if (!GpuFrameCopy.supported()) {
-                MCVulkanRTClient.LOG.info("GPU delivery unavailable: GL external memory/semaphore/copy capabilities missing");
-                return null;
-            }
-            byte[] uuid = GpuFrameCopy.deviceUuid();
-            String identity = java.util.HexFormat.of().formatHex(uuid);
-            // The Vulkan provider's device UUID must exactly match the current GL context.
-            var device = Renderer.devices().stream().filter(d -> d.stableId().equals(identity)).findFirst().orElse(null);
-            if (device == null) {
-                MCVulkanRTClient.LOG.warn("GPU delivery unavailable: no renderer device matching GL UUID {}", identity);
-                return null;
-            }
-            gpu = new GpuFrameCopy(uuid);
-            return device;
-        } catch (RuntimeException unavailable) {
-            MCVulkanRTClient.LOG.warn("GPU delivery unavailable; using scoped CPU delivery", unavailable);
-            return null;
-        }
+    public void enableGpu() {
+        if (gpu == null) gpu = new LightingFrameCopy();
     }
-
-    public boolean gpuDelivery() { return gpu != null; }
-    public void retire() { if (gpu != null) gpu.retire(false); }
-    public void prepareFrame(int width, int height) { if (gpu != null) gpu.prepare(width, height); }
+    public void retire() { }
+    public void prepareFrame(int width, int height) { enableGpu(); }
     public boolean presentCached(int width, int height) {
         return mask != null && mask.getWidth(0) == width && mask.getHeight(0) == height
                 && prepareMask(width, height) && composite();
     }
-
-    public boolean present(GpuFrameLease lease) {
-        var d = lease.descriptor();
-        if (!prepareMask(d.width(), d.height())) { lease.close(); return false; }
+    public boolean present(LightingFrameLease lease) {
+        try(lease) {
+        var frame = lease.frame();
+        if (!prepareMask(frame.width(), frame.height())) return false;
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         gpu.copy(lease, ((GlTexture)mask).glId());
         reconstructionDirty=true;
         top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.externalCopy",started);
         return composite();
+        }
     }
 
     public boolean present(ByteBuffer rgba, int width, int height) {

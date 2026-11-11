@@ -25,7 +25,7 @@ class NativeLightmapPackedGpuTest {
         bytes.flip();return new ResourceData(bytes);
     }
     @Test void packedAndLegacyResponseProduceTheSameActualGpuPixels()throws Exception {
-        try(var renderer=Renderer.open(TerrainRenderer.configuration())) {
+        try(var renderer=NativeTestRenderer.open(TerrainRenderer.configuration())) {
             var receiver=MeshAsset.builder(1,new float[]{-5,-5,0,5,-5,0,5,5,0,-5,5,0},
                     new int[]{0,1,2,2,3,0},new long[]{1,1})
                     .lightmapCoordinates(new float[]{.2f,.4f,.2f,.4f,.2f,.4f,.2f,.4f}).build();

@@ -1,4 +1,4 @@
-# V4 人工与隐藏窗口验收（API 5.0.0）
+# V4 人工与隐藏窗口验收（API 8.0.0）
 
 先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录，不覆盖历史证据。构建与 GPU 测试串行，进程树上限 10 GiB。
 
@@ -6,11 +6,11 @@
 - WindowedManual：可见窗口。采样后停止自动移动，释放测试输入，交还键鼠。H 显隐 HUD；看完直接关窗口，也可创建该轮 inspection-finished 文件结束。
 - LightingCorrectness：隐藏窗口光照检查。
 
-准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/core/nvidia 5.0.0。
+准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/rtxpt 8.0.0。
 
-当前路线固定全高 1/3：只缩小阴影遮罩，不按距离降低采样密度；GPU 保持原来的单次阴影追踪和提前提交。自适应预算、接收面队列、同帧重建和原生深度交接已从生产源码及测试入口移除。保留全部非介质视觉修复、资源快照复用和生命周期校验。
+当前路线固定全高 1/3：只缩小光照增益网格，不按距离降低采样密度；GPU 使用 RTXPT native-lighting，并通过 D3D12 共享资源和 fence 交给 GL。自适应预算、接收面队列、同帧重建和原生深度交接已从生产源码及测试入口移除。保留全部非介质视觉修复、资源快照复用和生命周期校验。
 
-内部计时通过 mcvulkanrt.componentTiming=true 开启，mcvulkanrt.componentTimingFile 保存 CPU 阶段耗时与工作量。额外启用 mcvulkanrt.shadowGpuTiming=true 时，仅围绕原来的单次追踪记录非阻塞 GPU timestamp；它不改变 shader、绑定、调度数量或提交顺序。gpu.fixed.entryDependency 单列前置依赖，gpu.fixed.shade 单列追踪与着色，平均值用 CSV 的 total_ms / calls。GPU 时间不能与 CPU 包含等待的阶段直接相加。
+内部计时通过 mcvulkanrt.componentTiming=true 开启，mcvulkanrt.componentTimingFile 保存 CPU 阶段耗时与工作量。API 8 的生产链记录 native 任务、场景及光源更新、共享导入、GL 等待和完成信号入队；以本轮实际输出字段为准。历史 API 5 的 gpu.fixed.entryDependency / gpu.fixed.shade 属于已有基线，不把它们当成 API 8 已测出的 GPU 数据。GPU 执行时间不能与 CPU 包含等待的阶段直接相加。
 
 启动：tools/Start-AcceptanceSuite.ps1 -Descriptor <本轮 launch.json>。人工验收额外传 -ShowWindow -TimeoutSeconds 0。准备命令不会打开游戏。
 
@@ -25,3 +25,13 @@
 人工窗口接管后，`ManualWindowFocusMixin` 恢复 Fabric GameTest 取消的原生逻辑尺寸、帧缓冲尺寸和位置回调。鼠标继续使用原版 `MouseHandler` 的 GUI 坐标换算，不能按本机 DPI 硬编码倍率。这个补丁仅属于 gametest，不进入生产模组。
 
 鼠标隐藏回归使用 `mcvulkanrt.manualGeometryCheck=true` 与 `mcvulkanrt.geometryOutput=<绝对路径>`：6 种尺寸（含 2560×1490）×3 种 GUI 缩放×9 个点。它先检查 GLFW 与 MC 尺寸，再通过实际注册的回调注入测试点，验证原版鼠标处理器的悬停和按钮命中；隐藏测试仅模拟焦点，不操作系统鼠标。该测试覆盖窗口变大、缩小和恢复尺寸；不把它称为可见窗口的最大化或跨显示器 DPI 人眼验收。
+
+## API 8 隐藏 GPU 回归
+
+先运行 `tools/Prepare-NativeTests.ps1`，构建结束后再运行 `tools/Start-AcceptanceSuite.ps1 -Descriptor <本轮 launch.json>`。准备阶段只导出描述文件，运行阶段由 `rtrenderer_jvm_host.exe` 启动 JUnit，不能用普通 Gradle Test worker 初始化 RTXPT。所有窗口隐藏，构建与 GPU 串行，沿用 10 GiB 进程树上限和 GPU 采样。
+
+可用 `-TestClasses top.ceroxe.mcvulkanrt.renderer.NativeSmokeTest` 先跑共享导入冒烟；多个类用逗号分隔。不指定时执行全部 native 标签测试。摘要和 XML 在本轮 `reports`，无测试、跳过、失败、异常均返回失败状态。
+
+通用视觉回归继续覆盖纹理动画、顶点 alpha、资源重载首帧、叶片覆盖及多层相关性、动态彩光、月光、原生响应和法线、帧图元及退场、GL 重建与运动。测试通过生产 `LightingFrameCopy` 导入真实共享纹理后读回；CPU 读回只属于验收。
+
+旧 Vulkan 私有 ABI、旧 shader 实现逐字对照及 TLAS mixin hook 测试保存在 `src/api5Reference/test` 和 `src/api5Reference/gametest`，不加入 API 8 编译。通用 TLAS 代际证书的 CPU 测试仍启用。这些归档不代表 API 8 画质验证通过，必须看实际 native 回归结果。
