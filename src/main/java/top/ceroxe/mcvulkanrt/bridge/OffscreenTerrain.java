@@ -28,7 +28,7 @@ public final class OffscreenTerrain {
     private static final Long2ObjectOpenHashMap<ArrayList<Entry>> columns=new Long2ObjectOpenHashMap<>();
     private static final LongOpenHashSet changedColumns=new LongOpenHashSet();
     private static final ArrayList<Entry> compilePending=new ArrayList<>();
-    private static final ConcurrentLinkedQueue<DirtySection> sourceChanges=new ConcurrentLinkedQueue<>();
+    private static final DirtySections<SectionUpdateTracker> sourceChanges=new DirtySections<>();
     private static final IdentityHashMap<RenderSection,Boolean> compileVisible=new IdentityHashMap<>();
     private static final Long2ObjectOpenHashMap<ColumnReadiness> columnReadiness=new Long2ObjectOpenHashMap<>();
     private static ClientLevel ownerLevel;
@@ -49,6 +49,8 @@ public final class OffscreenTerrain {
     private static final IdentityHashMap<RenderSection,Boolean> updates=new IdentityHashMap<>();
     private static final LongOpenHashSet selected=new LongOpenHashSet();
     private static final LongOpenHashSet workingSelected=new LongOpenHashSet();
+    private static final LongOpenHashSet selectedReceiverKeys=new LongOpenHashSet();
+    private static long[] receiverKeys=new long[0];
     private static final Long2ObjectOpenHashMap<TerrainFrame.Section> receiverSelection=new Long2ObjectOpenHashMap<>();
     private static final ArrayList<TerrainFrame.Section> extras=new ArrayList<>();
     private static long[] previousIds=new long[0];
@@ -92,7 +94,7 @@ public final class OffscreenTerrain {
     }
     /** Native dirty events wake only their slot; no separate compile task or dirty-state ownership. */
     public static void sourceChanged(SectionUpdateTracker tracker,int x,int y,int z) {
-        if(owner!=null)sourceChanges.add(new DirtySection(tracker,SectionPos.asLong(x,y,z)));
+        if(owner!=null)sourceChanges.add(tracker,SectionPos.asLong(x,y,z));
     }
     public static void lighting(double sunX,double sunY,double sunZ,boolean daylight,
             double moonX,double moonY,double moonZ,boolean moonlight) {
@@ -102,8 +104,9 @@ public final class OffscreenTerrain {
     }
     private static void clear() {
         lastStorageMoveNanos=System.nanoTime();
+        for(var entry:slots.values())expireLayerLifetimes(entry);
         dirty.clear();updates.clear();slots.clear();compiled.clear();selected.clear();extras.clear();
-        workingSelected.clear();receiverSelection.clear();casterColumnsByNode.clear();casterColumns.clear();columnReadiness.clear();
+        workingSelected.clear();selectedReceiverKeys.clear();receiverSelection.clear();casterColumnsByNode.clear();casterColumns.clear();columnReadiness.clear();
         casterIndexDirty.clear();casterIndexRemoved.clear();casterIndex=new ShadowCasterVolume.CasterIndex();
         nodes.clear();columns.clear();changedColumns.clear();compilePending.clear();sourceChanges.clear();compileVisible.clear();
         ownerLevel=null;compileTracker=null;
@@ -121,6 +124,7 @@ public final class OffscreenTerrain {
         if(entry.mesh==mesh&&entry.node==node&&entry.x==x&&entry.y==y&&entry.z==z)return;
         boolean meshChanged=entry.mesh!=mesh,originChanged=entry.x!=x||entry.y!=y||entry.z!=z;
         boolean hadGeometry=entry.meshes.length!=0;
+        if(originChanged||entry.node!=node)expireLayerLifetimes(entry);
         if(entry.node!=node) {
             if(nodes.get(entry.node)==entry)nodes.remove(entry.node);
             moveColumn(entry,column(node));entry.node=node;nodes.put(node,entry);
@@ -133,6 +137,7 @@ public final class OffscreenTerrain {
         entry.incomplete=!complete;
         if(meshChanged)entry.meshes=mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete()
                 ?terrain.mcvulkanrt$meshes().values().toArray(TerrainMesh[]::new):NO_MESHES;
+        refreshLayerLifetimes(entry);
         if(meshChanged||originChanged) {
             entry.bounds=entry.meshes.length==0?NO_BOUNDS:new ShadowCasterVolume.Box[entry.meshes.length];
             if(entry.meshProofs.length!=entry.meshes.length) {
@@ -256,10 +261,11 @@ public final class OffscreenTerrain {
             compileTracker=tracker;
             for(var entry:slots.values())wake(entry);
         }
-        DirtySection changed;
-        while((changed=sourceChanges.poll())!=null)if(changed.tracker==tracker) {
-            var entry=nodes.get(changed.node);if(entry!=null)wake(entry);
-            changedColumns.add(column(changed.node));
+        var sourceNodes=sourceChanges.take(tracker);
+        if(sourceNodes!=null)for(var iterator=sourceNodes.iterator();iterator.hasNext();){
+            long changedNode=iterator.nextLong();
+            var entry=nodes.get(changedNode);if(entry!=null)wake(entry);
+            changedColumns.add(column(changedNode));
         }
         // Native readiness is column-wide. Only a changed column's eight neighbors can unlock;
         // many per-y native dirty notices collapse to one column event in this extraction.
@@ -361,11 +367,11 @@ public final class OffscreenTerrain {
         }
         if(ordered)return true;
         // Native visible traversal order may change without changing a single receiver geometry.
-        // Match every immutable mesh ID and exact origin; never use a probabilistic set hash.
+        // Membership still follows current immutable meshes, while the spatial leaf follows its native lifetime.
         if(receiverSelection.size()!=target.size())return false;
         for(var section:target) {
-            var previous=receiverSelection.get(section.mesh().id);
-            if(previous==null||previous.x()!=section.x()||previous.y()!=section.y()||previous.z()!=section.z())return false;
+            var previous=receiverSelection.get(receiverKey(section));
+            if(previous==null||previous.mesh()!=section.mesh()||previous.x()!=section.x()||previous.y()!=section.y()||previous.z()!=section.z())return false;
         }
         rememberSelectionOrder(target);
         return true;
@@ -384,23 +390,49 @@ public final class OffscreenTerrain {
         return new ShadowCasterVolume.Box(x+(double)mesh.minX,y+(double)mesh.minY,z+(double)mesh.minZ,
                 x+(double)mesh.maxX,y+(double)mesh.maxY,z+(double)mesh.maxZ);
     }
+    /** Native layers own the spatial identity; a compile owns only its immutable content.
+     * Non-native meshes retain their individual positive IDs, including meshes at the same origin. */
+    private static long receiverKey(TerrainFrame.Section section) {
+        var mesh=section.mesh();
+        if(owner==null)return mesh.id;
+        var entry=nodes.get(SectionPos.asLong(section.x()>>4,section.y()>>4,section.z()>>4));
+        if(entry==null||entry.x!=section.x()||entry.y!=section.y()||entry.z!=section.z())return mesh.id;
+        for(var current:entry.meshes)if(current==mesh)
+            return entry.layerLifetimes.computeIfAbsent(mesh.layer,ignored->new LayerLifetime(true)).receiverKey;
+        return mesh.id;
+    }
+    private static boolean sameReceiverBounds(TerrainFrame.Section a,TerrainFrame.Section b) {
+        var first=a.mesh();var second=b.mesh();
+        // Match Box.equals exactly, including signed zero and conservative non-finite bounds.
+        return Double.compare(a.x()+(double)first.minX,b.x()+(double)second.minX)==0
+                &&Double.compare(a.y()+(double)first.minY,b.y()+(double)second.minY)==0
+                &&Double.compare(a.z()+(double)first.minZ,b.z()+(double)second.minZ)==0
+                &&Double.compare(a.x()+(double)first.maxX,b.x()+(double)second.maxX)==0
+                &&Double.compare(a.y()+(double)first.maxY,b.y()+(double)second.maxY)==0
+                &&Double.compare(a.z()+(double)first.maxZ,b.z()+(double)second.maxZ)==0;
+    }
     private static void rebuildReceivers(List<TerrainFrame.Section> target) {
         if(receiverVolume==null)receiverVolume=new ShadowCasterVolume(sun,moon);
         else receiverVolume.directions(sun,moon);
-        selected.clear();rememberSelectionOrder(target);long changed=0;
-        for(var section:target)selected.add(section.mesh().id);
+        selected.clear();selectedReceiverKeys.clear();rememberSelectionOrder(target);long changed=0;
+        if(receiverKeys.length<target.size())receiverKeys=new long[target.size()];
+        for(int i=0;i<target.size();i++) {
+            var section=target.get(i);selected.add(section.mesh().id);
+            long key=receiverKey(section);receiverKeys[i]=key;selectedReceiverKeys.add(key);
+        }
         for(var iterator=receiverSelection.long2ObjectEntrySet().fastIterator();iterator.hasNext();) {
             var previous=iterator.next();
-            if(!selected.contains(previous.getLongKey())) {
+            if(!selectedReceiverKeys.contains(previous.getLongKey())) {
                 receiverVolume.removeReceiver(previous.getLongKey());iterator.remove();changed++;
             }
         }
-        for(var section:target) {
-            var previous=receiverSelection.get(section.mesh().id);
-            if(previous==null||previous.x()!=section.x()||previous.y()!=section.y()||previous.z()!=section.z()) {
-                receiverVolume.setReceiver(section.mesh().id,box(section.mesh(),section.x(),section.y(),section.z()));
-                receiverSelection.put(section.mesh().id,section);changed++;
+        for(int i=0;i<target.size();i++) {
+            var section=target.get(i);long key=receiverKeys[i];var previous=receiverSelection.get(key);
+            if(previous==null||!sameReceiverBounds(previous,section)) {
+                receiverVolume.setReceiver(key,box(section.mesh(),section.x(),section.y(),section.z()));changed++;
             }
+            // Always replace the old snapshot: source updates still reach rendering and no retired mesh is pinned.
+            if(previous!=section)receiverSelection.put(key,section);
         }
         cachedSun=sun;cachedMoon=moon;receiverRebuilds++;receiverLeavesChanged+=changed;
         ComponentTiming.count("offscreen.receiverRebuilds",1);
@@ -483,6 +515,52 @@ public final class OffscreenTerrain {
         return false;
     }
 
+    private static long receiverSequence;
+    public static final class LayerLifetime {
+        private boolean retained;
+        // Negative keys cannot alias positive TerrainMesh IDs used by unmanaged integrations.
+        private final long receiverKey;
+        private LayerLifetime(boolean retained){
+            if(receiverSequence==Long.MIN_VALUE)throw new IllegalStateException("Receiver identity space exhausted");
+            this.retained=retained;receiverKey=--receiverSequence;
+        }
+        public boolean retained(){return retained;}
+    }
+    private static final LayerLifetime UNMANAGED_LAYER=new LayerLifetime(true),EXPIRED_LAYER=new LayerLifetime(false);
+    private static void expireLayerLifetimes(Entry entry){
+        for(var lifetime:entry.layerLifetimes.values())lifetime.retained=false;
+        entry.layerLifetimes.clear();
+    }
+    private static boolean hasLayer(Entry entry,net.minecraft.client.renderer.chunk.ChunkSectionLayer layer){
+        if(entry.incomplete)return true;
+        for(var mesh:entry.meshes)if(mesh.layer==layer)return true;
+        return false;
+    }
+    private static void refreshLayerLifetimes(Entry entry){
+        if(entry.incomplete)return;
+        for(var iterator=entry.layerLifetimes.entrySet().iterator();iterator.hasNext();){
+            var item=iterator.next();if(!hasLayer(entry,item.getKey())){item.getValue().retained=false;iterator.remove();}
+        }
+    }
+    /** Acquired once on selection. Native slot refresh directly expires it. */
+    public static LayerLifetime layerLifetime(net.minecraft.client.renderer.chunk.ChunkSectionLayer layer,int x,int y,int z){
+        if(owner==null)return UNMANAGED_LAYER;
+        var entry=nodes.get(SectionPos.asLong(x>>4,y>>4,z>>4));
+        if(entry==null||entry.x!=x||entry.y!=y||entry.z!=z||!hasLayer(entry,layer))return EXPIRED_LAYER;
+        return entry.layerLifetimes.computeIfAbsent(layer,ignored->new LayerLifetime(true));
+    }
+    /** An unselected identity may survive recompilation inside the same native slot.
+     * Its old geometry has zero ray roles; selection publishes current content before enabling it.
+     * Empty completed layers and departed slots still release the bounded resident cache. */
+    public static boolean retainsLayer(net.minecraft.client.renderer.chunk.ChunkSectionLayer layer,int x,int y,int z) {
+        if(owner==null)return true;
+        var entry=nodes.get(SectionPos.asLong(x>>4,y>>4,z>>4));
+        if(entry==null||entry.x!=x||entry.y!=y||entry.z!=z)return false;
+        if(entry.incomplete)return true;
+        for(var current:entry.meshes)if(current.layer==layer)return true;
+        return false;
+    }
+
     /** Diagnostic query after append drained native lifecycle events; never requests a chunk load. */
     public enum SourceState { UNKNOWN, UNLOADED, OUTSIDE_VIEW, INCOMPLETE, EMPTY_LAYER, RECOMPILED, CURRENT }
     public static SourceState sourceState(TerrainMesh source,int x,int y,int z){
@@ -509,6 +587,8 @@ public final class OffscreenTerrain {
     }
     private static final class Entry {
         final RenderSection nativeSection;
+        final java.util.EnumMap<net.minecraft.client.renderer.chunk.ChunkSectionLayer,LayerLifetime> layerLifetimes=
+                new java.util.EnumMap<>(net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
         SectionMesh mesh;
         TerrainMesh[] meshes=NO_MESHES;
         ShadowCasterVolume.Box[] bounds=NO_BOUNDS;
@@ -546,5 +626,18 @@ public final class OffscreenTerrain {
             bounds=new ShadowCasterVolume.Box(minX,minY,minZ,maxX,maxY,maxZ);dirty=false;return bounds;
         }
     }
-    private record DirtySection(SectionUpdateTracker tracker,long node) {}
+    /** Exact native node notices are idempotent until the next extraction.
+     * Detaching under the same lock prevents a concurrent offer from being lost. */
+    static final class DirtySections<T> {
+        private final IdentityHashMap<T,LongOpenHashSet> pending=new IdentityHashMap<>();
+        synchronized void add(T tracker,long node){
+            pending.computeIfAbsent(tracker,key->new LongOpenHashSet()).add(node);
+        }
+        synchronized LongOpenHashSet take(T tracker){
+            var result=pending.remove(tracker);
+            // Old level/tracker notices were ignored by the former queue too.
+            pending.clear();return result;
+        }
+        synchronized void clear(){pending.clear();}
+    }
 }

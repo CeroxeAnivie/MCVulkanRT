@@ -31,7 +31,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final LongOpenHashSet wanted = new LongOpenHashSet();
     private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<ResidentMesh> activations =
             new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
-    private final long inactiveInstanceBytes = Math.clamp(Long.getLong("mcvulkanrt.offscreenCacheMiB", 16L), 0L, 128L) * 1024 * 1024;
     private final SurfaceVisibility surfaces = new SurfaceVisibility();
     private final SceneChurnAudit<MeshLocation,TerrainMesh> churn=
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED&&Boolean.getBoolean("mcvulkanrt.sceneChurnAudit")
@@ -42,10 +41,11 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private final TerrainSelectionReuse terrainReuse = new TerrainSelectionReuse();
     private long selectedTerrainBytes, lastTerrainSeen;
     private long checkedSourceRevision=Long.MIN_VALUE;
-    private static final long CACHE_GRACE_NS = 3_000_000_000L;
     private NativeLightingDriver driver;
     private final NativeLightSources nativeSources=new NativeLightSources();
-    private final Map<Long,NativeLightingPublication.Instance> nativeInstances=new java.util.HashMap<>();
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<NativeLightingPublication.Instance> nativeInstances=
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet nativeAttributeLive=new LongOpenHashSet();
     private long nativeGeneration,nativeSceneRevision=-1,terrainAttributeRevision;
     private ResourceData nativeSurfaceData;
     private NativeLightingHostResponse nativeResponse;
@@ -184,16 +184,22 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(nativeSceneRevision!=terrainAttributeRevision||nativeSurfaceData!=surfaceData){
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.scans",1);
             var bytes=surfaceData.bytes().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            var live=new java.util.HashSet<Long>();
+            var live=nativeAttributeLive;live.clear();
             for(var mesh:resident.values())if(mesh.active){
                 live.add(mesh.id);
                 float visibility=bytes.getFloat(mesh.surfaceKey*4);
                 int roles=visibility<-1?0:visibility<0?22:23;
-                var value=new NativeLightingPublication.Instance(mesh.id,roles,Math.max(0,visibility),0,1,1,0,0);
-                if(!value.equals(nativeInstances.put(mesh.id,value)))updates.add(value);
+                float visible=Math.max(0,visibility);
+                var previous=nativeInstances.get(mesh.id);
+                if(previous==null||previous.roles()!=roles||Float.floatToIntBits(previous.visibility())!=Float.floatToIntBits(visible)){
+                    var value=new NativeLightingPublication.Instance(mesh.id,roles,visible,0,1,1,0,0);
+                    nativeInstances.put(mesh.id,value);updates.add(value);
+                }
             }
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.examinedInstances",live.size());
-            nativeInstances.keySet().retainAll(live);nativeSceneRevision=terrainAttributeRevision;nativeSurfaceData=surfaceData;
+            for(var entries=nativeInstances.long2ObjectEntrySet().fastIterator();entries.hasNext();)
+                if(!live.contains(entries.next().getLongKey()))entries.remove();
+            nativeSceneRevision=terrainAttributeRevision;nativeSurfaceData=surfaceData;
         }
         boolean responseChanged=response!=nativeResponse;
         if(updates.isEmpty()&&!responseChanged)return null;
@@ -261,7 +267,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         boolean changed = false;
         if (atlasRevision != atlas.generation()) {
             transaction.resetScene();
-            nativeInstances.clear();nativeSceneRevision=-1;nativeResponse=null;
+            nativeInstances.clear();nativeAttributeLive.clear();nativeSceneRevision=-1;nativeResponse=null;
             resident.clear(); locations.clear(); wanted.clear(); cacheBudget.reset(); terrainReuse.reset();
             selectedTerrainBytes = lastTerrainSeen = 0;checkedSourceRevision=Long.MIN_VALUE;
             if(churn!=null){churn.clear();churn.begin();}
@@ -290,7 +296,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                     retained = new ResidentMesh(s, previous, previous == null ? surfaces.allocate() : previous.surfaceKey);
                     // A native recompile replaces content, not the section's renderer identity.
                     // Stable IDs let the API reuse unchanged geometry/BLAS and upload only dirty attributes.
-                    boolean exactShadowInputs=previous!=null&&MeshConverter.sameShadowInputs(previous.source,s.mesh());
+                    TerrainMesh previousSource=previous==null?null:previous.source.get();
+                    boolean exactShadowInputs=previous!=null&&previous.shadowFingerprint==s.mesh().shadowFingerprint&&(previousSource!=null
+                            ?MeshConverter.sameShadowInputs(previousSource,s.mesh())
+                            :MeshConverter.sameShadowAssetInputs(previous.asset,s.mesh(),atlas));
                     if(churn!=null){
                         long auditStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
                         if(previous==null)churn.cold(retained.location,s.mesh().id,retained.id,s.mesh(),
@@ -300,7 +309,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                     }
                     if (!exactShadowInputs) {
                         long convertStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-                        transaction.upsert(MeshConverter.convert(s.mesh(), atlas, retained.id));
+                        retained.asset=MeshConverter.convert(s.mesh(), atlas, retained.id);
+                        transaction.upsert(retained.asset);
                         top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.terrainConvert",convertStarted);
                         phase.meshUploads++; changed = true;
                     } else {
@@ -333,8 +343,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             long sourceRevision=OffscreenTerrain.sourceRevision();
             boolean sourcesChanged=checkedSourceRevision!=sourceRevision;
             long offscreenBytes = 0;
-            long warmInstanceBytes = 0;
-            long nextExpiry = Long.MAX_VALUE;
             var expired = resident.long2ObjectEntrySet().fastIterator();
             while (expired.hasNext()) {
                 var entry = expired.next();
@@ -343,7 +351,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 // are a contiguous prefix: do not scan thousands of selected entries again.
                 if (wanted.contains(entry.getLongKey())) break;
                 if (retained.selected) { retained.lastSeen = lastTerrainSeen; retained.selected = false; }
-                if (sourcesChanged && !OffscreenTerrain.retainsSource(retained.source,retained.location.x,retained.location.y,retained.location.z)) {
+                if (sourcesChanged && !retained.sourceLifetime.retained()) {
                     if(churn!=null)auditRetirement(retained,false);
                     if (retained.active) transaction.removeInstance(retained.id);
                     transaction.removeMesh(retained.id); expired.remove(); changed = true;
@@ -353,30 +361,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                     locations.remove(retained.location, retained);
                 } else {
                     offscreenBytes += retained.estimatedBytes;
-                    if (retained.active) {
-                        if (retained.expired(now)) {
-                            // Age retires only the warm TLAS instance, never a still-valid BLAS.
-                            transaction.removeInstance(retained.id);retained.active=false;changed=true;
-                            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.instanceDeactivations.age",1);
-                        } else {
-                            nextExpiry = Math.min(nextExpiry, retained.lastSeen + CACHE_GRACE_NS + 1);
-                            warmInstanceBytes += retained.estimatedBytes;
-                        }
-                    }
                 }
             }
-            // Preserve the original small TLAS warm set. The larger cache owns only assets/BLAS,
-            // so camera churn does not turn thousands of inactive instances into per-frame work.
-            var warm = resident.long2ObjectEntrySet().fastIterator();
-            while (warmInstanceBytes > inactiveInstanceBytes && warm.hasNext()) {
-                var entry = warm.next();
-                if (wanted.contains(entry.getLongKey())) break;
-                var retained = entry.getValue();
-                if (!retained.active) continue;
-                transaction.removeInstance(retained.id); retained.active = false; changed = true;
-                warmInstanceBytes -= retained.estimatedBytes;
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.instanceDeactivations", 1);
-            }
+            // A retained native mesh keeps its instance identity as well. The
+            // current surface publication sets hidden instances to zero ray roles;
+            // Slot/layer departure and the existing asset budget retire both owners.
+            // Recompilation alone keeps the hidden identity until current content is selected.
             // A camera turn can hide a whole working set without invalidating any native mesh.
             // Keep a bounded pair of peak selected sets for their native source lifetime.
             // Access order evicts only inactive assets; all current receivers and casters stay resident.
@@ -403,7 +393,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             checkedSourceRevision=sourceRevision;
             selectedTerrainBytes = selectedBytes;
-            terrainReuse.capture(terrain.sections(), offscreenCacheBytes, nextExpiry);
+            terrainReuse.capture(terrain.sections(), offscreenCacheBytes, Long.MAX_VALUE);
         } else {
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainSelectionReuse", 1);
         }
@@ -445,8 +435,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private void auditRetirement(ResidentMesh retained,boolean budget){
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         var location=retained.location;
-        churn.retire(location,retained.sourceId,retained.id,retained.source,
-                OffscreenTerrain.sourceState(retained.source,location.x,location.y,location.z).name(),budget,retained.estimatedBytes);
+        churn.retire(location,retained.sourceId,retained.id,retained.source.get(),
+                OffscreenTerrain.sourceState(retained.source.get(),location.x,location.y,location.z).name(),budget,retained.estimatedBytes);
         top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.churnAudit",started);
     }
 
@@ -470,9 +460,11 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
 
     private static final class ResidentMesh {
         final long id, sourceId;
-        final int surfaceKey;
+        final int surfaceKey,shadowFingerprint;
         final MeshLocation location;
-        final TerrainMesh source;
+        final OffscreenTerrain.LayerLifetime sourceLifetime;
+        final java.lang.ref.WeakReference<TerrainMesh> source;
+        MeshAsset asset;
         final long estimatedBytes;
         final AffineTransform transform;
         final BlockLightIndex.SectionRange lightRange;
@@ -484,14 +476,19 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             TerrainMesh mesh = section.mesh();
             this.surfaceKey = surfaceKey;
             sourceId = mesh.id;
+            shadowFingerprint=mesh.shadowFingerprint;
             id = previous == null ? sourceId : previous.id;
             if (previous != null) {
                 instance = previous.instance;
                 active = previous.active;
+                asset = previous.asset;
             }
             location = new MeshLocation(section.x(), section.y(), section.z(), mesh.layer);
+            sourceLifetime=OffscreenTerrain.layerLifetime(mesh.layer,section.x(),section.y(),section.z());
             transform = new AffineTransform(new float[]{1, 0, 0, location.x, 0, 1, 0, location.y, 0, 0, 1, location.z});
-            source = mesh;
+            // Scene already owns the immutable API export. Do not also keep a retired
+            // Minecraft byte/normal snapshot alive just to compare a future recompile.
+            source = new java.lang.ref.WeakReference<>(mesh);
             // Match the shader's +/- one-section query around every possible hit position.
             // Actual vertices may extend outside their nominal 16-block section.
             lightRange = new BlockLightIndex.SectionRange(
@@ -502,7 +499,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             // this limits extra offscreen assets, rather than claiming exact VRAM.
             estimatedBytes = mesh.vertexCount * 96L + mesh.indexCount() * 16L + mesh.ownedArrayBytes();
         }
-        boolean expired(long now) { return now - lastSeen > CACHE_GRACE_NS; }
         SceneInstance instance() {
             if (instance == null) {
                 instance = SceneInstance.builder(id, id).transform(transform).visibilityMask(location.layer().translucent()?2:3).build();
@@ -540,7 +536,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         failure=cleanup(failure,presenter::close);
         if (driver != null)failure=cleanup(failure,()->{driver.close();driver=null;});
-        nativeInstances.clear();nativeSources.reset();nativeGeneration=terrainAttributeRevision=0;nativeSceneRevision=-1;nativeSurfaceData=null;nativeResponse=null;previousTraceClock=null;
+        nativeInstances.clear();nativeAttributeLive.clear();nativeSources.reset();nativeGeneration=terrainAttributeRevision=0;nativeSceneRevision=-1;nativeSurfaceData=null;nativeResponse=null;previousTraceClock=null;
         lastCamera = null; lastLights = null; lastEnvironment = null; lastFog = null; lastRevision = -1; lastPrimitives=null;
         receiverLightRange = null;
         surfaces.reset(); frameData = java.util.List.of(); cacheBudget.reset(); activations.clear(); terrainReuse.reset();

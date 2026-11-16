@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
+import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,9 +17,11 @@ class TerrainSceneReuseTest {
         return bytes.array();
     }
     private static TerrainMesh mesh(byte[] vertices,boolean cutout,int[] indices,float[] normals) throws Exception {
-        var constructor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,float[].class);
+        var constructor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
         constructor.setAccessible(true);
-        return constructor.newInstance(vertices,indices,4,cutout?ChunkSectionLayer.CUTOUT:ChunkSectionLayer.SOLID,normals);
+        TerrainVertexFrames.Capture capture=null;
+        if(normals!=null){capture=new TerrainVertexFrames.Capture();for(int i=0;i<4;i++)capture.vertex(i,normals[i*3],normals[i*3+1],normals[i*3+2]);}
+        return constructor.newInstance(vertices,indices,4,cutout?ChunkSectionLayer.CUTOUT:ChunkSectionLayer.SOLID,capture,28);
     }
     private static TerrainMesh mesh(byte[] vertices,boolean cutout) throws Exception {return mesh(vertices,cutout,null,null);}
     @Test void exactRecompileAndEquivalentExplicitIndicesRetainInputs() throws Exception {
@@ -86,4 +89,42 @@ class TerrainSceneReuseTest {
         mapping.put(same,new AtlasReader.Tile[]{constructor.newInstance(8L,0f,0f,1f,1f,16,16,null)});
         assertFalse(MeshConverter.sameShadowAssetInputs(asset,same,atlas));
     }
+    @Test void retiredNativeSourceCanBeReleasedWithoutLosingTheRendererIdentity() throws Exception {
+        var source=mesh(vertices(),false);var next=mesh(vertices(),false);
+        var type=Class.forName("top.ceroxe.mcvulkanrt.renderer.TerrainRenderer$ResidentMesh");
+        var ctor=type.getDeclaredConstructor(top.ceroxe.mcvulkanrt.bridge.TerrainFrame.Section.class,type,int.class);ctor.setAccessible(true);
+        var a=ctor.newInstance(source.section(16,32,48,1),null,7);
+        var assetField=type.getDeclaredField("asset");assetField.setAccessible(true);
+        var sourceField=type.getDeclaredField("source");sourceField.setAccessible(true);
+        var idField=type.getDeclaredField("id");idField.setAccessible(true);
+        var asset=MeshConverter.convert(source,null,source.id);assetField.set(a,asset);
+        var weak=(java.lang.ref.Reference<?>)sourceField.get(a);weak.clear();
+        assertNull(weak.get());assertTrue(MeshConverter.sameShadowAssetInputs(asset,next,null));
+        var b=ctor.newInstance(next.section(16,32,48,1),a,7);
+        assertEquals(idField.getLong(a),idField.getLong(b));assertSame(asset,assetField.get(b));
+        assertSame(next,((java.lang.ref.Reference<?>)sourceField.get(b)).get());
+    }
+    @Test void fingerprintRejectsChangesButClampedLightAndOmittedColorStayEquivalent() throws Exception {
+        var first=mesh(vertices(),false);var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.putInt(12,0x01020304);bytes.putFloat(16,.731f);
+        var ignored=mesh(bytes.array(),false);assertEquals(first.shadowFingerprint,ignored.shadowFingerprint);
+        bytes.putFloat(0,Math.nextUp(0f));var moved=mesh(bytes.array(),false);
+        assertNotEquals(first.shadowFingerprint,moved.shadowFingerprint);
+        bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);bytes.putShort(26,(short)32767);
+        var clamped=mesh(bytes.array(),false);assertEquals(first.shadowFingerprint,clamped.shadowFingerprint);
+        assertTrue(MeshConverter.sameShadowAssetInputs(MeshConverter.convert(first,null),clamped,null));
+    }
+    @Test void canonicalArraySharingPreservesIndependentMeshesAndCustomIndices() throws Exception {
+        var first=mesh(vertices(),false);var changed=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);changed.putFloat(0,-9);
+        var second=mesh(changed.array(),false);
+        var a=MeshConverter.convert(first,null);var b=MeshConverter.convert(second,null);
+        assertEquals(a.triangleIndices(),b.triangleIndices());assertEquals(a.triangleMaterialIds(),b.triangleMaterialIds());
+        assertNotEquals(a.positions(),b.positions());
+        var explicit=mesh(vertices(),false,new int[]{0,2,1,2,3,0},null);
+        assertFalse(explicit.sequentialQuads());assertTrue(first.sequentialQuads());
+        assertNotEquals(a.triangleIndices(),MeshConverter.convert(explicit,null).triangleIndices());
+        var next=MeshConverter.convert(mesh(vertices(),false),null);
+        assertEquals(a.triangleIndices(),next.triangleIndices());assertEquals(a.triangleMaterialIds(),next.triangleMaterialIds());
+    }
+
 }
