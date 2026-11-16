@@ -1,60 +1,50 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.lang.reflect.Field;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import java.nio.*;
+import java.util.List;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import org.junit.jupiter.api.Test;
-import top.ceroxe.mcvulkanrt.bridge.MinecraftLighting;
-import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
-import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
-import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
-import top.ceroxe.rt.renderer.api.NativeLightingHostResponse;
-import top.ceroxe.rt.renderer.api.NativeLightingPublication;
-import top.ceroxe.rt.renderer.api.ResourceData;
+import top.ceroxe.mcvulkanrt.bridge.*;
+import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainAttributePublicationTest {
-    private static Field field(Class<?> type,String name)throws Exception {
+    private static Field field(Class<?> type,String name)throws Exception{
         var field=type.getDeclaredField(name);field.setAccessible(true);return field;
     }
-    private static ResourceData visibility(float value) {
-        var bytes=ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN);bytes.putFloat(value).flip();
-        return new ResourceData(bytes);
+    static TerrainMesh mesh(float x)throws Exception{
+        var vertices=ByteBuffer.allocate(4*28).order(ByteOrder.LITTLE_ENDIAN);
+        float[] points={x,0,0,x+1,0,0,x+1,1,0,x,1,0};
+        for(int i=0;i<4;i++){
+            vertices.putFloat(points[i*3]).putFloat(points[i*3+1]).putFloat(points[i*3+2]);
+            vertices.putInt(-1).putFloat(0).putFloat(0).putShort((short)240).putShort((short)240);
+        }
+        var ctor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
+        ctor.setAccessible(true);return ctor.newInstance(vertices.array(),null,4,ChunkSectionLayer.SOLID,null,28);
     }
-    @SuppressWarnings("unchecked")
-    @Test void roleChangesRetainHostTableAndRealHostChangesStillPublish()throws Exception {
-        var responseField=field(MinecraftLighting.class,"hostResponse");var previous=responseField.get(null);
+    @Test void fadeDeltasRetainHostTableAndRealHostChangesStillPublish()throws Exception{
         var terrain=new TerrainRenderer();
-        try {
-            var constructor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
-            constructor.setAccessible(true);
-            var mesh=constructor.newInstance(new byte[4*28],null,4,ChunkSectionLayer.SOLID,null,28);
-            var residentType=Class.forName(TerrainRenderer.class.getName()+"$ResidentMesh");
-            var residentConstructor=residentType.getDeclaredConstructor(TerrainFrame.Section.class,residentType,int.class);
-            residentConstructor.setAccessible(true);
-            var resident=residentConstructor.newInstance(new TerrainFrame.Section(mesh,0,0,0,1),null,0);
-            field(residentType,"active").setBoolean(resident,true);
-            ((Long2ObjectMap<Object>)field(TerrainRenderer.class,"resident").get(terrain)).put(mesh.id,resident);
-            var attributes=TerrainRenderer.class.getDeclaredMethod("attributes",ResourceData.class);attributes.setAccessible(true);
-            var response=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);responseField.set(null,response);
-            var visible=visibility(1);
-            var initial=(NativeLightingPublication)attributes.invoke(terrain,visible);
+        try{
+            var scene=(RetainedTerrainScene)field(TerrainRenderer.class,"scene").get(terrain);
+            var attributes=TerrainRenderer.class.getDeclaredMethod("attributes",NativeLightingHostResponse.class);attributes.setAccessible(true);
+            var mesh=mesh(0);var response=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);
+            var full=new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1)));
+            scene.synchronize(full,null,SceneTransaction.builder(1));
+            var initial=(NativeLightingPublication)attributes.invoke(terrain,response);
             assertSame(response,initial.hostResponse());assertEquals(23,initial.instances().getFirst().roles());
-            assertNull(attributes.invoke(terrain,visible),"Unchanged inputs produce no native publication");
-            var shadow=visibility(-1);
-            var roles=(NativeLightingPublication)attributes.invoke(terrain,shadow);
-            assertEquals(22,roles.instances().getFirst().roles());
-            assertNull(roles.hostResponse(),"A role delta retains the published table instead of uploading it again");
-            var hidden=(NativeLightingPublication)attributes.invoke(terrain,visibility(-2));
-            assertEquals(0,hidden.instances().getFirst().roles());assertEquals(0,hidden.instances().getFirst().visibility());
-            var restored=(NativeLightingPublication)attributes.invoke(terrain,shadow);
-            assertEquals(roles.instances().getFirst(),restored.instances().getFirst(),"A retained identity restores its exact current roles");
-            var changed=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);responseField.set(null,changed);
-            var table=(NativeLightingPublication)attributes.invoke(terrain,shadow);
-            assertSame(changed,table.hostResponse());assertTrue(table.instances().isEmpty());
-            assertTrue(table.generation()>roles.generation());
-        } finally {responseField.set(null,previous);terrain.close();}
+            scene.synchronize(full,null,SceneTransaction.builder(2));
+            assertNull(attributes.invoke(terrain,response),"Unchanged scene publishes nothing");
+            var faded=new TerrainFrame(2,true,List.of(mesh.section(0,0,0,.35f)));
+            var mutation=SceneTransaction.builder(3);assertFalse(scene.synchronize(faded,null,mutation));
+            assertFalse(mutation.build().hasChanges(),"Fade changes do not rebuild the scene or BLAS");
+            var fade=(NativeLightingPublication)attributes.invoke(terrain,response);
+            assertEquals(.35f,fade.instances().getFirst().visibility());assertEquals(23,fade.instances().getFirst().roles());
+            assertNull(fade.hostResponse());
+            scene.synchronize(faded,null,SceneTransaction.builder(4));
+            var replacement=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);
+            var table=(NativeLightingPublication)attributes.invoke(terrain,replacement);
+            assertSame(replacement,table.hostResponse());assertTrue(table.instances().isEmpty());assertTrue(table.generation()>fade.generation());
+        }finally{terrain.close();}
     }
 }

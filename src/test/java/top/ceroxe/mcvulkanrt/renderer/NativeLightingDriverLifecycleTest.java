@@ -22,9 +22,10 @@ class NativeLightingDriverLifecycleTest {
         });
     }
     private static final class Lease implements LightingFrameLease {
-        final Thread owner=Thread.currentThread();int closes,closeAttempts;boolean imported,completed;
+        Thread owner=Thread.currentThread();int closes,closeAttempts;boolean imported,completed;
         RuntimeException closeFailure;
         private void owner(){assertSame(owner,Thread.currentThread(),"Transferred packet must retire on its consumer thread");}
+        @Override public void transferTo(Thread consumer){owner();owner=java.util.Objects.requireNonNull(consumer);}
         @Override public Frame frame(){owner();throw new AssertionError("Retirement does not inspect frame resources");}
         @Override public void markImported(){owner();assertEquals(0,closes);imported=true;}
         @Override public void completionSignalEnqueued(){owner();assertTrue(imported);completed=true;}

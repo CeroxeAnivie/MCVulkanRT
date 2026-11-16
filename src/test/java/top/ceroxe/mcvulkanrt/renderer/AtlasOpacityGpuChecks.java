@@ -76,6 +76,7 @@ final class AtlasOpacityGpuChecks {
                 long leftMaterial=staged.left().materialId(true),rightMaterial=staged.right().materialId(true);
                 var reference=AtlasTestAccess.independentReference(2,leftMaterial,rightMaterial);
                 byte[] expected=fixture.render(fixture.transaction().upsert(reference),AtlasShadowGpuFixture.caster(2));
+                AtlasShadowGpuFixture.evidence("reload-"+epoch+"-actual",actual);AtlasShadowGpuFixture.evidence("reload-"+epoch+"-expected",expected);
                 assertArrayEquals(expected,actual,"First post-reload GPU frame used stale/missing atlas assets, epoch="+epoch);
                 assertTrue(AtlasShadowGpuFixture.differentPixels(fixture.clear(),actual)>20,"Reload fixture must really contain an entity shadow");
                 if(previous!=null)assertTrue(AtlasShadowGpuFixture.differentPixels(previous,actual)>10,"New epoch must change rendered alpha pixels");

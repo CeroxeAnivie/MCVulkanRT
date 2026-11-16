@@ -49,11 +49,11 @@ class FeaturePrimitiveGpuTest {
                     new AffineTransform(new float[]{1,0,0,Math.ulp(1f),0,1,0,0,0,0,1,0})};
             var references=new ArrayList<byte[]>();long sequence=0;
             // A second scene publication is not admissible until the initial generation converges.
-            FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera)
-                    .minimumSceneRevision(revision).shaderData(data).build(),Duration.ofSeconds(30));
+            FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera)
+                    .minimumSceneRevision(revision).lightingInputs(data).build(),Duration.ofSeconds(30));
             for(var pose:poses){
                 revision=renderer.apply(SceneTransaction.builder(revision+1).upsert(SceneInstance.builder(2,2).visibilityMask(2).transform(pose).build()).build()).acceptedSceneRevision();
-                var frame=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera).minimumSceneRevision(revision).shaderData(data).build(),Duration.ofSeconds(30));
+                var frame=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera).minimumSceneRevision(revision).lightingInputs(data).build(),Duration.ofSeconds(30));
                 byte[] bytes=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(bytes);references.add(bytes);
                 for(int offset=3;offset<bytes.length;offset+=4)
                     assertEquals(255,Byte.toUnsignedInt(bytes[offset]),"Persistent opaque receiver and caster must publish ordinary metadata");
@@ -63,26 +63,26 @@ class FeaturePrimitiveGpuTest {
             for(int i=0;i<poses.length;i++){
                 var primitive=PrimitiveInstance.builder(2).visibilityMask(2).transform(poses[i]).previousTransform(poses[i]).build();
                 var batch=FramePrimitiveBatch.builder().add(primitive).build();
-                var frame=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera).minimumSceneRevision(revision).shaderData(data).primitiveBatch(batch).build(),Duration.ofSeconds(30));
+                var frame=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera).minimumSceneRevision(revision).lightingInputs(data).primitiveBatch(batch).build(),Duration.ofSeconds(30));
                 byte[] bytes=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(bytes);
                 exactRgb(references.get(i),bytes,"Transient pose must preserve exact shadow pixels: "+i);
                 coverage(bytes,references.get(i),references.get(1),false,"Transient caster pose="+i);
                 assertEquals(revision,frame.renderedSceneRevision());
             }
-            var empty=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera).minimumSceneRevision(revision).shaderData(data).primitiveBatch(FramePrimitiveBatch.empty()).build(),Duration.ofSeconds(30));
+            var empty=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera).minimumSceneRevision(revision).lightingInputs(data).primitiveBatch(FramePrimitiveBatch.empty()).build(),Duration.ofSeconds(30));
             byte[] bytes=new byte[empty.pixels().remaining()];empty.pixels().duplicate().get(bytes);assertArrayEquals(references.get(1),bytes,"Retired caster must not remain in the TLAS");
             // The whole terrain receiver and caster can share this frame lane; no persistent TLAS members.
             revision=renderer.apply(SceneTransaction.builder(revision+1).removeInstance(1).build()).acceptedSceneRevision();
             for(int i=0;i<poses.length;i++){
                 var batch=FramePrimitiveBatch.builder().add(PrimitiveInstance.builder(1).visibilityMask(1).build())
                         .add(PrimitiveInstance.builder(2).visibilityMask(2).transform(poses[i]).previousTransform(poses[i]).build()).build();
-                var frame=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera).minimumSceneRevision(revision).shaderData(data).primitiveBatch(batch).build(),Duration.ofSeconds(30));
+                var frame=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera).minimumSceneRevision(revision).lightingInputs(data).primitiveBatch(batch).build(),Duration.ofSeconds(30));
                 byte[] actual=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(actual);
                 exactRgb(references.get(i),actual,"All-transient terrain must match persistent pixels: "+i);
                 coverage(actual,references.get(i),references.get(1),true,"All-transient receiver pose="+i);
             }
             var hidden=FramePrimitiveBatch.builder().add(PrimitiveInstance.builder(1).visibilityMask(2).build()).build();
-            var hiddenFrame=FrameDelivery.render(renderer,RenderFrameRequest.builder(++sequence,32,32,camera).minimumSceneRevision(revision).shaderData(data).primitiveBatch(hidden).build(),Duration.ofSeconds(30));
+            var hiddenFrame=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera).minimumSceneRevision(revision).lightingInputs(data).primitiveBatch(hidden).build(),Duration.ofSeconds(30));
             assertEquals(128,Byte.toUnsignedInt(hiddenFrame.pixels().get((16*32+16)*4)),"Shadow-only terrain must not receive primary rays");
             System.out.println("FRAME_PRIMITIVE_CASTER_EXACT_PIXELS_OK poses=4 retired=1 allTransient=4 hidden=1 comparedPixels=9216");
         }
