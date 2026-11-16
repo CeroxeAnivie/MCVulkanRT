@@ -63,7 +63,7 @@ if($gpuCommand){
     }catch{Write-Warning ('GPU sampler unavailable; client will continue: '+$_.Exception.Message)}
 }
 try{
-    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds $TimeoutSeconds
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -MemoryLogPath (Join-Path $directory 'memory.csv') -TimeoutSeconds $TimeoutSeconds
     $clientExit=$LASTEXITCODE
 }finally{
     if($gpuSampler){

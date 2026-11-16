@@ -16,8 +16,10 @@ public final class ManualFrameDiagnostics {
     private static final long[] times=new long[CAPACITY], intervals=new long[CAPACITY];
     private static final float[] rtMs=new float[CAPACITY], yaw=new float[CAPACITY], pitch=new float[CAPACITY];
     private static final int[] sections=new int[CAPACITY], states=new int[CAPACITY];
+    private static final byte[] context=new byte[CAPACITY];
+    private static final String[] screens=new String[CAPACITY];
     private static final long originNs=System.nanoTime(), originMs=System.currentTimeMillis();
-    private static final Path output=Path.of(System.getProperty("mcvulkanrt.manualDiagnosticsDirectory"));
+    private static final Path output=Path.of(System.getProperty("mcvulkanrt.manualDiagnosticsDirectory","manual-diagnostics"));
     private static volatile long published;
     private static volatile boolean closing;
     private static long previous;
@@ -51,16 +53,19 @@ public final class ManualFrameDiagnostics {
         var state=RenderStatus.current();
         times[index]=now;intervals[index]=ns;rtMs[index]=(float)state.milliseconds();
         sections[index]=state.sections();states[index]=state.mode().ordinal();
+        var client=Minecraft.getInstance();
+        boolean focused=client.getWindow().isFocused(),paused=client.isPaused(),screen=client.gui.screen()!=null;
+        context[index]=(byte)((focused?1:0)|(paused?2:0)|(screen?4:0));screens[index]=null;
         if(ns>=16_666_667L){
-            var client=Minecraft.getInstance();
+            screens[index]=screen?client.gui.screen().getClass().getSimpleName():"game";
             yaw[index]=client.player==null?0:client.player.getYRot();
             pitch[index]=client.player==null?0:client.player.getXRot();
             if(event.isEnabled()){
                 event.frame=sequence;event.wallEpochMs=originMs+(now-originNs)/1_000_000L;
                 event.intervalMs=ns/1e6;event.rtMilliseconds=state.milliseconds();
                 event.sections=state.sections();event.yaw=yaw[index];event.pitch=pitch[index];
-                event.focused=client.getWindow().isFocused();event.paused=client.isPaused();
-                event.screen=client.gui.screen()==null?"game":client.gui.screen().getClass().getSimpleName();
+                event.focused=focused;event.paused=paused;
+                event.screen=screens[index];
                 event.mode=state.mode().name();event.commit();
             }
         }else{yaw[index]=0;pitch[index]=0;}
@@ -73,7 +78,7 @@ public final class ManualFrameDiagnostics {
             Files.createDirectories(output);
             try(var csv=Files.newBufferedWriter(output.resolve("frames.csv"),StandardCharsets.UTF_8);
                 var slowCsv=Files.newBufferedWriter(output.resolve("slow-frames.csv"),StandardCharsets.UTF_8)){
-                String header="frame,epoch_ms,interval_ms,rt_ms,sections,mode,yaw,pitch\n";
+                String header="frame,epoch_ms,interval_ms,rt_ms,sections,mode,yaw,pitch,focused,paused,screen_open,screen\n";
                 csv.write(header);slowCsv.write(header);csv.flush();slowCsv.flush();
                 while(!closing||consumed<published){
                     long limit=published;
@@ -81,7 +86,7 @@ public final class ManualFrameDiagnostics {
                     long first=consumed;double batchTotal=0,batchMax=0;int batchSlow=0,batchSevere=0;
                     while(consumed<limit){
                         int i=(int)(consumed&MASK);long ns=intervals[i];double ms=ns/1e6;
-                        String row=consumed+","+(originMs+(times[i]-originNs)/1_000_000L)+","+ms+","+rtMs[i]+","+sections[i]+","+RenderStatus.Mode.values()[states[i]].name()+","+yaw[i]+","+pitch[i]+"\n";
+                        String row=consumed+","+(originMs+(times[i]-originNs)/1_000_000L)+","+ms+","+rtMs[i]+","+sections[i]+","+RenderStatus.Mode.values()[states[i]].name()+","+yaw[i]+","+pitch[i]+","+((context[i]&1)!=0)+","+((context[i]&2)!=0)+","+((context[i]&4)!=0)+","+(screens[i]==null?"":screens[i])+"\n";
                         csv.write(row);if(ns>=16_666_667L){slowCsv.write(row);batchSlow++;}
                         if(ns>=50_000_000L)batchSevere++;
                         batchTotal+=ns;batchMax=Math.max(batchMax,ms);consumed++;
