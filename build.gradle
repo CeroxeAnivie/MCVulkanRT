@@ -42,10 +42,10 @@ loom.runs.configureEach {
     if (name == 'clientGameTest') {
         vmArg '-Xmx3G'
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','lightBrightnessTest','movementOnly','rtOnly']) {
+        for (flag in ['combinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','lightBrightnessTest','movementOnly','rtOnly']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
         }
-        for (propertyName in ['acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
+        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {

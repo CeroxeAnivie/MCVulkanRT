@@ -42,6 +42,5 @@ public final class AtlasFeature {
         vertices=new FeatureVertices(p,uv,light,normals,colors,indices);tiles=used.toArray(AtlasReader.Tile[]::new);
     }
     public AtlasReader.Tile[] tiles(){return tiles;}
-    public MeshAsset asset(long id){return MeshAsset.builder(id,vertices.positions(),vertices.indices(),materials)
-            .textureCoordinates(vertices.uv()).lightmapCoordinates(vertices.light()).vertexColorsRgba8(vertices.colors()).normals(vertices.normals()).build();}
+    public MeshAsset asset(long id){return vertices.asset(id,materials);}
 }

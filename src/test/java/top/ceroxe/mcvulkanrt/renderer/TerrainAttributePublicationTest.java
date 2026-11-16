@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftLighting;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
+import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.rt.renderer.api.NativeLightingHostResponse;
 import top.ceroxe.rt.renderer.api.NativeLightingPublication;
 import top.ceroxe.rt.renderer.api.ResourceData;
@@ -27,9 +28,9 @@ class TerrainAttributePublicationTest {
         var responseField=field(MinecraftLighting.class,"hostResponse");var previous=responseField.get(null);
         var terrain=new TerrainRenderer();
         try {
-            var constructor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,float[].class);
+            var constructor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
             constructor.setAccessible(true);
-            var mesh=constructor.newInstance(new byte[4*28],null,4,ChunkSectionLayer.SOLID,null);
+            var mesh=constructor.newInstance(new byte[4*28],null,4,ChunkSectionLayer.SOLID,null,28);
             var residentType=Class.forName(TerrainRenderer.class.getName()+"$ResidentMesh");
             var residentConstructor=residentType.getDeclaredConstructor(TerrainFrame.Section.class,residentType,int.class);
             residentConstructor.setAccessible(true);
@@ -46,6 +47,10 @@ class TerrainAttributePublicationTest {
             var roles=(NativeLightingPublication)attributes.invoke(terrain,shadow);
             assertEquals(22,roles.instances().getFirst().roles());
             assertNull(roles.hostResponse(),"A role delta retains the published table instead of uploading it again");
+            var hidden=(NativeLightingPublication)attributes.invoke(terrain,visibility(-2));
+            assertEquals(0,hidden.instances().getFirst().roles());assertEquals(0,hidden.instances().getFirst().visibility());
+            var restored=(NativeLightingPublication)attributes.invoke(terrain,shadow);
+            assertEquals(roles.instances().getFirst(),restored.instances().getFirst(),"A retained identity restores its exact current roles");
             var changed=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);responseField.set(null,changed);
             var table=(NativeLightingPublication)attributes.invoke(terrain,shadow);
             assertSame(changed,table.hostResponse());assertTrue(table.instances().isEmpty());

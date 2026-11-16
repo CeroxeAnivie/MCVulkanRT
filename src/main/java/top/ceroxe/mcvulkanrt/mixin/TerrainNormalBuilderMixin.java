@@ -15,12 +15,14 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 
 /** MC/Indigo already pass the final normal here, but BLOCK's fast writer discards it. */
 @Mixin(BufferBuilder.class)
-abstract class TerrainNormalBuilderMixin {
+abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder {
     @Shadow private int vertices;
     @Shadow @Final private boolean blockFormat;
+    @Unique private boolean mcvulkanrt$terrainCapture;
     @Unique private TerrainVertexFrames.Capture mcvulkanrt$normals;
+    @Override public void mcvulkanrt$captureTerrainNormals(){mcvulkanrt$terrainCapture=blockFormat;}
     @Unique private void mcvulkanrt$normal(int vertex,float x,float y,float z){
-        if(!blockFormat)return;
+        if(!mcvulkanrt$terrainCapture)return;
         if(mcvulkanrt$normals==null)mcvulkanrt$normals=new TerrainVertexFrames.Capture();
         mcvulkanrt$normals.vertex(vertex,x,y,z);
     }
@@ -36,7 +38,7 @@ abstract class TerrainNormalBuilderMixin {
     private void attach(CallbackInfoReturnable<MeshData> cir){
         if(mcvulkanrt$normals==null)return;
         var mesh=cir.getReturnValue();
-        if(mesh!=null)((TerrainVertexFrames.Mesh)mesh).mcvulkanrt$normals(mcvulkanrt$normals.finish(vertices));
+        if(mesh!=null)((TerrainVertexFrames.Mesh)mesh).mcvulkanrt$normals(mcvulkanrt$normals);
         mcvulkanrt$normals=null;
     }
 }

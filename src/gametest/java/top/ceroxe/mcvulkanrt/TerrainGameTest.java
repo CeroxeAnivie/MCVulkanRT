@@ -17,6 +17,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
     public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);AcceptanceBenchmark.updateHeightMotion(client);}
 
     @Override public void runTest(ClientGameTestContext context) {
+        if(Boolean.getBoolean("mcvulkanrt.combinedStress")){CombinedStressBenchmark.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.manualGeometryCheck")){top.ceroxe.mcvulkanrt.benchmark.ManualGeometryChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.atlasAnimationBridgeTest")){AtlasAnimationBridgeChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")){LightBrightnessChecks.run(context);return;}

@@ -23,10 +23,25 @@ class NativeLightSourcesTest {
         assertNotEquals(source.red(),at(second,-16.5).red());assertEquals(2,second.size());
         assertThrows(UnsupportedOperationException.class,()->first.clear());
     }
+    @Test void equalRepackedSnapshotsReuseOwnersAndALocalEditKeepsOtherSources() {
+        var translator=new NativeLightSources();var index=new BlockLightIndex();
+        index.set(0,0,0,15);index.set(1,0,0,14);index.set(64,0,0,13);
+        var first=translator.blocks(packed(index));
+        assertSame(first,translator.blocks(packed(index)),"A fresh byte wrapper is not a light mutation");
+        var a=at(first,.5);var b=at(first,1.5);var c=at(first,64.5);
+        index.set(0,0,0,12,0xff0000);
+        var next=translator.blocks(packed(index));
+        assertNotSame(a,at(next,.5));assertEquals(a.id(),at(next,.5).id());
+        assertSame(b,at(next,1.5));assertSame(c,at(next,64.5));
+        assertEquals(15,a.range(),"Previously submitted immutable snapshots stay intact");
+        index.set(1,0,0,0);translator.blocks(packed(index));
+        index.set(1,0,0,14);
+        assertNotEquals(b.id(),at(translator.blocks(packed(index)),1.5).id(),"A retired position gets a fresh source lifetime");
+    }
     @Test void aLongFlightRetainsOnlyCurrentPositionsAndReturningSourcesGetFreshIds() throws Exception {
         var translator=new NativeLightSources();var index=new BlockLightIndex();
-        var ids=NativeLightSources.class.getDeclaredField("blockIds");ids.setAccessible(true);
-        var scratch=NativeLightSources.class.getDeclaredField("blockIdScratch");scratch.setAccessible(true);
+        var ids=NativeLightSources.class.getDeclaredField("blockSections");ids.setAccessible(true);
+        var scratch=NativeLightSources.class.getDeclaredField("blockSectionScratch");scratch.setAccessible(true);
         long first=-1;
         for(int step=0;step<512;step++) {
             index.clear();index.set(step*16,0,0,15);

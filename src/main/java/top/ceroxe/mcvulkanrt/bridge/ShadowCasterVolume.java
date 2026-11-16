@@ -10,7 +10,11 @@ import java.util.IdentityHashMap;
 public final class ShadowCasterVolume {
     // V4 admits levels <=15 and emitter radii <=.5; 16 also covers the .003 normal bias.
     public static final double LOCAL_REACH = 16;
-    public record Box(double minX,double minY,double minZ,double maxX,double maxY,double maxZ) {
+    private interface Bounds {
+        double minX(); double minY(); double minZ();
+        double maxX(); double maxY(); double maxZ();
+    }
+    public record Box(double minX,double minY,double minZ,double maxX,double maxY,double maxZ) implements Bounds {
         public boolean finite() {
             return Double.isFinite(minX)&&Double.isFinite(minY)&&Double.isFinite(minZ)
                     &&Double.isFinite(maxX)&&Double.isFinite(maxY)&&Double.isFinite(maxZ)
@@ -59,6 +63,7 @@ public final class ShadowCasterVolume {
         private final Map<Long,ChangeScope> scopes=new HashMap<>();
         private ShadowCasterVolume preparedOwner;private long preparedEpoch,generation,nodeVisits;
         private boolean comparable,resultsComparable;private int affected,changed;
+        private final ArrayList<Box> retiredQueryScratch=new ArrayList<>();
         public ChangeScope put(long key,Box bounds) {
             mutable();ChangeScope scope=scopes.get(key);
             if(scope==null){scope=new ChangeScope(this,bounds);scopes.put(key,scope);}else scope.bounds=bounds;
@@ -79,22 +84,43 @@ public final class ShadowCasterVolume {
             comparable=receivers.batchDeltaComparable&&!receivers.unknown;
             resultsComparable=receivers.batchResultsComparable;
             if(!comparable)return;
-            for(var receiver:receivers.deltaLeaves.keySet()) {
-                if(tree.dynamicRoot!=null)visit(tree.dynamicRoot,receiver,true);
-                if(tree.unknownReceivers!=0)for(var scope:scopes.values())if(!scope.bounds.finite())mark(scope,true);
-            }
+            // Query the already built receiver delta as a batch. Visiting the
+            // caster tree once per receiver repeats the same rejected/accepted
+            // subtrees during a wide camera turn. A leaf needs one witness only.
+            if(tree.dynamicRoot!=null&&receivers.deltaVolume!=null)
+                visit(tree.dynamicRoot,receivers.deltaVolume,true);
+            if(tree.unknownReceivers!=0&&!receivers.deltaLeaves.isEmpty())
+                for(var scope:scopes.values())if(!scope.bounds.finite())mark(scope,true);
             // Removing/moving an old receiver can invalidate a cached positive result.
-            // Negative-proof delta scopes still need only the added receiver bounds.
-            if(resultsComparable)for(var receiver:receivers.retiredReceiverBounds) {
-                if(!receiver.finite()){resultsComparable=false;break;}
-                if(tree.dynamicRoot!=null)visit(tree.dynamicRoot,receiver,false);
-                if(tree.unknownReceivers!=0)for(var scope:scopes.values())if(!scope.bounds.finite())mark(scope,false);
+            // Preserve exact old leaf bounds; never replace them with their union.
+            retiredQueryScratch.clear();
+            if(resultsComparable&&!receivers.retiredReceiverBounds.isEmpty()) {
+                for(var receiver:receivers.retiredReceiverBounds) {
+                    if(!receiver.finite()){resultsComparable=false;break;}
+                    retiredQueryScratch.add(receiver);
+                }
+                if(resultsComparable) {
+                    var retiredQueries=new ShadowCasterVolume(retiredQueryScratch,tree.sun,tree.moon);
+                    if(tree.dynamicRoot!=null)visit(tree.dynamicRoot,retiredQueries,false);
+                    if(tree.unknownReceivers!=0)for(var scope:scopes.values())if(!scope.bounds.finite())mark(scope,false);
+                }
             }
+            retiredQueryScratch.clear();
         }
-        private void visit(MutableNode node,Box receiver,boolean added) {
-            nodeVisits++;if(!tree.possible(receiver,node.bounds))return;
-            if(node.leaf()){mark(scopes.get(node.key),added);return;}
-            visit(node.left,receiver,added);visit(node.right,receiver,added);
+        private void visit(MutableNode node,ShadowCasterVolume receivers,boolean added) {
+            // Added hits already invalidate the positive-result cache as well.
+            // Prune a subtree after every one of its leaves has been marked.
+            if((added?node.affectedGeneration:node.changedGeneration)==generation)return;
+            nodeVisits++;
+            if(!receivers.queryAny(receivers.root,node,this))return;
+            if(node.leaf()){
+                mark(scopes.get(node.key),added);node.changedGeneration=generation;
+                if(added)node.affectedGeneration=generation;
+                return;
+            }
+            visit(node.left,receivers,added);visit(node.right,receivers,added);
+            if(node.left.changedGeneration==generation&&node.right.changedGeneration==generation)node.changedGeneration=generation;
+            if(node.left.affectedGeneration==generation&&node.right.affectedGeneration==generation)node.affectedGeneration=generation;
         }
         private void mark(ChangeScope scope,boolean added) {
             if(added&&scope.affectedGeneration!=generation){scope.affectedGeneration=generation;affected++;}
@@ -197,7 +223,7 @@ public final class ShadowCasterVolume {
         if(leaf==null){leaf=new MutableNode(bounds);dynamicLeaves.put(key,leaf);}
         else {
             if(leaf.finite)removeLeaf(leaf);else unknownReceivers--;
-            leaf.bounds=bounds;leaf.finite=bounds.finite();
+            leaf.setBounds(bounds);
         }
         leaf.key=key;leaf.active=true;leaf.version++;addedReceivers.add(leaf);
         if(leaf.finite)insertLeaf(leaf);else unknownReceivers++;
@@ -264,7 +290,7 @@ public final class ShadowCasterVolume {
         proof.witnessVersion=witness==null?0:witness.version;proof.directionVersion=directionVersion;proof.epoch=proofEpoch;
     }
     private MutableNode findWitness(MutableNode node,Box candidate) {
-        if(!possible(node.bounds,candidate))return null;
+        if(!possible(node,candidate))return null;
         if(node.leaf())return node;MutableNode found=findWitness(node.left,candidate);
         return found!=null?found:findWitness(node.right,candidate);
     }
@@ -274,7 +300,7 @@ public final class ShadowCasterVolume {
         Box found=findBox(node.left,candidate);return found!=null?found:findBox(node.right,candidate);
     }
     private boolean query(MutableNode node,Box candidate) {
-        if(!possible(node.bounds,candidate))return false;
+        if(!possible(node,candidate))return false;
         return node.leaf()||query(node.left,candidate)||query(node.right,candidate);
     }
     private void insertLeaf(MutableNode leaf) {
@@ -282,8 +308,8 @@ public final class ShadowCasterVolume {
         if(dynamicRoot==null){dynamicRoot=leaf;return;}
         MutableNode sibling=dynamicRoot;
         while(!sibling.leaf()) {
-            double leftCost=expansion(sibling.left.bounds,leaf.bounds);
-            double rightCost=expansion(sibling.right.bounds,leaf.bounds);
+            double leftCost=expansion(sibling.left,leaf.bounds);
+            double rightCost=expansion(sibling.right,leaf.bounds);
             if(leftCost<rightCost)sibling=sibling.left;
             else if(rightCost<leftCost)sibling=sibling.right;
             else sibling=sibling.left.height<=sibling.right.height?sibling.left:sibling.right;
@@ -334,7 +360,7 @@ public final class ShadowCasterVolume {
         if(parent==null)dynamicRoot=next;
         else if(parent.left==previous)parent.left=next;else parent.right=next;
     }
-    private static double expansion(Box bounds,Box added) {
+    private static double expansion(MutableNode bounds,Box added) {
         double x=bounds.maxX-bounds.minX,y=bounds.maxY-bounds.minY,z=bounds.maxZ-bounds.minZ;
         double a=Math.max(bounds.maxX,added.maxX)-Math.min(bounds.minX,added.minX);
         double b=Math.max(bounds.maxY,added.maxY)-Math.min(bounds.minY,added.minY);
@@ -342,12 +368,27 @@ public final class ShadowCasterVolume {
         // Surface area handles flat meshes. Nonfinite cost ties use balanced height, never culling.
         return a*b+b*c+c*a-(x*y+y*z+z*x);
     }
-    private static final class MutableNode {
-        Box bounds;MutableNode parent,left,right;int height;boolean finite,active;long version,key;
-        MutableNode(Box bounds){this.bounds=bounds;finite=bounds.finite();}
+    private static final class MutableNode implements Bounds {
+        // Immutable leaf boxes remain valid certificate/delta witnesses. Internal
+        // unions belong to this node and are refitted without allocating Boxes.
+        Box bounds;double minX,minY,minZ,maxX,maxY,maxZ;
+        MutableNode parent,left,right;int height;boolean finite,active;long version,key;
+        long affectedGeneration,changedGeneration;
+        MutableNode(Box bounds){setBounds(bounds);}
         MutableNode(MutableNode left,MutableNode right){this.left=left;this.right=right;left.parent=this;right.parent=this;refit();}
+        void setBounds(Box value){
+            bounds=value;finite=value.finite();
+            minX=value.minX;minY=value.minY;minZ=value.minZ;
+            maxX=value.maxX;maxY=value.maxY;maxZ=value.maxZ;
+        }
+        public double minX(){return minX;} public double minY(){return minY;} public double minZ(){return minZ;}
+        public double maxX(){return maxX;} public double maxY(){return maxY;} public double maxZ(){return maxZ;}
         boolean leaf(){return left==null;}
-        void refit(){if(!leaf()){height=1+Math.max(left.height,right.height);bounds=left.bounds.union(right.bounds);}}
+        void refit(){if(!leaf()){
+            height=1+Math.max(left.height,right.height);
+            minX=Math.min(left.minX,right.minX);minY=Math.min(left.minY,right.minY);minZ=Math.min(left.minZ,right.minZ);
+            maxX=Math.max(left.maxX,right.maxX);maxY=Math.max(left.maxY,right.maxY);maxZ=Math.max(left.maxZ,right.maxZ);
+        }}
     }
     private boolean query(Node node,Box candidate) {
         if(!possible(node.bounds,candidate))return false;
@@ -357,36 +398,47 @@ public final class ShadowCasterVolume {
         }
         return query(node.left,candidate)||query(node.right,candidate);
     }
-    private boolean possible(Box receiver,Box candidate) {
-        return nearby(receiver,candidate,LOCAL_REACH)
+    private boolean queryAny(Node node,Bounds candidate,CasterIndex work) {
+        work.nodeVisits++;if(node==null||!possible(node.bounds,candidate))return false;
+        if(node.left==null){
+            for(int i=node.first;i<node.end;i++)if(possible(receivers[i],candidate))return true;
+            return false;
+        }
+        return queryAny(node.left,candidate,work)||queryAny(node.right,candidate,work);
+    }
+    private boolean possible(Bounds receiver,Bounds candidate) {
+        return nearbyBounds(receiver,candidate,LOCAL_REACH)
                 ||sun.active()&&sweptKnown(receiver,candidate,sun)
                 ||moon.active()&&sweptKnown(receiver,candidate,moon);
     }
     static boolean nearby(Box receiver,Box candidate,double reach) {
-        return candidate.minX<=receiver.maxX+reach&&candidate.maxX>=receiver.minX-reach
-                &&candidate.minY<=receiver.maxY+reach&&candidate.maxY>=receiver.minY-reach
-                &&candidate.minZ<=receiver.maxZ+reach&&candidate.maxZ>=receiver.minZ-reach;
+        return nearbyBounds(receiver,candidate,reach);
+    }
+    private static boolean nearbyBounds(Bounds receiver,Bounds candidate,double reach) {
+        return candidate.minX()<=receiver.maxX()+reach&&candidate.maxX()>=receiver.minX()-reach
+                &&candidate.minY()<=receiver.maxY()+reach&&candidate.maxY()>=receiver.minY()-reach
+                &&candidate.minZ()<=receiver.maxZ()+reach&&candidate.maxZ()>=receiver.minZ()-reach;
     }
     /** Exists p in receiver and t>=0 such that p+t*direction lies in candidate (Minkowski slabs). */
     public static boolean swept(Box receiver,Box candidate,Direction direction) {
         if(!receiver.finite()||!candidate.finite()||!direction.known())return true;
         return sweptKnown(receiver,candidate,direction);
     }
-    private static boolean sweptKnown(Box receiver,Box candidate,Direction direction) {
+    private static boolean sweptKnown(Bounds receiver,Bounds candidate,Direction direction) {
         // Constructor validates every receiver/direction, mayCast validates each candidate once.
         // Repeating all finite checks in both active-light slab tests at every node is redundant.
         // Native sun/moon have z==0. Reject perpendicular misses before paying x/y divisions.
         // Zero-direction slabs are independent of the ray interval, so this is the same test.
-        if(direction.x==0&&(candidate.minX-receiver.maxX-.004>0||candidate.maxX-receiver.minX+.004<0)
-                ||direction.y==0&&(candidate.minY-receiver.maxY-.004>0||candidate.maxY-receiver.minY+.004<0)
-                ||direction.z==0&&(candidate.minZ-receiver.maxZ-.004>0||candidate.maxZ-receiver.minZ+.004<0))return false;
+        if(direction.x==0&&(candidate.minX()-receiver.maxX()-.004>0||candidate.maxX()-receiver.minX()+.004<0)
+                ||direction.y==0&&(candidate.minY()-receiver.maxY()-.004>0||candidate.maxY()-receiver.minY()+.004<0)
+                ||direction.z==0&&(candidate.minZ()-receiver.maxZ()-.004>0||candidate.maxZ()-receiver.minZ()+.004<0))return false;
         double near=0,far=Double.POSITIVE_INFINITY;
         for(int axis=0;axis<3;axis++) {
             double d=axis==0?direction.x:axis==1?direction.y:direction.z;
             if(d==0)continue;
             // Include the shader's receiver normal offset in the swept receiver box.
-            double low=(axis==0?candidate.minX-receiver.maxX:axis==1?candidate.minY-receiver.maxY:candidate.minZ-receiver.maxZ)-.004;
-            double high=(axis==0?candidate.maxX-receiver.minX:axis==1?candidate.maxY-receiver.minY:candidate.maxZ-receiver.minZ)+.004;
+            double low=(axis==0?candidate.minX()-receiver.maxX():axis==1?candidate.minY()-receiver.maxY():candidate.minZ()-receiver.maxZ())-.004;
+            double high=(axis==0?candidate.maxX()-receiver.minX():axis==1?candidate.maxY()-receiver.minY():candidate.maxZ()-receiver.minZ())+.004;
             double a=low/d,b=high/d;
             near=Math.max(near,Math.min(a,b));far=Math.min(far,Math.max(a,b));
             if(far<near)return false;
