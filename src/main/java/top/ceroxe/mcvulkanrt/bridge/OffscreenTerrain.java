@@ -57,6 +57,13 @@ public final class OffscreenTerrain {
     private static int[] previousOrigins=new int[0];
     private static int previousSize=-1;
     private static long revision,casterRevision,cachedRevision=-1,rebuilds,drained,receiverRebuilds,casterColumnQueries,receiverLeavesChanged;
+    private static Object residentOwner=new Object();
+    private static long residentRevision;
+    private static TerrainFrame.SceneDelta residentDelta;
+    private static final IdentityHashMap<Entry,Boolean> residentDirty=new IdentityHashMap<>();
+    private static final java.util.Map<TerrainFrame.Location,TerrainFrame.Section> residentNodes=new java.util.LinkedHashMap<>();
+    private static java.util.Map<TerrainFrame.Location,TerrainFrame.Section> previousFades=java.util.Map.of();
+    private static List<TerrainFrame.Section> residentVisibleSections=List.of();
     private static int candidateMeshes;
     private static int incompleteSlots;
     private static long rebuildNanos;
@@ -104,6 +111,8 @@ public final class OffscreenTerrain {
     }
     private static void clear() {
         lastStorageMoveNanos=System.nanoTime();
+        residentOwner=new Object();residentRevision=0;residentDelta=null;residentDirty.clear();residentNodes.clear();
+        residentVisibleSections=List.of();previousFades=java.util.Map.of();
         for(var entry:slots.values())expireLayerLifetimes(entry);
         dirty.clear();updates.clear();slots.clear();compiled.clear();selected.clear();extras.clear();
         workingSelected.clear();selectedReceiverKeys.clear();receiverSelection.clear();casterColumnsByNode.clear();casterColumns.clear();columnReadiness.clear();
@@ -158,7 +167,9 @@ public final class OffscreenTerrain {
         }else if(entry.meshes.length!=0&&entry.index<0){entry.index=compiled.size();compiled.add(entry);}
         updateCasterColumn(entry);
         // Empty/reset slot lifecycle changes do not change any actual caster geometry.
-        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0))casterRevision++;
+        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0)){
+            casterRevision++;residentDirty.put(entry,Boolean.TRUE);
+        }
         revision++;
     }
     private static void updateCasterColumn(Entry entry) {
@@ -332,6 +343,55 @@ public final class OffscreenTerrain {
         if(previousCompileVisible.length!=visible.size())return false;
         for(int i=0;i<visible.size();i++)if(previousCompileVisible[i]!=visible.get(i))return false;
         return true;
+    }
+    /** Stable all-direction scene. Consume native slot events instead of rescanning compiled geometry. */
+    public static TerrainFrame residentFrame(long sequence,boolean complete,List<TerrainFrame.Section> visible){
+        return new TerrainFrame(sequence,complete,residentSections(visible),residentDelta);
+    }
+    public static List<TerrainFrame.Section> residentSections(List<TerrainFrame.Section> visible){
+        long started=ComponentTiming.start();
+        try{
+            drain();
+            var changed=new java.util.LinkedHashMap<TerrainFrame.Location,TerrainFrame.Section>();
+            var removed=new java.util.LinkedHashSet<TerrainFrame.Location>();
+            for(var entry:residentDirty.keySet())for(var old:entry.residentPublished){
+                residentNodes.remove(old);removed.add(old);
+            }
+            for(var entry:residentDirty.keySet()){
+                var current=new ArrayList<TerrainFrame.Location>();
+                for(var mesh:entry.meshes)if(!mesh.layer.translucent()){
+                    var section=mesh.section(entry.x,entry.y,entry.z,1);var key=section.location();
+                    current.add(key);residentNodes.put(key,section);changed.put(key,section);removed.remove(key);
+                }
+                entry.residentPublished=List.copyOf(current);
+            }
+            residentDirty.clear();
+            java.util.Map<TerrainFrame.Location,TerrainFrame.Section> fades=null;
+            for(var section:visible)if(section.visibility()!=1&&!section.mesh().layer.translucent()){
+                if(fades==null)fades=new java.util.HashMap<>();fades.put(section.location(),section);
+            }
+            if(fades==null)fades=java.util.Map.of();
+            for(var old:previousFades.keySet())if(!fades.containsKey(old)){
+                var current=residentNodes.get(old);
+                if(current!=null&&current.visibility()!=1){current=current.mesh().section(current.x(),current.y(),current.z(),1);residentNodes.put(old,current);changed.put(old,current);}
+            }
+            for(var fade:fades.entrySet()){
+                var current=residentNodes.get(fade.getKey());var next=fade.getValue();
+                if(current!=null&&current.mesh()==next.mesh()&&!current.equals(next)){
+                    residentNodes.put(fade.getKey(),next);changed.put(fade.getKey(),next);
+                }
+            }
+            previousFades=fades;
+            if(!changed.isEmpty()||!removed.isEmpty()||residentDelta==null){
+                long before=residentRevision++;
+                residentDelta=new TerrainFrame.SceneDelta(residentOwner,residentRevision,before,List.copyOf(changed.values()),List.copyOf(removed));
+                residentVisibleSections=List.copyOf(residentNodes.values());
+            }
+            selectionReady=false;receiverVolume=null;
+            ComponentTiming.count("scene.residentNativeMeshes",residentVisibleSections.size());
+            ComponentTiming.count("scene.residentPublishedChanges",changed.size()+removed.size());
+            return residentVisibleSections;
+        }finally{ComponentTiming.end("offscreen.residentPublication",started);}
     }
     public static void append(List<TerrainFrame.Section> target) {
         long start=ComponentTiming.start();
@@ -591,6 +651,7 @@ public final class OffscreenTerrain {
                 new java.util.EnumMap<>(net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
         SectionMesh mesh;
         TerrainMesh[] meshes=NO_MESHES;
+        List<TerrainFrame.Location> residentPublished=List.of();
         ShadowCasterVolume.Box[] bounds=NO_BOUNDS;
         ShadowCasterVolume.Box combinedBounds;
         final ShadowCasterVolume.Certificate proof=new ShadowCasterVolume.Certificate();

@@ -26,6 +26,7 @@ class TerrainCancellationTest {
             .minimumSceneRevision(11).primitiveBatch(features.primitives()).build();
         int[] closed={0};Thread consumer=Thread.currentThread();
         var lease=new LightingFrameLease() {
+            public void transferTo(Thread owner){throw new AssertionError("Packet already belongs to the consumer");}
             public Frame frame(){throw new AssertionError("Cancelling an unimported packet needs no GPU resource access");}
             public void markImported(){throw new AssertionError("A cancelled presentation must stay unimported");}
             public void completionSignalEnqueued(){throw new AssertionError("No GL completion is fabricated");}

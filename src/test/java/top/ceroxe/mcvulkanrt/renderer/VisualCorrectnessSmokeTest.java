@@ -32,8 +32,8 @@ class VisualCorrectnessSmokeTest {
     }
     private static double[] render(NativeTestRenderer renderer,long sequence,long revision,DynamicLightBuffer dynamic,ResourceData nativeResponse)throws Exception{
         var block=new ResourceData(ByteBuffer.wrap(new BlockLightIndex().pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
-        var request=RenderFrameRequest.builder(sequence,32,32,CameraState.exactProjection(projection())).minimumSceneRevision(revision)
-            .shaderData(List.of(block,SurfaceVisibility.defaults(),dynamic.finish(null),nativeResponse)).build();
+        var request=NativeTestFrame.builder(sequence,32,32,CameraState.exactProjection(projection())).minimumSceneRevision(revision)
+            .lightingInputs(List.of(block,SurfaceVisibility.defaults(),dynamic.finish(null),nativeResponse)).build();
         var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));var values=new double[3];
         for(int c=0;c<3;c++){int code=Byte.toUnsignedInt(frame.pixels().get((16*32+16)*4+c));
             values[c]=code<=128?code/128.0:Math.pow(255,(code-128)/127.0);}

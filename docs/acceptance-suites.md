@@ -2,6 +2,7 @@
 
 先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录，不覆盖历史证据。构建与 GPU 测试串行，进程树上限 10 GiB。
 
+- HiddenCombinedStress：隐藏窗口混合压测；约 600 tick，把高速创造飞行、持续区块加载、路线急转和高频摇头合在同一段测量中。沿用种子 20261025、视距 12、模拟 5、RT 除数 3。短时压测用于集中暴露热点，不能代替长时间游玩或人工画质验收。
 - HiddenFastFlight：隐藏窗口；NORMAL 种子 20261025，原生创造飞行，视距 12、模拟 5、时间 9000、晴天冻结。默认 2560×1600，1.0.1 起 RT 除数 3，可用 `-ShadowScale 2` 显式复测历史精度。
 - WindowedManual：可见窗口。采样后停止自动移动，释放测试输入，交还键鼠。H 显隐 HUD；看完直接关窗口，也可创建该轮 inspection-finished 文件结束。
 - LightingCorrectness：隐藏窗口光照检查。
@@ -9,6 +10,8 @@
 准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/rtxpt 8.0.0。
 
 当前路线固定全高 1/3：只缩小光照增益网格，不按距离降低采样密度；GPU 使用 RTXPT native-lighting，并通过 D3D12 共享资源和 fence 交给 GL。自适应预算、接收面队列、同帧重建和原生深度交接已从生产源码及测试入口移除。保留全部非介质视觉修复、资源快照复用和生命周期校验。
+
+地形 RT 场景按已加载区块层的生命周期常驻，使用稳定网格和实例身份。相机转动不会撤销仍驻留的地形；区块替换、卸载和淡入可见性通过带版本的变化列表发布。消费者漏掉一轮发布时改用完整快照恢复，避免丢更新。全方向阴影几何仍受区块实际驻留范围限制，不把相机不可见直接当成无需投影阴影。
 
 内部计时通过 mcvulkanrt.componentTiming=true 开启，mcvulkanrt.componentTimingFile 保存 CPU 阶段耗时与工作量。API 8 的生产链记录 native 任务、场景及光源更新、共享导入、GL 等待和完成信号入队；以本轮实际输出字段为准。历史 API 5 的 gpu.fixed.entryDependency / gpu.fixed.shade 属于已有基线，不把它们当成 API 8 已测出的 GPU 数据。GPU 执行时间不能与 CPU 包含等待的阶段直接相加。
 
