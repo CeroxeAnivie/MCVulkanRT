@@ -22,6 +22,8 @@ final class NativeTestRenderer implements AutoCloseable {
     private final SparseLightingPublisher publisher=new SparseLightingPublisher();
     private final NativeLightingReadback readback;
     private final Map<Long,SceneInstance> instances=new LinkedHashMap<>();
+    private final Map<Long,Integer> surfaceKeys=new HashMap<>();
+    void surfaceKey(long instance,int key){surfaceKeys.put(instance,key);}
     private long fixtureRevision,actualRevision,generation;
     private NativeTestRenderer(RendererConfig configuration) {
         renderer=RtxptRenderers.openNativeLighting(configuration,plan(32,32,EnvironmentState.neutral(),DynamicLightBuffer.empty()));
@@ -37,8 +39,8 @@ final class NativeTestRenderer implements AutoCloseable {
         long accepted=renderer.apply(translated).acceptedSceneRevision();
         if(accepted!=translated.revision())throw new AssertionError("Geometry admission changed revision");
         actualRevision=accepted;fixtureRevision=transaction.revision();
-        if(transaction.reset()){instances.clear();sources.reset();publisher.reset();}
-        ids(transaction.removals().instanceIds(),instances::remove);
+        if(transaction.reset()){instances.clear();surfaceKeys.clear();sources.reset();publisher.reset();}
+        ids(transaction.removals().instanceIds(),id->{instances.remove(id);surfaceKeys.remove(id);});
         for(var instance:transaction.upserts().instances())instances.put(instance.id(),instance);
         return new Renderer.SceneUpdateResult(fixtureRevision);
     }
@@ -46,15 +48,7 @@ final class NativeTestRenderer implements AutoCloseable {
         var builder=SceneTransaction.builder(revision);if(input.reset())builder.resetScene();
         var up=input.upserts();builder.upsertTextures(up.textures()).upsertMaterials(up.materials())
             .upsertMeshes(up.meshes()).upsertLights(up.lights());
-        for(var instance:up.instances()) {
-            // The fixture's old objectMask indexes SurfaceVisibility. Keep the
-            // original instance in our publication map, but do not send that
-            // host-owned lookup key as unsupported native render state.
-            var nativeState=instance.renderState().toBuilder().objectMask(0).build();
-            if(!nativeState.equals(InstanceRenderState.defaults()))
-                throw new IllegalArgumentException("Native fixture adapter only consumes objectMask; unsupported render state: "+instance.renderState());
-            builder.upsert(instance.toBuilder().renderState(nativeState).build());
-        }
+        builder.upsertInstances(up.instances());
         var remove=input.removals();ids(remove.textureIds(),builder::removeTexture);
         ids(remove.materialIds(),builder::removeMaterial);
         ids(remove.meshIds(),builder::removeMesh);
@@ -63,8 +57,12 @@ final class NativeTestRenderer implements AutoCloseable {
     }
     private static void ids(LongBuffer ids,LongConsumer action){while(ids.hasRemaining())action.accept(ids.get());}
     FrameSnapshot render(RenderFrameRequest request,Duration timeout) {
+        return render(new NativeTestFrame(request,List.of()),timeout);
+    }
+    FrameSnapshot render(NativeTestFrame fixture,Duration timeout) {
+        var request=fixture.request();
         if(request.minimumSceneRevision()!=fixtureRevision)throw new AssertionError("Fixture requested stale geometry");
-        var data=request.shaderData();
+        var data=fixture.data();
         List<SparseLightSource> blocks=data.isEmpty()?List.of():sources.blocks(data.get(0));
         List<SparseLightSource> dynamic=data.isEmpty()?List.of():sources.dynamic(data.get(2));
         var sourceUpdate=publisher.apply(sparse,null,actualRevision,blocks,dynamic);
@@ -73,7 +71,7 @@ final class NativeTestRenderer implements AutoCloseable {
         var attributes=new ArrayList<NativeLightingPublication.Instance>();
         for(var instance:instances.values()) {
             int mask=instance.visibilityMask(),roles=(mask&7)|8|16;
-            int key=instance.renderState().objectMask();float visibility=instance.surfaceVisibility();
+            int key=surfaceKeys.getOrDefault(instance.id(),0);float visibility=instance.surfaceVisibility();
             if(key>0&&key*4<surface.remaining()) {
                 float selected=surface.getFloat(key*4);
                 if(selected<-1)roles=0;
@@ -86,7 +84,7 @@ final class NativeTestRenderer implements AutoCloseable {
         lighting.publishLightingAttributes(new NativeLightingPublication(++generation,attributes,List.of(),null,null,
             response(data.size()>3?data.get(3):null)));
         lighting.nativeLightingPlan(plan(request.width(),request.height(),request.environment(),data.size()>2?data.get(2):DynamicLightBuffer.empty()));
-        var actual=request.toBuilder().minimumSceneRevision(actualRevision).shaderData(List.of()).build();
+        var actual=request.toBuilder().minimumSceneRevision(actualRevision).build();
         long deadline=System.nanoTime()+timeout.toNanos();
         for(;;) {
             var attempt=renderer.trySubmit(actual);

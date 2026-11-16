@@ -91,18 +91,16 @@ class TerrainSceneReuseTest {
     }
     @Test void retiredNativeSourceCanBeReleasedWithoutLosingTheRendererIdentity() throws Exception {
         var source=mesh(vertices(),false);var next=mesh(vertices(),false);
-        var type=Class.forName("top.ceroxe.mcvulkanrt.renderer.TerrainRenderer$ResidentMesh");
-        var ctor=type.getDeclaredConstructor(top.ceroxe.mcvulkanrt.bridge.TerrainFrame.Section.class,type,int.class);ctor.setAccessible(true);
-        var a=ctor.newInstance(source.section(16,32,48,1),null,7);
-        var assetField=type.getDeclaredField("asset");assetField.setAccessible(true);
-        var sourceField=type.getDeclaredField("source");sourceField.setAccessible(true);
-        var idField=type.getDeclaredField("id");idField.setAccessible(true);
-        var asset=MeshConverter.convert(source,null,source.id);assetField.set(a,asset);
-        var weak=(java.lang.ref.Reference<?>)sourceField.get(a);weak.clear();
-        assertNull(weak.get());assertTrue(MeshConverter.sameShadowAssetInputs(asset,next,null));
-        var b=ctor.newInstance(next.section(16,32,48,1),a,7);
-        assertEquals(idField.getLong(a),idField.getLong(b));assertSame(asset,assetField.get(b));
-        assertSame(next,((java.lang.ref.Reference<?>)sourceField.get(b)).get());
+        var scene=new RetainedTerrainScene();var first=top.ceroxe.rt.renderer.api.SceneTransaction.builder(1);
+        assertTrue(scene.synchronize(new top.ceroxe.mcvulkanrt.bridge.TerrainFrame(1,true,java.util.List.of(source.section(16,32,48,1))),null,first));
+        var nodesField=RetainedTerrainScene.class.getDeclaredField("nodes");nodesField.setAccessible(true);
+        var node=((java.util.Map<?,?>)nodesField.get(scene)).values().iterator().next();
+        var sourceField=node.getClass().getDeclaredField("source");sourceField.setAccessible(true);
+        var weak=(java.lang.ref.Reference<?>)sourceField.get(node);weak.clear();assertNull(weak.get());
+        var initial=first.build();assertEquals(1,initial.upserts().instances().size());
+        var second=top.ceroxe.rt.renderer.api.SceneTransaction.builder(2);
+        assertFalse(scene.synchronize(new top.ceroxe.mcvulkanrt.bridge.TerrainFrame(2,true,java.util.List.of(next.section(16,32,48,1))),null,second));
+        assertFalse(second.build().hasChanges());assertSame(next,((java.lang.ref.Reference<?>)sourceField.get(node)).get());
     }
     @Test void fingerprintRejectsChangesButClampedLightAndOmittedColorStayEquivalent() throws Exception {
         var first=mesh(vertices(),false);var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);

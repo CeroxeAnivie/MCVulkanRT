@@ -44,8 +44,8 @@ class ShadowShadersTest {
                 if(phase!=4) dynamic.add(-3,.5,2,15,phase==2?0x0000ff:0xff0000,.1f);
                 // Phase 3 moves the light away without a scene revision; 4 retires it.
                 if(phase==3) { dynamic.begin(); dynamic.add(-300,.5,2,15,0xff0000,.1f); }
-                var request=RenderFrameRequest.builder(phase+1,32,32,CameraState.exactProjection(projection)).minimumSceneRevision(revision)
-                        .shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
+                var request=NativeTestFrame.builder(phase+1,32,32,CameraState.exactProjection(projection)).minimumSceneRevision(revision)
+                        .lightingInputs(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
                 var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));
                 double red=gain(frame,0),green=gain(frame,1),blue=gain(frame,2);
                 if(phase==1 || phase>=5) { assertTrue(red>5,"New light must illuminate a receiver with zero native block light"); assertEquals(1,blue,.01); }
@@ -63,8 +63,8 @@ class ShadowShadersTest {
             revision=renderer.apply(SceneTransaction.builder(3).upsert(skyReceiver)
                     .upsert(SceneInstance.builder(2,2).visibilityMask(3).build()).build()).acceptedSceneRevision();
             dynamic.begin();dynamic.moon(-.83205f,0,.5547f,1);
-            var moonFrame=FrameDelivery.render(renderer,RenderFrameRequest.builder(9,32,32,CameraState.exactProjection(projection))
-                    .minimumSceneRevision(revision).shaderData(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build(),Duration.ofSeconds(30));
+            var moonFrame=FrameDelivery.render(renderer,NativeTestFrame.builder(9,32,32,CameraState.exactProjection(projection))
+                    .minimumSceneRevision(revision).lightingInputs(List.of(staticData,SurfaceVisibility.defaults(),dynamic.finish(null), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build(),Duration.ofSeconds(30));
             assertTrue(gain(moonFrame,2)<.9,"Lunar direct light must trace the actual blocker");
             assertTrue(gain(moonFrame,0)>gain(moonFrame,2),"Lunar obstruction must retain its blue spectral weighting");
             System.out.println("V4_GPU_COLOR_DYNAMIC_OCCLUSION_MOVE_RETIRE_OK");
@@ -84,9 +84,10 @@ class ShadowShadersTest {
                     new int[]{2,1,0, 0,3,2}, 1);
             long revision = renderer.apply(SceneTransaction.builder(1).upsert(material).upsert(surface).upsert(blocker).upsert(backFace)
                     .upsert(SceneInstance.builder(1, 1).visibilityMask(3)
-                            .renderState(InstanceRenderState.builder().objectMask(1).build()).build())
+                            .build())
                     .upsert(SceneInstance.builder(2, 2).visibilityMask(3).build())
                     .upsert(SceneInstance.builder(3, 3).visibilityMask(1).build()).build()).acceptedSceneRevision();
+            renderer.surfaceKey(1,1);
             var camera = CameraFrame.create(1, 32, 32,
                     new Matrix4f().setPerspective((float)Math.toRadians(65), 1, 1000, .05f, true),
                     new Matrix4f(), 0, 0, 4);
@@ -105,8 +106,8 @@ class ShadowShadersTest {
                 if (i == 1) lights.set(-3, 0, 2, 15);
                 if (i == 2) lights.clear();
                 var data = new ResourceData(ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
-                var request = RenderFrameRequest.builder(i + 1, 32, 32, CameraState.exactProjection(projection))
-                        .minimumSceneRevision(revision).shaderData(List.of(data, surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
+                var request = NativeTestFrame.builder(i + 1, 32, 32, CameraState.exactProjection(projection))
+                        .minimumSceneRevision(revision).lightingInputs(List.of(data, surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
                 var frame = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
                 assertEquals(revision, frame.renderedSceneRevision());
                 center[i] = decoded(frame);
@@ -118,8 +119,8 @@ class ShadowShadersTest {
             for (int i = 0; i < 2; i++) {
                 surfaces.begin();
                 if (i == 0) surfaces.select(receiverKey, .5f);
-                var selection = RenderFrameRequest.builder(4 + i, 32, 32, CameraState.exactProjection(projection))
-                        .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
+                var selection = NativeTestFrame.builder(4 + i, 32, 32, CameraState.exactProjection(projection))
+                        .minimumSceneRevision(revision).lightingInputs(List.of(new ResourceData(
                                 ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaces.finish(), top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
                 var frame = FrameDelivery.render(renderer, selection, Duration.ofSeconds(30));
                 int value = decoded(frame);
@@ -134,8 +135,8 @@ class ShadowShadersTest {
             for (int i = 0; i < 2; i++) {
                 revision = renderer.apply(SceneTransaction.builder(2 + i).upsert(i == 0 ? movedBlocker : blocker)
                         .build()).acceptedSceneRevision();
-                var replacement = RenderFrameRequest.builder(6 + i, 32, 32, CameraState.exactProjection(projection))
-                        .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
+                var replacement = NativeTestFrame.builder(6 + i, 32, 32, CameraState.exactProjection(projection))
+                        .minimumSceneRevision(revision).lightingInputs(List.of(new ResourceData(
                                 ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
                 var updated = FrameDelivery.render(renderer, replacement, Duration.ofSeconds(30));
                 int value = decoded(updated);
@@ -144,8 +145,8 @@ class ShadowShadersTest {
                 else assertTrue(value < 100, "Stable-ID geometry restore must block receiver: " + value);
             }
             revision = renderer.apply(SceneTransaction.builder(4).removeInstance(2).removeMesh(2).build()).acceptedSceneRevision();
-            var request = RenderFrameRequest.builder(8, 32, 32, CameraState.exactProjection(projection))
-                    .minimumSceneRevision(revision).shaderData(List.of(new ResourceData(
+            var request = NativeTestFrame.builder(8, 32, 32, CameraState.exactProjection(projection))
+                    .minimumSceneRevision(revision).lightingInputs(List.of(new ResourceData(
                             ByteBuffer.wrap(lights.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN)), surfaceData, top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer.empty(), top.ceroxe.mcvulkanrt.bridge.MinecraftLighting.response())).build();
             var unblocked = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
             assertTrue(decoded(unblocked) > 150,

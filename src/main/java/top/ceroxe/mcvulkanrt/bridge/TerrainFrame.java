@@ -1,8 +1,23 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import java.util.List;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 
-public record TerrainFrame(long sequence, boolean complete, List<Section> sections) {
-    public TerrainFrame { sections = List.copyOf(sections); }
-    public record Section(TerrainMesh mesh, int x, int y, int z, float visibility) {}
+public record TerrainFrame(long sequence,boolean complete,List<Section> sections,SceneDelta sceneDelta){
+    public TerrainFrame(long sequence,boolean complete,List<Section> sections){this(sequence,complete,sections,null);}
+    public TerrainFrame{sections=List.copyOf(sections);}
+    public record Section(TerrainMesh mesh,int x,int y,int z,float visibility){
+        public Location location(){return new Location(x,y,z,mesh.layer);}
+    }
+    /** Native slot/layer owns identity across immutable mesh replacements. */
+    public record Location(int x,int y,int z,ChunkSectionLayer layer){
+        @Override public int hashCode(){
+            int h=x*73856093^y*19349663^z*83492791^layer.ordinal()*0x9e3779b9;
+            return h^(h>>>16);
+        }
+    }
+    /** A consumer missing a publication falls back to the complete immutable snapshot. */
+    public record SceneDelta(Object owner,long revision,long previousRevision,List<Section> upserts,List<Location> removals){
+        public SceneDelta{upserts=List.copyOf(upserts);removals=List.copyOf(removals);}
+    }
 }
