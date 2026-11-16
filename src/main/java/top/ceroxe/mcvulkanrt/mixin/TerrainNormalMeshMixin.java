@@ -10,9 +10,9 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 
 @Mixin(MeshData.class)
 abstract class TerrainNormalMeshMixin implements TerrainVertexFrames.Mesh {
-    @Unique private float[] mcvulkanrt$normals;
-    public void mcvulkanrt$normals(float[] value){mcvulkanrt$normals=value;}
-    public float[] mcvulkanrt$takeNormals(){var value=mcvulkanrt$normals;mcvulkanrt$normals=null;return value;}
+    @Unique private TerrainVertexFrames.Capture mcvulkanrt$normals;
+    public void mcvulkanrt$normals(TerrainVertexFrames.Capture value){mcvulkanrt$normals=value;}
+    public TerrainVertexFrames.Capture mcvulkanrt$takeNormals(){var value=mcvulkanrt$normals;mcvulkanrt$normals=null;return value;}
     @Inject(method="close",at=@At("HEAD"))
     private void release(CallbackInfo ci){mcvulkanrt$normals=null;}
 }

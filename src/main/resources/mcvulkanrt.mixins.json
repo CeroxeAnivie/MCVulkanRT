@@ -58,8 +58,10 @@
     "ComponentTimingProbeMixin",
     "LightmapCaptureMixin",
     "TerrainNormalBuilderMixin",
+    "TerrainSectionCompilerMixin",
     "TerrainNormalMeshMixin",
-    "DynamicTextureMixin"
+    "DynamicTextureMixin",
+    "TerrainCompileResultsMixin"
   ],
   "injectors": {
     "defaultRequire": 1
