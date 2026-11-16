@@ -34,6 +34,11 @@ public final class AtlasShadowGpuFixture implements AutoCloseable {
             .upsert(MeshAsset.builder(1,new float[]{-5,-5,0,5,-5,0,5,5,0,-5,5,0},INDICES,new long[]{1,1})
                     .lightmapCoordinates(new float[8]).build())
             .upsert(SceneInstance.builder(1,1).visibilityMask(1).build());}
+    static void evidence(String name,byte[] rgba)throws java.io.IOException{
+        String directory=System.getProperty("mcvulkanrt.gpuEvidence");if(directory==null)return;
+        var root=java.nio.file.Path.of(directory);java.nio.file.Files.createDirectories(root);
+        java.nio.file.Files.write(root.resolve(name+".rgba"),rgba);
+    }
     public byte[] clear(){return clear.clone();}
     public static TextureAsset texture(long id,int size,byte[] pixels){return TextureAsset.builder(id,size,size).pixelsRgba8(pixels)
             .colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).build();}
@@ -44,8 +49,8 @@ public final class AtlasShadowGpuFixture implements AutoCloseable {
     public static FramePrimitiveBatch caster(long mesh){return FramePrimitiveBatch.builder().add(PrimitiveInstance.builder(mesh).visibilityMask(2).build()).build();}
     public byte[] render(SceneTransaction.Builder transaction,FramePrimitiveBatch batch)throws Exception{
         var update=transaction.build();if(update.hasChanges())revision=renderer.apply(update).acceptedSceneRevision();
-        var request=RenderFrameRequest.builder(++sequence,SIZE,SIZE,CameraState.lookAt(0,0,4,0,0,0).build())
-                .minimumSceneRevision(revision).primitiveBatch(batch).shaderData(data).build();
+        var request=NativeTestFrame.builder(++sequence,SIZE,SIZE,CameraState.lookAt(0,0,4,0,0,0).build())
+                .minimumSceneRevision(revision).primitiveBatch(batch).lightingInputs(data).build();
         var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));
         assertEquals(revision,frame.renderedSceneRevision(),"First requested frame must use the exact new resource generation");
         byte[] pixels=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(pixels);assertEquals(SIZE*SIZE*4,pixels.length);return pixels;

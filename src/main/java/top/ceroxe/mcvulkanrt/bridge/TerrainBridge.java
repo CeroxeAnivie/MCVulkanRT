@@ -101,8 +101,7 @@ public final class TerrainBridge {
         }
     }
     public static void endSelection() {
-        OffscreenTerrain.append(selected);
-        frame = new TerrainFrame(++frameSequence, complete, selected);
+        frame = OffscreenTerrain.residentFrame(++frameSequence,complete,selected);
         if(!resourceReloading&&frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
             try{sink.prepare(frame,camera);}
             catch(RuntimeException|LinkageError failure){MCVulkanRTClient.LOG.error("Early current-frame RT preparation failed",failure);close();RenderStatus.failed();}

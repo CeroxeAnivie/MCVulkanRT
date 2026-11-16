@@ -1,212 +1,113 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.time.Duration;
-import java.util.Map;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
-import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
-import top.ceroxe.mcvulkanrt.RenderStatus;
-import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
+import java.util.*;
+import java.util.concurrent.Future;
+import top.ceroxe.mcvulkanrt.*;
 import top.ceroxe.mcvulkanrt.bridge.*;
-import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
-import top.ceroxe.mcvulkanrt.lighting.ClientBlockLights;
+import top.ceroxe.mcvulkanrt.lighting.*;
 import top.ceroxe.rt.renderer.api.*;
 import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
 
-/** Persistent terrain instances; synchronous delivery keeps camera and native depth coherent. */
+/** Persistent chunk scene and current-frame RT lighting; MC retains exact color and depth. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
-    private static volatile long deliveredFrames;
-    private static volatile long tracedFrames, reusedFrames;
-    private static volatile int shadowWidth, shadowHeight;
-    public static long deliveredFrames() { return deliveredFrames; }
-    public static long tracedFrames() { return tracedFrames; }
-    public static long reusedFrames() { return reusedFrames; }
-    public static int shadowWidth() { return shadowWidth; }
-    public static int shadowHeight() { return shadowHeight; }
-    private final AtlasReader atlas = new AtlasReader();
+    private static volatile long deliveredFrames,tracedFrames,reusedFrames;
+    private static volatile int shadowWidth,shadowHeight;
+    public static long deliveredFrames(){return deliveredFrames;}
+    public static long tracedFrames(){return tracedFrames;}
+    public static long reusedFrames(){return reusedFrames;}
+    public static int shadowWidth(){return shadowWidth;}
+    public static int shadowHeight(){return shadowHeight;}
+    private final AtlasReader atlas=new AtlasReader();
     private final FeatureScene features=new FeatureScene();
-    private final ShadowPresenter presenter = new ShadowPresenter();
-    private final Long2ObjectLinkedOpenHashMap<ResidentMesh> resident = new Long2ObjectLinkedOpenHashMap<>(1024);
-    private final Map<MeshLocation, ResidentMesh> locations = new java.util.HashMap<>();
-    private final LongOpenHashSet wanted = new LongOpenHashSet();
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<ResidentMesh> activations =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
-    private final SurfaceVisibility surfaces = new SurfaceVisibility();
-    private final SceneChurnAudit<MeshLocation,TerrainMesh> churn=
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED&&Boolean.getBoolean("mcvulkanrt.sceneChurnAudit")
-            ?new SceneChurnAudit<>(Math.clamp(Integer.getInteger("mcvulkanrt.sceneChurnHistory",16384),1024,131072),
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming::count):null;
-    private java.util.List<ResourceData> frameData = java.util.List.of();
-    private final TerrainCacheBudget cacheBudget = new TerrainCacheBudget(Long.getLong("mcvulkanrt.offscreenCacheMiB"));
-    private final TerrainSelectionReuse terrainReuse = new TerrainSelectionReuse();
-    private long selectedTerrainBytes, lastTerrainSeen;
-    private long checkedSourceRevision=Long.MIN_VALUE;
+    private final ShadowPresenter presenter=new ShadowPresenter();
+    private final RetainedTerrainScene scene=new RetainedTerrainScene();
+    private final NativeLightSources sources=new NativeLightSources();
     private NativeLightingDriver driver;
-    private final NativeLightSources nativeSources=new NativeLightSources();
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<NativeLightingPublication.Instance> nativeInstances=
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
-    private final LongOpenHashSet nativeAttributeLive=new LongOpenHashSet();
-    private long nativeGeneration,nativeSceneRevision=-1,terrainAttributeRevision;
-    private ResourceData nativeSurfaceData;
-    private NativeLightingHostResponse nativeResponse;
-    private long revision, sequence, atlasRevision = -1;
-    private FrameClock previousTraceClock;
-    private long lightRevision = -1;
-    private java.util.List<ResourceData> lightData = java.util.List.of();
-    private BlockLightIndex.SectionRange receiverLightRange;
-    private boolean lightsDisabled;
-    private boolean reported;
-    private CameraFrame lastCamera;
-    private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE;
-    private boolean motionHadSources;
-    private static boolean compatibleShadowSky(EnvironmentState a,EnvironmentState b) {
-        if(b==null)return false;
-        double x=a.sunDirectionX()-b.sunDirectionX(),y=a.sunDirectionY()-b.sunDirectionY(),z=a.sunDirectionZ()-b.sunDirectionZ();
-        return x*x+y*y+z*z<1e-6 && Math.abs(a.sunIntensity()-b.sunIntensity())<.01;
-    }
-    private long lastRevision = -1;
+    private final Duration timeout=Duration.ofMillis(Math.clamp(Long.getLong("mcvulkanrt.timeoutMs",2000L),50L,30000L));
+    private long revision,sequence,atlasRevision=-1,lightRevision=-1,attributeGeneration;
+    private List<ResourceData> lightData=List.of();
+    private NativeLightingHostResponse response;
+    private FrameClock previousClock;
+    private Pending pending;
+    private boolean reported,lightsDisabled,motionHadSources;
+    private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE,motionAtlasRevision=Long.MIN_VALUE;
     private EnvironmentState lastEnvironment;
-    private DistanceFogState lastFog;
-    private java.util.List<ResourceData> lastLights;
-    private FramePrimitiveBatch lastPrimitives;
-    private static final boolean AUDIT_REUSE=Boolean.getBoolean("mcvulkanrt.cacheAudit");
-    private PendingRender pendingRender;
-    private record PendingRender(TerrainFrame terrain,CameraFrame camera,int width,int height,
-            EnvironmentState environment,DistanceFogState fog,java.util.List<ResourceData> lights,
-            RenderFrameRequest request,java.util.concurrent.Future<NativeLightingDriver.Packet> gpu,long preparationNanos) {}
-    private long auditSameCamera,auditScene,auditStatic,auditSurface,auditDynamic,auditNative;
-    private final Duration timeout = Duration.ofMillis(Math.clamp(Long.getLong("mcvulkanrt.timeoutMs", 2000L), 50L, 30_000L));
-
+    private ResourceData lastDynamic;
+    private NativeLightingHostResponse lastResponse;
+    private record Pending(TerrainFrame terrain,CameraFrame camera,RenderFrameRequest request,
+        Future<NativeLightingDriver.Packet> future,long started,EnvironmentState environment,ResourceData dynamic,
+        boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response) {}
     public static RendererConfig configuration() {
         return RtxptRenderers.nativeLightingConfiguration().copyBuilder()
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L<<20,256L<<20,1280L<<20)).build();
     }
 
-
     @Override public void prepare(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disableEarlyRtSubmit"))return;
-        cancelPending();prepareOrRender(terrain,camera,true);
+        cancel();prepareFrame(terrain,camera);
     }
-    @Override public void render(TerrainFrame terrain, CameraFrame camera) {
-        var pending=pendingRender;pendingRender=null;
-        if(pending!=null&&pending.terrain()==terrain&&pending.camera()==camera){deliver(pending);return;}
-        if(pending!=null&&pending.gpu()!=null)retirePending();
-        prepareOrRender(terrain,camera,false);
+    @Override public void render(TerrainFrame terrain,CameraFrame camera){
+        if(pending==null||pending.terrain()!=terrain||pending.camera()!=camera){cancel();prepareFrame(terrain,camera);}
+        if(pending!=null)deliver();
     }
-    private void prepareOrRender(TerrainFrame terrain,CameraFrame camera,boolean prepareOnly) {
-        presenter.retire();
-        if (Boolean.getBoolean("mcvulkanrt.disabled")) { RenderStatus.disabled(); return; }
-        if (terrain.sections().isEmpty()) { RenderStatus.waiting("等待地形网格"); return; }
+    private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
+        if(Boolean.getBoolean("mcvulkanrt.disabled")){RenderStatus.disabled();return;}
+        if(terrain.sections().isEmpty()){RenderStatus.waiting("等待地形网格");return;}
         var featureFrame=FeatureGeometry.snapshot();
-        if(!featureFrame.complete()){RenderStatus.waiting("等待实体阴影几何");return;}
-        if(!features.poll(featureFrame,camera,atlas)){RenderStatus.waiting("等待实体阴影几何");return;}
+        if(!featureFrame.complete()||!features.poll(featureFrame,camera,atlas)){RenderStatus.waiting("等待实体阴影几何");return;}
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}
-        long started = System.nanoTime();
-        if (MinecraftLighting.hostResponse()==null) { RenderStatus.waiting("等待原生光照表"); return; }
-        if (driver == null) {
-            presenter.enableGpu();driver=new NativeLightingDriver();
-            MCVulkanRTClient.LOG.info("RTRendererAPI 8.0.0: RTXPT independent direct lighting, GPU external image");
-        }
-        int width = ShadowSampling.extent(camera.width), height = ShadowSampling.extent(camera.height);
-        shadowWidth = width; shadowHeight = height;
-        presenter.prepareFrame(width, height);
-        try (var phase = new RenderPhaseEvent("scene-sync")) { synchronize(terrain, phase); }
-        var environment = TerrainBridge.environment();
-        var fog = TerrainBridge.fog();
-        var lights = lights();
-        var dynamic = top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.capture(receiverLightRange).finish(receiverLightRange);
-        var surfaceData = surfaces.finish();
-        var nativeLight=MinecraftLighting.response();
-        if (frameData.isEmpty() || frameData.get(0) != lights.getFirst() || frameData.get(1) != surfaceData || frameData.get(2) != dynamic || frameData.get(3)!=nativeLight) {
-            frameData = java.util.List.of(lights.getFirst(), surfaceData, dynamic,nativeLight);
-        }
-        // Exact inputs only. Native color/depth still render every frame; no stale camera or light approximation.
-        boolean sameCamera=camera.sameView(lastCamera);
-        if(AUDIT_REUSE&&top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED){
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count(prepareOnly?"reuse.prepareChecks":"reuse.renderChecks",1);
-            if(sameCamera&&lastLights!=null){
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.sameCamera",1);
-                if(revision!=lastRevision)top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.scene",1);
-                if(!environment.equals(lastEnvironment))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.environment",1);
-                if(!fog.equals(lastFog))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.fog",1);
-                if(frameData.get(0)!=lastLights.get(0))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.blockLights",1);
-                if(frameData.get(1)!=lastLights.get(1))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.surfaces",1);
-                if(frameData.get(2)!=lastLights.get(2))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.dynamicLights",1);
-                if(frameData.get(3)!=lastLights.get(3))top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.nativeResponse",1);
-                if(features.primitives()!=lastPrimitives)top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.reject.primitives",1);
-                if(revision==lastRevision&&environment.equals(lastEnvironment)&&fog.equals(lastFog)
-                        &&frameData==lastLights&&features.primitives()==lastPrimitives)
-                    top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("reuse.exactInputs",1);
-            }
-        }
-        if(AUDIT_REUSE&&sameCamera&&lastLights!=null){
-            auditSameCamera++;if(revision!=lastRevision)auditScene++;
-            if(frameData.get(0)!=lastLights.get(0))auditStatic++;
-            if(frameData.get(1)!=lastLights.get(1))auditSurface++;
-            if(frameData.get(2)!=lastLights.get(2))auditDynamic++;
-            if(frameData.get(3)!=lastLights.get(3))auditNative++;
-        }
-        if (!Boolean.getBoolean("mcvulkanrt.disableMaskReuse") && sameCamera
-                && revision == lastRevision && environment.equals(lastEnvironment) && fog.equals(lastFog)
-                && frameData == lastLights && features.primitives() == lastPrimitives) {
-            if(prepareOnly)return;
-            if(presenter.presentCached(width,height)){
-                reusedFrames++; deliveredFrames++;
-                RenderStatus.active(terrain.sections().size(), (System.nanoTime() - started) / 1_000_000.0);
-                return;
-            }
-        }
+        if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
+        long started=System.nanoTime();
+        if(driver==null){presenter.enableGpu();driver=new NativeLightingDriver();}
+        int width=ShadowSampling.extent(camera.width),height=ShadowSampling.extent(camera.height);
+        shadowWidth=width;shadowHeight=height;presenter.prepareFrame(width,height);
+        var transaction=SceneTransaction.builder(revision+1);
+        boolean reset=atlasRevision!=atlas.generation();
+        if(reset){transaction.resetScene();scene.reset();features.resetAssets();response=null;
+            transaction.upsert(MaterialAsset.builder(1).doubleSided(false).build());}
+        boolean changed=reset|atlas.publish(transaction);
+        changed|=scene.synchronize(terrain,atlas,transaction);changed|=features.synchronize(transaction);
+        if(changed){var mutation=transaction.build();driver.apply(mutation);revision=mutation.revision();}
+        atlas.accepted();atlasRevision=atlas.generation();
+        var blocks=blockLights();var range=scene.lightRange();
+        var dynamic=ClientDynamicLights.capture(range).finish(range);
+        var environment=TerrainBridge.environment();
         var requested=directPlan(width,height,environment,dynamic);
-        lastCamera = null;
-        var projection = ExactProjectionState.builder(width, height)
-                .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
-                .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
-                .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
-                .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
-        long currentSequence = ++sequence;
-        var clock=FrameClock.system();
-        if(previousTraceClock!=null)clock=clock.fromPrevious(previousTraceClock);
-        var request = RenderFrameRequest.builder(currentSequence, width, height,
-                CameraState.exactProjection(projection)).minimumSceneRevision(revision)
-                .environment(environment).fog(fog).primitiveBatch(features.primitives())
-                .clock(clock).build();
-        var attributes=attributes(surfaceData);
-        var early=driver.prepare(request,requested,attributes,nativeSources.blocks(lights.getFirst()),nativeSources.dynamic(dynamic),receiverLightRange,timeout);
-        previousTraceClock=clock;
-        var pending=new PendingRender(terrain,camera,width,height,environment,fog,frameData,request,early,System.nanoTime()-started);
-        if(prepareOnly){pendingRender=pending;return;}
-        deliver(pending);
+        var projection=ExactProjectionState.builder(width,height)
+            .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
+            .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
+            .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
+            .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
+        var clock=FrameClock.system();if(previousClock!=null)clock=clock.fromPrevious(previousClock);
+        var request=RenderFrameRequest.builder(++sequence,width,height,CameraState.exactProjection(projection))
+            .minimumSceneRevision(revision).environment(environment).fog(TerrainBridge.fog())
+            .primitiveBatch(features.primitives()).clock(clock).build();
+        var currentResponse=MinecraftLighting.hostResponse();
+        var publication=attributes(currentResponse);
+        var future=driver.prepare(request,requested,publication,sources.blocks(blocks),sources.dynamic(dynamic),range,timeout);
+        previousClock=clock;pending=new Pending(terrain,camera,request,future,started,environment,dynamic,
+            ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse);
     }
-
-    private NativeLightingPublication attributes(ResourceData surfaceData) {
-        var response=MinecraftLighting.hostResponse();
-        var updates=new java.util.ArrayList<NativeLightingPublication.Instance>();
-        if(nativeSceneRevision!=terrainAttributeRevision||nativeSurfaceData!=surfaceData){
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.scans",1);
-            var bytes=surfaceData.bytes().order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            var live=nativeAttributeLive;live.clear();
-            for(var mesh:resident.values())if(mesh.active){
-                live.add(mesh.id);
-                float visibility=bytes.getFloat(mesh.surfaceKey*4);
-                int roles=visibility<-1?0:visibility<0?22:23;
-                float visible=Math.max(0,visibility);
-                var previous=nativeInstances.get(mesh.id);
-                if(previous==null||previous.roles()!=roles||Float.floatToIntBits(previous.visibility())!=Float.floatToIntBits(visible)){
-                    var value=new NativeLightingPublication.Instance(mesh.id,roles,visible,0,1,1,0,0);
-                    nativeInstances.put(mesh.id,value);updates.add(value);
-                }
-            }
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.examinedInstances",live.size());
-            for(var entries=nativeInstances.long2ObjectEntrySet().fastIterator();entries.hasNext();)
-                if(!live.contains(entries.next().getLongKey()))entries.remove();
-            nativeSceneRevision=terrainAttributeRevision;nativeSurfaceData=surfaceData;
-        }
-        boolean responseChanged=response!=nativeResponse;
+    private NativeLightingPublication attributes(NativeLightingHostResponse currentResponse){
+        boolean responseChanged=currentResponse!=response;
+        var updates=scene.attributes();
         if(updates.isEmpty()&&!responseChanged)return null;
-        nativeResponse=response;
-        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.instanceUpdates",updates.size());
-        if(responseChanged)top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.attributes.hostResponseUpdates",1);
-        return new NativeLightingPublication(++nativeGeneration,updates,java.util.List.of(),null,null,responseChanged?response:null);
+        response=currentResponse;
+        return new NativeLightingPublication(++attributeGeneration,updates,List.of(),null,null,responseChanged?currentResponse:null);
+    }
+    private ResourceData blockLights(){
+        var index=ClientBlockLights.index();
+        boolean disabled=Boolean.getBoolean("mcvulkanrt.localLightsDisabled");
+        if(lightRevision!=index.revision()||lightData.isEmpty()||lightsDisabled!=disabled){
+            try(var phase=new RenderPhaseEvent("block-lights")){
+                var packed=(disabled?new BlockLightIndex():index).pack();
+                lightData=List.of(new ResourceData(java.nio.ByteBuffer.wrap(packed.bytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN)));
+                lightRevision=index.revision();lightsDisabled=disabled;
+                phase.payloadBytes=packed.bytes().length;phase.selectedLights=packed.sources();phase.indexedLights=index.sourceCount();
+            }
+        }
+        return lightData.getFirst();
     }
     static NativeLightingPlan directPlan(int width,int height,EnvironmentState environment,ResourceData dynamic) {
         var b=dynamic.bytes().order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -220,330 +121,51 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 .withDirectAlphaMode(NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1);
     }
 
-    private void deliver(PendingRender pending){
-        var terrain=pending.terrain();var camera=pending.camera();int width=pending.width(),height=pending.height();
-        var request=pending.request();long currentSequence=request.sequence();long started=System.nanoTime();
+    private static boolean compatibleShadowSky(EnvironmentState a,EnvironmentState b){
+        if(b==null)return false;
+        double x=a.sunDirectionX()-b.sunDirectionX(),y=a.sunDirectionY()-b.sunDirectionY(),z=a.sunDirectionZ()-b.sunDirectionZ();
+        return x*x+y*y+z*z<1e-6&&Math.abs(a.sunIntensity()-b.sunIntensity())<.01;
+    }
+    private void deliver(){
+        var value=pending;pending=null;
         try {
-            // Dynamic light/sky changes must not carry a stationary old shadow.
-            // The local current-ray stencil validates selection churn; actual source edits reset history.
-            boolean movingSources=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.hasMovingSources();
-            presenter.frameCamera(camera,compatibleShadowSky(pending.environment(),lastEnvironment)
-                && motionLightRevision==lightRevision && motionSourceRevision==OffscreenTerrain.sourceRevision()
-                && lastLights!=null && (pending.lights().get(2)==lastLights.get(2) || (!movingSources&&!motionHadSources)));
+            boolean compatible=compatibleShadowSky(value.environment(),lastEnvironment)
+                &&motionLightRevision==value.lightRevision()&&motionSourceRevision==value.sourceRevision()
+                &&motionAtlasRevision==value.atlasRevision()&&lastResponse==value.response()
+                &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
+            presenter.frameCamera(value.camera(),compatible);
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            var packet=driver.complete(pending.gpu());
-            request=packet.request();revision=request.minimumSceneRevision();
+            var packet=driver.complete(value.future());revision=packet.request().minimumSceneRevision();
             boolean presented;
             try(var lease=packet.lease()){
-                features.submitted(request.primitiveBatch());
+                features.submitted(packet.request().primitiveBatch());
                 presented=presenter.present(lease);
             }
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceDelivery",deliveryStarted);
-            if (!presented) {
-                RenderStatus.waiting("等待窗口颜色附件就绪");
-                return;
-            }
-            deliveredFrames++;
-            tracedFrames++;
-            motionLightRevision=lightRevision;motionSourceRevision=OffscreenTerrain.sourceRevision();motionHadSources=movingSources;
-
-            lastCamera = camera; lastRevision = request.minimumSceneRevision(); lastEnvironment = pending.environment(); lastFog = pending.fog(); lastLights = pending.lights(); lastPrimitives=request.primitiveBatch();
-            RenderStatus.active(terrain.sections().size(), (pending.preparationNanos()+System.nanoTime()-started) / 1_000_000.0);
-            if (!reported) {
-                MCVulkanRTClient.LOG.info("First RT terrain delivered: sequence={}, revision={}, sections={}, native={}x{}, shadow={}x{}",
-                        currentSequence, revision, resident.size(), camera.width, camera.height, width, height);
-                reported = true;
-            }
-        } finally {
-            // Even failure/interruption must return exclusive API ownership before bridge close.
-            if(pending.gpu()!=null)retirePending();
-        }
+            if(!presented){RenderStatus.waiting("等待窗口颜色附件就绪");return;}
+            deliveredFrames++;tracedFrames++;
+            lastEnvironment=value.environment();lastDynamic=value.dynamic();lastResponse=value.response();
+            motionLightRevision=value.lightRevision();motionSourceRevision=value.sourceRevision();
+            motionAtlasRevision=value.atlasRevision();motionHadSources=value.movingSources();
+            RenderStatus.active(scene.size(),(System.nanoTime()-value.started())/1e6);
+            if(!reported){MCVulkanRTClient.LOG.info("RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections={}, extent={}x{}",scene.size(),shadowWidth,shadowHeight);reported=true;}
+        }finally{retirePending();}
     }
-
-    private void synchronize(TerrainFrame terrain, RenderPhaseEvent phase) {
-        long syncStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-        if(churn!=null)churn.begin();
-        var transaction = SceneTransaction.builder(revision + 1);
-        boolean changed = false;
-        if (atlasRevision != atlas.generation()) {
-            transaction.resetScene();
-            nativeInstances.clear();nativeAttributeLive.clear();nativeSceneRevision=-1;nativeResponse=null;
-            resident.clear(); locations.clear(); wanted.clear(); cacheBudget.reset(); terrainReuse.reset();
-            selectedTerrainBytes = lastTerrainSeen = 0;checkedSourceRevision=Long.MIN_VALUE;
-            if(churn!=null){churn.clear();churn.begin();}
-            surfaces.reset();features.resetAssets();
-            // The producer owns physical occlusion; Minecraft retains its color/lightmap equation.
-            transaction.upsert(MaterialAsset.builder(1).doubleSided(false).build());
-            changed = true;
-        }
-        boolean atlasAssetsChanged=atlas.publish(transaction);
-        changed |= atlasAssetsChanged;
-        long now = System.nanoTime();
-        long offscreenCacheBytes = cacheBudget.observe(selectedTerrainBytes, OffscreenTerrain.stationaryStorage(now));
-        if (churn != null || !terrainReuse.matches(terrain.sections(), offscreenCacheBytes, now)) {
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainSelectionFull", 1);
-            wanted.clear();
-            activations.clear();
-            surfaces.begin();
-            int lightMinX = Integer.MAX_VALUE, lightMinY = lightMinX, lightMinZ = lightMinX;
-            int lightMaxX = Integer.MIN_VALUE, lightMaxY = lightMaxX, lightMaxZ = lightMaxX;
-            long selectedBytes = 0;
-            for (var s : terrain.sections()) {
-                if (!wanted.add(s.mesh().id)) continue;
-                ResidentMesh retained = resident.getAndMoveToLast(s.mesh().id);
-                if (retained == null) {
-                    var previous = locations.get(new MeshLocation(s.x(), s.y(), s.z(), s.mesh().layer));
-                    retained = new ResidentMesh(s, previous, previous == null ? surfaces.allocate() : previous.surfaceKey);
-                    // A native recompile replaces content, not the section's renderer identity.
-                    // Stable IDs let the API reuse unchanged geometry/BLAS and upload only dirty attributes.
-                    TerrainMesh previousSource=previous==null?null:previous.source.get();
-                    boolean exactShadowInputs=previous!=null&&previous.shadowFingerprint==s.mesh().shadowFingerprint&&(previousSource!=null
-                            ?MeshConverter.sameShadowInputs(previousSource,s.mesh())
-                            :MeshConverter.sameShadowAssetInputs(previous.asset,s.mesh(),atlas));
-                    if(churn!=null){
-                        long auditStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-                        if(previous==null)churn.cold(retained.location,s.mesh().id,retained.id,s.mesh(),
-                                OffscreenTerrain.sourceState(s.mesh(),s.x(),s.y(),s.z()).name(),MeshConverter::sameShadowInputs);
-                        else churn.replaced(previous.sourceId,exactShadowInputs);
-                        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.churnAudit",auditStarted);
-                    }
-                    if (!exactShadowInputs) {
-                        long convertStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-                        retained.asset=MeshConverter.convert(s.mesh(), atlas, retained.id);
-                        transaction.upsert(retained.asset);
-                        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.terrainConvert",convertStarted);
-                        phase.meshUploads++; changed = true;
-                    } else {
-                        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count(
-                                "scene.exactTerrainRecompilesRetained", 1);
-                    }
-                    if (previous != null) {
-                        resident.remove(previous.sourceId);
-                        phase.meshReplacements++;
-                    }
-                    locations.put(retained.location, retained);
-                    resident.put(s.mesh().id, retained);
-                }
-                if(churn!=null)churn.wanted(retained.sourceId);
-                retained.lastSeen = now;
-                retained.selected = true;
-                if (!retained.active) activations.put(retained.id, retained);
-                selectedBytes += retained.estimatedBytes;
-                surfaces.select(retained.surfaceKey, s.visibility()<0?-1f:s.visibility());
-                if(s.visibility()<0)continue;
-                var bounds = retained.lightRange;
-                lightMinX = Math.min(lightMinX, bounds.minX()); lightMinY = Math.min(lightMinY, bounds.minY());
-                lightMinZ = Math.min(lightMinZ, bounds.minZ()); lightMaxX = Math.max(lightMaxX, bounds.maxX());
-                lightMaxY = Math.max(lightMaxY, bounds.maxY()); lightMaxZ = Math.max(lightMaxZ, bounds.maxZ());
-            }
-            receiverLightRange = new BlockLightIndex.SectionRange(lightMinX, lightMinY, lightMinZ, lightMaxX, lightMaxY, lightMaxZ);
-            offscreenCacheBytes = cacheBudget.observe(selectedBytes, OffscreenTerrain.stationaryStorage(now));
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.cacheSelectedBytes", selectedBytes);
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.cacheBudgetBytes", offscreenCacheBytes);
-            long sourceRevision=OffscreenTerrain.sourceRevision();
-            boolean sourcesChanged=checkedSourceRevision!=sourceRevision;
-            long offscreenBytes = 0;
-            var expired = resident.long2ObjectEntrySet().fastIterator();
-            while (expired.hasNext()) {
-                var entry = expired.next();
-                ResidentMesh retained = entry.getValue();
-                // Every wanted entry was moved to the tail during selection. Inactive entries
-                // are a contiguous prefix: do not scan thousands of selected entries again.
-                if (wanted.contains(entry.getLongKey())) break;
-                if (retained.selected) { retained.lastSeen = lastTerrainSeen; retained.selected = false; }
-                if (sourcesChanged && !retained.sourceLifetime.retained()) {
-                    if(churn!=null)auditRetirement(retained,false);
-                    if (retained.active) transaction.removeInstance(retained.id);
-                    transaction.removeMesh(retained.id); expired.remove(); changed = true;
-                    phase.meshRemovals++;
-                    top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainRetired.source",1);
-                    surfaces.release(retained.surfaceKey);
-                    locations.remove(retained.location, retained);
-                } else {
-                    offscreenBytes += retained.estimatedBytes;
-                }
-            }
-            // A retained native mesh keeps its instance identity as well. The
-            // current surface publication sets hidden instances to zero ray roles;
-            // Slot/layer departure and the existing asset budget retire both owners.
-            // Recompilation alone keeps the hidden identity until current content is selected.
-            // A camera turn can hide a whole working set without invalidating any native mesh.
-            // Keep a bounded pair of peak selected sets for their native source lifetime.
-            // Access order evicts only inactive assets; all current receivers and casters stay resident.
-            var oldest = resident.long2ObjectEntrySet().fastIterator();
-            while (offscreenBytes > offscreenCacheBytes && oldest.hasNext()) {
-                var entry = oldest.next();
-                if (wanted.contains(entry.getLongKey())) break;
-                ResidentMesh retained = entry.getValue();
-                offscreenBytes -= retained.estimatedBytes;
-                if(churn!=null)auditRetirement(retained,true);
-                locations.remove(retained.location, retained);
-                if (retained.active) transaction.removeInstance(retained.id);
-                transaction.removeMesh(retained.id); oldest.remove(); changed = true;
-                phase.meshRemovals++;
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainRetired.budget",1);
-                surfaces.release(retained.surfaceKey);
-            }
-            // Only newly selected/dormant identities need activation; do not rescan all residents.
-            for (var retained : activations.values()) {
-                transaction.upsert(retained.instance());
-                retained.active = true;
-                phase.newInstances++; changed = true;
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.instanceActivations", 1);
-            }
-            checkedSourceRevision=sourceRevision;
-            selectedTerrainBytes = selectedBytes;
-            terrainReuse.capture(terrain.sections(), offscreenCacheBytes, Long.MAX_VALUE);
-        } else {
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainSelectionReuse", 1);
-        }
-        lastTerrainSeen = now;
-        boolean featureAssetsChanged=features.synchronize(transaction);
-        changed |= featureAssetsChanged;
-        if (changed) {
-            phase.sceneApplied = true;
-            long applyStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            long buildStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            var mutation=transaction.build();
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.transactionBuild",buildStarted);
-            long apiStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            String auditApplyClass=churn==null?null:
-                    !mutation.upserts().meshes().isEmpty()||!mutation.upserts().instances().isEmpty()?"geometryUpsert":
-                    mutation.removals().meshIds().hasRemaining()?"retireOnly":"assetsOnly";
-            driver.apply(mutation); revision=mutation.revision();
-            // Texture and feature geometry updates do not change terrain instance attributes.
-            if(mutation.reset()||!mutation.upserts().instances().isEmpty()||mutation.removals().instanceIds().hasRemaining())
-                terrainAttributeRevision++;
-            if(churn!=null){
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.apiApply."+auditApplyClass,apiStarted);
-                top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.churn.apply."+auditApplyClass,1);
-                if(atlasAssetsChanged)top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.churn.apply.atlasAssetsChanged",1);
-                if(featureAssetsChanged)top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.churn.apply.featureAssetsChanged",1);
-            }
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.apiApply",apiStarted);
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.sceneApply",applyStarted);
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.apply.calls",1);
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.apply.meshUpserts",mutation.upserts().meshes().size());
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.apply.instanceUpserts",mutation.upserts().instances().size());
-            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.apply.meshRemovals",mutation.removals().meshIds().remaining());
-            atlasRevision = atlas.generation();
-            atlas.accepted();
-        }
-        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.synchronizeInclusive",syncStarted);
-    }
-
-    private void auditRetirement(ResidentMesh retained,boolean budget){
-        long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-        var location=retained.location;
-        churn.retire(location,retained.sourceId,retained.id,retained.source.get(),
-                OffscreenTerrain.sourceState(retained.source.get(),location.x,location.y,location.z).name(),budget,retained.estimatedBytes);
-        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("scene.churnAudit",started);
-    }
-
-    private java.util.List<ResourceData> lights() {
-        var index = ClientBlockLights.index();
-        boolean disabled = Boolean.getBoolean("mcvulkanrt.localLightsDisabled");
-        if (lightRevision != index.revision() || lightsDisabled != disabled) {
-            try (var phase = new RenderPhaseEvent("light-upload-build")) {
-                // Source lifetime belongs to the loaded world, not the current receiver selection.
-                var packed = (disabled ? new BlockLightIndex() : index).pack();
-                lightData = java.util.List.of(new ResourceData(java.nio.ByteBuffer.wrap(packed.bytes())
-                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)));
-                lightRevision = index.revision();
-                lightsDisabled = disabled;
-                phase.payloadBytes = packed.bytes().length;
-                phase.selectedLights = packed.sources(); phase.indexedLights = index.sourceCount();
-            }
-        }
-        return lightData;
-    }
-
-    private static final class ResidentMesh {
-        final long id, sourceId;
-        final int surfaceKey,shadowFingerprint;
-        final MeshLocation location;
-        final OffscreenTerrain.LayerLifetime sourceLifetime;
-        final java.lang.ref.WeakReference<TerrainMesh> source;
-        MeshAsset asset;
-        final long estimatedBytes;
-        final AffineTransform transform;
-        final BlockLightIndex.SectionRange lightRange;
-        SceneInstance instance;
-        boolean active;
-        boolean selected;
-        long lastSeen;
-        ResidentMesh(TerrainFrame.Section section, ResidentMesh previous, int surfaceKey) {
-            TerrainMesh mesh = section.mesh();
-            this.surfaceKey = surfaceKey;
-            sourceId = mesh.id;
-            shadowFingerprint=mesh.shadowFingerprint;
-            id = previous == null ? sourceId : previous.id;
-            if (previous != null) {
-                instance = previous.instance;
-                active = previous.active;
-                asset = previous.asset;
-            }
-            location = new MeshLocation(section.x(), section.y(), section.z(), mesh.layer);
-            sourceLifetime=OffscreenTerrain.layerLifetime(mesh.layer,section.x(),section.y(),section.z());
-            transform = new AffineTransform(new float[]{1, 0, 0, location.x, 0, 1, 0, location.y, 0, 0, 1, location.z});
-            // Scene already owns the immutable API export. Do not also keep a retired
-            // Minecraft byte/normal snapshot alive just to compare a future recompile.
-            source = new java.lang.ref.WeakReference<>(mesh);
-            // Match the shader's +/- one-section query around every possible hit position.
-            // Actual vertices may extend outside their nominal 16-block section.
-            lightRange = new BlockLightIndex.SectionRange(
-                    lightSection(location.x, mesh.minX, -1), lightSection(location.y, mesh.minY, -1),
-                    lightSection(location.z, mesh.minZ, -1), lightSection(location.x, mesh.maxX, 1),
-                    lightSection(location.y, mesh.maxY, 1), lightSection(location.z, mesh.maxZ, 1));
-            // Conservative accounting for the owned native source, API arrays and GPU geometry;
-            // this limits extra offscreen assets, rather than claiming exact VRAM.
-            estimatedBytes = mesh.vertexCount * 96L + mesh.indexCount() * 16L + mesh.ownedArrayBytes();
-        }
-        SceneInstance instance() {
-            if (instance == null) {
-                instance = SceneInstance.builder(id, id).transform(transform).visibilityMask(location.layer().translucent()?2:3).build();
-            }
-            return instance;
-        }
-    }
-    private static int lightSection(int origin, float local, int margin) {
-        // Non-finite custom geometry conservatively selects the full corresponding axis.
-        if (!Float.isFinite(local)) return margin < 0 ? Integer.MIN_VALUE : Integer.MAX_VALUE;
-        double section = Math.floor((origin + (double)local + margin * .01) / 16.0) + margin;
-        return (int)Math.clamp(section, (double)Integer.MIN_VALUE, (double)Integer.MAX_VALUE);
-    }
-    private record MeshLocation(int x, int y, int z, net.minecraft.client.renderer.chunk.ChunkSectionLayer layer) {}
-
-    private void cancelPending(){
-        var pending=pendingRender;pendingRender=null;
-        if(pending!=null&&pending.gpu()!=null)retirePending();
-    }
+    private void cancel(){pending=null;retirePending();}
     private void retirePending(){
-        var packet=driver.retire();
-        if(packet!=null){
-            // A cancelled presentation still submitted its exact native scene and
-            // feature poses. Carry both forward before synchronizing the next frame.
-            revision=packet.request().minimumSceneRevision();
-            features.submitted(packet.request().primitiveBatch());
-        }
+        if(driver==null)return;
+        var retired=driver.retire();
+        if(retired!=null){revision=retired.request().minimumSceneRevision();features.submitted(retired.request().primitiveBatch());}
     }
-    @Override public void close() {
-        Throwable failure=cleanup(null,this::cancelPending);
-        if(AUDIT_REUSE&&auditSameCamera>0){
-            MCVulkanRTClient.LOG.info("V4_REUSE_INVALIDATION: sameCamera={}, scene={}, blockLights={}, surfaces={}, dynamicLights={}, nativeResponse={}",
-                auditSameCamera,auditScene,auditStatic,auditSurface,auditDynamic,auditNative);
-            auditSameCamera=auditScene=auditStatic=auditSurface=auditDynamic=auditNative=0;
-        }
+    @Override public void close(){
+        Throwable failure=cleanup(null,this::cancel);
         failure=cleanup(failure,presenter::close);
-        if (driver != null)failure=cleanup(failure,()->{driver.close();driver=null;});
-        nativeInstances.clear();nativeAttributeLive.clear();nativeSources.reset();nativeGeneration=terrainAttributeRevision=0;nativeSceneRevision=-1;nativeSurfaceData=null;nativeResponse=null;previousTraceClock=null;
-        lastCamera = null; lastLights = null; lastEnvironment = null; lastFog = null; lastRevision = -1; lastPrimitives=null;
-        receiverLightRange = null;
-        surfaces.reset(); frameData = java.util.List.of(); cacheBudget.reset(); activations.clear(); terrainReuse.reset();
-        selectedTerrainBytes = lastTerrainSeen = 0;checkedSourceRevision=Long.MIN_VALUE;
-        if(churn!=null)churn.clear();
+        if(driver!=null)failure=cleanup(failure,()->{driver.close();driver=null;});
         failure=cleanup(failure,atlas::close);failure=cleanup(failure,features::close);
-        resident.clear(); locations.clear(); wanted.clear(); revision = 0; sequence = 0; atlasRevision = -1; lightRevision = -1; lightData = java.util.List.of(); reported = false;
+        scene.reset();sources.reset();
+        revision=sequence=attributeGeneration=0;atlasRevision=lightRevision=-1;lightData=List.of();response=null;previousClock=null;
+        lastEnvironment=null;lastDynamic=null;lastResponse=null;
+        motionLightRevision=motionSourceRevision=motionAtlasRevision=Long.MIN_VALUE;motionHadSources=false;lightsDisabled=false;reported=false;
         if(failure instanceof RuntimeException e)throw e;
         if(failure instanceof Error e)throw e;
     }

@@ -81,10 +81,12 @@ class FoliageCoverageGpuTest {
             closeRgb(singlePoint,secondPoint,1);
             var duplicate=fixture.render(fixture.transaction().upsert(texture(2,rgba,true)).upsert(texture(3,rgba,true))
                     .upsert(AtlasShadowGpuFixture.masked(3,3,true)).upsert(mesh2),both);
+            AtlasShadowGpuFixture.evidence("coverage-single",singlePoint);AtlasShadowGpuFixture.evidence("coverage-duplicate",duplicate);
             closeRgb(singlePoint,duplicate,1);
             var complementary=fixture.render(fixture.transaction().upsert(texture(3,pattern(512,0,true),true)),both);
             byte[] opaque=rgba.clone();for(int i=3;i<opaque.length;i+=4)opaque[i]=(byte)255;
             var full=fixture.render(fixture.transaction().upsert(texture(2,opaque,true)),AtlasShadowGpuFixture.caster(2));
+            AtlasShadowGpuFixture.evidence("coverage-full",full);AtlasShadowGpuFixture.evidence("coverage-complementary",complementary);
             closeRgb(full,complementary,1);
             System.out.println("FOLIAGE_COVERAGE_GPU_OK checker=512x512 phases=2 duplicateSheets=correlated complementarySheets=opaque");
         }

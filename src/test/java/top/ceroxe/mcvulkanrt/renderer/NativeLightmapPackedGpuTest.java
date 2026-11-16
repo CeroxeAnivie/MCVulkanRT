@@ -49,8 +49,8 @@ class NativeLightmapPackedGpuTest {
             for(int sample=0;sample<states.size();sample++) {
                 byte[] legacy=null;
                 for(boolean packed:new boolean[]{false,true}) {
-                    var request=RenderFrameRequest.builder(++sequence,32,32,CameraState.exactProjection(projection))
-                            .minimumSceneRevision(revision).shaderData(List.of(block,SurfaceVisibility.defaults(),
+                    var request=NativeTestFrame.builder(++sequence,32,32,CameraState.exactProjection(projection))
+                            .minimumSceneRevision(revision).lightingInputs(List.of(block,SurfaceVisibility.defaults(),
                                     dynamic.finish(null),response(states.get(sample),packed))).build();
                     var frame=FrameDelivery.render(renderer,request,Duration.ofSeconds(30));
                     byte[] pixels=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(pixels);
