@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenFastFlight','WindowedManual','LightingCorrectness')][string]$Suite='HiddenFastFlight',
+    [ValidateSet('HiddenCombinedStress','HiddenFastFlight','WindowedManual','LightingCorrectness')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -35,6 +35,7 @@ $arguments=@('--offline','--no-daemon','--no-parallel','--max-workers=1','--cons
     "-PbenchmarkRenderDistance=$RenderDistance","-PshadowScale=$ShadowScale")
 if($InitScript){$arguments+=@('-I',[IO.Path]::GetFullPath($InitScript,$repo))}
 switch($Suite){
+    'HiddenCombinedStress' {$arguments+=@('-PcombinedStress','-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
     'HiddenFastFlight' {$arguments+=@('-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}

@@ -11,6 +11,20 @@ import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Canonical owned attributes, independent of native vertex strides and buffer lifetime. */
 public record FeatureVertices(float[] positions, float[] uv, float[] light, float[] normals, int[] colors, int[] indices) {
+    private record Layout(int position,int texture,int color,int light,int normal) {
+        static Layout resolve(VertexFormat f){return new Layout(offset(f,"Position",GpuFormat.RGB32_FLOAT),
+                offset(f,"UV0",GpuFormat.RG32_FLOAT),offset(f,"Color",GpuFormat.RGBA8_UNORM),
+                offset(f,"UV2",GpuFormat.RG16_SINT),offset(f,"Normal",GpuFormat.RGBA8_SNORM));}
+    }
+    // Render formats are immutable. Bound the cache for mod-generated formats.
+    private static final java.util.concurrent.ConcurrentHashMap<VertexFormat,Layout> LAYOUTS=new java.util.concurrent.ConcurrentHashMap<>();
+    private static Layout layout(VertexFormat format){
+        var found=LAYOUTS.get(format);if(found!=null)return found;
+        synchronized(LAYOUTS){
+            found=LAYOUTS.get(format);if(found!=null)return found;
+            var resolved=Layout.resolve(format);if(LAYOUTS.size()<64)LAYOUTS.put(format,resolved);return resolved;
+        }
+    }
     public static FeatureVertices copy(MeshData mesh, double dx, double dy, double dz) {
         var state = mesh.drawState();
         return decode(mesh.vertexBuffer(), state.format(), state.primitiveTopology(), state.vertexCount(), dx, dy, dz);
@@ -23,9 +37,8 @@ public record FeatureVertices(float[] positions, float[] uv, float[] light, floa
         int stride = format.getVertexSize();
         ByteBuffer data = source.slice().order(ByteOrder.LITTLE_ENDIAN);
         if (data.remaining() != Math.multiplyExact(count, stride)) throw new IllegalArgumentException("Feature byte count");
-        int pos = offset(format,"Position",GpuFormat.RGB32_FLOAT), tex = offset(format,"UV0",GpuFormat.RG32_FLOAT);
-        int col = offset(format,"Color",GpuFormat.RGBA8_UNORM), lm = offset(format,"UV2",GpuFormat.RG16_SINT);
-        int norm = offset(format,"Normal",GpuFormat.RGBA8_SNORM);
+        var layout=layout(format);
+        int pos=layout.position,tex=layout.texture,col=layout.color,lm=layout.light,norm=layout.normal;
         if (pos < 0) throw new IllegalArgumentException("Missing feature position");
         float[] p = new float[count*3], uv = tex < 0 ? new float[0] : new float[count*2];
         float[] light = new float[count*2], normals = norm < 0 ? new float[0] : new float[count*3];
@@ -59,8 +72,11 @@ public record FeatureVertices(float[] positions, float[] uv, float[] light, floa
     public long bytes() { return 4L*(positions.length+uv.length+light.length+normals.length+colors.length+indices.length); }
     public MeshAsset asset(long id, long material) {
         long[] materials = new long[indices.length/3]; Arrays.fill(materials, material);
-        return MeshAsset.builder(id,positions,indices,materials).textureCoordinates(uv).lightmapCoordinates(light)
-                .vertexColorsRgba8(colors).normals(normals).build();
+        return asset(id,materials);
+    }
+    // Internal geometry producers own these arrays; all accessors are read-only by convention.
+    MeshAsset asset(long id,long[] materials) {
+        return MeshAsset.adoptImmutableArrays(id,positions,normals,uv,light,colors,indices,materials);
     }
     public boolean same(FeatureVertices other) {
         return sameRtxptContent(other) && Arrays.equals(light,other.light);

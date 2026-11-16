@@ -99,4 +99,33 @@ final class ShadowCasterReverseIndexTest {
             finally{volume.endQueries();}
         }
     }
+    @Test void denseMixedDeltaMatchesEveryPairAndAvoidsRepeatedSaturatedSubtrees() {
+        var volume=new ShadowCasterVolume(UP,DARK);var index=new ShadowCasterVolume.CasterIndex();
+        var bounds=new ArrayList<ShadowCasterVolume.Box>();var scopes=new ArrayList<ShadowCasterVolume.ChangeScope>();
+        for(int i=0;i<128;i++){
+            var candidate=box((i%16)*32,1000,(i/16)*32);bounds.add(candidate);scopes.add(index.put(i,candidate));
+        }
+        volume.beginQueries();index.prepare(volume);long previous=volume.queryEpoch();volume.endQueries();
+        var added=new ArrayList<ShadowCasterVolume.Box>();
+        for(int i=0;i<1024;i++){
+            var receiver=box((i%16)*32,0,((i/16)%8)*32);added.add(receiver);volume.setReceiver(i,receiver);
+        }
+        long before=index.nodeVisits();
+        volume.beginQueries();index.prepare(volume);
+        var expected=new ShadowCasterVolume(added,UP,DARK);
+        int hits=0;
+        for(int i=0;i<bounds.size();i++){
+            boolean hit=expected.mayCast(bounds.get(i));if(hit)hits++;
+            assertEquals(!hit,scopes.get(i).unchangedSince(volume,previous));
+        }
+        assertEquals(hits,index.affectedColumns());assertEquals(hits,index.changedColumns());
+        assertTrue(index.nodeVisits()-before<1024L*128,"Do not revisit the same accepted caster for every receiver");
+        previous=volume.queryEpoch();volume.endQueries();
+        for(int i=0;i<512;i++)volume.removeReceiver(i);
+        for(int i=512;i<1024;i++)volume.setReceiver(i,box(5000+(i%16)*32,0,((i/16)%8)*32));
+        volume.beginQueries();index.prepare(volume);
+        assertEquals(0,index.affectedColumns());assertEquals(bounds.size(),index.changedColumns());
+        for(var scope:scopes)assertFalse(scope.unchangedSince(volume,previous));
+        volume.endQueries();
+    }
 }

@@ -1,6 +1,5 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
-import java.util.EnumMap;
 import java.util.Map;
 import net.minecraft.client.renderer.chunk.*;
 import org.spongepowered.asm.mixin.Mixin;
@@ -9,7 +8,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.*;
-import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 
 @Mixin(CompiledSectionMesh.class)
 abstract class CompiledTerrainMixin implements CompiledTerrain {
@@ -18,14 +16,10 @@ abstract class CompiledTerrainMixin implements CompiledTerrain {
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void capture(TranslucencyPointOfView view, SectionCompiler.Results results, CallbackInfo ci) {
-        try {
-            var copies = new EnumMap<ChunkSectionLayer, TerrainMesh>(ChunkSectionLayer.class);
-            results.renderedLayers.forEach((layer, mesh) -> {
-                if (!layer.translucent()) copies.put(layer, TerrainMesh.copy(mesh, layer));
-            });
-            mcvulkanrt$meshes = Map.copyOf(copies);
-            mcvulkanrt$complete = true;
-        } catch (RuntimeException failure) { MCVulkanRTClient.LOG.warn("Unsupported compiled terrain; preserving original frame", failure); }
+        var snapshot=(Object)results instanceof TerrainCompileSnapshot prepared
+                ?prepared.mcvulkanrt$takeTerrain():CompiledTerrain.capture(results);
+        mcvulkanrt$meshes=snapshot.mcvulkanrt$meshes();
+        mcvulkanrt$complete=snapshot.mcvulkanrt$complete();
     }
     @Override public Map<ChunkSectionLayer, TerrainMesh> mcvulkanrt$meshes() { return mcvulkanrt$meshes; }
     @Override public boolean mcvulkanrt$complete() { return mcvulkanrt$complete; }

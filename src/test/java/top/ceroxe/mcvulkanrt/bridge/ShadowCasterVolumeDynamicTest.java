@@ -84,7 +84,16 @@ final class ShadowCasterVolumeDynamicTest {
         Object left=lf.get(node),right=rf.get(node);if(left==null){assertNull(right);assertEquals(0,hf.getInt(node));return new int[]{1,0};}
         int[] a=walk(left,node,seen),b=walk(right,node,seen);int height=1+Math.max(a[1],b[1]);
         assertEquals(height,hf.getInt(node));assertTrue(Math.abs(a[1]-b[1])<=1,"local height imbalance");
-        assertEquals(((ShadowCasterVolume.Box)bf.get(left)).union((ShadowCasterVolume.Box)bf.get(right)),bf.get(node));
+        assertEquals(bounds(left).union(bounds(right)),bounds(node));
+        assertNull(bf.get(node),"Internal nodes must refit their own coordinates without allocating a Box");
         return new int[]{a[0]+b[0],height};
     }
+    private static ShadowCasterVolume.Box bounds(Object node) throws Exception {
+        double[] values=new double[6];int i=0;
+        for(String name:List.of("minX","minY","minZ","maxX","maxY","maxZ")) {
+            Field field=node.getClass().getDeclaredField(name);field.setAccessible(true);values[i++]=field.getDouble(node);
+        }
+        return new ShadowCasterVolume.Box(values[0],values[1],values[2],values[3],values[4],values[5]);
+    }
+
 }
