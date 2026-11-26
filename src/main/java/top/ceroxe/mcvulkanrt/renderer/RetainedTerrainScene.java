@@ -11,11 +11,13 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 /** Native chunk/layer lifetime owns the scene; publications contain only changed slots. */
 final class RetainedTerrainScene {
     private static final class Node {
-        final long id;final TerrainFrame.Location location;final AffineTransform transform;
+        final long id;AffineTransform transform;
         WeakReference<TerrainMesh> source;long sourceId;int fingerprint;float visibility;
-        MeshConverter.Residency.Lease geometry;long seen;BlockLightIndex.SectionRange bounds;
-        Node(long id,TerrainFrame.Location location){this.id=id;this.location=location;
-            transform=new AffineTransform(new float[]{1,0,0,location.x(),0,1,0,location.y(),0,0,1,location.z()});}
+        MeshConverter.Residency.Lease geometry;long seen;BlockLightIndex.SectionRange bounds;boolean recyclable;
+        Node(long id,TerrainFrame.Location location){this.id=id;place(location);}
+        void place(TerrainFrame.Location location){
+            transform=new AffineTransform(new float[]{1,0,0,location.x(),0,1,0,location.y(),0,0,1,location.z()});
+        }
     }
     /** Six small coordinate multisets update the conservative light range on edits only. */
     private static final class Bounds {
@@ -35,6 +37,7 @@ final class RetainedTerrainScene {
     private final Map<TerrainFrame.Location,Node> nodes=new HashMap<>();
     private final MeshConverter.Residency meshes=new MeshConverter.Residency();
     private final Bounds bounds=new Bounds();
+    private final ArrayDeque<Node> vacated=new ArrayDeque<>();
     private List<TerrainFrame.Section> previous;
     private final ArrayList<NativeLightingPublication.Instance> attributes=new ArrayList<>();
     private long epoch,nextMesh=1L<<36,nextInstance=1L<<40,publicationRevision;
@@ -45,13 +48,33 @@ final class RetainedTerrainScene {
         long started=ComponentTiming.start();
         try(var phase=new RenderPhaseEvent("scene-sync")){
             var delta=frame.sceneDelta();boolean incremental=delta!=null&&delta.owner()==publicationOwner&&delta.previousRevision()==publicationRevision;
+            phase.incrementalScene=incremental;
+            phase.inputSections=incremental?delta.upserts().size():frame.sections().size();
+            phase.removedSections=incremental?delta.removals().size():0;
             boolean changed=false;epoch++;
             if(incremental){
-                for(var key:delta.removals()){var node=nodes.remove(key);if(node!=null){remove(node,transaction);changed=true;}}
-                for(var section:delta.upserts())changed|=update(section,atlas,transaction,phase);
+                // Reuse only within the same transaction; retire all unpaired slots.
+                for(var key:delta.removals()){
+                    var node=nodes.remove(key);if(node==null)continue;
+                    if(node.recyclable&&node.geometry.users()==1)vacated.addLast(node);
+                    else {remove(node,transaction);changed=true;}
+                }
+                try {
+                    for(var section:delta.upserts()){
+                        var key=section.location();var node=nodes.get(key);boolean moved=false;
+                        if(node==null&&recyclable(section.mesh())&&(node=vacated.pollFirst())!=null){
+                            node.place(key);nodes.put(key,node);moved=true;
+                            ComponentTiming.count("scene.residentRelocated",1);
+                        }
+                        changed|=update(section,atlas,transaction,phase,node,moved);
+                    }
+                } finally {
+                    for(var node:vacated)remove(node,transaction);
+                    changed|=!vacated.isEmpty();vacated.clear();
+                }
                 ComponentTiming.count("scene.residentDeltaNodes",delta.upserts().size()+delta.removals().size());
             }else{
-                for(var section:frame.sections())changed|=update(section,atlas,transaction,phase);
+                for(var section:frame.sections())changed|=update(section,atlas,transaction,phase,nodes.get(section.location()),false);
                 for(var iterator=nodes.values().iterator();iterator.hasNext();){var node=iterator.next();if(node.seen==epoch)continue;
                     remove(node,transaction);iterator.remove();changed=true;
                 }
@@ -63,26 +86,33 @@ final class RetainedTerrainScene {
             return changed;
         }finally{ComponentTiming.end("scene.residentDelta",started);}
     }
-    private boolean update(TerrainFrame.Section section,AtlasReader atlas,SceneTransaction.Builder transaction,RenderPhaseEvent phase){
-        var source=section.mesh();var key=section.location();var node=nodes.get(key);boolean fresh=node==null,changed=false;
-        if(fresh){node=new Node(nextInstance++,key);nodes.put(key,node);}
-        if(fresh||node.sourceId!=source.id){
+    private static boolean recyclable(TerrainMesh mesh){
+        return mesh.layer==net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID&&!mesh.hasEmissiveVertices();
+    }
+    private boolean update(TerrainFrame.Section section,AtlasReader atlas,SceneTransaction.Builder transaction,RenderPhaseEvent phase,Node node,boolean moved){
+        var source=section.mesh();boolean fresh=node==null,changed=false;
+        if(fresh){var key=section.location();node=new Node(nextInstance++,key);nodes.put(key,node);}
+        if(fresh||moved||node.sourceId!=source.id){
             var prior=node.source==null?null:node.source.get();
             boolean same=!fresh&&node.fingerprint==source.shadowFingerprint&&(prior!=null
                 ?MeshConverter.sameShadowInputs(prior,source):MeshConverter.sameShadowAssetInputs(node.geometry.asset(),source,atlas));
             if(!same){
                 long meshId=node.geometry!=null&&node.geometry.users()==1?node.geometry.asset().id():nextMesh++;
                 node.geometry=meshes.replace(node.geometry,MeshConverter.convert(source,atlas,meshId));
-                transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(3).build());
                 ComponentTiming.count("scene.residentGeometryChanges",1);if(fresh)phase.newInstances++;else phase.meshReplacements++;changed=true;
             }
+            if(changed||moved){
+                transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(3).build());
+                changed=true;
+            }
             node.source=new WeakReference<>(source);node.sourceId=source.id;node.fingerprint=source.shadowFingerprint;
+            node.recyclable=recyclable(source);
             bounds.change(node.bounds,-1);
             node.bounds=new BlockLightIndex.SectionRange(lightSection(section.x(),source.minX,-1),lightSection(section.y(),source.minY,-1),lightSection(section.z(),source.minZ,-1),
                 lightSection(section.x(),source.maxX,1),lightSection(section.y(),source.maxY,1),lightSection(section.z(),source.maxZ,1));
             bounds.change(node.bounds,1);
         }
-        if(fresh||node.visibility!=section.visibility()){
+        if(fresh||moved||node.visibility!=section.visibility()){
             node.visibility=section.visibility();
             attributes.add(new NativeLightingPublication.Instance(node.id,23,Math.max(0,node.visibility),0,1,1,0,0));
         }

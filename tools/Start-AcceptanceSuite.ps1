@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Descriptor,
     [switch]$ShowWindow,
-    [ValidateRange(0,43200)][int]$TimeoutSeconds=600
+    [ValidateRange(0,43200)][int]$TimeoutSeconds=600,
+    [ValidateRange(1,1024)][double]$MemoryLimitGB=10
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -10,10 +11,10 @@ $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','HiddenFastFlight','WindowedManual','LightingCorrectness','NativeTests')){throw 'Unknown acceptance suite'}
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','NativeTests')){throw 'Unknown acceptance suite'}
 if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
-$visible=$manifest.suite -eq 'WindowedManual'
-if($visible -and !$ShowWindow){throw 'This is a visible manual suite; pass -ShowWindow when you want its window opened'}
+$visible=$manifest.suite -in @('WindowedManual','WindowedCombinedStress')
+if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suite'}
 if(!$visible -and $ShowWindow){throw 'Automatic suites remain hidden; prepare WindowedManual for human inspection'}
 $log=Join-Path $directory 'client.log'
 if(Test-Path -LiteralPath $log){throw 'This suite already ran; prepare a fresh suite to preserve its evidence'}
@@ -21,6 +22,7 @@ $launcher=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json
 $flags=@($launcher.vm)
 $actualVisible=($flags -contains '-Dmcvulkanrt.visibleAcceptance=true') -or ($flags -contains '-Dmcvulkanrt.visibleMotionDemo=true')
 if($actualVisible -ne $visible){throw 'Launch visibility differs from the suite manifest'}
+if($visible -and ($flags -contains '-Dmcvulkanrt.debugSpecularPlane=true')){throw 'The reflection diagnostic is only available in hidden suites'}
 if($visible -and !(($flags -contains '-Dmcvulkanrt.normalTerrain=true') -and ($flags -contains '-Dmcvulkanrt.creativeBenchmark=true'))){throw 'Manual acceptance requires normal terrain and creative mode'}
 # Always record pre-launch GPU load. Busy GPUs still permit work/correctness analysis,
 # but their wall-clock latency and FPS are not performance references.
@@ -63,7 +65,7 @@ if($gpuCommand){
     }catch{Write-Warning ('GPU sampler unavailable; client will continue: '+$_.Exception.Message)}
 }
 try{
-    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB 10 -MemoryLogPath (Join-Path $directory 'memory.csv') -TimeoutSeconds $TimeoutSeconds
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB $MemoryLimitGB -MemoryLogPath (Join-Path $directory 'memory.csv') -TimeoutSeconds $TimeoutSeconds
     $clientExit=$LASTEXITCODE
 }finally{
     if($gpuSampler){

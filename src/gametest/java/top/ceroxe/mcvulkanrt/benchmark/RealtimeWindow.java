@@ -8,9 +8,26 @@ import top.ceroxe.mcvulkanrt.benchmark.mixin.ThreadingAccessor;
 
 /** Runs the ordinary client/server loops, then rejoins the deterministic test phase. */
 public final class RealtimeWindow {
+    private static volatile boolean clientShutdownAfterManualInspection;
+
     private RealtimeWindow() {}
 
+    public static boolean consumeClientShutdownAfterManualInspection() {
+        boolean shutdown = clientShutdownAfterManualInspection;
+        clientShutdownAfterManualInspection = false;
+        return shutdown;
+    }
+
     public static void run(Duration timeout, BooleanSupplier finished) {
+        run(timeout, finished, false);
+    }
+
+    /** The inspector can finish with either the release file or a normal client shutdown. */
+    public static void runManual(Duration timeout, BooleanSupplier finished) {
+        run(timeout, finished, true);
+    }
+
+    private static void run(Duration timeout, BooleanSupplier finished, boolean allowClientShutdown) {
         ThreadingImpl.checkOnGametestThread("RealtimeWindow.run");
         if (ThreadingImpl.getCurrentPhase() != ThreadingImpl.PHASE_TEST)
             throw new IllegalStateException("Sampling must begin in the test phase");
@@ -23,9 +40,18 @@ public final class RealtimeWindow {
         ThreadingImpl.SERVER_SEMAPHORE.release();
         boolean interrupted = false;
         try {
-            while (!finished.getAsBoolean()) {
-                if (ThreadingImpl.isGameCrashed() || !ThreadingImpl.isClientRunning)
+            while (true) {
+                if (ThreadingImpl.isGameCrashed())
+                    throw new IllegalStateException("Game crashed during real-time sampling", ThreadingImpl.testFailureException);
+                if (!ThreadingImpl.isClientRunning) {
+                    if (allowClientShutdown) {
+                        clientShutdownAfterManualInspection = true;
+                        ThreadingImpl.SERVER_SEMAPHORE.release();
+                        return;
+                    }
                     throw new IllegalStateException("Game stopped during real-time sampling");
+                }
+                if (finished.getAsBoolean()) return;
                 if (System.nanoTime() >= deadline) throw new IllegalStateException("Real-time sample timed out");
                 LockSupport.parkNanos(1_000_000L);
                 if (Thread.interrupted()) { interrupted = true; throw new IllegalStateException("Sample interrupted"); }

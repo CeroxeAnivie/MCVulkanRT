@@ -69,6 +69,7 @@ final class NativeLightingDriver implements AutoCloseable {
             ComponentTiming.end("api.sceneAndAttributes",started);
             long deadline=System.nanoTime()+timeout.toNanos();
             Renderer.FrameSubmissionResult submission;
+            long admissionStarted=ComponentTiming.start();
             while(true){
                 long submitBegin=slowFrames==null?0:System.nanoTime();
                 var attempt=renderer.trySubmit(actual);
@@ -79,6 +80,8 @@ final class NativeLightingDriver implements AutoCloseable {
                 if(attempt instanceof Renderer.FrameSubmitted value){submission=value.submission();break;}
                 pause(deadline);
             }
+            ComponentTiming.end("api.traceSubmit",admissionStarted);
+            long completionStarted=ComponentTiming.start();
             while(true){
                 var packet=lighting.acquireLightingFrame();ComponentTiming.count("delivery.completionPolls",1);
                 if(packet.isPresent()){
@@ -92,6 +95,7 @@ final class NativeLightingDriver implements AutoCloseable {
                             throw new IllegalStateException("RTXPT lighting sequence/revision/extent/clock/attributes mismatch");
                         var result=new Packet(actual,lease);
                         lease.transferTo(consumer);
+                        ComponentTiming.end("api.traceAcquire",completionStarted);
                         return result;
                     }catch(RuntimeException|Error failure){lease.close();throw failure;}
                 }

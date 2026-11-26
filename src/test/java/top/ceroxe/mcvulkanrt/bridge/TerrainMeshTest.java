@@ -41,14 +41,23 @@ class TerrainMeshTest {
         int[] expected = {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4};
         assertEquals(expected.length, snapshot.indexCount());
         for (int i = 0; i < expected.length; i++) assertEquals(expected[i], snapshot.index(i));
-        assertEquals(128, snapshot.ownedArrayBytes());
+        assertEquals(144, snapshot.ownedArrayBytes());
         assertTrue(snapshot.sharesOpaquePositions());
+        assertTrue(snapshot.hasAtlasCenters());
+        assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterU(0)));
+        assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterV(0)));
+        assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterU(1)));
+        assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterV(1)));
         var asset=snapshot.shadowAsset(75,expected,new long[]{1,1,1,1});
         assertEquals(MemorySegment.ofBuffer(snapshot.shadowPositions()),MemorySegment.ofBuffer(asset.positions()),
                 "API must share the same immutable compiled position region");
         for(int vertex=0;vertex<snapshot.vertexCount;vertex++)for(int axis=0;axis<3;axis++)
             assertEquals(snapshot.vertices().getInt(vertex*16+axis*4),Float.floatToRawIntBits(asset.positions().get(vertex*3+axis)));
         assertTrue(snapshot.sameOpaqueVertices(snapshot));
+        var changedUv = java.util.Arrays.copyOf(snapshotBytes(), 224);
+        java.nio.ByteBuffer.wrap(changedUv).order(java.nio.ByteOrder.nativeOrder()).putFloat(16, 1f);
+        var changedSnapshot = opaqueSnapshot(changedUv);
+        assertFalse(snapshot.sameOpaqueVertices(changedSnapshot), "atlas-center changes invalidate opaque reuse");
 
         assertEquals(16, snapshot.vertexStride());
         assertEquals(0x12121212, snapshot.vertices().getInt(snapshot.lightOffset()));
@@ -61,5 +70,22 @@ class TerrainMeshTest {
         assertSame(fade, snapshot.section(16, -64, -16, .5f));
         assertSame(opaque, snapshot.section(16, -64, -16, 1));
         assertEquals(.5f, fade.visibility());
+    }
+
+    private static byte[] snapshotBytes() {
+        var bytes = new byte[224];
+        java.util.Arrays.fill(bytes, (byte) 0x12);
+        return bytes;
+    }
+
+    private static TerrainMesh opaqueSnapshot(byte[] bytes) {
+        try (var buffer = new ByteBufferBuilder(bytes.length)) {
+            long address = buffer.reserve(bytes.length);
+            MemoryUtil.memCopy(bytes, address, 0, bytes.length);
+            try (var data = new MeshData(buffer.build(), new MeshData.DrawState(
+                    DefaultVertexFormat.BLOCK, 8, 12, PrimitiveTopology.QUADS, IndexType.SHORT))) {
+                return TerrainMesh.copy(data, false);
+            }
+        }
     }
 }

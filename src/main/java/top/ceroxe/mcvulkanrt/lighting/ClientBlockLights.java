@@ -17,6 +17,10 @@ public final class ClientBlockLights {
     private static final BlockLightIndex INDEX = new BlockLightIndex();
     private static final Map<ChunkPos, LevelChunk> chunks = new HashMap<>();
     private static final ArrayDeque<Scan> pending = new ArrayDeque<>();
+    // scanPending runs on the client thread. replaceSection consumes both arrays synchronously.
+    private static final byte[] scanLevels = new byte[4096];
+    private static final int[] scanColors = new int[4096];
+    private static final net.minecraft.core.Direction[] FACES = net.minecraft.core.Direction.values();
     private static ClientLevel world;
     private static final class Scan {
         final LevelChunk chunk;
@@ -63,11 +67,35 @@ public final class ClientBlockLights {
 
     public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
         if (level == world) {
-            var emission = EmissionMaterials.block(state);
-            INDEX.set(position.getX(), position.getY(), position.getZ(), emission.level(), emission.rgb());
+            refreshEmission(position);
+            // Exposing or sealing one face also changes the adjacent medium sources.
+            for(var direction:FACES)refreshEmission(position.relative(direction));
         }
     }
 
+    private static void refreshEmission(BlockPos position){
+        if(!world.hasChunk(position.getX()>>4,position.getZ()>>4))return;
+        var state=world.getBlockState(position);var emission=EmissionMaterials.block(state);
+        INDEX.set(position.getX(),position.getY(),position.getZ(),emission.level()>0&&buriedMedium(position,state,new BlockPos.MutableBlockPos())?0:emission.level(),sourceColor(state,emission.rgb()));
+    }
+    private static int sourceColor(net.minecraft.world.level.block.state.BlockState state,int rgb){
+        return (rgb&0xffffff)|(state.is(net.minecraft.world.level.block.Blocks.LAVA)?BlockLightIndex.LAVA_PATCH:0);
+    }
+    /** A sealed opaque emitting medium has no externally visible emitter support. */
+    private static boolean buriedMedium(BlockPos position,net.minecraft.world.level.block.state.BlockState state,BlockPos.MutableBlockPos neighborPos){
+        if(Boolean.getBoolean("mcvulkanrt.keepBuriedMediumLights"))return false;
+        var fluid=state.getFluidState();var profile=top.ceroxe.mcvulkanrt.bridge.LiquidOptics.profile(fluid);
+        if(profile==null||!profile.emissive())return false;
+        for(var direction:FACES){
+            neighborPos.setWithOffset(position,direction);
+            if(!world.hasChunk(neighborPos.getX()>>4,neighborPos.getZ()>>4))return false;
+            var neighbor=world.getBlockState(neighborPos);
+            if(!neighbor.getFluidState().isEmpty()&&neighbor.getFluidState().getType().isSame(fluid.getType()))continue;
+            if(neighbor.isSolidRender())continue;
+            return false;
+        }
+        return true;
+    }
     private static void scanPending() {
         if(world==null) return;
         if (EmissionMaterials.pollReload()) {
@@ -78,6 +106,8 @@ public final class ClientBlockLights {
         try (var phase = new RenderPhaseEvent("light-capture")) {
             long deadline = System.nanoTime() + 2_000_000L;
             int scanned = 0;
+            var position=new BlockPos.MutableBlockPos();
+            var neighbor=new BlockPos.MutableBlockPos();
             do {
                 var job = pending.peekFirst();
                 if (chunks.get(job.chunk.getPos()) != job.chunk) { pending.removeFirst(); continue; }
@@ -85,12 +115,20 @@ public final class ClientBlockLights {
                 byte[] levels = null;
                 int[] colors = null;
                 if (section.maybeHas(state -> EmissionMaterials.block(state).level() != 0)) {
-                    levels = new byte[4096];
-                    colors = new int[4096];
+                    levels = scanLevels;
+                    colors = scanColors;
+                    int ox=job.chunk.getPos().x()*16, oy=world.getMinY()+job.section*16, oz=job.chunk.getPos().z()*16;
                     for (int y = 0; y < 16; y++) for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
-                        var emission=EmissionMaterials.block(section.getBlockState(x,y,z));
+                        var state=section.getBlockState(x,y,z);var emission=EmissionMaterials.block(state);
                         int local=x | y<<4 | z<<8;
-                        levels[local]=(byte)emission.level(); colors[local]=emission.rgb();
+                        int level=emission.level();
+                        if(level!=0){
+                            position.set(ox+x,oy+y,oz+z);
+                            if(buriedMedium(position,state,neighbor))level=0;
+                            else colors[local]=sourceColor(state,emission.rgb());
+                        }
+                        // All levels are overwritten; colors are read only for nonzero levels.
+                        levels[local]=(byte)level;
                     }
                 }
                 INDEX.replaceSection(job.chunk.getPos().x(), job.chunk.getSectionYFromSectionIndex(job.section), job.chunk.getPos().z(), levels,colors);

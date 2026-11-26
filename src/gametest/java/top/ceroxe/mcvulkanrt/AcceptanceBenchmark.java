@@ -6,22 +6,29 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.impl.client.gametest.threading.ThreadingImpl;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.client.InactivityFpsLimit;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import top.ceroxe.mcvulkanrt.benchmark.FrameProbe;
 import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
+import top.ceroxe.mcvulkanrt.benchmark.ReflectionTrace;
+import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 
@@ -40,6 +47,12 @@ final class AcceptanceBenchmark {
     private static volatile boolean motionRunning;
     private static int motionTicks;
     private static int lastFlightJumpTick;
+    private static final float[] WALK_DETOURS = {0, -25, 25, -50, 50, -80, 80, -120, 120, 180};
+    private static float walkHeading;
+    private static float walkGoalHeading;
+    private static boolean walkJump;
+    private static double walkX, walkZ, walkedBlocks;
+    private static int stillTicks, longestStillTicks;
 
     static {
         ClientTickEvents.END_CLIENT_TICK.register(AcceptanceBenchmark::moveAndTurn);
@@ -78,7 +91,7 @@ final class AcceptanceBenchmark {
             client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
-        try (var world = context.worldBuilder().adjustSettings(creator -> {
+        try (var cleanup = new AcceptanceCleanup(context, context.worldBuilder().adjustSettings(creator -> {
             var preset = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
                     .getOrThrow(NORMAL_TERRAIN ? WorldPresets.NORMAL : WorldPresets.AMPLIFIED);
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(preset));
@@ -88,8 +101,8 @@ final class AcceptanceBenchmark {
                         : WorldCreationUiState.SelectedGameMode.CREATIVE);
                 creator.setAllowCommands(true);
             }
-        }).create()) {
-            try {
+        }).create())) {
+            var world = cleanup.world();
                 String gameMode=SURVIVAL_ROUTE ? "survival" : CREATIVE_MODE ? "creative" : "spectator";
                 world.getServer().runCommand("gamemode "+gameMode+" @a");
                 MCVulkanRTClient.LOG.info("BENCHMARK_GAME_MODE: {}",gameMode);
@@ -97,6 +110,11 @@ final class AcceptanceBenchmark {
                 world.getServer().runCommand("gamerule minecraft:advance_time false");
                 world.getServer().runCommand("gamerule minecraft:advance_weather false");
                 world.getServer().runCommand("weather clear");
+                if (Boolean.getBoolean("mcvulkanrt.rainShadowsAcceptance")) {
+                    rainShadows(context, world);
+                    if (VISIBLE_ACCEPTANCE) holdForVisualInspection(context);
+                    return;
+                }
                 view(context, world, 0, 0, 135, "valley");
                 if(Boolean.getBoolean("mcvulkanrt.reloadRegression")) {
                     resourceReloadRegression(context);
@@ -108,6 +126,12 @@ final class AcceptanceBenchmark {
                     return;
                 }
                 measure(context,"stationary",Integer.getInteger("mcvulkanrt.benchmarkWidth",2560),Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),true);
+                if (Boolean.getBoolean("mcvulkanrt.cameraShakeOnly")) {
+                    measureCameraShake(context);
+                    if (VISIBLE_ACCEPTANCE && !Boolean.getBoolean("mcvulkanrt.closeAfterCameraShake"))
+                        holdForVisualInspection(context);
+                    return;
+                }
                 measureMotion(context,true);
                 if(Boolean.getBoolean("mcvulkanrt.cameraShakeTest")) measureCameraShake(context);
                 if(Boolean.getBoolean("mcvulkanrt.heightMotionTest")) measureHeightMotion(context);
@@ -117,13 +141,102 @@ final class AcceptanceBenchmark {
                         Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),
                         top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowWidth(),top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowHeight(),
                         top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
+        } finally {
+            if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
+            else System.setProperty("mcvulkanrt.disabled", previousDisabled);
+        }
+    }
+
+    private record AcceptanceCleanup(ClientGameTestContext context, TestSingleplayerContext world) implements AutoCloseable {
+        @Override public void close() {
+            if (!clientRunning()) return;
+            context.runOnClient(client -> FrameProbe.stopIfRunning());
+
+            var client = context.computeOnClient(instance -> instance);
+            var disconnected = client.submit(() -> client.disconnect(new TitleScreen(), false));
+            RealtimeWindow.run(Duration.ofMinutes(2), () -> disconnected.isDone() && !ThreadingImpl.isServerRunning);
+            disconnected.join();
+        }
+
+        private static boolean clientRunning() {
+            return ThreadingImpl.clientCanAcceptTasks && ThreadingImpl.isClientRunning;
+        }
+    }
+    private static void rainShadows(ClientGameTestContext context, TestSingleplayerContext world) {
+        world.getServer().runCommand("gamerule minecraft:send_command_feedback false");
+        world.getServer().runCommand("time set 8200");
+        world.getServer().runCommand("weather rain 100000");
+        world.getServer().runOnServer(server -> {
+            var level = server.overworld();
+            var player = server.getPlayerList().getPlayers().getFirst();
+            int x = player.blockPosition().getX(), z = player.blockPosition().getZ();
+            int y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + 22;
+            var surfaces = new net.minecraft.world.level.block.state.BlockState[] {
+                    Blocks.SAND.defaultBlockState(),
+                    Blocks.GRASS_BLOCK.defaultBlockState(),
+                    Blocks.POLISHED_DEEPSLATE.defaultBlockState(),
+                    Blocks.IRON_BLOCK.defaultBlockState(),
+                    Blocks.SMOOTH_STONE.defaultBlockState(),
+                    Blocks.PACKED_ICE.defaultBlockState()
+            };
+            // Each material continues under the same roof so rain exposure is the only layout change.
+            int stripWidth = 4;
+            int halfWidth = surfaces.length * stripWidth / 2;
+            for (int dz = -2; dz < 29; dz++) for (int dx = -halfWidth; dx < halfWidth; dx++) {
+                var floor = new BlockPos(x + dx, y, z + dz);
+                if (dx < -halfWidth + stripWidth) level.setBlockAndUpdate(floor.below(), Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(floor, surfaces[(dx + halfWidth) / stripWidth]);
+                if (dz >= 19) level.setBlockAndUpdate(floor.above(4), Blocks.STONE.defaultBlockState());
+            }
+            // Opaque blockers for the original day/night/overcast shadow comparison.
+            for (int height = 1; height <= 4; height++) {
+                level.setBlockAndUpdate(new BlockPos(x - 2, y + height, z + 11), Blocks.BIRCH_LOG.defaultBlockState());
+                level.setBlockAndUpdate(new BlockPos(x + 2, y + height, z + 11), Blocks.BIRCH_LOG.defaultBlockState());
+            }
+            // Keep the reflection target in the floor's mirror ray at this camera angle.
+            int[] reflectionTargets = {1, -6, -10, 6, 10};
+            for (int target : reflectionTargets) {
+                for (int dx = -1; dx <= 1; dx++) for (int height = 1; height <= 3; height++) {
+                    var stripe = dx == 0 || height == 2 ? Blocks.WOOL.white() : Blocks.WOOL.red();
+                    level.setBlockAndUpdate(new BlockPos(x + target + dx, y + height, z + 12), stripe.defaultBlockState());
+                }
+            }
+            player.teleportTo(level, x+.1, y+2.25, z+.5, Set.of(), 0, 23, true);
+        });
+        awaitStable(context, "rain-shadows", 3, 2400);
+        context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE && TerrainBridge.rainAmount() > .9f, 1200);
+        boolean trace = !VISIBLE_ACCEPTANCE && Boolean.getBoolean("mcvulkanrt.traceWetReflection");
+        captureRain(context, trace, "on", "shadow-overcast");
+        if (!VISIBLE_ACCEPTANCE && !Boolean.getBoolean("mcvulkanrt.debugSpecularPlane")) {
+            context.runOnClient(client -> top.ceroxe.mcvulkanrt.bridge.ShadowPresenter.omitSpecularForComparison(true));
+            try {
+                context.waitTicks(2);
+                captureRain(context, trace, "off", "shadow-overcast-without-specular");
             } finally {
-                context.runOnClient(client -> FrameProbe.stopIfRunning());
-                if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
-                else System.setProperty("mcvulkanrt.disabled", previousDisabled);
-                world.getServer().runOnServer(server->server.halt(false));
+                context.runOnClient(client -> top.ceroxe.mcvulkanrt.bridge.ShadowPresenter.omitSpecularForComparison(false));
             }
         }
+        if (trace) return;
+        world.getServer().runCommand("weather clear");
+        context.waitTicks(110);
+        context.takeScreenshot("shadow-sun");
+        world.getServer().runCommand("time set 16000");
+        context.waitTicks(40);
+        context.takeScreenshot("shadow-moon");
+        if(VISIBLE_ACCEPTANCE){
+            world.getServer().runCommand("time set 8200");
+            world.getServer().runCommand("weather rain 100000");
+            context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.ACTIVE && TerrainBridge.rainAmount() > .9f, 1200);
+        }
+    }
+
+    private static void captureRain(ClientGameTestContext context, boolean trace, String state, String screenshotName) {
+        if (trace) {
+            context.runOnClient(client -> ReflectionTrace.arm(state));
+            context.waitFor(client -> ReflectionTrace.captured(), 60);
+        }
+        Path screenshot = context.takeScreenshot(screenshotName);
+        if (trace) ReflectionTrace.screenshot(state, screenshot, OUTPUT);
     }
     private static void view(ClientGameTestContext context, TestSingleplayerContext world,
             int dx, int dz, float yaw, String name) {
@@ -220,6 +333,12 @@ final class AcceptanceBenchmark {
             client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
             motionTicks = 0;
             lastFlightJumpTick = -8;
+            walkGoalHeading = walkHeading = start.yaw();
+            walkJump = false;
+            walkX = start.x();
+            walkZ = start.z();
+            walkedBlocks = 0;
+            stillTicks = longestStillTicks = 0;
             motionRunning = true;
             FrameProbe.start(rt, true);
             MCVulkanRTClient.LOG.info("MOTION_START: rt={}, position={}, loadedChunks={}, scene={}",
@@ -238,7 +357,14 @@ final class AcceptanceBenchmark {
         int distance = (int)Math.round(Math.hypot(end.x() - start.x(), end.z() - start.z()));
         MCVulkanRTClient.LOG.info("MOTION_RESULT: rt={}, ticks={}, distanceBlocks={}, start={}, end={}, {}",
                 rt, motionTicks, distance, start, end, result.summary());
-        write("dynamic-motion-" + (rt ? "rt" : "native"), "start=" + start + ", end=" + end + ", distanceBlocks=" + distance, result);
+        if (SURVIVAL_ROUTE) {
+            MCVulkanRTClient.LOG.info("WALK_ROUTE: traveledBlocks={}, longestStillTicks={}", walkedBlocks, longestStillTicks);
+            if (walkedBlocks < motionTicks * .10 || distance < motionTicks * .05 || longestStillTicks >= 40)
+                throw new AssertionError("Walking route stalled: traveled=" + walkedBlocks + ", stationaryTicks=" + longestStillTicks);
+        }
+        write("dynamic-motion-" + (rt ? "rt" : "native"), "start=" + start + ", end=" + end
+                + ", distanceBlocks=" + distance + (SURVIVAL_ROUTE ? ", traveledBlocks=" + walkedBlocks
+                + ", longestStillTicks=" + longestStillTicks : ""), result);
         if (VISIBLE_MOTION) {
             var endImage = context.takeScreenshot("visible-motion-end");
             MCVulkanRTClient.LOG.info("Visible screenshot captured");
@@ -316,30 +442,54 @@ final class AcceptanceBenchmark {
     }
     private static void measureCameraShake(ClientGameTestContext context){
         context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE,600);
-        Position start=context.computeOnClient(AcceptanceBenchmark::position);
-        context.runOnClient(client->{
+        if (VISIBLE_ACCEPTANCE && FrameDeliveryProbe.FG_REQUESTED) {
+            context.runOnClient(client -> org.lwjgl.glfw.GLFW.glfwFocusWindow(client.getWindow().handle()));
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+            RealtimeWindow.run(java.time.Duration.ofSeconds(22),
+                    () -> FrameDeliveryProbe.isGenerating() || System.nanoTime() >= deadline);
+            if (!FrameDeliveryProbe.isGenerating()) {
+                MCVulkanRTClient.LOG.warn("CAMERA_SHAKE_SKIPPED: FG is not generating in the foreground");
+                return;
+            }
+        }
+        var start=context.computeOnClient(client->{
             stopMotion(client);client.player.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+            var sample = new ShakeStart(position(client), FrameDeliveryProbe.totals());
             shakeYaw=client.player.getYRot();shakeStarted=System.nanoTime();shaking=true;
             FrameProbe.start(true,true);
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.nameWindow("shake-rt");
             MCVulkanRTClient.LOG.info("CAMERA_SHAKE_START: seconds={}, stallRegression={}, yawAmplitude=135, yawHz=1.8, pitchCenter=15, pitchAmplitude=65, pitchHz=1.3, position={}",SHAKE_SECONDS,STALL_REGRESSION,position(client));
+            return sample;
         });
         try{RealtimeWindow.run(java.time.Duration.ofSeconds(45),()->!shaking);}
         finally{context.runOnClient(client->shaking=false);}
-        Position end=context.computeOnClient(AcceptanceBenchmark::position);
-        var result=context.computeOnClient(client->FrameProbe.stop());
-        write("camera-shake-rt","start="+start+", end="+end+", seconds="+SHAKE_SECONDS+", stallRegression="+STALL_REGRESSION+", yawAmplitude=135, yawHz=1.8, pitchAmplitude=65, pitchHz=1.3",result);
+        var end=context.computeOnClient(client -> new ShakeEnd(position(client), FrameDeliveryProbe.totals(), FrameProbe.stop()));
+        var result=end.frames();
+        if (FrameDeliveryProbe.FG_REQUESTED) {
+            long focused = end.delivery().focusedPresents() - start.delivery().focusedPresents();
+            long generated = end.delivery().generatedFrames() - start.delivery().generatedFrames();
+            boolean valid = focused >= result.frames() * .95 && generated >= result.frames() * .95;
+            MCVulkanRTClient.LOG.info("CAMERA_SHAKE_FG: focused={}, generated={}, rendered={}, valid={}",
+                    focused, generated, result.frames(), valid);
+        }
+        write("camera-shake-rt","start="+start.position()+", end="+end.position()+", seconds="+SHAKE_SECONDS+", stallRegression="+STALL_REGRESSION+", yawAmplitude=135, yawHz=1.8, pitchAmplitude=65, pitchHz=1.3",result);
         MCVulkanRTClient.LOG.info("CAMERA_SHAKE_RESULT: {}",result.summary());
         if(result.unexpectedFrames()!=0||result.fallbackFrames()!=0)throw new AssertionError("Unexpected state during shake: "+result.summary());
     }
+    private record ShakeStart(Position position, FrameDeliveryProbe.Totals delivery) {}
+    private record ShakeEnd(Position position, FrameDeliveryProbe.Totals delivery, FrameProbe.Result frames) {}
+
     private static void moveAndTurn(Minecraft client) {
         if (!motionRunning || client.player == null || client.level == null) return;
-        client.options.keyUp.setDown(true);
-        client.options.keySprint.setDown(true);
-        client.player.setYRot(client.player.getYRot() + .24f);
-        client.player.setXRot(SURVIVAL_ROUTE ? 15 : FAST_FLIGHT ? 25 : 38);
-        if (SURVIVAL_ROUTE) client.options.keyJump.setDown(client.player.horizontalCollision);
-        else if (creativeFlight()) {
+        if (SURVIVAL_ROUTE) {
+            steerGroundWalk(client);
+        } else {
+            client.options.keyUp.setDown(true);
+            client.options.keySprint.setDown(true);
+            client.player.setYRot(client.player.getYRot() + .24f);
+            client.player.setXRot(FAST_FLIGHT ? 25 : 38);
+        }
+        if (creativeFlight()) {
             // Let vanilla flight physics and normal movement packets own position.
             // Spectator's old post-tick setPos bypasses creative collision and can
             // provoke server corrections; it is not valid creative movement.
@@ -356,7 +506,7 @@ final class AcceptanceBenchmark {
             client.options.keyShift.setDown(client.player.getY() > targetY + 2);
             if (!client.player.getAbilities().flying)
                 throw new AssertionError("Creative flight stopped during the motion sample at tick " + motionTicks);
-        } else {
+        } else if (!SURVIVAL_ROUTE) {
             int x = Mth.floor(client.player.getX()), z = Mth.floor(client.player.getZ());
             double targetY = client.level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + (FAST_FLIGHT ? 40 : 16);
             double nextY = client.player.getY() + Math.clamp(targetY - client.player.getY(), -1.0, 1.0);
@@ -371,6 +521,65 @@ final class AcceptanceBenchmark {
         if (VISIBLE_MOTION && motionTicks % 5 == 0) MCVulkanRTClient.LOG.info(String.format(Locale.ROOT,
                 "自动巡航 %.1f/60s | XYZ %.1f %.1f %.1f | 朝向 %.1f°",
                 motionTicks / 20.0, client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot()));
+    }
+    private static void steerGroundWalk(Minecraft client) {
+        var player = client.player;
+        double moved = Math.hypot(player.getX() - walkX, player.getZ() - walkZ);
+        walkedBlocks += moved;
+        walkX = player.getX();
+        walkZ = player.getZ();
+        stillTicks = moved < .04 ? stillTicks + 1 : 0;
+        longestStillTicks = Math.max(longestStillTicks, stillTicks);
+        if (player.getAbilities().flying) throw new AssertionError("Ground walk started flying");
+
+        boolean canWalk = true;
+        float turn = Mth.wrapDegrees(walkHeading - player.getYRot());
+        if (player.onGround() && Math.abs(turn) <= 10) {
+            float desired = walkHeading + Mth.clamp(Mth.wrapDegrees(walkGoalHeading - walkHeading), -.75f, .75f);
+            canWalk = false;
+            for (float detour : WALK_DETOURS) {
+                float heading = Mth.wrapDegrees(desired + detour);
+                var lane = groundLane(client, heading);
+                if (lane != WalkLane.BLOCKED) {
+                    walkHeading = heading;
+                    walkJump = lane == WalkLane.STEP_UP;
+                    canWalk = true;
+                    break;
+                }
+            }
+        }
+        turn = Mth.wrapDegrees(walkHeading - player.getYRot());
+        player.setYRot(player.getYRot() + Mth.clamp(turn, -10, 10));
+        player.setXRot(15);
+        boolean forward = canWalk && Math.abs(turn) <= 10;
+        client.options.keyUp.setDown(forward);
+        client.options.keySprint.setDown(false);
+        client.options.keyJump.setDown(forward && player.onGround() && walkJump);
+    }
+
+    private enum WalkLane { BLOCKED, CLEAR, STEP_UP }
+
+    private static WalkLane groundLane(Minecraft client, float heading) {
+        var player = client.player;
+        var bounds = player.getBoundingBox();
+        double radians = Math.toRadians(heading);
+        double dx = -Math.sin(radians), dz = Math.cos(radians);
+        var lane = WalkLane.CLEAR;
+        for (int i = 1; i <= 3; i++) {
+            double distance = i * .45;
+            var ahead = bounds.move(dx * distance, lane == WalkLane.STEP_UP ? 1.01 : 0, dz * distance);
+            if (client.level.getBlockCollisions(player, ahead.deflate(.01)).iterator().hasNext()) {
+                if (i != 1 || client.level.getBlockCollisions(player, bounds.move(0, 1.01, 0).deflate(.01)).iterator().hasNext())
+                    return WalkLane.BLOCKED;
+                ahead = ahead.move(0, 1.01, 0);
+                if (client.level.getBlockCollisions(player, ahead.deflate(.01)).iterator().hasNext())
+                    return WalkLane.BLOCKED;
+                lane = WalkLane.STEP_UP;
+            }
+            if (!client.level.getBlockCollisions(player, ahead.move(0, -.55, 0)).iterator().hasNext())
+                return WalkLane.BLOCKED;
+        }
+        return lane;
     }
     private static void stopMotion(Minecraft client) {
         motionRunning = false;
@@ -468,7 +677,7 @@ final class AcceptanceBenchmark {
                 motionRunning,client.mouseHandler.isMouseGrabbed(),client.options.keyUp.isDown(),client.options.keySprint.isDown());
         });
         MCVulkanRTClient.LOG.info("MC_VISIBLE_INSPECTION_READY: releaseFile={}, samplesFinished={}, manualOnly={}",release,!MANUAL_ONLY,MANUAL_ONLY);
-        RealtimeWindow.run(java.time.Duration.ofHours(12),()->Files.exists(release));
+        RealtimeWindow.runManual(java.time.Duration.ofHours(12),()->Files.exists(release));
         MCVulkanRTClient.LOG.info("MC_VISIBLE_INSPECTION_FINISHED");
     }
 }

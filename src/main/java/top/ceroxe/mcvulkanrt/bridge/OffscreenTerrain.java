@@ -61,7 +61,7 @@ public final class OffscreenTerrain {
     private static long residentRevision;
     private static TerrainFrame.SceneDelta residentDelta;
     private static final IdentityHashMap<Entry,Boolean> residentDirty=new IdentityHashMap<>();
-    private static final java.util.Map<TerrainFrame.Location,TerrainFrame.Section> residentNodes=new java.util.LinkedHashMap<>();
+    private static final ResidentSections residentNodes=new ResidentSections();
     private static java.util.Map<TerrainFrame.Location,TerrainFrame.Section> previousFades=java.util.Map.of();
     private static List<TerrainFrame.Section> residentVisibleSections=List.of();
     private static int candidateMeshes;
@@ -344,6 +344,13 @@ public final class OffscreenTerrain {
         for(int i=0;i<visible.size();i++)if(previousCompileVisible[i]!=visible.get(i))return false;
         return true;
     }
+    static void waterBedSections(int x,int y,int z,java.util.List<RenderSection> result){
+        result.clear();
+        for(int sz=(z-24)>>4;sz<=(z+23)>>4;sz++)for(int sy=(y-32)>>4;sy<=(y+15)>>4;sy++)for(int sx=(x-24)>>4;sx<=(x+23)>>4;sx++){
+            var entry=nodes.get(SectionPos.asLong(sx,sy,sz));
+            if(entry!=null&&!entry.incomplete&&entry.mesh.hasRenderableLayers())result.add(entry.nativeSection);
+        }
+    }
     /** Stable all-direction scene. Consume native slot events instead of rescanning compiled geometry. */
     public static TerrainFrame residentFrame(long sequence,boolean complete,List<TerrainFrame.Section> visible){
         return new TerrainFrame(sequence,complete,residentSections(visible),residentDelta);
@@ -385,7 +392,7 @@ public final class OffscreenTerrain {
             if(!changed.isEmpty()||!removed.isEmpty()||residentDelta==null){
                 long before=residentRevision++;
                 residentDelta=new TerrainFrame.SceneDelta(residentOwner,residentRevision,before,List.copyOf(changed.values()),List.copyOf(removed));
-                residentVisibleSections=List.copyOf(residentNodes.values());
+                residentVisibleSections=residentNodes.snapshot();
             }
             selectionReady=false;receiverVolume=null;
             ComponentTiming.count("scene.residentNativeMeshes",residentVisibleSections.size());

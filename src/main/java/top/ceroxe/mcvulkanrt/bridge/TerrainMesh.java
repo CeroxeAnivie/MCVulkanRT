@@ -18,11 +18,20 @@ public final class TerrainMesh {
     private final byte[] vertices;
     private final float[] sharedPositions;
     private final int[] packedLight;
+    private float[] atlasCenters;
     private final int[] indices;
     private final int vertexStride;
     private final TerrainVertexFrames frames;
     /** Negative filter only: matching values always require an exact comparison. */
     public final int shadowFingerprint;
+    private TerrainRoughness roughness;
+    public TerrainRoughness roughness(){return roughness;}
+    private java.util.BitSet emissiveVertices;
+    public boolean emissiveVertex(int vertex){return emissiveVertices!=null&&emissiveVertices.get(vertex);}
+    public boolean hasEmissiveVertices(){return emissiveVertices!=null&&!emissiveVertices.isEmpty();}
+    public boolean sameSurfaceFlags(TerrainMesh other){return java.util.Objects.equals(emissiveVertices,other.emissiveVertices);}
+    public long surfaceMaterial(int vertex){return emissiveVertex(vertex)?TerrainSurfaceFlags.EMISSIVE_MATERIAL:1;}
+
     public final int vertexCount;
     public final boolean cutout;
     public final net.minecraft.client.renderer.chunk.ChunkSectionLayer layer;
@@ -82,19 +91,26 @@ public final class TerrainMesh {
     }
     /** One immutable position owner is shared by compilation and the admitted API asset. */
     public boolean sharesOpaquePositions(){return sharedPositions!=null;}
+    public boolean hasAtlasCenters(){return atlasCenters!=null;}
+    public float atlasCenterU(int quad){return atlasCenters[quad*2];}
+    public float atlasCenterV(int quad){return atlasCenters[quad*2+1];}
     public FloatBuffer shadowPositions(){return FloatBuffer.wrap(sharedPositions).asReadOnlyBuffer();}
     public float shadowLight(int vertex,int axis){return Math.clamp(((packedLight[vertex]>>>(axis*16))&65535)/240f,0f,1f);}
     public boolean sameOpaqueVertices(TerrainMesh other){
         return sharedPositions!=null&&other.sharedPositions!=null&&Arrays.equals(packedLight,other.packedLight)
-                &&MemorySegment.ofArray(sharedPositions).mismatch(MemorySegment.ofArray(other.sharedPositions))==-1;
+                &&MemorySegment.ofArray(sharedPositions).mismatch(MemorySegment.ofArray(other.sharedPositions))==-1
+                &&Arrays.equals(atlasCenters,other.atlasCenters);
     }
     public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials){
+        return shadowAsset(residentId,exportedIndices,materials,new float[0]);
+    }
+    public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials,float[] uv){
         if(sharedPositions==null)throw new IllegalStateException("Terrain positions are not canonical opaque storage");
         float[] light=new float[vertexCount*2];
         for(int vertex=0;vertex<vertexCount;vertex++){
             light[vertex*2]=shadowLight(vertex,0);light[vertex*2+1]=shadowLight(vertex,1);
         }
-        return frames.adoptMesh(residentId,sharedPositions,new float[0],light,new int[0],exportedIndices,materials);
+        return frames.adoptMesh(residentId,sharedPositions,uv,light,new int[0],exportedIndices,materials);
     }
 
     public static TerrainMesh copy(MeshData mesh, boolean cutout) {
@@ -111,11 +127,23 @@ public final class TerrainMesh {
         }
         ByteBuffer source = mesh.vertexBuffer().duplicate().order(ByteOrder.LITTLE_ENDIAN);
         if (source.remaining() != Math.multiplyExact(count, 28)) throw new IllegalArgumentException("Invalid vertex byte count");
+        int sourcePosition=source.position();
         // Raster retains the original BLOCK buffer. Opaque shadow casters need only xyz and the lightmap.
         int stride = layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID ? 16 : 28;
+        float[] atlasCenters=stride==16?new float[count/4*2]:null;
         byte[] vertices=stride==28?new byte[Math.multiplyExact(count,stride)]:null;
         float[] positions=stride==16?new float[Math.multiplyExact(count,3)]:null;
         int[] light=stride==16?new int[count]:null;
+        if(atlasCenters!=null)for(int quad=0;quad<count/4;quad++){
+            float u=0,v=0;
+            for(int corner=0;corner<4;corner++){
+                int offset=sourcePosition+(quad*4+corner)*28+16;
+                u+=source.getFloat(offset);v+=source.getFloat(offset+4);
+            }
+            atlasCenters[quad*2]=u*.25f;atlasCenters[quad*2+1]=v*.25f;
+        }
+        var roughness=mesh instanceof TerrainRoughness.Mesh tagged?tagged.mcvulkanrt$takeRoughness():null;
+        var opaqueRoughness=roughness!=null&&positions!=null?roughness.finish(source,count):null;
         if(vertices!=null)source.get(vertices);
         else {
             int base=source.position();
@@ -127,16 +155,27 @@ public final class TerrainMesh {
         }
         int[] indices = null;
         if (mesh.indexBuffer() != null) {
-            indices = new int[state.indexCount()];
+            boolean canonicalQuads = true;
             ByteBuffer ib = mesh.indexBuffer().duplicate().order(ByteOrder.nativeOrder());
-            for (int i = 0; i < indices.length; i++) {
-                indices[i] = state.indexType().bytes == 2 ? Short.toUnsignedInt(ib.getShort()) : ib.getInt();
-                if (indices[i] < 0 || indices[i] >= count) throw new IllegalArgumentException("Invalid terrain index");
+            for (int i = 0; i < state.indexCount(); i++) {
+                int index = state.indexType().bytes == 2 ? Short.toUnsignedInt(ib.getShort()) : ib.getInt();
+                if (index < 0 || index >= count) throw new IllegalArgumentException("Invalid terrain index");
+                if (index != i / 6 * 4 + QUAD_INDICES[i % 6]) canonicalQuads = false;
+            }
+            if (!canonicalQuads) {
+                indices = new int[state.indexCount()];
+                ib = mesh.indexBuffer().duplicate().order(ByteOrder.nativeOrder());
+                for (int i = 0; i < indices.length; i++)
+                    indices[i] = state.indexType().bytes == 2 ? Short.toUnsignedInt(ib.getShort()) : ib.getInt();
             }
         }
         var normals=mesh instanceof TerrainVertexFrames.Mesh normal?normal.mcvulkanrt$takeNormals():null;
-        return positions!=null?new TerrainMesh(positions,light,indices,count,normals)
+        var captured=positions!=null?new TerrainMesh(positions,light,indices,count,normals)
                 :new TerrainMesh(vertices,indices,count,layer,normals,stride);
+        captured.atlasCenters=atlasCenters;
+        captured.emissiveVertices=mesh instanceof TerrainSurfaceFlags.Mesh flags?flags.mcvulkanrt$takeEmissiveVertices():null;
+        captured.roughness=opaqueRoughness;
+        return captured;
     }
 
     public boolean sequentialQuads() { return indices == null; }
@@ -167,5 +206,5 @@ public final class TerrainMesh {
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+packedLight.length)*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes(); }
+    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+packedLight.length)*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
 }

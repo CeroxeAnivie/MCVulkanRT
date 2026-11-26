@@ -45,7 +45,7 @@ abstract class ManualWindowFocusMixin implements ManualWindowGeometry {
     @WrapMethod(method="onFramebufferResize")
     private void realFramebufferSize(long window,int newWidth,int newHeight,Operation<Void> original){
         original.call(window,newWidth,newHeight);
-        if(ManualInputControl.active()&&window==handle())mcvulkanrt$framebuffer(newWidth,newHeight);
+        if(ManualInputControl.active()&&window==handle())mcvulkanrt$framebuffer(newWidth,newHeight,false);
     }
 
     @WrapMethod(method="setMode")
@@ -59,13 +59,14 @@ abstract class ManualWindowFocusMixin implements ManualWindowGeometry {
             var a=stack.mallocInt(1);var b=stack.mallocInt(1);
             GLFW.glfwGetWindowPos(handle(),a,b);x=a.get(0);y=b.get(0);
             GLFW.glfwGetWindowSize(handle(),a,b);width=a.get(0);height=b.get(0);
-            GLFW.glfwGetFramebufferSize(handle(),a,b);mcvulkanrt$framebuffer(a.get(0),b.get(0));
+            // Fabric updates window fields and GUI without necessarily reconfiguring the presentation surface.
+            GLFW.glfwGetFramebufferSize(handle(),a,b);mcvulkanrt$framebuffer(a.get(0),b.get(0),true);
         }
     }
-    private void mcvulkanrt$framebuffer(int newWidth,int newHeight){
+    private void mcvulkanrt$framebuffer(int newWidth,int newHeight,boolean restore){
         if(newWidth==0||newHeight==0){minimized=true;return;}
         int effectiveHeight=isSoftScreen()?newHeight-1:newHeight;
-        if(framebufferWidth==newWidth&&framebufferHeight==effectiveHeight&&!minimized)return;
+        if(!restore&&framebufferWidth==newWidth&&framebufferHeight==effectiveHeight&&!minimized)return;
         framebufferWidth=newWidth;framebufferHeight=effectiveHeight;minimized=false;
         eventHandler.framebufferSizeChanged();
     }

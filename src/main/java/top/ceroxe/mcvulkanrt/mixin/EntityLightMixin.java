@@ -21,8 +21,9 @@ abstract class EntityLightMixin {
         EntityLightStates.capture(this, entity, partial, result.getReturnValue());
     }
     @Inject(method="extractShadow", at=@At("HEAD"), cancellable=true)
-    private void skipQueryShadow(EntityRenderState state, Minecraft client, Level level, CallbackInfo ci) {
-        if (EntityLightStates.queryActive()) {
+    private void skipVanillaGroundShadow(EntityRenderState state, Minecraft client, Level level, CallbackInfo ci) {
+        // Skip only vanilla's ground decal; RT uses submitted entity geometry instead.
+        if (EntityLightStates.replacesGroundShadow(level) || EntityLightStates.queryActive()) {
             state.shadowPieces.clear();
             state.shadowRadius = 0;
             ci.cancel();

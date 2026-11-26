@@ -28,7 +28,7 @@ final class AtlasSelection<T> {
     void add(Object source,T[] tiles){
         if(next==null||sources.containsKey(source))throw new IllegalStateException("Atlas source was not marked missing");
         var entry=new Entry<T>(source,tiles);sources.put(source,entry);added++;
-        for(var tile:tiles){var count=users.get(tile);users.put(tile,count==null?1:count+1);if(count==null)selected.add(tile);}
+        retain(tiles);
         append(entry);
     }
     private void changed(){
@@ -46,7 +46,7 @@ final class AtlasSelection<T> {
         changed();
         if(seen!=sources.size())for(var iterator=sources.values().iterator();iterator.hasNext();){
             var entry=iterator.next();if(entry.seen==frame)continue;
-            for(var tile:entry.tiles){int count=users.get(tile)-1;if(count==0){users.remove(tile);selected.remove(tile);}else users.put(tile,count);}
+            release(entry.tiles);
             iterator.remove();removed++;
         }
         order=next;next=null;
@@ -54,5 +54,8 @@ final class AtlasSelection<T> {
     int added(){return added;}
     int removed(){return removed;}
     boolean stableOrder(){return stableOrder;}
+    // Resident section ownership and per-frame feature ownership share the same tile counts.
+    void retain(T[] tiles){for(var tile:tiles){var count=users.get(tile);users.put(tile,count==null?1:count+1);if(count==null)selected.add(tile);}}
+    void release(T[] tiles){for(var tile:tiles){int count=users.get(tile)-1;if(count==0){users.remove(tile);selected.remove(tile);}else users.put(tile,count);}}
     void clear(){sources.clear();users.clear();selected.clear();order=List.of();next=null;cursor=seen=added=removed=0;}
 }

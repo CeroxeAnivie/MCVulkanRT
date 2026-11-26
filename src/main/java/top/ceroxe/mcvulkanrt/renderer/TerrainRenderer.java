@@ -33,11 +33,14 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private boolean reported,lightsDisabled,motionHadSources;
     private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE,motionAtlasRevision=Long.MIN_VALUE;
     private EnvironmentState lastEnvironment;
+    private NativeLightingPlan.Directional lastMoon;
+    private float lastRain;
     private ResourceData lastDynamic;
     private NativeLightingHostResponse lastResponse;
     private record Pending(TerrainFrame terrain,CameraFrame camera,RenderFrameRequest request,
         Future<NativeLightingDriver.Packet> future,long started,EnvironmentState environment,ResourceData dynamic,
-        boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response) {}
+        boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response,
+        NativeLightingPlan.Directional moon,float rain) {}
     public static RendererConfig configuration() {
         return RtxptRenderers.nativeLightingConfiguration().copyBuilder()
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L<<20,256L<<20,1280L<<20)).build();
@@ -54,8 +57,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disabled")){RenderStatus.disabled();return;}
         if(terrain.sections().isEmpty()){RenderStatus.waiting("等待地形网格");return;}
-        var featureFrame=FeatureGeometry.snapshot();
-        if(!featureFrame.complete()||!features.poll(featureFrame,camera,atlas)){RenderStatus.waiting("等待实体阴影几何");return;}
+        if(!features.poll(FeatureGeometry.snapshot(),camera,atlas))
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.incompleteCapture",1);
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}
         if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
         long started=System.nanoTime();
@@ -65,7 +68,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var transaction=SceneTransaction.builder(revision+1);
         boolean reset=atlasRevision!=atlas.generation();
         if(reset){transaction.resetScene();scene.reset();features.resetAssets();response=null;
-            transaction.upsert(MaterialAsset.builder(1).doubleSided(false).build());}
+            transaction.upsert(MaterialAsset.builder(1).doubleSided(false).roughness(SurfaceRoughness.UNSPECIFIED).build());
+            transaction.upsert(MaterialAsset.builder(TerrainSurfaceFlags.EMISSIVE_MATERIAL).baseColorRgba8(0xff000000)
+                .emissive(new Rgb(1,1,1)).doubleSided(false).build());}
         boolean changed=reset|atlas.publish(transaction);
         changed|=scene.synchronize(terrain,atlas,transaction);changed|=features.synchronize(transaction);
         if(changed){var mutation=transaction.build();driver.apply(mutation);revision=mutation.revision();}
@@ -73,7 +78,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var blocks=blockLights();var range=scene.lightRange();
         var dynamic=ClientDynamicLights.capture(range).finish(range);
         var environment=TerrainBridge.environment();
-        var requested=directPlan(width,height,environment,dynamic);
+        var moon=TerrainBridge.moonlight();
+        float rain=TerrainBridge.rainAmount();
+        var requested=directPlan(width,height,environment,moon,rain);
         var projection=ExactProjectionState.builder(width,height)
             .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
             .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
@@ -87,7 +94,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var publication=attributes(currentResponse);
         var future=driver.prepare(request,requested,publication,sources.blocks(blocks),sources.dynamic(dynamic),range,timeout);
         previousClock=clock;pending=new Pending(terrain,camera,request,future,started,environment,dynamic,
-            ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse);
+            ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,moon,rain);
     }
     private NativeLightingPublication attributes(NativeLightingHostResponse currentResponse){
         boolean responseChanged=currentResponse!=response;
@@ -109,16 +116,19 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         return lightData.getFirst();
     }
-    static NativeLightingPlan directPlan(int width,int height,EnvironmentState environment,ResourceData dynamic) {
-        var b=dynamic.bytes().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    static NativeLightingPlan directPlan(int width,int height,EnvironmentState environment,NativeLightingPlan.Directional moon,float rain) {
         var sun=new NativeLightingPlan.Directional(-environment.sunDirectionX(),-environment.sunDirectionY(),-environment.sunDirectionZ(),
                 environment.sunIntensity(),1,1,1);
-        NativeLightingPlan.Directional moon=b.getFloat(28)>0?new NativeLightingPlan.Directional(
-                b.getFloat(16),b.getFloat(20),b.getFloat(24),b.getFloat(28),.8f,.9f,1):null;
-        var style=new NativeLightingStyle(NativeLightingStyle.AdditionMode.HOST_RESPONSE_PARTIAL_SKY_V1,0,0,.55f,.18f,.8f,.9f,1,0,255,1);
-        return new NativeLightingPlan(width,height,java.util.Set.of(NativeLightingPlan.Signal.DIRECT_GAIN),0,6,0,style,sun,moon)
-                .withEncoding(NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8)
-                .withDirectAlphaMode(NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1);
+        var style=new NativeLightingStyle(Boolean.getBoolean("mcvulkanrt.legacyHostResponse")?NativeLightingStyle.AdditionMode.HOST_RESPONSE_PARTIAL_SKY_V1:NativeLightingStyle.AdditionMode.HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1,0,0,.55f,.18f,.8f,.9f,1,0,255,1);
+        var signals=java.util.EnumSet.of(NativeLightingPlan.Signal.DIRECT_GAIN);
+        if(SurfaceRoughness.ENABLED)signals.add(OptionalLightingSignals.DIRECTIONAL_SPECULAR);
+        if(ShadowPresenter.SUN_PENUMBRA)signals.add(OptionalLightingSignals.SUN_SHADOW_PENUMBRA);
+        return new NativeLightingPlan(width,height,signals,0,6,0,style,sun,moon)
+                .withEncoding(Boolean.getBoolean("mcvulkanrt.compactLightingGain")?NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8:NativeLightingPlan.Encoding.HDR_FLOAT16)
+                .withDirectAlphaMode(NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1)
+                .withSurfaceWetness(rain)
+                .withWetFilmRoughnessResponse(.55f,.72f,1.15f)
+                .withSunAngularRadius(.00465f + .025f * rain);
     }
 
     private static boolean compatibleShadowSky(EnvironmentState a,EnvironmentState b){
@@ -126,25 +136,35 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         double x=a.sunDirectionX()-b.sunDirectionX(),y=a.sunDirectionY()-b.sunDirectionY(),z=a.sunDirectionZ()-b.sunDirectionZ();
         return x*x+y*y+z*z<1e-6&&Math.abs(a.sunIntensity()-b.sunIntensity())<.01;
     }
+    private static boolean compatibleMoon(NativeLightingPlan.Directional a,NativeLightingPlan.Directional b){
+        if(a==null||b==null)return a==b;
+        float x=a.x()-b.x(),y=a.y()-b.y(),z=a.z()-b.z();
+        return x*x+y*y+z*z<1e-6f&&Math.abs(a.weight()-b.weight())<.01f;
+    }
     private void deliver(){
         var value=pending;pending=null;
         try {
             boolean compatible=compatibleShadowSky(value.environment(),lastEnvironment)
+                &&compatibleMoon(value.moon(),lastMoon)&&Math.abs(value.rain()-lastRain)<.01f
                 &&motionLightRevision==value.lightRevision()&&motionSourceRevision==value.sourceRevision()
                 &&motionAtlasRevision==value.atlasRevision()&&lastResponse==value.response()
                 &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
             presenter.frameCamera(value.camera(),compatible);
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             var packet=driver.complete(value.future());revision=packet.request().minimumSceneRevision();
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceWait",deliveryStarted);
+            long presentStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             boolean presented;
             try(var lease=packet.lease()){
                 features.submitted(packet.request().primitiveBatch());
                 presented=presenter.present(lease);
             }
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceComposite",presentStarted);
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceDelivery",deliveryStarted);
             if(!presented){RenderStatus.waiting("等待窗口颜色附件就绪");return;}
             deliveredFrames++;tracedFrames++;
             lastEnvironment=value.environment();lastDynamic=value.dynamic();lastResponse=value.response();
+            lastMoon=value.moon();lastRain=value.rain();
             motionLightRevision=value.lightRevision();motionSourceRevision=value.sourceRevision();
             motionAtlasRevision=value.atlasRevision();motionHadSources=value.movingSources();
             RenderStatus.active(scene.size(),(System.nanoTime()-value.started())/1e6);
@@ -165,6 +185,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         scene.reset();sources.reset();
         revision=sequence=attributeGeneration=0;atlasRevision=lightRevision=-1;lightData=List.of();response=null;previousClock=null;
         lastEnvironment=null;lastDynamic=null;lastResponse=null;
+        lastMoon=null;lastRain=0;
         motionLightRevision=motionSourceRevision=motionAtlasRevision=Long.MIN_VALUE;motionHadSources=false;lightsDisabled=false;reported=false;
         if(failure instanceof RuntimeException e)throw e;
         if(failure instanceof Error e)throw e;

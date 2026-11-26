@@ -1,10 +1,12 @@
 # V4 人工与隐藏窗口验收（API 8.0.0）
 
-先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录，不覆盖历史证据。构建与 GPU 测试串行，进程树上限 10 GiB。
+先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录保存日志和验收证据，不覆盖历史证据；客户端实例目录从用户级环境变量 `MCVULKANRT_ACCEPTANCE_DIRECTORY` 读取，并校验其中的 26.2-RT-TEST 版本文件。构建与 GPU 测试串行，进程树上限 10 GiB。
 
-- HiddenCombinedStress：隐藏窗口混合压测；约 600 tick，把高速创造飞行、持续区块加载、路线急转和高频摇头合在同一段测量中。沿用种子 20261025、视距 12、模拟 5、RT 除数 3。短时压测用于集中暴露热点，不能代替长时间游玩或人工画质验收。
+- HiddenCombinedStress：隐藏窗口混合压测。默认在种子 20261025、视距 12、模拟 5、RT 除数 3 下持续飞行 600 tick，每 tick 水平前进 6 格。相机独立快速转动，路线用已加载区块的高度提前避障。报告累计位移、净位移、穿越区块和实际速度。`-LegacyCombinedStress` 可复测旧路线。
+- WindowedCombinedStress：同一混合路线在前台运行，用于 FG 开关对照。启动时传 `-ShowWindow`，保持前台直到采样结束。FG 和 Reflex 默认关闭。做 FG 对照时，两组使用相同的 `-FrameDeliveryProbe`，开 FG 的组额外传 `-EnableFrameGeneration` 和 `-FrameGenerationSdk`。
 - HiddenFastFlight：隐藏窗口；NORMAL 种子 20261025，原生创造飞行，视距 12、模拟 5、时间 9000、晴天冻结。默认 2560×1600，1.0.1 起 RT 除数 3，可用 `-ShadowScale 2` 显式复测历史精度。
-- WindowedManual：可见窗口。采样后停止自动移动，释放测试输入，交还键鼠。H 显隐 HUD；看完直接关窗口，也可创建该轮 inspection-finished 文件结束。
+- HiddenRainShadows：在隐藏窗口生成雨天、晴天和夜间截图。需要单看反射信号时，准备阶段加 `-DebugSpecularPlane`。
+- WindowedManual：人工验收用，默认 1600×900。采样后停止自动移动并交还键鼠。H 显隐 HUD。创建本轮 `inspection-finished` 文件可结束验收。
 - LightingCorrectness：隐藏窗口光照检查。
 
 准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/rtxpt 8.0.0。
@@ -19,7 +21,7 @@
 
 代理等本机设置由调用进程提供，不写入仓库。
 
-只有用户明确要求“人眼验收”才启动可见窗口。快飞、摇头、光照正确性和鼠标坐标回归一律隐藏运行。
+人眼验收和 FG 前台对照使用可见窗口。其余快飞、摇头、光照正确性和鼠标坐标回归在隐藏窗口运行。
 
 启动器在开跑前保存三次 GPU 占用采样至 `gpu-before.csv` 和 `reference-policy.json`。任一次占用大于10%，或无法读取占用，则本轮标为 `internal-work-only`，继续追踪内部工作量与正确性，延迟和 FPS 绝对值不作性能参考。三次均不超过10%才具备性能参考资格；这不保证其他负载完全一致。不能用测试过程中的高 GPU 占用代替开跑前采样。
 
