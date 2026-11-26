@@ -11,9 +11,13 @@ uniform sampler2D DepthSampler;
 in vec2 texCoord;
 out vec4 fragColor;
 vec3 decodeGain(vec3 encoded) {
+#if FLOAT_GAIN
+    return encoded;
+#else
     vec3 code=encoded*255.0;
     if(all(lessThanEqual(code,vec3(128.0)))) return code/128.0;
     return mix(code/128.0,exp2((code-128.0)*(log2(255.0)/127.0)),greaterThan(code,vec3(128.0)));
+#endif
 }
 float depthAt(ivec2 p,ivec2 size) {
     vec2 uv=(vec2(clamp(p,ivec2(0),size-1))+.5)/vec2(size);

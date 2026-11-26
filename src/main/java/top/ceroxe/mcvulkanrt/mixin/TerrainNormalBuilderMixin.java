@@ -12,10 +12,26 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
+import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 
 /** MC/Indigo already pass the final normal here, but BLOCK's fast writer discards it. */
 @Mixin(BufferBuilder.class)
-abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder {
+abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder, top.ceroxe.mcvulkanrt.bridge.TerrainSurfaceFlags.Writer,TerrainRoughness.Writer {
+    @Unique private TerrainRoughness.Capture mcvulkanrt$roughness;
+    @Override public boolean mcvulkanrt$capturesRoughness(){return mcvulkanrt$terrainCapture;}
+    @Override public void mcvulkanrt$roughnessQuad(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite){
+        if(!mcvulkanrt$terrainCapture)return;
+        var contents=sprite.contents();
+        byte kind=((TerrainRoughness.Sprite)(Object)contents).mcvulkanrt$roughnessKind();
+        if(kind==0)return;
+        if(mcvulkanrt$roughness==null)mcvulkanrt$roughness=new TerrainRoughness.Capture();
+        mcvulkanrt$roughness.add(vertices,contents.name(),kind==2);
+    }
+    @Unique private java.util.BitSet mcvulkanrt$emissive;
+    @Override public void mcvulkanrt$emissiveVertices(int first,int count){
+        if(mcvulkanrt$emissive==null)mcvulkanrt$emissive=new java.util.BitSet();
+        mcvulkanrt$emissive.set(first,first+count);
+    }
     @Shadow private int vertices;
     @Shadow @Final private boolean blockFormat;
     @Unique private boolean mcvulkanrt$terrainCapture;
@@ -36,9 +52,12 @@ abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder 
     }
     @Inject(method="build",at=@At("RETURN"))
     private void attach(CallbackInfoReturnable<MeshData> cir){
-        if(mcvulkanrt$normals==null)return;
         var mesh=cir.getReturnValue();
-        if(mesh!=null)((TerrainVertexFrames.Mesh)mesh).mcvulkanrt$normals(mcvulkanrt$normals);
-        mcvulkanrt$normals=null;
+        if(mesh!=null){
+            if(mcvulkanrt$normals!=null)((TerrainVertexFrames.Mesh)mesh).mcvulkanrt$normals(mcvulkanrt$normals);
+            if(mcvulkanrt$emissive!=null)((top.ceroxe.mcvulkanrt.bridge.TerrainSurfaceFlags.Mesh)mesh).mcvulkanrt$emissiveVertices(mcvulkanrt$emissive);
+            if(mcvulkanrt$roughness!=null)((TerrainRoughness.Mesh)mesh).mcvulkanrt$roughness(mcvulkanrt$roughness);
+        }
+        mcvulkanrt$normals=null;mcvulkanrt$emissive=null;mcvulkanrt$roughness=null;
     }
 }

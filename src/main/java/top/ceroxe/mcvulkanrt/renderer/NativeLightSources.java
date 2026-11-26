@@ -45,7 +45,7 @@ final class NativeLightSources {
                             sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false);
                     byVertex.put(vertex,sources[i]);
                 }
-                section=new SectionSources(packed,rgb,sources,byVertex);
+                section=new SectionSources(packed,rgb,patches(packed,rgb,sources),byVertex);
             }
             blockSectionScratch.put(key,section);Collections.addAll(result,section.sources());
         }
@@ -56,6 +56,27 @@ final class NativeLightSources {
         if(!same)blocks=List.copyOf(result);
         previousBlocks=data;return blocks;
     }
+    // Merge only filled, same-height rectangles of lava blocks. L1 attenuation to the union
+    // of touching boxes equals their maximum unoccluded field. Limit the shadow footprint
+    // to four blocks per side so a single occluder cannot shadow an entire lake.
+    private static SparseLightSource[] patches(int[] packed,int[] rgb,SparseLightSource[] sources){
+        int[] slots=null;
+        for(int i=0;i<rgb.length;i++)if((rgb[i]&top.ceroxe.mcvulkanrt.lighting.BlockLightIndex.LAVA_PATCH)!=0){
+            if(slots==null)slots=new int[4096]; slots[packed[i]&4095]=i+1;
+        }
+        if(slots==null)return sources;
+        var out=new ArrayList<SparseLightSource>();
+        for(int i=0;i<sources.length;i++)if((rgb[i]&top.ceroxe.mcvulkanrt.lighting.BlockLightIndex.LAVA_PATCH)==0)out.add(sources[i]);
+        for(int cell=0;cell<slots.length;cell++)if(slots[cell]!=0){
+            int i=slots[cell]-1,w=1,d=1;
+            while(w<4&&(cell&15)+w<16&&same(slots[cell+w],i,packed,rgb))w++;
+            depth:while(d<4&&(cell>>>8)+d<16){for(int x=0;x<w;x++)if(!same(slots[cell+256*d+x],i,packed,rgb))break depth; d++;}
+            for(int z=0;z<d;z++)Arrays.fill(slots,cell+256*z,cell+256*z+w,0);
+            var q=sources[i];out.add(w==1&&d==1?q:new SparseLightSource(q.id(),q.shape(),q.x()+(w-1)*.5,q.y(),q.z()+(d-1)*.5,w*.5f,.5f,d*.5f,0,-1,0,q.red(),q.green(),q.blue(),q.intensity(),q.range(),1,1,-1,q.composition(),q.group(),true,q.layer(),q.attenuation(),q.visibility()));
+        }
+        return out.toArray(SparseLightSource[]::new);
+    }
+    private static boolean same(int slot,int i,int[] packed,int[] rgb){return slot!=0&&rgb[slot-1]==rgb[i]&&(packed[slot-1]>>>12)==(packed[i]>>>12);}
     List<SparseLightSource> dynamic(ResourceData data){
         if(data==previousDynamic)return dynamic;
         var b=bytes(data);var result=new ArrayList<SparseLightSource>();int buckets=b.getInt(4)+1;

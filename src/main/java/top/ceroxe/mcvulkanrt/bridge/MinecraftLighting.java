@@ -13,9 +13,12 @@ public final class MinecraftLighting {
     // Version word 1 means one packed RGBA8 word per native texel. The zero header is the startup fallback.
     private static volatile ResourceData data = new ResourceData(ByteBuffer.allocate(16));
     private static volatile top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse;
+    private static volatile float skyFactor = 1f;
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
+    public static float skyFactor(){return skyFactor;}
     private MinecraftLighting() {}
     public static void capture(LightmapRenderState state) {
+        skyFactor=Math.clamp(state.skyFactor,0f,1f);
         if (!state.needsUpdate) {
             if(ComponentTiming.ENABLED)ComponentTiming.count("lightmap.nativeClean",1);
             return;

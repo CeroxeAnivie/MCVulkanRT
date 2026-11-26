@@ -6,10 +6,18 @@
     "BenchmarkFrameMixin",
     "CombinedStressFrameMixin",
     "BenchmarkShadowPassTimingMixin",
+    "ReflectionTransferMixin",
+    "ReflectionCompositeMixin",
+    "LiquidPassTimingMixin",
+    "LiquidDrawTimingMixin",
+    "LiquidBufferTimingMixin",
     "ThreadingAccessor",
+    "AnisotropyOptionMixin",
+    "ManualServerClockAccessor",
     "HiddenTestWindowMixin",
     "ManualInputMixin",
-    "ManualWindowFocusMixin"
+    "ManualWindowFocusMixin",
+    "ManualInspectionShutdownMixin"
   ],
   "injectors": {
     "defaultRequire": 1

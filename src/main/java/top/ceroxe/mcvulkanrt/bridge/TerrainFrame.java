@@ -5,7 +5,7 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 
 public record TerrainFrame(long sequence,boolean complete,List<Section> sections,SceneDelta sceneDelta){
     public TerrainFrame(long sequence,boolean complete,List<Section> sections){this(sequence,complete,sections,null);}
-    public TerrainFrame{sections=List.copyOf(sections);}
+    public TerrainFrame{if(!(sections instanceof ResidentSections.Snapshot))sections=List.copyOf(sections);}
     public record Section(TerrainMesh mesh,int x,int y,int z,float visibility){
         public Location location(){return new Location(x,y,z,mesh.layer);}
     }

@@ -1,25 +1,47 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','HiddenFastFlight','WindowedManual','LightingCorrectness')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
     [ValidateRange(2,32)][int]$RenderDistance=12,
     [ValidateRange(1,5)][int]$ShadowScale=3,
     [string]$JvmHost='',
+    [string]$RtxptRuntime='',
     [string]$GradleExecutable='',
     [string]$InitScript='',
+    [string]$FrameDeliveryProbe='',
+    [string]$FrameGenerationSdk='',
+    [switch]$EnableFrameGeneration,
+    [switch]$RainShadows,
+    [switch]$DebugSpecularPlane,
+    [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
+if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
+if($Suite -eq 'WindowedManual'){
+    if(!$PSBoundParameters.ContainsKey('Width')){$Width=1600}
+    if(!$PSBoundParameters.ContainsKey('Height')){$Height=900}
+}
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$Suite.ToLowerInvariant()+'-'+$stamp)}
 $descriptor=Join-Path $output 'launch.json'
-$runDirectory=Join-Path $output 'client'
+$runDirectory=$env:MCVULKANRT_ACCEPTANCE_DIRECTORY
+if(!$runDirectory){throw 'Set the user-level MCVULKANRT_ACCEPTANCE_DIRECTORY to the HMCL 26.2-RT-TEST instance directory'}
+$runDirectory=[IO.Path]::GetFullPath($runDirectory)
 $reports=Join-Path $output 'benchmark'
 $release=Join-Path $output 'inspection-finished'
+if(!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathType Leaf) -or
+   !(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.jar') -PathType Leaf)){
+    throw "The configured Minecraft acceptance instance is missing its 26.2-RT-TEST profile: $runDirectory"
+}
+if(!$JvmHost -and $RtxptRuntime){
+    $JvmHost=Join-Path ([IO.Path]::GetFullPath($RtxptRuntime,$repo)) 'rtrenderer_jvm_host.exe'
+}
 if(!$JvmHost){$JvmHost=$env:RTR_JVM_HOST}
 if(!$JvmHost){
     $hostRoot=Join-Path $env:LOCALAPPDATA 'RTRendererAPI/RTXPT'
@@ -34,15 +56,37 @@ $arguments=@('--offline','--no-daemon','--no-parallel','--max-workers=1','--cons
     "-PacceptanceLaunchDescriptor=$descriptor","-PacceptanceJvmHost=$JvmHost","-PbenchmarkWidth=$Width","-PbenchmarkHeight=$Height",
     "-PbenchmarkRenderDistance=$RenderDistance","-PshadowScale=$ShadowScale")
 if($InitScript){$arguments+=@('-I',[IO.Path]::GetFullPath($InitScript,$repo))}
+if($LegacyCombinedStress){
+    if($Suite -notin @('HiddenCombinedStress','WindowedCombinedStress')){throw 'Legacy route requires a combined stress suite'}
+    $arguments+='-PlegacyCombinedStress'
+}
+if($EnableFrameGeneration){
+    if($Suite -notin @('WindowedCombinedStress','WindowedManual') -or !$FrameDeliveryProbe -or !$FrameGenerationSdk){
+        throw 'Frame generation requires a visible suite, a FrameDeliveryProbe DLL and a Streamline SDK'
+    }
+    $arguments+='-PframeGeneration'
+}
+if($FrameDeliveryProbe){$arguments+='-PframeDeliveryProbe='+[IO.Path]::GetFullPath($FrameDeliveryProbe,$repo)}
+if($FrameGenerationSdk){$arguments+='-PframeGenerationSdk='+[IO.Path]::GetFullPath($FrameGenerationSdk,$repo)}
 switch($Suite){
     'HiddenCombinedStress' {$arguments+=@('-PcombinedStress','-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
+    'WindowedCombinedStress' {$arguments+=@('-PcombinedStress','-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark')}
     'HiddenFastFlight' {$arguments+=@('-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
+    'HiddenRainShadows' {$arguments+=@('-PrainShadowsAcceptance','-PnormalTerrain')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
 }
+if($RainShadows){
+    if($Suite -ne 'WindowedManual'){throw 'RainShadows requires WindowedManual'}
+    $arguments+=@('-PmanualAcceptanceOnly','-PrainShadowsAcceptance')
+}
+if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
+if($RtxptRuntime){
+    $arguments+='-PacceptanceRtxptRuntime='+[IO.Path]::GetFullPath($RtxptRuntime,$repo)
+}
 $plan=[ordered]@{schema=1;suite=$Suite;descriptor=$descriptor;directory=$output;runDirectory=$runDirectory;
     reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;shadowScale=$ShadowScale;
-    windowVisible=$Suite -eq 'WindowedManual';clientStarted=$false;gradleArguments=$arguments}
+    windowVisible=$visible;clientStarted=$false;gradleArguments=$arguments}
 if($PlanOnly){[pscustomobject]$plan;return}
 if(Test-Path -LiteralPath $output){throw 'Use a fresh OutputDirectory; results are never overwritten'}
 New-Item -ItemType Directory -Path $output|Out-Null
@@ -55,4 +99,11 @@ $buildArguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-Acceptan
 & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $buildArguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds 900
 if($LASTEXITCODE -ne 0){throw "Acceptance preparation failed: exit=$LASTEXITCODE"}
 if(!(Test-Path -LiteralPath $descriptor -PathType Leaf)){throw 'No native launch descriptor was produced'}
+$optionsPath=Join-Path $runDirectory 'options.txt'
+$optionsLines=if(Test-Path -LiteralPath $optionsPath -PathType Leaf){[IO.File]::ReadAllLines($optionsPath,[Text.Encoding]::UTF8)}else{@()}
+$anisotropyEntries=@($optionsLines|Where-Object {$_ -match '^maxAnisotropyBit:'})
+$anisotropyValue=1
+if($anisotropyEntries.Count -gt 0 -and $anisotropyEntries[-1] -match '^maxAnisotropyBit:([1-3])$'){$anisotropyValue=[int]$Matches[1]}
+$optionsLines=@($optionsLines|Where-Object {$_ -notmatch '^maxAnisotropyBit:'})+"maxAnisotropyBit:$anisotropyValue"
+[IO.File]::WriteAllLines($optionsPath,[string[]]$optionsLines,[Text.UTF8Encoding]::new($false))
 Write-Output "ACCEPTANCE_PREPARED suite=$Suite clientStarted=false descriptor=$descriptor"

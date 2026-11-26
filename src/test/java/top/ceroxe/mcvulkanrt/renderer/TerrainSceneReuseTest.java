@@ -2,11 +2,15 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import org.junit.jupiter.api.Test;
+import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
+import top.ceroxe.rt.renderer.api.MeshAsset;
+import top.ceroxe.rt.renderer.api.SceneTransaction;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainSceneReuseTest {
@@ -102,6 +106,37 @@ class TerrainSceneReuseTest {
         assertFalse(scene.synchronize(new top.ceroxe.mcvulkanrt.bridge.TerrainFrame(2,true,java.util.List.of(next.section(16,32,48,1))),null,second));
         assertFalse(second.build().hasChanges());assertSame(next,((java.lang.ref.Reference<?>)sourceField.get(node)).get());
     }
+    @Test void vacatedSolidSlotPublishesNewGeometryAndPoseWithoutRemovingInstance() throws Exception {
+        var owner=new Object();var scene=new RetainedTerrainScene();
+        var old=mesh(vertices(),false).section(16,32,48,1);
+        var first=SceneTransaction.builder(1);
+        assertTrue(scene.synchronize(new TerrainFrame(1,true,List.of(old),
+            new TerrainFrame.SceneDelta(owner,1,0,List.of(old),List.of())),null,first));
+        var initial=first.build().upserts().instances().getFirst();
+
+        var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
+        bytes.putFloat(0,-1f);
+        var next=mesh(bytes.array(),false).section(-64,48,80,.5f);
+        var second=SceneTransaction.builder(2);
+        assertTrue(scene.synchronize(new TerrainFrame(2,true,List.of(next),
+            new TerrainFrame.SceneDelta(owner,2,1,List.of(next),List.of(old.location()))),null,second));
+        var moved=second.build();var instance=moved.upserts().instances().getFirst();
+        assertEquals(initial.id(),instance.id());
+        assertEquals(initial.meshAssetId(),instance.meshAssetId());
+        assertEquals(-64f,instance.transform().elements().get(3));
+        assertEquals(48f,instance.transform().elements().get(7));
+        assertEquals(80f,instance.transform().elements().get(11));
+        assertEquals(-1f,moved.upserts().meshes().getFirst().positions().get(0));
+        assertFalse(moved.removals().instanceIds().hasRemaining());
+        assertEquals(1,scene.attributes().size());
+        assertEquals(1,scene.size());
+
+        var last=SceneTransaction.builder(3);
+        assertTrue(scene.synchronize(new TerrainFrame(3,true,List.of(),
+            new TerrainFrame.SceneDelta(owner,3,2,List.of(),List.of(next.location()))),null,last));
+        assertEquals(initial.id(),last.build().removals().instanceIds().get());
+        assertEquals(0,scene.size());
+    }
     @Test void fingerprintRejectsChangesButClampedLightAndOmittedColorStayEquivalent() throws Exception {
         var first=mesh(vertices(),false);var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
         bytes.putInt(12,0x01020304);bytes.putFloat(16,.731f);
@@ -111,6 +146,18 @@ class TerrainSceneReuseTest {
         bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);bytes.putShort(26,(short)32767);
         var clamped=mesh(bytes.array(),false);assertEquals(first.shadowFingerprint,clamped.shadowFingerprint);
         assertTrue(MeshConverter.sameShadowAssetInputs(MeshConverter.convert(first,null),clamped,null));
+    }
+    @Test void sharedOpaqueLegacyMeshWithoutAtlasCentersReusesExportedMaterialOne() throws Exception {
+        var positions=new float[]{0,0,0,1,0,0,1,1,0,0,1,0};
+        var light=new int[]{128|(240<<16),128|(240<<16),128|(240<<16),128|(240<<16)};
+        var constructor=TerrainMesh.class.getDeclaredConstructor(float[].class,int[].class,int[].class,int.class,TerrainVertexFrames.Capture.class);
+        constructor.setAccessible(true);
+        var next=constructor.newInstance(positions,light,null,4,null);
+        assertFalse(next.hasAtlasCenters());
+        var asset=MeshAsset.adoptImmutableArrays(7,positions,new float[0],new float[0],
+                new float[]{128/240f,1,128/240f,1,128/240f,1,128/240f,1},new int[0],
+                new int[]{0,1,2,2,3,0},new long[]{1,1});
+        assertTrue(MeshConverter.sameShadowAssetInputs(asset,next,null));
     }
     @Test void canonicalArraySharingPreservesIndependentMeshesAndCustomIndices() throws Exception {
         var first=mesh(vertices(),false);var changed=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);changed.putFloat(0,-9);

@@ -17,7 +17,9 @@ final class FeatureScene {
     private record Selected(FeatureGeometry.Part part,AffineTransform transform){}
     private static final class Image {
         final Object texture,gpu;final long revision;int width=1,height=1;byte[] rgba;boolean ready;
+        Image previousReady;
         Image(Object texture,Object gpu,long revision){this.texture=texture;this.gpu=gpu;this.revision=revision;}
+        Image usable(){return ready?this:previousReady;}
     }
     private record Material(long id,Image image){}
     private static final class Geometry {
@@ -58,7 +60,9 @@ final class FeatureScene {
         var light=TerrainBridge.environment();
         var sun=new ShadowCasterVolume.Direction(-light.sunDirectionX(),-light.sunDirectionY(),-light.sunDirectionZ(),light.sunIntensity()>0);
         var moon=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.shadowMoon();
-        boolean ready=frame.complete();selected.clear();atlasParts.clear();Set<Identifier> seen=new HashSet<>();
+        selected.clear();atlasParts.clear();
+        if(!frame.complete())return false;
+        Set<Identifier> seen=new HashSet<>();
         for(var part:frame.parts()){
             if((part.visibilityMask()&2)==0)continue;
             var transform=part.transform();
@@ -66,17 +70,30 @@ final class FeatureScene {
             var box=FeatureBounds.transform(bounds.computeIfAbsent(part.vertices(),FeatureBounds::local),transform);
             if(frustum!=null&&!frustum.mayCast(box,sun,moon)){culled++;continue;}
             if(!OffscreenTerrain.mayCast(box[0],box[1],box[2],box[3],box[4],box[5])){culled++;continue;}
-            selected.add(new Selected(part,transform));
             var key=part.material().texture();
-            if(atlas!=null&&atlas.contains(key)){atlasParts.add(part);continue;}
-            if(!seen.add(key))continue;
-            var texture=key==null?null:Minecraft.getInstance().getTextureManager().getTexture(key);
-            Object gpu=texture==null?null:texture.getTexture();
-            long revision=texture instanceof DynamicTextureRevision dynamic?dynamic.mcvulkanrt$revision():0;
+            if(atlas!=null&&atlas.contains(key)){
+                atlasParts.add(part);selected.add(new Selected(part,transform));continue;
+            }
             var image=images.get(key);
-            if(image==null||image.texture!=texture||image.gpu!=gpu||image.revision!=revision){image=new Image(texture,gpu,revision);images.put(key,image);read(key,image);}
-            ready&=image.ready;
-        }images.keySet().retainAll(seen);return ready;
+            if(seen.add(key)){
+                var texture=key==null?null:Minecraft.getInstance().getTextureManager().getTexture(key);
+                Object gpu=texture==null?null:texture.getTexture();
+                long revision=texture instanceof DynamicTextureRevision dynamic?dynamic.mcvulkanrt$revision():0;
+                boolean sameTexture=image!=null&&image.texture==texture&&image.gpu==gpu;
+                if(!sameTexture||(image.ready&&image.revision!=revision)){
+                    var next=new Image(texture,gpu,revision);
+                    if(sameTexture)next.previousReady=image;
+                    images.put(key,next);read(key,next);image=next;
+                    if(image.ready)image.previousReady=null;
+                }
+            }
+            // A fresh GPU-only texture can miss one or more frames. Defer just its casters.
+            if(image.usable()!=null)selected.add(new Selected(part,transform));
+            else top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.castersAwaitingAlpha",1);
+        }
+        // Keep outstanding reads even if the caster leaves the frustum before its fence signals.
+        images.entrySet().removeIf(entry->entry.getValue().ready&&!seen.contains(entry.getKey()));
+        return true;
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.selectTextures",started);}
     }
     private void read(Identifier key,Image image){
@@ -92,7 +109,7 @@ final class FeatureScene {
         image.width=texture.getWidth(0);image.height=texture.getHeight(0);int size=Math.multiplyExact(Math.multiplyExact(image.width,image.height),4);
         var buffer=RenderSystem.getDevice().createBuffer(()->"MCVulkanRT caster alpha",GpuBuffer.USAGE_MAP_READ|GpuBuffer.USAGE_COPY_DST,size);
         try{RenderSystem.getDevice().createCommandEncoder().copyTextureToBuffer(texture,buffer,0,()->{
-            try(buffer;var mapped=buffer.map(true,false)){if(images.get(key)!=image)return;image.rgba=new byte[size];mapped.data().duplicate().get(image.rgba);image.ready=true;}
+            try(buffer;var mapped=buffer.map(true,false)){if(images.get(key)!=image)return;image.rgba=new byte[size];mapped.data().duplicate().get(image.rgba);image.ready=true;image.previousReady=null;}
         },0);}catch(RuntimeException failure){buffer.close();throw failure;}
     }
     private static byte[] rgba(NativeImage image){
@@ -104,7 +121,8 @@ final class FeatureScene {
         try {
         boolean changed=false;int index=0;epoch++;usedEntries.clear();Set<FeatureGeometry.Material> usedMaterials=new HashSet<>();
         for(var selectedPart:selected){
-            var part=selectedPart.part;var source=part.material();usedMaterials.add(source);var image=images.get(source.texture());
+            var part=selectedPart.part;var source=part.material();usedMaterials.add(source);var cached=images.get(source.texture());
+            var image=cached==null?null:cached.usable();
             boolean atlasTexture=atlas!=null&&atlas.contains(source.texture());
             if(!atlasTexture&&(image==null||!image.ready))throw new IllegalStateException("Incomplete caster image");
             var material=materials.get(source);
@@ -112,7 +130,8 @@ final class FeatureScene {
                 if(material==null){material=new Material(MATERIAL_BASE+nextMaterial++,null);materials.put(source,material);}
             }else if(material==null||material.image!=image){
                 long id=material==null?MATERIAL_BASE+nextMaterial++:material.id;
-                var builder=MaterialAsset.builder(id).doubleSided(source.doubleSided()).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f);
+                var builder=MaterialAsset.builder(id).doubleSided(source.doubleSided()).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f)
+                    .roughness(SurfaceRoughness.fallback(source.texture()));
                 if(image.rgba!=null){transaction.upsert(TextureAsset.builder(id,image.width,image.height).pixelsRgba8(image.rgba).colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).build());builder.baseColorTextureId(id);}
                 transaction.upsert(builder.build());material=new Material(id,image);materials.put(source,material);changed=true;
             }

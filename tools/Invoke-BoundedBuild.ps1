@@ -77,6 +77,13 @@ public static class RendererBoundedBuild {
         public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
         public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
     }
+    [StructLayout(LayoutKind.Sequential)] struct ProcessMemoryCountersEx2 {
+        public uint Size, PageFaults;
+        public UIntPtr PeakWorkingSet, WorkingSet, PeakPagedPool, PagedPool, PeakNonpagedPool, NonpagedPool;
+        public UIntPtr PagefileUsage, PeakPagefileUsage, PrivateUsage, PrivateWorkingSet, SharedCommit;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inheritHandle, int id);
+    [DllImport("kernel32.dll")] static extern bool K32GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCountersEx2 counters, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -130,9 +137,19 @@ public static class RendererBoundedBuild {
                 try {
                     using (var process = Process.GetProcessById((int)id)) {
                         process.Refresh();
-                        output.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1:F3},{2},{3},{4},{5},{6}",
+                        string privateWorkingSet = "";
+                        IntPtr handle = OpenProcess(0x1000, false, (int)id); // PROCESS_QUERY_LIMITED_INFORMATION
+                        if (handle != IntPtr.Zero) {
+                            try {
+                                var counters = new ProcessMemoryCountersEx2();
+                                counters.Size = (uint)Marshal.SizeOf(typeof(ProcessMemoryCountersEx2));
+                                if (K32GetProcessMemoryInfo(handle, ref counters, counters.Size))
+                                    privateWorkingSet = counters.PrivateWorkingSet.ToUInt64().ToString(CultureInfo.InvariantCulture);
+                            } finally { CloseHandle(handle); }
+                        }
+                        output.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1:F3},{2},{3},{4},{5},{6},{7}",
                             utc, seconds, id, process.ProcessName, process.PrivateMemorySize64,
-                            process.WorkingSet64, limits.PeakJobMemory.ToUInt64()));
+                            process.WorkingSet64, limits.PeakJobMemory.ToUInt64(), privateWorkingSet));
                     }
                 } catch (Exception failure) when (failure is ArgumentException || failure is InvalidOperationException || failure is Win32Exception) { }
             }
@@ -152,7 +169,7 @@ public static class RendererBoundedBuild {
         try {
             if (!string.IsNullOrEmpty(memoryLogPath)) {
                 memoryLog = new StreamWriter(memoryLogPath, false, new UTF8Encoding(false));
-                memoryLog.WriteLine("utc,elapsed_seconds,process_id,name,private_bytes,working_set_bytes,job_peak_commit_bytes");
+                memoryLog.WriteLine("utc,elapsed_seconds,process_id,name,private_bytes,working_set_bytes,job_peak_commit_bytes,private_working_set_bytes");
             }
             if (!SetInformationJobObject(job, 9, ref limits, size)) throw new Win32Exception();
             var command = new StringBuilder(Quote(executable));
@@ -179,7 +196,8 @@ public static class RendererBoundedBuild {
             var timer = Stopwatch.StartNew();
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception();
             bool timedOut = false;
-            while (WaitForSingleObject(process.Process, 1000) == 258) {
+            uint sampleIntervalMs = memoryLog == null ? 1000u : 250u;
+            while (WaitForSingleObject(process.Process, sampleIntervalMs) == 258) {
                 SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds);
                 if (timeoutSeconds > 0 && timer.Elapsed.TotalSeconds >= timeoutSeconds) {
                     timedOut = true;

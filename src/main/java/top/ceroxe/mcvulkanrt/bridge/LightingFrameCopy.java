@@ -19,7 +19,7 @@ import static org.lwjgl.opengl.EXTSemaphoreWin32.GL_HANDLE_TYPE_D3D12_FENCE_EXT;
 import static org.lwjgl.opengl.EXTSemaphoreWin32.GL_D3D12_FENCE_VALUE_EXT;
 import static org.lwjgl.opengl.EXTSemaphoreWin32.glImportSemaphoreWin32HandleEXT;
 
-/** D3D12 -> GL compact direct-light handoff. Borrowed handles remain owned by the API. */
+/** D3D12 -> GL direct-light handoff. Borrowed handles remain owned by the API. */
 final class LightingFrameCopy implements AutoCloseable {
     private record Key(long generation,long fence,List<LightingFrameLease.Plane> planes) {}
     private record Completion(Imported imported,LightingFrameLease lease,long value) {}
@@ -50,13 +50,14 @@ final class LightingFrameCopy implements AutoCloseable {
     private void owner() {
         if(Thread.currentThread()!=owner || closed) throw new IllegalStateException("Lighting imports require their live GL owner thread");
     }
-    void copy(LightingFrameLease lease,int gain) {
+    void copy(LightingFrameLease lease,int gain) {copy(lease,gain,0,0);}
+    void copy(LightingFrameLease lease,int gain,int specular,int penumbra) {
         owner();
         try(lease) {
             var frame=lease.frame();
             if(frame.adapterLuid()!=adapter) throw new IllegalStateException("RTXPT and Minecraft must use the same GPU adapter");
-            if(frame.encoding()!=NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8 || frame.planes().size()!=1)
-                throw new IllegalStateException("Expected one compact native-response direct-light plane");
+            if(frame.encoding()!=NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8&&frame.encoding()!=NativeLightingPlan.Encoding.HDR_FLOAT16)
+                throw new IllegalStateException("Expected native-response direct lighting");
             var key=new Key(frame.generation(),frame.fenceHandle(),frame.planes());
             var imported=imports.get(key);
             if(imported==null) {
@@ -75,6 +76,14 @@ final class LightingFrameCopy implements AutoCloseable {
             pendingCompletions.addLast(completion);
             try {
                 glCopyImageSubData(imported.gain,GL_TEXTURE_2D,0,0,0,0,gain,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
+                if(specular!=0){
+                    if(imported.specular==0)throw new IllegalArgumentException("Missing directional specular plane");
+                    glCopyImageSubData(imported.specular,GL_TEXTURE_2D,0,0,0,0,specular,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
+                }
+                if(penumbra!=0){
+                    if(imported.penumbra==0)throw new IllegalArgumentException("Missing sun shadow penumbra plane");
+                    glCopyImageSubData(imported.penumbra,GL_TEXTURE_2D,0,0,0,0,penumbra,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
+                }
                 check("Lighting plane copy");
             } finally {
                 complete(completion);
@@ -97,21 +106,27 @@ final class LightingFrameCopy implements AutoCloseable {
     }
     private static final class Imported implements AutoCloseable {
         final int semaphore=glGenSemaphoresEXT();
-        final int[] textures=new int[1],memory=new int[1],layouts={GL_LAYOUT_GENERAL_EXT};
-        int gain;
+        final int[] textures,memory,layouts;
+        int gain,specular,penumbra;
         Imported(LightingFrameLease.Frame frame) {
+            textures=new int[frame.planes().size()];memory=new int[textures.length];layouts=new int[textures.length];
+            java.util.Arrays.fill(layouts,GL_LAYOUT_GENERAL_EXT);
             try {
                 glImportSemaphoreWin32HandleEXT(semaphore,GL_HANDLE_TYPE_D3D12_FENCE_EXT,frame.fenceHandle());
-                for(int i=0;i<1;i++) {
+                for(int i=0;i<textures.length;i++) {
                     var plane=frame.planes().get(i);
-                    if(plane.format()!=LightingFrameLease.Format.RGBA8_UNORM || plane.memoryHandle()==0
-                            || plane.allocationBytes()<(long)frame.width()*frame.height()*4)
-                        throw new IllegalArgumentException("Invalid compact shared lighting allocation");
+                    boolean floating=plane.signal()!=NativeLightingPlan.Signal.DIRECT_GAIN||frame.encoding()==NativeLightingPlan.Encoding.HDR_FLOAT16;
+                    var expected=floating?LightingFrameLease.Format.RGBA16_FLOAT:LightingFrameLease.Format.RGBA8_UNORM;
+                    if(plane.format()!=expected || plane.memoryHandle()==0
+                            || plane.allocationBytes()<(long)frame.width()*frame.height()*(floating?8:4))
+                        throw new IllegalArgumentException("Invalid shared lighting allocation");
                     memory[i]=glCreateMemoryObjectsEXT();glMemoryObjectParameteriEXT(memory[i],GL_DEDICATED_MEMORY_OBJECT_EXT,GL_TRUE);
                     glImportMemoryWin32HandleEXT(memory[i],plane.allocationBytes(),GL_HANDLE_TYPE_D3D12_RESOURCE_EXT,plane.memoryHandle());
                     textures[i]=glCreateTextures(GL_TEXTURE_2D);
-                    glTextureStorageMem2DEXT(textures[i],1,GL_RGBA8,frame.width(),frame.height(),memory[i],0);
+                    glTextureStorageMem2DEXT(textures[i],1,floating?GL_RGBA16F:GL_RGBA8,frame.width(),frame.height(),memory[i],0);
                     if(plane.signal()==NativeLightingPlan.Signal.DIRECT_GAIN && gain==0) gain=textures[i];
+                    else if(plane.signal()==OptionalLightingSignals.DIRECTIONAL_SPECULAR && specular==0) specular=textures[i];
+                    else if(plane.signal()==OptionalLightingSignals.SUN_SHADOW_PENUMBRA && penumbra==0) penumbra=textures[i];
                     else throw new IllegalArgumentException("Missing or duplicate lighting plane");
                 }
                 if(gain==0) throw new IllegalArgumentException("Direct gain is required");

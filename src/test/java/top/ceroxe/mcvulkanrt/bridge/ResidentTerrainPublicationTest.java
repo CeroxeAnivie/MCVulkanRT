@@ -22,8 +22,8 @@ class ResidentTerrainPublicationTest {
         var ctor=entryType.getDeclaredConstructor(RenderSection.class);ctor.setAccessible(true);
         var a=ctor.newInstance(new Object[]{null});var b=ctor.newInstance(new Object[]{null});
         var dirty=(Map<Object,Boolean>)field(t,"residentDirty").get(null);
-        var nodes=(Map<TerrainFrame.Location,TerrainFrame.Section>)field(t,"residentNodes").get(null);
-        assertTrue(dirty.isEmpty());assertTrue(nodes.isEmpty());
+        var nodes=(ResidentSections)field(t,"residentNodes").get(null);
+        assertTrue(dirty.isEmpty());assertTrue(nodes.snapshot().isEmpty());
         var saved=new HashMap<String,Object>();
         for(var name:List.of("residentOwner","residentRevision","residentDelta","residentVisibleSections","previousFades"))saved.put(name,field(t,name).get(null));
         var one=mesh();var two=mesh();field(entryType,"meshes").set(a,new TerrainMesh[]{one});field(entryType,"meshes").set(b,new TerrainMesh[]{two});
@@ -35,6 +35,7 @@ class ResidentTerrainPublicationTest {
             field(entryType,"x").setInt(a,16);field(entryType,"x").setInt(b,0);dirty.put(a,true);dirty.put(b,true);
             var swap=OffscreenTerrain.residentFrame(3,true,List.of());assertEquals(2,swap.sections().size());assertTrue(swap.sceneDelta().removals().isEmpty());
             assertSame(two,nodes.get(new TerrainFrame.Location(0,0,0,ChunkSectionLayer.SOLID)).mesh());
+            assertTrue(first.sections().stream().anyMatch(s->s.x()==0&&s.mesh()==one));
             var faded=OffscreenTerrain.residentFrame(4,true,List.of(one.section(16,0,0,.25f)));
             assertEquals(1,faded.sceneDelta().upserts().size());assertEquals(.25f,faded.sceneDelta().upserts().getFirst().visibility());
             var restored=OffscreenTerrain.residentFrame(5,true,List.of());assertEquals(2,restored.sections().size());

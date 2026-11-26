@@ -7,6 +7,9 @@
     "TerrainSelectionMixin",
     "ProjectionMixin",
     "FrameTimingsMixin",
+    "FrameDeliveryMixin",
+    "FrameGenerationCaptureMixin",
+    "FramePacingMixin",
     "TextureAtlasAccessor",
     "TextureAtlasReloadMixin",
     "BlockEmissionMixin",
@@ -58,10 +61,16 @@
     "ComponentTimingProbeMixin",
     "LightmapCaptureMixin",
     "TerrainNormalBuilderMixin",
+    "IndigoTerrainRoughnessMixin",
     "TerrainSectionCompilerMixin",
     "TerrainNormalMeshMixin",
     "DynamicTextureMixin",
-    "TerrainCompileResultsMixin"
+    "TerrainCompileResultsMixin",
+    "FluidBoundaryMixin",
+    "LiquidFogMixin",
+    "LiquidPassMixin",
+    "LiquidOverlayMixin",
+    "StagedBufferReuseMixin"
   ],
   "injectors": {
     "defaultRequire": 1

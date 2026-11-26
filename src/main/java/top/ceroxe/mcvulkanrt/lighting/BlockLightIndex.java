@@ -9,6 +9,8 @@ import java.util.Map;
 
 /** Sparse, client-owned native block emitters. No whitelist and no nearest-N truncation. */
 public final class BlockLightIndex {
+    // Bit 24 is host-only metadata in the packed color word, never a color channel.
+    public static final int LAVA_PATCH=1<<24;
     public static final int MAGIC = 0x4d434c32;
     private final Map<Section, Short2IntOpenHashMap> sections = new HashMap<>();
     private long revision;
@@ -40,7 +42,7 @@ public final class BlockLightIndex {
         var data = sections.get(key);
         short local = (short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8));
         int previous = data == null ? 0 : data.get(local);
-        int next = level == 0 ? 0 : level | ((rgb & 0xffffff) << 4);
+        int next = level == 0 ? 0 : level | ((rgb & (0xffffff|LAVA_PATCH)) << 4);
         if (previous == next) return;
         if (data == null) { data = new Short2IntOpenHashMap(); sections.put(key, data); }
         if (level == 0) { data.remove(local); sources--; if (data.isEmpty()) sections.remove(key); }
@@ -53,6 +55,11 @@ public final class BlockLightIndex {
     }
     public void replaceSection(int x, int y, int z, byte[] levels, int[] colors) {
         var key = new Section(x, y, z);
+        if(levels==null){
+            var previous=sections.remove(key);
+            if(previous!=null){sources-=previous.size();revision++;}
+            return;
+        }
         var next = new Short2IntOpenHashMap();
         if (levels != null) {
             if (levels.length != 4096) throw new IllegalArgumentException("Section must contain 4096 levels");
@@ -60,7 +67,7 @@ public final class BlockLightIndex {
             for (int i = 0; i < levels.length; i++) {
                 int level = levels[i];
                 if (level < 0 || level > 15) throw new IllegalArgumentException("Native emission must be 0..15");
-                if (level != 0) next.put((short)i, level | (((colors == null ? 0xffffff : colors[i]) & 0xffffff)<<4));
+                if (level != 0) next.put((short)i, level | (((colors == null ? 0xffffff : colors[i]) & (0xffffff|LAVA_PATCH))<<4));
             }
         }
         var previous = sections.get(key);

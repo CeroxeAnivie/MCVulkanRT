@@ -1,7 +1,8 @@
 <# Launch the exact Loom-prepared client only after the build JVMs exit. #>
 param(
     [Parameter(Mandatory=$true)][string]$Descriptor,
-    [Parameter(Mandatory=$true)][string]$LogPath
+    [Parameter(Mandatory=$true)][string]$LogPath,
+    [switch]$CheckOnly
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -16,6 +17,16 @@ if((Get-FileHash -LiteralPath $launch.host -Algorithm SHA256).Hash.ToLowerInvari
 if(!$launch.main -or !(Test-Path -LiteralPath $launch.directory -PathType Container)){throw 'Incomplete prepared launch'}
 if(@($launch.vm).Count -gt 4096 -or @($launch.program).Count -gt 4096 -or @($launch.classpath).Count -eq 0){throw 'Invalid prepared argument count'}
 foreach($path in $launch.classpath){if(!(Test-Path -LiteralPath $path)){throw 'A prepared classpath entry is missing'}}
+if($launch.main -eq 'net.fabricmc.devlaunchinjector.Main'){
+    $prefix='-Dfabric.dli.config='
+    $config=@($launch.vm | Where-Object { $_.StartsWith($prefix,[StringComparison]::Ordinal) })
+    if($config.Count -ne 1){throw 'The prepared client needs exactly one Fabric dev-launch config'}
+    $configPath=[IO.Path]::GetFullPath($config[0].Substring($prefix.Length),$launch.directory)
+    if(!(Test-Path -LiteralPath $configPath -PathType Leaf) -or !(Get-Content -LiteralPath $configPath -Raw -Encoding UTF8)){
+        throw "The prepared Fabric dev-launch config is missing or empty: $configPath"
+    }
+}
+if($CheckOnly){return}
 # Inherit the calling shell, applying only explicitly configured task overrides.
 foreach($key in @(Get-ChildItem Env: | Where-Object Name -like 'RTR_JVM_*' | Select-Object -ExpandProperty Name)){
     [Environment]::SetEnvironmentVariable($key,$null,'Process')

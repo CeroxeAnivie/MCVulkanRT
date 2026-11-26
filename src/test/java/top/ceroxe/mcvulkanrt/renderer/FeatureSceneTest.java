@@ -36,6 +36,18 @@ class FeatureSceneTest {
         assertEquals(1,update(scene,1,part(geometry(),null,0)).upserts().meshes().size());
         assertFalse(update(scene,2,part(geometry(),null,0)).hasChanges());scene.close();
     }
+    @Test void incompleteCaptureDoesNotRepublishStaleCastersAndNextFrameRecovers(){
+        var scene=new FeatureScene();var caster=part(geometry(),new Object(),0);
+        update(scene,1,caster);
+        assertFalse(scene.poll(new FeatureGeometry.Frame(0,0,0,List.of(caster),false)));
+        var removal=SceneTransaction.builder(2);
+        assertTrue(scene.synchronize(removal));
+        assertEquals(1,removal.build().removals().meshIds().remaining());
+        assertTrue(scene.primitives().isEmpty());
+        assertEquals(1,update(scene,3,caster).upserts().meshes().size());
+        assertEquals(1,scene.primitives().size());
+        scene.close();
+    }
     private static FeatureVertices deformed(){
         var old=geometry();var positions=old.positions().clone();positions[0]=.125f;
         return new FeatureVertices(positions,old.uv(),old.light(),old.normals(),old.colors(),old.indices());

@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -12,21 +13,31 @@ import java.util.Set;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.impl.client.gametest.threading.ThreadingImpl;
 import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.Vec3;
+import org.lwjgl.glfw.GLFW;
 import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
+import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** Test-only continuous streaming/camera stress. Shared unchanged by API 5 and API 8 runs. */
 public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final int TICKS = Integer.getInteger("mcvulkanrt.stressTicks", 600);
     private static final int LEG_TICKS = 60;
+    private static final boolean LEGACY_ROUTE = Boolean.getBoolean("mcvulkanrt.legacyCombinedStress");
+    private static final double STEP_BLOCKS = 6;
+    private static final int[] STREAM_HEADINGS = {0, 35, 0, -35};
     private static final boolean RT_ENABLED = !Boolean.getBoolean("mcvulkanrt.stressNoRt");
     private static final float SPEED = Float.parseFloat(System.getProperty("mcvulkanrt.stressFlyingSpeed", ".18"));
     private static final int[] HEADINGS = {135, 45, 135, 225, 135, 45, 135, 225};
@@ -41,8 +52,11 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static volatile boolean running, finished;
     private static long started, lastFrame, tracedBefore, reusedBefore;
     private static int tick, count, hardTurns, pauseTicks, jumpEdgeTick;
+    private static int movingTicks, collisionTicks;
     private static double previousX, previousZ, distance, startX, startZ, minimumY;
+    private static Instant sampleStartedUtc, sampleEndedUtc;
     private static Window window;
+    private static FrameDeliveryProbe.Totals deliveryStart, deliveryEnd;
     private static final SlowFrame slowFrame = new SlowFrame();
 
     @jdk.jfr.Name("mcvulkanrt.CombinedStressWindow")
@@ -58,7 +72,10 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
     static final class RoutePoint extends jdk.jfr.Event {
         int tick, leg, heading, chunks; boolean paused; double x, y, z, distance;
     }
-    static { ClientTickEvents.START_CLIENT_TICK.register(CombinedStressBenchmark::move); }
+    static {
+        if (LEGACY_ROUTE) ClientTickEvents.START_CLIENT_TICK.register(CombinedStressBenchmark::move);
+        else ClientTickEvents.END_CLIENT_TICK.register(CombinedStressBenchmark::move);
+    }
 
     @Override public void runTest(ClientGameTestContext context) { run(context); }
 
@@ -67,6 +84,9 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             throw new IllegalArgumentException("Stress duration/speed outside the supported test range");
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!RT_ENABLED));
         if (!RT_ENABLED) RenderStatus.disabled();
+        boolean foreground = Boolean.getBoolean("mcvulkanrt.visibleAcceptance");
+        if (FrameDeliveryProbe.FG_REQUESTED && !foreground)
+            throw new IllegalArgumentException("Frame generation stress requires a foreground window");
         int width = Integer.getInteger("mcvulkanrt.benchmarkWidth", 2560);
         int height = Integer.getInteger("mcvulkanrt.benchmarkHeight", 1494);
         int rd = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12);
@@ -83,16 +103,23 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
             client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
-            if (org.lwjgl.glfw.GLFW.glfwGetWindowAttrib(client.getWindow().handle(), org.lwjgl.glfw.GLFW.GLFW_VISIBLE) != 0)
+            if (foreground) {
+                GLFW.glfwShowWindow(client.getWindow().handle());
+                GLFW.glfwFocusWindow(client.getWindow().handle());
+                client.getWindow().setTitle("MCVulkanRT | Streaming stress (FG "
+                        + (FrameDeliveryProbe.FG_REQUESTED ? "On" : "Off") + ")");
+            } else if (GLFW.glfwGetWindowAttrib(client.getWindow().handle(), GLFW.GLFW_VISIBLE) != 0) {
                 throw new AssertionError("Combined automatic stress window must remain hidden");
+            }
         });
-        try (var world = context.worldBuilder().adjustSettings(creator -> {
+        var world = context.worldBuilder().adjustSettings(creator -> {
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(creator.getSettings().worldgenLoadContext()
                     .lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.NORMAL)));
             creator.setSeed("20261025");
             creator.setGameMode(WorldCreationUiState.SelectedGameMode.CREATIVE);
             creator.setAllowCommands(true);
-        }).create()) {
+        }).create();
+        try (WorldCleanup cleanup = () -> disconnectAfterSampling(context)) {
             world.getServer().runCommand("gamemode creative @a");
             world.getServer().runCommand("time set 9000");
             world.getServer().runCommand("gamerule minecraft:advance_time false");
@@ -100,7 +127,8 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             world.getServer().runCommand("weather clear");
             world.getServer().runOnServer(server -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
-                int x = player.blockPosition().getX(), z = player.blockPosition().getZ();
+                int x = LEGACY_ROUTE ? player.blockPosition().getX() : 0;
+                int z = LEGACY_ROUTE ? player.blockPosition().getZ() : 112;
                 var level = server.overworld();
                 level.getChunk(x >> 4, z >> 4);
                 double y = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) + 64;
@@ -117,35 +145,97 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                         || RenderStatus.current().mode() != (RT_ENABLED ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED)) stableSince[0] = System.nanoTime();
                 return System.nanoTime() - stableSince[0] >= 3_000_000_000L;
             }, 3600);
+            if (foreground) context.runOnClient(client -> GLFW.glfwFocusWindow(client.getWindow().handle()));
+            if (FrameDeliveryProbe.FG_REQUESTED) {
+                long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+                RealtimeWindow.run(Duration.ofSeconds(22),
+                        () -> FrameDeliveryProbe.isGenerating() || System.nanoTime() >= until);
+                if (!FrameDeliveryProbe.isGenerating())
+                    throw new AssertionError("No foreground FG output before stress sample");
+            }
             context.runOnClient(client -> {
                 client.player.getAbilities().setFlyingSpeed(SPEED);
                 tick = count = hardTurns = pauseTicks = 0;
+                movingTicks = collisionTicks = 0;
+                releaseKeys(client);
+                client.player.setDeltaMovement(Vec3.ZERO);
                 jumpEdgeTick = -100;
                 distance = 0; visited.clear();
                 startX = previousX = client.player.getX(); startZ = previousZ = client.player.getZ();
                 minimumY = client.player.getY() - 24;
                 tracedBefore = RT_ENABLED ? TerrainRenderer.tracedFrames() : 0; reusedBefore = RT_ENABLED ? TerrainRenderer.reusedFrames() : 0;
                 finished = false; lastFrame = 0; started = System.nanoTime();
+                sampleStartedUtc = Instant.now();
+                if (top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.ENABLED)
+                    top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.reset();
+                ComponentTiming.beginWindow(RT_ENABLED, true);
+                ComponentTiming.nameWindow("combined-stress");
+                deliveryStart = FrameDeliveryProbe.totals();
                 window = new Window(); window.begin(); running = true;
-                MCVulkanRTClient.LOG.info("COMBINED_STRESS_START: ticks={}, speed={}, legTicks={}, pauseTicksPerLeg=5, yawAmplitude=135, yawHz=3.2, pitchHz=2.7, snapEverySeconds=.75, extent={}x{}, RD={}, heapMiB={}, seed=20261025, initialChunks={}, x={}, y={}, z={}",
-                        TICKS, SPEED, LEG_TICKS, width, height, rd, Runtime.getRuntime().maxMemory()/1048576,
+                MCVulkanRTClient.LOG.info("COMBINED_STRESS_START: route={}, ticks={}, blocksPerTick={}, legacyFlyingSpeed={}, legTicks={}, pauseTicksPerLeg={}, yawAmplitude=135, yawHz=3.2, pitchHz=2.7, snapEverySeconds=.75, extent={}x{}, RD={}, heapMiB={}, seed=20261025, initialChunks={}, x={}, y={}, z={}",
+                        routeName(), TICKS, LEGACY_ROUTE ? null : STEP_BLOCKS, LEGACY_ROUTE ? SPEED : null,
+                        LEG_TICKS, LEGACY_ROUTE ? 5 : 0, width, height, rd, Runtime.getRuntime().maxMemory()/1048576,
                         client.level.getChunkSource().getLoadedChunksCount(), client.player.getX(), client.player.getY(), client.player.getZ());
             });
             try { RealtimeWindow.run(Duration.ofSeconds(TICKS / 20 + 120), () -> finished); }
-            finally { context.runOnClient(client -> { running = false; releaseKeys(client); }); }
+            finally { context.runOnClient(client -> {
+                deliveryEnd = FrameDeliveryProbe.totals();
+                sampleEndedUtc = Instant.now();
+                running = false;
+                releaseKeys(client);
+                ComponentTiming.endWindow(count);
+            }); }
             context.runOnClient(client -> { try { save(client, width, height, rd); } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); } });
-        } catch (RuntimeException | Error failure) { throw failure; }
-        finally { running = false; }
+        } finally { running = false; }
+    }
+
+    private static void disconnectAfterSampling(ClientGameTestContext context) {
+        var client = context.computeOnClient(instance -> instance);
+        // Submit from the test thread so the client queues the disconnect instead of running it inline.
+        var disconnected = client.submit(() -> client.disconnect(new TitleScreen(), false));
+        RealtimeWindow.run(Duration.ofMinutes(2), () -> {
+            if (!disconnected.isDone()) return false;
+            disconnected.join();
+            return !ThreadingImpl.isServerRunning;
+        });
+    }
+
+    @FunctionalInterface
+    private interface WorldCleanup extends AutoCloseable {
+        @Override void close();
     }
 
     private static void move(Minecraft client) {
         if (!running || client.player == null || client.level == null) return;
         double x = client.player.getX(), z = client.player.getZ();
-        distance += Math.hypot(x - previousX, z - previousZ); previousX = x; previousZ = z;
+        double step = Math.hypot(x - previousX, z - previousZ);
+        distance += step; previousX = x; previousZ = z;
+        if (step >= STEP_BLOCKS * .9) movingTicks++;
         visited.add(((long)client.player.chunkPosition().x() & 0xffffffffL) | ((long)client.player.chunkPosition().z() << 32));
         if (tick >= TICKS) { finished = true; releaseKeys(client); return; }
         if (!client.player.getAbilities().flying) throw new AssertionError("Creative flight stopped at stress tick " + tick);
         camera(client);
+        if (!LEGACY_ROUTE) {
+            int heading = STREAM_HEADINGS[(tick / LEG_TICKS) % STREAM_HEADINGS.length];
+            if (tick % LEG_TICKS == 0) recordRoutePoint(client, heading, false);
+            double radians = Math.toRadians(heading);
+            double dx = -Math.sin(radians) * STEP_BLOCKS;
+            double dz = Math.cos(radians) * STEP_BLOCKS;
+            double targetY = minimumY;
+            // Read only loaded terrain and start climbing before reaching taller sections.
+            for (int stepsAhead = 0; stepsAhead <= 12; stepsAhead += 2) {
+                int sx = Mth.floor(x + dx * stepsAhead), sz = Mth.floor(z + dz * stepsAhead);
+                if (client.level.getChunkSource().hasChunk(sx >> 4, sz >> 4)) {
+                    targetY = Math.max(targetY, client.level.getHeight(Heightmap.Types.WORLD_SURFACE, sx, sz) + 48);
+                }
+            }
+            double dy = Mth.clamp(targetY - client.player.getY(), -.75, 2.5);
+            // Apply through the ordinary collision path. The next player tick sends the position packet.
+            client.player.move(MoverType.SELF, new Vec3(dx, dy, dz));
+            if (client.player.horizontalCollision) collisionTicks++;
+            tick++;
+            return;
+        }
         int heading = HEADINGS[(tick / LEG_TICKS) % HEADINGS.length];
         boolean paused = tick % LEG_TICKS >= LEG_TICKS - 5;
         double relative = Math.toRadians(Mth.wrapDegrees(heading - client.player.getYRot()));
@@ -165,21 +255,32 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         }
         client.options.keyJump.setDown(climb);
         client.options.keyShift.setDown(client.player.getY() > targetY + 3);
-        if (tick % LEG_TICKS == 0) {
-            if (tick != 0) hardTurns++;
-            RoutePoint event = new RoutePoint(); event.tick=tick; event.leg=tick/LEG_TICKS; event.heading=heading;
-            event.chunks=client.level.getChunkSource().getLoadedChunksCount(); event.paused=paused;
-            event.x=x; event.y=client.player.getY(); event.z=z; event.distance=distance; event.commit();
-            MCVulkanRTClient.LOG.info("COMBINED_STRESS_POINT: tick={}, leg={}, heading={}, distance={}, visitedChunks={}, loadedChunks={}, missingViewChunks={}, x={}, y={}, z={}",
-                    tick, tick/LEG_TICKS, heading, Math.round(distance), visited.size(), event.chunks, missingChunks(client), x, event.y, z);
-        }
+        if (tick % LEG_TICKS == 0) recordRoutePoint(client, heading, paused);
         tick++;
+    }
+
+    private static void recordRoutePoint(Minecraft client, int heading, boolean paused) {
+        if (tick != 0) hardTurns++;
+        RoutePoint event = new RoutePoint();
+        event.tick = tick;
+        event.leg = tick / LEG_TICKS;
+        event.heading = heading;
+        event.chunks = client.level.getChunkSource().getLoadedChunksCount();
+        event.paused = paused;
+        event.x = client.player.getX();
+        event.y = client.player.getY();
+        event.z = client.player.getZ();
+        event.distance = distance;
+        event.commit();
+        MCVulkanRTClient.LOG.info("COMBINED_STRESS_POINT: tick={}, leg={}, heading={}, distance={}, visitedChunks={}, loadedChunks={}, missingViewChunks={}, x={}, y={}, z={}",
+                tick, event.leg, heading, Math.round(distance), visited.size(), event.chunks, missingChunks(client), event.x, event.y, event.z);
     }
 
     public static void beforeFrame(Minecraft client) { if (running && client.player != null) camera(client); }
     private static void camera(Minecraft client) {
-        double seconds = (System.nanoTime() - started) / 1e9;
-        int heading = HEADINGS[(Math.min(tick, TICKS - 1) / LEG_TICKS) % HEADINGS.length];
+        double seconds = LEGACY_ROUTE ? (System.nanoTime() - started) / 1e9
+                : (tick + client.getDeltaTracker().getGameTimeDeltaPartialTick(false)) / 20.0;
+        int heading = LEGACY_ROUTE ? HEADINGS[(Math.min(tick, TICKS - 1) / LEG_TICKS) % HEADINGS.length] : 0;
         float snap = ((int)(seconds / .75) & 1) == 0 ? 90 : -90;
         float yaw = heading + snap + (float)(135 * Math.sin(seconds * Math.PI * 2 * 3.2));
         float pitch = 22 + (float)(55 * Math.sin(seconds * Math.PI * 2 * 2.7));
@@ -244,7 +345,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         double fps=count*1e9/total;
         window.ticks=tick;window.frames=count;window.fps=fps;window.end();window.commit();
         var result=new LinkedHashMap<String,Object>();
-        result.put("schema",1);result.put("route","combined-stream-turn-shake-v1");result.put("seed",20261025);
+        result.put("schema",1);result.put("route",routeName());result.put("seed",20261025);
         result.put("ticks",tick);result.put("seconds",total/1e9);result.put("frames",count);result.put("fps",fps);result.put("meanMs",total/1e6/count);
         result.put("p50Ms",percentile(sorted,.5));result.put("p95Ms",percentile(sorted,.95));result.put("p99Ms",percentile(sorted,.99));result.put("p999Ms",percentile(sorted,.999));result.put("maxMs",sorted[count-1]/1e6);
         result.put("over16ms",over16);result.put("over25ms",over25);result.put("over33ms",over33);result.put("over50ms",over50);result.put("over100ms",over100);result.put("longestSlowRun",longest);
@@ -252,15 +353,43 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         for(int i=0;i<count;i++)if(frameDetail[i]!=null)waitingReasons.merge(frameDetail[i],1,Integer::sum);
         result.put("waitingReasons",waitingReasons);result.put("waiting",waiting);result.put("fallback",fallback);result.put("unexpected",unexpected);
         result.put("rayTracing",RT_ENABLED);result.put("traced",RT_ENABLED ? TerrainRenderer.tracedFrames()-tracedBefore : 0);result.put("reused",RT_ENABLED ? TerrainRenderer.reusedFrames()-reusedBefore : 0);
-        result.put("distanceBlocks",distance);result.put("netDistanceBlocks",Math.hypot(client.player.getX()-startX,client.player.getZ()-startZ));result.put("visitedChunks",visited.size());result.put("hardTurns",hardTurns);result.put("pauseTicks",pauseTicks);
+        double netDistance = Math.hypot(client.player.getX() - startX, client.player.getZ() - startZ);
+        double wallSeconds = (frameTimes[count - 1] - started) / 1e9;
+        result.put("distanceBlocks",distance);result.put("netDistanceBlocks",netDistance);result.put("visitedChunks",visited.size());result.put("hardTurns",hardTurns);result.put("pauseTicks",pauseTicks);
+        result.put("movingTicks", movingTicks);
+        result.put("collisionTicks", collisionTicks);
+        result.put("horizontalBlocksPerSecond", distance / wallSeconds);
+        result.put("startX", startX);
+        result.put("startZ", startZ);
+        result.put("sampleStartedUtc", sampleStartedUtc.toString());
+        result.put("sampleEndedUtc", sampleEndedUtc.toString());
         result.put("loadedMin",loadedMin);result.put("loadedMax",loadedMax);result.put("sectionsMin",sectionMin);result.put("sectionsMax",sectionMax);
-        result.put("width",width);result.put("height",height);result.put("renderDistance",rd);result.put("flyingSpeed",SPEED);
-        result.put("valid",tick==TICKS && distance>1000 && visited.size()>50 && fallback==0 && unexpected==0);
+        result.put("width",width);result.put("height",height);result.put("renderDistance",rd);
+        if (LEGACY_ROUTE) result.put("flyingSpeed", SPEED);
+        else result.put("targetBlocksPerTick", STEP_BLOCKS);
+        long focused = deliveryEnd.focusedPresents() - deliveryStart.focusedPresents();
+        long generated = deliveryEnd.generatedFrames() - deliveryStart.generatedFrames();
+        boolean validFg = !FrameDeliveryProbe.FG_REQUESTED || (focused >= count * .95 && generated >= count * .95);
+        result.put("frameGeneration", FrameDeliveryProbe.FG_REQUESTED);
+        if (FrameDeliveryProbe.FG_REQUESTED) {
+            result.put("focusedPresents", focused); result.put("generatedFrames", generated);
+            result.put("sdkOutputFps", (count + generated) * 1e9 / total);
+        }
+        boolean routeValid = LEGACY_ROUTE ? distance > 1000 && visited.size() > 50
+                : distance >= TICKS * STEP_BLOCKS * .98 && netDistance >= TICKS * STEP_BLOCKS * .88
+                    && movingTicks >= TICKS * .98 && collisionTicks == 0 && visited.size() >= TICKS * .30;
+        result.put("routeValid", routeValid);
+        result.put("valid",tick==TICKS && routeValid && fallback==0 && unexpected==0 && validFg);
         Files.createDirectories(OUTPUT);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.csv"),csv,StandardCharsets.UTF_8);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.json"),new GsonBuilder().setPrettyPrinting().create().toJson(result)+"\n",StandardCharsets.UTF_8);
         MCVulkanRTClient.LOG.info("COMBINED_STRESS_RESULT: {}",result);
+        if (top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.ENABLED)
+            top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.report("combined-stress");
         if(!Boolean.TRUE.equals(result.get("valid")))throw new AssertionError("Invalid combined stress sample: "+result);
+    }
+    private static String routeName() {
+        return LEGACY_ROUTE ? "combined-stream-turn-shake-v1" : "combined-fast-traverse-v2";
     }
     private static double percentile(long[] sorted,double fraction){return sorted[(int)Math.ceil(count*fraction)-1]/1e6;}
 }

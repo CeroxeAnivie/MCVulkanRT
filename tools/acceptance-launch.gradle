@@ -26,6 +26,8 @@ tasks.register('prepareAcceptanceClient') {
         def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
         if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on acceptance classpath: ' + retired)
         def vm = run.allJvmArgs.collect { it.toString() }
+        if (project.hasProperty('acceptanceRtxptRuntime'))
+            vm.add('-Dtop.ceroxe.rt.rtxpt.runtime=' + file(project.property('acceptanceRtxptRuntime')).absolutePath)
         // Loom writes its classpath-only argfile in exec(), after this preparation task.
         // Export the already resolved run.classpath without requiring a game launch first.
         def loomClasspathFile = run.hasProperty('argFilePath') ? file(run.argFilePath.get()).canonicalFile : null
