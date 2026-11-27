@@ -40,7 +40,7 @@ loom.runs.configureEach {
     if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
     if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
-        vmArg '-Xmx3G'
+        vmArg '-Xmx2304m'
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
         for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
@@ -96,6 +96,39 @@ dependencies {
     testImplementation 'org.junit.platform:junit-platform-launcher'
 }
 
+sourceSets {
+    shaderBuild { java.srcDir 'src/shaderLayout/java' }
+    main { java.srcDir 'src/shaderLayout/java' }
+}
+dependencies {
+    shaderBuildImplementation 'org.lwjgl:lwjgl:3.4.1'
+    shaderBuildImplementation 'org.lwjgl:lwjgl-shaderc:3.4.1'
+    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl:3.4.1:natives-windows'
+    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl-shaderc:3.4.1:natives-windows'
+}
+def shaderSources = layout.projectDirectory.dir('src/main/resources/assets/mcvulkanrt/shaders/core')
+def compiledShaders = layout.buildDirectory.dir('generated/mcvulkanrt-shaders/main')
+def mcShaderInputs = configurations.compileClasspath.filter { it.name.startsWith('minecraft-merged-') && it.name.endsWith('.jar') }
+def registerShaders = { taskName, shaders, output, mode ->
+    tasks.register(taskName, JavaExec) {
+        classpath = sourceSets.shaderBuild.runtimeClasspath
+        mainClass = 'top.ceroxe.mcvulkanrt.shaders.OfflineShaders'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        inputs.dir(shaders)
+        inputs.files(sourceSets.shaderBuild.allSource)
+        inputs.files(mcShaderInputs)
+        outputs.dir(output)
+        doFirst {
+            args shaders.asFile.absolutePath, output.get().asFile.absolutePath, mcShaderInputs.singleFile.absolutePath, mode
+        }
+    }
+}
+def compileShaders = registerShaders('compileDisplayShaders', shaderSources, compiledShaders, 'main')
+def compiledBenchmarkShader = layout.buildDirectory.dir('generated/mcvulkanrt-shaders/gametest')
+def compileBenchmarkShader = registerShaders('compileBenchmarkShader',
+        layout.projectDirectory.dir('src/gametest/resources/assets/mcvulkanrt/shaders/core'), compiledBenchmarkShader, 'benchmark')
+
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(25)
     withSourcesJar()
@@ -107,6 +140,15 @@ tasks.withType(JavaCompile).configureEach {
 processResources {
     inputs.property 'version', project.version
     filesMatching('fabric.mod.json') { expand version: project.version }
+    exclude 'assets/mcvulkanrt/shaders/core/**'
+    from(compileShaders)
+}
+tasks.named('processGametestResources') {
+    exclude 'assets/mcvulkanrt/shaders/core/**'
+    from(compileBenchmarkShader)
+}
+tasks.named('processTestResources') {
+    from('src/main/resources') { include 'assets/mcvulkanrt/shaders/core/**' }
 }
 test {
     maxHeapSize = '512m'

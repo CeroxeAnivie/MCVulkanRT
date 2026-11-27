@@ -11,7 +11,7 @@ final class StatusHud {
     private static boolean visible=!Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
     private static RenderStatus.Mode mode;
-    private static String first = "", second = "", fg = "", frameTime = "", output = "", gpu = "";
+    private static String first = "", hint = "", second = "", fg = "", frameTime = "", output = "", gpu = "";
     private static int contentWidth;
     private static boolean slow;
     private StatusHud() {}
@@ -33,6 +33,7 @@ final class StatusHud {
             long now = System.nanoTime();
             if (now - refreshed >= 250_000_000L || mode != state.mode()) {
                 first = "RT: " + state.detail();
+                hint = "按 H 隐藏 HUD";
                 var delivery = FrameDeliveryProbe.stats();
                 second = String.format(Locale.ROOT, "渲染 %d FPS", client.getFps());
                 if (FrameDeliveryProbe.FG_REQUESTED) {
@@ -59,6 +60,7 @@ final class StatusHud {
                 contentWidth = Math.max(Math.max(client.font.width(first), client.font.width(second)),
                         Math.max(client.font.width(fg), client.font.width(frameTime))) + 12;
                 contentWidth = Math.max(contentWidth, Math.max(client.font.width(gpu), client.font.width(output)) + 12);
+                contentWidth = Math.max(contentWidth, client.font.width(hint) + 12);
                 slow = timings.p95Ms() > 16.67;
                 refreshed = now; mode = state.mode();
             }
@@ -66,14 +68,15 @@ final class StatusHud {
             String demonstration = RenderStatus.demonstration();
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
             int presentationOffset = FrameDeliveryProbe.FG_REQUESTED ? 11 : 0;
-            graphics.fill(4, 4, width + 4, (demonstration == null ? 63 : 74) + presentationOffset, 0xa010141c);
+            graphics.fill(4, 4, width + 4, (demonstration == null ? 74 : 85) + presentationOffset, 0xa010141c);
             graphics.text(client.font, first, 10, 8, color, true);
-            graphics.text(client.font, second, 10, 19, 0xffeeeeee, true);
-            if (FrameDeliveryProbe.FG_REQUESTED) graphics.text(client.font, fg, 10, 30, 0xffeeeeee, true);
-            graphics.text(client.font, frameTime, 10, 30 + presentationOffset, slow ? 0xffffd078 : 0xffeeeeee, true);
-            graphics.text(client.font, output, 10, 41 + presentationOffset, 0xffeeeeee, true);
-            graphics.text(client.font, gpu, 10, 52 + presentationOffset, 0xffeeeeee, true);
-            if (demonstration != null) graphics.text(client.font, demonstration, 10, 63 + presentationOffset, 0xffffff79, true);
+            graphics.text(client.font, hint, 10, 19, 0xffaaaaaa, true);
+            graphics.text(client.font, second, 10, 30, 0xffeeeeee, true);
+            if (FrameDeliveryProbe.FG_REQUESTED) graphics.text(client.font, fg, 10, 41, 0xffeeeeee, true);
+            graphics.text(client.font, frameTime, 10, 41 + presentationOffset, slow ? 0xffffd078 : 0xffeeeeee, true);
+            graphics.text(client.font, output, 10, 52 + presentationOffset, 0xffeeeeee, true);
+            graphics.text(client.font, gpu, 10, 63 + presentationOffset, 0xffeeeeee, true);
+            if (demonstration != null) graphics.text(client.font, demonstration, 10, 74 + presentationOffset, 0xffffff79, true);
         });
     }
 }

@@ -8,6 +8,7 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.shaders.PrecompiledDisplayShaders;
 
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -161,43 +162,6 @@ public final class FrameGenerationInputs {
     }
 
     private static int compile() {
-        int shader = glCreateShader(GL_COMPUTE_SHADER);
-        try {
-            glShaderSource(shader, """
-                    #version 430 core
-                    layout(local_size_x=16, local_size_y=16) in;
-                    layout(binding=0) uniform sampler2D worldDepth;
-                    layout(r32f, binding=0) writeonly uniform image2D fgDepth;
-                    layout(rg16f, binding=1) writeonly uniform image2D fgMotion;
-                    layout(location=0) uniform mat4 clipToPrevious;
-                    void main() {
-                        ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-                        ivec2 size = imageSize(fgDepth);
-                        if (any(greaterThanEqual(pixel, size))) return;
-                        float depth = texelFetch(worldDepth, pixel, 0).r;
-                        vec2 ndc = (vec2(pixel) + 0.5) / vec2(size) * 2.0 - 1.0;
-                        // Minecraft uses GL_LOWER_LEFT with zero-to-one reverse Z.
-                        vec4 previous = clipToPrevious * vec4(ndc, depth, 1.0);
-                        vec2 motion = previous.w > 0.00001
-                                ? clamp((previous.xy / previous.w - ndc) * vec2(0.5, -0.5), -1.0, 1.0)
-                                : vec2(0.0);
-                        imageStore(fgDepth, pixel, vec4(depth));
-                        imageStore(fgMotion, pixel, vec4(motion, 0.0, 0.0));
-                    }
-                    """);
-            glCompileShader(shader);
-            if (glGetShaderi(shader, GL_COMPILE_STATUS) == 0) throw new IllegalStateException(glGetShaderInfoLog(shader));
-            int result = glCreateProgram();
-            glAttachShader(result, shader);
-            glLinkProgram(result);
-            if (glGetProgrami(result, GL_LINK_STATUS) == 0) {
-                String error = glGetProgramInfoLog(result);
-                glDeleteProgram(result);
-                throw new IllegalStateException(error);
-            }
-            return result;
-        } finally {
-            glDeleteShader(shader);
-        }
+        return PrecompiledDisplayShaders.loadComputeProgram("frame_generation_motion");
     }
 }

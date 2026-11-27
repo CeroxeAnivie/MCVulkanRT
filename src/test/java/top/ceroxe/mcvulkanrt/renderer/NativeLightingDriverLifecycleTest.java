@@ -1,6 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.lang.reflect.*;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import org.junit.jupiter.api.Test;
@@ -9,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure CPU ownership checks: no provider discovery, native initialization or GL context. */
 class NativeLightingDriverLifecycleTest {
+    private static NativeLightingDriver driver() { return new NativeLightingDriver(Path.of("build/test-runtime")); }
     private static void field(Object target,String name,Object value) throws Exception {
         var field=target.getClass().getDeclaredField(name);field.setAccessible(true);field.set(target,value);
     }
@@ -24,16 +30,18 @@ class NativeLightingDriverLifecycleTest {
     private static final class Lease implements LightingFrameLease {
         Thread owner=Thread.currentThread();int closes,closeAttempts;boolean imported,completed;
         RuntimeException closeFailure;
+        Frame frame;
+        int transfers;
         private void owner(){assertSame(owner,Thread.currentThread(),"Transferred packet must retire on its consumer thread");}
-        @Override public void transferTo(Thread consumer){owner();owner=java.util.Objects.requireNonNull(consumer);}
-        @Override public Frame frame(){owner();throw new AssertionError("Retirement does not inspect frame resources");}
+        @Override public void transferTo(Thread consumer){owner();assertFalse(imported);owner=java.util.Objects.requireNonNull(consumer);transfers++;}
+        @Override public Frame frame(){owner();assertNotNull(frame,"Retirement does not inspect frame resources");return frame;}
         @Override public void markImported(){owner();assertEquals(0,closes);imported=true;}
         @Override public void completionSignalEnqueued(){owner();assertTrue(imported);completed=true;}
         @Override public void close(){owner();closeAttempts++;if(closeFailure!=null){var failure=closeFailure;closeFailure=null;throw failure;}
             if(imported&&!completed)throw new IllegalStateException("Consumer GPU work is still active");closes++;}
     }
     @Test void cancelledPresentationRetiresCompletedUnimportedPacketOnTheConsumerThread() throws Exception {
-        var driver=new NativeLightingDriver();var lease=new Lease();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
+        var driver=driver();var lease=new Lease();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
         field(driver,"renderer",renderer(closes,closeThread));
         field(driver,"current",CompletableFuture.completedFuture(new NativeLightingDriver.Packet(null,lease)));
         try {
@@ -44,7 +52,7 @@ class NativeLightingDriverLifecycleTest {
         assertTrue(((ExecutorService)field(driver,"owner")).isShutdown());
     }
     @Test void producerFailureDoesNotSkipTheNativeRendererClose() throws Exception {
-        var driver=new NativeLightingDriver();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
+        var driver=driver();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
         var failure=new IllegalStateException("producer failed before acquiring a packet");
         field(driver,"renderer",renderer(closes,closeThread));field(driver,"current",CompletableFuture.failedFuture(failure));
         assertSame(failure,assertThrows(IllegalStateException.class,driver::close));
@@ -54,14 +62,14 @@ class NativeLightingDriverLifecycleTest {
         assertEquals(1,closes.get());
     }
     @Test void successfulCloseIsIdempotentAndRejectsNewSceneWork() throws Exception {
-        var driver=new NativeLightingDriver();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
+        var driver=driver();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
         field(driver,"renderer",renderer(closes,closeThread));driver.close();
         assertDoesNotThrow(driver::close);assertEquals(1,closes.get());
         assertThrows(IllegalStateException.class,()->driver.apply(SceneTransaction.empty(1)));
         assertTrue(((ExecutorService)field(driver,"owner")).isShutdown());
     }
     @Test void nativeCloseFailureKeepsTheOwnerAliveAndRetriesOnTheSameThread() throws Exception {
-        var driver=new NativeLightingDriver();var attempts=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
+        var driver=driver();var attempts=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
         var failure=new IllegalStateException("Consumer completion has not retired yet");
         var renderer=(Renderer)Proxy.newProxyInstance(Renderer.class.getClassLoader(),new Class<?>[]{Renderer.class},(proxy,method,args)->{
             if(!method.getName().equals("close"))throw new AssertionError("Unexpected renderer operation: "+method);
@@ -80,7 +88,7 @@ class NativeLightingDriverLifecycleTest {
         } finally {((ExecutorService)field(driver,"owner")).shutdownNow();}
     }
     @Test void completionHandsTheLeaseToPresentationWithoutPrematurelyReturningIt() throws Exception {
-        var driver=new NativeLightingDriver();var lease=new Lease();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
+        var driver=driver();var lease=new Lease();var closes=new AtomicInteger();var closeThread=new AtomicReference<Thread>();
         field(driver,"renderer",renderer(closes,closeThread));
         var future=CompletableFuture.completedFuture(new NativeLightingDriver.Packet(null,lease));field(driver,"current",future);
         try {
@@ -91,8 +99,101 @@ class NativeLightingDriverLifecycleTest {
         } finally {driver.close();}
         assertEquals(1,closes.get());
     }
+    @Test void readinessCheckDoesNotWaitForAnUnfinishedNativePacket() throws Exception {
+        var driver=driver();
+        var future=new Future<NativeLightingDriver.Packet>() {
+            public boolean cancel(boolean interrupt){throw new AssertionError("A live native task must not be cancelled");}
+            public boolean isCancelled(){return false;}
+            public boolean isDone(){return false;}
+            public NativeLightingDriver.Packet get(){throw new AssertionError("Render readiness must not block");}
+            public NativeLightingDriver.Packet get(long timeout,TimeUnit unit){throw new AssertionError("Render readiness must not wait");}
+        };
+        try { assertFalse(driver.completed(future)); }
+        finally {((ExecutorService)field(driver,"owner")).shutdownNow();}
+    }
+    @Test void asyncCloseReturnsWhileSubmissionAndNativeCloseAreHeldOnTheOwner() throws Exception {
+        verifyAsyncClose(false);
+    }
+    @Test void asyncCloseTakesBackAnAlreadyPublishedUnimportedPacket() throws Exception {
+        verifyAsyncClose(true);
+    }
+    private static void verifyAsyncClose(boolean publishBeforeClose) throws Exception {
+        var driver=driver();
+        var enteredSubmit=new CountDownLatch(1);var releaseSubmit=new CountDownLatch(1);
+        var enteredClose=new CountDownLatch(1);var releaseClose=new CountDownLatch(1);
+        var producer=new AtomicReference<Thread>();var acquired=new AtomicReference<Lease>();
+        var closeAttempts=new AtomicInteger();
+        var plan=NativeLightingPlan.defaults(16,16);
+        var request=RenderFrameRequest.builder(1,16,16,CameraState.lookAt(0,0,4,0,0,0).build()).build();
+        var renderer=(Renderer)Proxy.newProxyInstance(Renderer.class.getClassLoader(),new Class<?>[]{Renderer.class},(proxy,method,args)->{
+            return switch(method.getName()){
+                case "trySubmit" -> {
+                    producer.set(Thread.currentThread());enteredSubmit.countDown();
+                    assertTrue(releaseSubmit.await(10,TimeUnit.SECONDS));
+                    yield new Renderer.FrameSubmitted(Renderer.FrameSubmissionResult.accepted(1,0,Set.of()));
+                }
+                case "close" -> {
+                    assertSame(producer.get(),Thread.currentThread());
+                    assertEquals(1,acquired.get().closes,"Return the lease before closing its renderer");
+                    assertEquals(1,closeAttempts.incrementAndGet());enteredClose.countDown();
+                    assertTrue(releaseClose.await(10,TimeUnit.SECONDS));
+                    yield null;
+                }
+                default -> throw new AssertionError("Unexpected renderer operation: "+method);
+            };
+        });
+        var lighting=(NativeLightingControl)Proxy.newProxyInstance(NativeLightingControl.class.getClassLoader(),new Class<?>[]{NativeLightingControl.class},(proxy,method,args)->{
+            assertEquals("acquireLightingFrame",method.getName());
+            var lease=new Lease();
+            lease.frame=new LightingFrameLease.Frame(1,1,0,0,16,16,1,1,2,0,request.clock(),List.of());
+            acquired.set(lease);return Optional.of(lease);
+        });
+        var sparse=(SparseLightingControl)Proxy.newProxyInstance(SparseLightingControl.class.getClassLoader(),new Class<?>[]{SparseLightingControl.class},(proxy,method,args)->{
+            assertEquals("sparseLightingCapacity",method.getName());return new SparseLightingControl.Capacity(1,1,1);
+        });
+        field(driver,"renderer",renderer);field(driver,"lighting",lighting);field(driver,"sparse",sparse);field(driver,"plan",plan);
+        var consumer=Executors.newSingleThreadExecutor();
+        try {
+            var frame=consumer.submit(()->driver.prepare(request,plan,null,List.of(),List.of(),null,Duration.ofSeconds(2))).get(2,TimeUnit.SECONDS);
+            assertTrue(enteredSubmit.await(2,TimeUnit.SECONDS));
+            if(publishBeforeClose){releaseSubmit.countDown();frame.get(2,TimeUnit.SECONDS);}
+            var shutdown=consumer.submit(driver::closeAsync).get(2,TimeUnit.SECONDS).toCompletableFuture();
+            assertFalse(shutdown.isDone());
+            assertThrows(ExecutionException.class,()->consumer.submit(()->driver.apply(SceneTransaction.empty(1))).get(2,TimeUnit.SECONDS));
+            releaseSubmit.countDown();
+            assertTrue(enteredClose.await(2,TimeUnit.SECONDS));
+            var repeated=consumer.submit(driver::closeAsync).get(2,TimeUnit.SECONDS).toCompletableFuture();
+            assertFalse(repeated.isDone());
+            releaseClose.countDown();
+            shutdown.get(2,TimeUnit.SECONDS);repeated.get(2,TimeUnit.SECONDS);
+            assertEquals(publishBeforeClose?2:0,acquired.get().transfers);
+            assertEquals(1,acquired.get().closes);
+            assertEquals(1,closeAttempts.get());
+            assertTrue(((ExecutorService)field(driver,"owner")).isShutdown());
+        } finally {
+            releaseSubmit.countDown();releaseClose.countDown();consumer.shutdown();
+            ((ExecutorService)field(driver,"owner")).shutdown();
+        }
+    }
+    @Test void asyncCloseRetriesNativeCloseOnTheSameOwner() throws Exception {
+        var driver=driver();var firstOwner=new AtomicReference<Thread>();
+        var failure=new IllegalStateException("Consumer GPU completion is still pending");
+        var renderer=(Renderer)Proxy.newProxyInstance(Renderer.class.getClassLoader(),new Class<?>[]{Renderer.class},(proxy,method,args)->{
+            assertEquals("close",method.getName());
+            if(firstOwner.compareAndSet(null,Thread.currentThread()))throw failure;
+            assertSame(firstOwner.get(),Thread.currentThread());return null;
+        });
+        field(driver,"renderer",renderer);
+        try {
+            assertSame(failure,assertThrows(ExecutionException.class,
+                ()->driver.closeAsync().toCompletableFuture().get(2,TimeUnit.SECONDS)).getCause());
+            assertSame(renderer,field(driver,"renderer"));
+            driver.closeAsync().toCompletableFuture().get(2,TimeUnit.SECONDS);
+            assertTrue(((ExecutorService)field(driver,"owner")).isShutdown());
+        } finally {((ExecutorService)field(driver,"owner")).shutdown();}
+    }
     @Test void rejectedUnimportedReleaseRetainsTheExactPacketForRetry() throws Exception {
-        var driver=new NativeLightingDriver();var lease=new Lease();var failure=new IllegalStateException("native release temporarily failed");
+        var driver=driver();var lease=new Lease();var failure=new IllegalStateException("native release temporarily failed");
         lease.closeFailure=failure;var packet=new NativeLightingDriver.Packet(null,lease);
         field(driver,"current",CompletableFuture.completedFuture(packet));
         try {
@@ -104,7 +205,7 @@ class NativeLightingDriverLifecycleTest {
         } finally {driver.close();}
     }
     @Test void interruptionStillRecoversThePacketAndPreservesTheInterruptFlag() throws Exception {
-        var driver=new NativeLightingDriver();var lease=new Lease();var attempts=new AtomicInteger();
+        var driver=driver();var lease=new Lease();var attempts=new AtomicInteger();
         var future=new Future<NativeLightingDriver.Packet>() {
             public boolean cancel(boolean interrupt){throw new AssertionError("A live packet must not be cancelled");}
             public boolean isCancelled(){return false;}

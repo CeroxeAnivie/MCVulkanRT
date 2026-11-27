@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.lang.reflect.Field;
 import java.nio.*;
+import java.nio.file.Path;
 import java.util.List;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,7 @@ class TerrainAttributePublicationTest {
         ctor.setAccessible(true);return ctor.newInstance(vertices.array(),null,4,ChunkSectionLayer.SOLID,null,28);
     }
     @Test void fadeDeltasRetainHostTableAndRealHostChangesStillPublish()throws Exception{
-        var terrain=new TerrainRenderer();
+        var terrain=new TerrainRenderer(Path.of("build/test-runtime"));
         try{
             var scene=(RetainedTerrainScene)field(TerrainRenderer.class,"scene").get(terrain);
             var attributes=TerrainRenderer.class.getDeclaredMethod("attributes",NativeLightingHostResponse.class);attributes.setAccessible(true);

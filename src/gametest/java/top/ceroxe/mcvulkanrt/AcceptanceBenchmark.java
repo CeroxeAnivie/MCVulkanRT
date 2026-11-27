@@ -115,7 +115,29 @@ final class AcceptanceBenchmark {
                     if (VISIBLE_ACCEPTANCE) holdForVisualInspection(context);
                     return;
                 }
+                long startupProbeStarted = System.nanoTime();
                 view(context, world, 0, 0, 135, "valley");
+                if (Boolean.getBoolean("mcvulkanrt.startupCacheProbe")) {
+                    long[] lastProgressReport = {0};
+                    context.waitFor(client -> {
+                        var status = RenderStatus.current();
+                        if (status.mode() == RenderStatus.Mode.FALLBACK) {
+                            throw new AssertionError("RTXPT startup probe fell back: " + status.detail());
+                        }
+                        long now = System.nanoTime();
+                        if (now - lastProgressReport[0] >= 1_000_000_000L) {
+                            lastProgressReport[0] = now;
+                            MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROGRESS: elapsedMs={}, mode={}, detail={}",
+                                    (now - startupProbeStarted) / 1_000_000, status.mode(), status.detail());
+                        }
+                        return status.mode() == RenderStatus.Mode.ACTIVE;
+                    }, 72000);
+                    var status = RenderStatus.current();
+                    MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROBE_READY: elapsedMs={}, mode={}, detail={}, deliveredFrames={}",
+                            (System.nanoTime() - startupProbeStarted) / 1_000_000, status.mode(), status.detail(),
+                            TerrainRenderer.deliveredFrames());
+                    return;
+                }
                 if(Boolean.getBoolean("mcvulkanrt.reloadRegression")) {
                     resourceReloadRegression(context);
                     return;

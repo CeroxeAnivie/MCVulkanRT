@@ -1,0 +1,214 @@
+package top.ceroxe.mcvulkanrt.shaders;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipFile;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.lwjgl.util.shaderc.Shaderc.*;
+
+/** Builds all supported display variants without a game process or GPU. */
+public final class OfflineShaders {
+    private static final Pattern VERSION = Pattern.compile("(?m)^#version [^\\r\\n]+\\R");
+    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <minecraft:([a-z_.]+)>\\R");
+    private static final Pattern INTERFACE = Pattern.compile("(?m)^((?:flat )?)(in|out) [a-z0-9]+ (\\w+);");
+    private static final Pattern SAMPLER = Pattern.compile("(?m)^uniform sampler2D (\\w+);");
+    private static final Pattern BLOCK = Pattern.compile("(?m)^layout\\(std140\\) uniform (\\w+)");
+    private final Path sources;
+    private final Path output;
+    private final ZipFile minecraft;
+    private final Set<String> processedSources = new HashSet<>();
+    private final long compiler;
+
+    private OfflineShaders(Path sources, Path output, ZipFile minecraft, long compiler) {
+        this.sources = sources;
+        this.output = output;
+        this.minecraft = minecraft;
+        this.compiler = compiler;
+    }
+
+    public static void main(String[] args) throws IOException {
+        long compiler = shaderc_compiler_initialize();
+        if (compiler == 0) throw new IllegalStateException("Could not initialize the build-time shader compiler");
+        try (var minecraft = new ZipFile(args[2])) {
+            Path output = Path.of(args[1]);
+            clearOutput(output);
+            var build = new OfflineShaders(Path.of(args[0]), output, minecraft, compiler);
+            if (args[3].equals("benchmark")) {
+                build.shader("shadow_reconstruct_before", "fsh");
+            } else {
+                build.mainShaders();
+            }
+            try (var files = Files.list(build.sources)) {
+                var unbuilt = files.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
+                        .filter(name -> name.matches(".*\\.(vsh|fsh|comp)") && !build.processedSources.contains(name)).toList();
+                if (!unbuilt.isEmpty()) throw new IllegalStateException("Unpackaged shader sources: " + unbuilt);
+            }
+        } finally {
+            shaderc_compiler_release(compiler);
+        }
+    }
+
+    private static void clearOutput(Path output) throws IOException {
+        if (!Files.exists(output)) return;
+        try (var paths = Files.walk(output)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+        }
+    }
+
+    private void mainShaders() throws IOException {
+        shader("screenquad", "vsh");
+        shader("liquid_interior", "fsh");
+        shader("liquid_composite", "fsh");
+        shader("water_bed", "vsh");
+        shader("water_bed", "fsh");
+        shader("water_footprint", "vsh");
+        shader("water_footprint", "fsh");
+        shader("frame_generation_motion", "comp");
+        for (var batch : List.<Map<String, String>>of(Map.of(),
+                Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
+            shader("liquid_boundary", "vsh", batch, Set.of());
+            shader("liquid_boundary", "fsh", batch, Set.of());
+            shader("liquid_boundary", "vsh", batch, Set.of("SURFACE_PASS"));
+            shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS"));
+        }
+        for (String gain : List.of("0", "1")) {
+            for (String motion : List.of("0", "1")) {
+                shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
+            }
+            for (int mask = 0; mask < 16; mask++) {
+                shader("terrain_shadow", "fsh", Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
+                        "SHADOW_RECONSTRUCTION", bit(mask, 1), "DIRECTIONAL_SPECULAR", bit(mask, 2),
+                        "SUN_PENUMBRA", bit(mask, 3)), Set.of());
+            }
+        }
+    }
+
+    private static String bit(int mask, int shift) {
+        return Integer.toString((mask >> shift) & 1);
+    }
+
+    private void shader(String name, String stage) throws IOException {
+        shader(name, stage, Map.of(), Set.of());
+    }
+
+    private void shader(String name, String stage, Map<String, String> defines, Set<String> flags) throws IOException {
+        String file = name + '.' + stage;
+        String source;
+        if (name.equals("screenquad")) {
+            source = minecraftShader("core/" + file);
+        } else {
+            source = Files.readString(sources.resolve(file), UTF_8);
+            processedSources.add(file);
+        }
+        var imports = IMPORT.matcher(source);
+        var expanded = new StringBuilder();
+        while (imports.find()) {
+            String include = VERSION.matcher(minecraftShader("include/" + imports.group(1))).replaceFirst("");
+            imports.appendReplacement(expanded, Matcher.quoteReplacement(include + '\n'));
+        }
+        source = imports.appendTail(expanded).toString();
+        compile("gl", name, stage, openGlSource(name, stage, source), defines, flags);
+        if (!stage.equals("comp")) {
+            compile("vk", name, stage, VERSION.matcher(source).replaceFirst("#version 450\n"), defines, flags);
+        }
+    }
+
+    private String minecraftShader(String path) throws IOException {
+        var entry = minecraft.getEntry("assets/minecraft/shaders/" + path);
+        if (entry == null) throw new IOException("Missing Minecraft shader build input: " + path);
+        try (var input = minecraft.getInputStream(entry)) {
+            return new String(input.readAllBytes(), UTF_8);
+        }
+    }
+
+    private static String openGlSource(String name, String stage, String source) {
+        if (stage.equals("comp")) return source;
+        source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
+        var attributes = switch (name) {
+            case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
+            case "water_bed" -> List.of("Position", "Color", "UV0", "UV2");
+            case "water_footprint" -> List.of("Position", "Optics");
+            default -> List.<String>of();
+        };
+        var varyings = switch (name) {
+            case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
+                    "fluidLight", "fluidOptics", "surfaceSlope");
+            case "water_bed" -> List.of("uv", "lit", "height");
+            case "water_footprint" -> List.of("height", "emissive");
+            default -> List.of("texCoord");
+        };
+        source = INTERFACE.matcher(source).replaceAll(line -> {
+            boolean vertex = stage.equals("vsh");
+            boolean input = line.group(2).equals("in");
+            int location = vertex && input ? slot(attributes, line.group(3))
+                    : !vertex && !input ? 0 : slot(varyings, line.group(3));
+            return Matcher.quoteReplacement("layout(location=" + location + ") " + line.group());
+        });
+        source = SAMPLER.matcher(source).replaceAll(line -> {
+            int slot = slot(DisplayShaderLayout.SAMPLERS, line.group(1));
+            return Matcher.quoteReplacement("layout(location=" + slot + ", binding=" + slot + ") " + line.group());
+        });
+        return BLOCK.matcher(source).replaceAll(line -> "layout(std140, binding="
+                + slot(DisplayShaderLayout.BLOCKS, line.group(1)) + ") uniform " + line.group(1));
+    }
+
+    private static int slot(List<String> names, String name) {
+        int slot = names.indexOf(name);
+        if (slot < 0) throw new IllegalArgumentException("No binary shader interface slot for " + name);
+        return slot;
+    }
+
+    private void compile(String target, String name, String stage, String source,
+                         Map<String, String> defines, Set<String> flags) throws IOException {
+        String resource = DisplayShaderLayout.resource(target, name, stage, defines, flags);
+        int kind = switch (stage) {
+            case "vsh" -> shaderc_vertex_shader;
+            case "fsh" -> shaderc_fragment_shader;
+            case "comp" -> shaderc_compute_shader;
+            default -> throw new IllegalArgumentException(stage);
+        };
+        long options = shaderc_compile_options_initialize();
+        if (options == 0) throw new IllegalStateException("Could not initialize shader compiler options");
+        try {
+            if (target.equals("vk")) {
+                // Match Blaze3D's intermediary ABI, including names for pipeline-time rebinding.
+                shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+                shaderc_compile_options_set_auto_bind_uniforms(options, true);
+                shaderc_compile_options_set_auto_map_locations(options, true);
+                shaderc_compile_options_add_macro_definition(options, "gl_VertexID", "gl_VertexIndex");
+                shaderc_compile_options_add_macro_definition(options, "gl_InstanceID", "gl_InstanceIndex");
+            } else {
+                shaderc_compile_options_set_target_env(options, shaderc_target_env_opengl, shaderc_env_version_opengl_4_5);
+            }
+            defines.forEach((key, value) -> shaderc_compile_options_add_macro_definition(options, key, value));
+            flags.forEach(key -> shaderc_compile_options_add_macro_definition(options, key, ""));
+            long result = shaderc_compile_into_spv(compiler, source, kind, name + '.' + stage, "main", options);
+            if (result == 0) throw new IllegalStateException("Shader compiler did not return a result: " + resource);
+            try {
+                if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
+                    throw new IllegalStateException(resource + '\n' + shaderc_result_get_error_message(result));
+                }
+                var binary = shaderc_result_get_bytes(result);
+                byte[] bytes = new byte[binary.remaining()];
+                binary.get(bytes);
+                Path path = output.resolve(resource);
+                Files.createDirectories(path.getParent());
+                Files.write(path, bytes);
+            } finally {
+                shaderc_result_release(result);
+            }
+        } finally {
+            shaderc_compile_options_release(options);
+        }
+    }
+
+}

@@ -39,16 +39,25 @@ if(!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathT
    !(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.jar') -PathType Leaf)){
     throw "The configured Minecraft acceptance instance is missing its 26.2-RT-TEST profile: $runDirectory"
 }
-if(!$JvmHost -and $RtxptRuntime){
-    $JvmHost=Join-Path ([IO.Path]::GetFullPath($RtxptRuntime,$repo)) 'rtrenderer_jvm_host.exe'
+if($RtxptRuntime){
+    $RtxptRuntime=[IO.Path]::GetFullPath($RtxptRuntime,$repo)
+    if(!$JvmHost){$JvmHost=Join-Path $RtxptRuntime 'rtrenderer_jvm_host.exe'}
 }
 if(!$JvmHost){$JvmHost=$env:RTR_JVM_HOST}
 if(!$JvmHost){
     $hostRoot=Join-Path $env:LOCALAPPDATA 'RTRendererAPI/RTXPT'
-    $discovered=Get-ChildItem -LiteralPath $hostRoot -Filter rtrenderer_jvm_host.exe -File -Recurse -ErrorAction SilentlyContinue|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First 1
+    $discovered=Get-ChildItem -LiteralPath $hostRoot -Filter rtrenderer_jvm_host.exe -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object {$visible -or (Test-Path -LiteralPath (Join-Path $_.DirectoryName 'D3D12/D3D12Core.dll') -PathType Leaf)} |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if($discovered){$JvmHost=$discovered.FullName}
 }
-if(!$JvmHost -or !(Test-Path -LiteralPath $JvmHost -PathType Leaf)){throw 'Specify -JvmHost or RTR_JVM_HOST for the installed native JVM launcher'}
+if(!$JvmHost){throw 'Specify a native JVM launcher with -JvmHost, RTR_JVM_HOST, or -RtxptRuntime <bin directory>'}
+$JvmHost=[IO.Path]::GetFullPath($JvmHost,$repo)
+if(!$visible){
+    & (Join-Path $PSScriptRoot 'Start-AcceptanceSuite.ps1') -JvmHost $JvmHost -RunDirectory $runDirectory -RtxptRuntime $RtxptRuntime
+}elseif(!(Test-Path -LiteralPath $JvmHost -PathType Leaf)){
+    throw "Native JVM host is missing: $JvmHost"
+}
 if(!$GradleExecutable){$GradleExecutable=Join-Path $repo 'gradlew.bat'}
 if(!(Test-Path -LiteralPath $GradleExecutable -PathType Leaf)){throw 'Gradle executable is missing'}
 $arguments=@('--offline','--no-daemon','--no-parallel','--max-workers=1','--console=plain','prepareAcceptanceClient',
@@ -82,7 +91,7 @@ if($RainShadows){
 }
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
 if($RtxptRuntime){
-    $arguments+='-PacceptanceRtxptRuntime='+[IO.Path]::GetFullPath($RtxptRuntime,$repo)
+    $arguments+="-PacceptanceRtxptRuntime=$RtxptRuntime"
 }
 $plan=[ordered]@{schema=1;suite=$Suite;descriptor=$descriptor;directory=$output;runDirectory=$runDirectory;
     reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;shadowScale=$ShadowScale;

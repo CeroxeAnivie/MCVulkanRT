@@ -1,13 +1,54 @@
-<# Starts only an already prepared suite. Windowed manual inspection needs -ShowWindow. #>
+<# Starts an already prepared suite or checks its launch inputs without running it. #>
+[CmdletBinding(DefaultParameterSetName='Descriptor')]
 param(
-    [Parameter(Mandatory=$true)][string]$Descriptor,
-    [switch]$ShowWindow,
-    [ValidateRange(0,43200)][int]$TimeoutSeconds=600,
-    [ValidateRange(1,1024)][double]$MemoryLimitGB=10
+    [Parameter(Mandatory,ParameterSetName='Descriptor')][string]$Descriptor,
+    [Parameter(ParameterSetName='Descriptor')][switch]$ShowWindow,
+    [Parameter(ParameterSetName='Descriptor')][switch]$CheckOnly,
+    [Parameter(ParameterSetName='Descriptor')][ValidateRange(0,43200)][int]$TimeoutSeconds=600,
+    [Parameter(ParameterSetName='Descriptor')][ValidateRange(1,1024)][double]$MemoryLimitGB=10,
+    [Parameter(Mandatory,ParameterSetName='Host')][string]$JvmHost,
+    [Parameter(Mandatory,ParameterSetName='Host')][string]$RunDirectory,
+    [Parameter(ParameterSetName='Host')][string]$RtxptRuntime
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+
+function Assert-HiddenAcceptanceHost([string]$HostPath,[string]$GameDirectory,[string]$RuntimeBin){
+    if(!$HostPath -or !(Test-Path -LiteralPath $HostPath -PathType Leaf)){
+        throw "Native JVM host is missing: $HostPath"
+    }
+    $hostDirectory=[IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($HostPath,$repo))
+    $managedRoot=[IO.Path]::GetFullPath((Join-Path $GameDirectory 'mcvulkanrt'))
+    $hostInManagedRuntime=$hostDirectory.Equals($managedRoot,[StringComparison]::OrdinalIgnoreCase) -or
+        $hostDirectory.StartsWith($managedRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
+    if($RuntimeBin){
+        $RuntimeBin=[IO.Path]::GetFullPath($RuntimeBin,$GameDirectory)
+        if(!(Test-Path -LiteralPath (Join-Path $RuntimeBin 'rtrenderer_rtxpt.dll') -PathType Leaf)){
+            throw "RTXPT runtime is missing rtrenderer_rtxpt.dll. Set -RtxptRuntime to the installed runtime's bin directory: $RuntimeBin"
+        }
+        if($hostInManagedRuntime -and
+           (!$hostDirectory.Equals($RuntimeBin,[StringComparison]::OrdinalIgnoreCase) -or
+            !(Test-Path -LiteralPath (Join-Path (Split-Path -Parent $RuntimeBin) '.complete') -PathType Leaf))){
+            throw 'The JVM host is inside a refreshable RTXPT cache. A cached host is usable only when it is in the explicitly selected, complete runtime bin directory.'
+        }
+    }else{
+        # TerrainRenderer uses this game-local cache. Refreshing it would delete the running host.
+        if($hostInManagedRuntime){
+            throw 'The JVM host is inside the refreshable RTXPT cache. Use a host outside the cache or prepare with -RtxptRuntime pointing to an installed runtime bin directory.'
+        }
+    }
+    # The host's Agility SDK path is relative to its executable, even with a separate runtime override.
+    $agilityCore=Join-Path $hostDirectory 'D3D12/D3D12Core.dll'
+    if(!(Test-Path -LiteralPath $agilityCore -PathType Leaf)){
+        throw "The JVM host is missing its Agility SDK DLL: $agilityCore. Use a host with D3D12\D3D12Core.dll beside it."
+    }
+}
+
+if($PSCmdlet.ParameterSetName -eq 'Host'){
+    Assert-HiddenAcceptanceHost $JvmHost ([IO.Path]::GetFullPath($RunDirectory,$repo)) $RtxptRuntime
+    return
+}
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
@@ -17,13 +58,23 @@ $visible=$manifest.suite -in @('WindowedManual','WindowedCombinedStress')
 if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suite'}
 if(!$visible -and $ShowWindow){throw 'Automatic suites remain hidden; prepare WindowedManual for human inspection'}
 $log=Join-Path $directory 'client.log'
-if(Test-Path -LiteralPath $log){throw 'This suite already ran; prepare a fresh suite to preserve its evidence'}
 $launcher=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json
 $flags=@($launcher.vm)
 $actualVisible=($flags -contains '-Dmcvulkanrt.visibleAcceptance=true') -or ($flags -contains '-Dmcvulkanrt.visibleMotionDemo=true')
 if($actualVisible -ne $visible){throw 'Launch visibility differs from the suite manifest'}
 if($visible -and ($flags -contains '-Dmcvulkanrt.debugSpecularPlane=true')){throw 'The reflection diagnostic is only available in hidden suites'}
 if($visible -and !(($flags -contains '-Dmcvulkanrt.normalTerrain=true') -and ($flags -contains '-Dmcvulkanrt.creativeBenchmark=true'))){throw 'Manual acceptance requires normal terrain and creative mode'}
+if(!$visible -and $manifest.suite -ne 'NativeTests'){
+    $runtimePrefix='-Dtop.ceroxe.rt.rtxpt.runtime='
+    $runtimeFlags=@($flags | Where-Object {$_.StartsWith($runtimePrefix,[StringComparison]::Ordinal)})
+    $runtimeBin=if($runtimeFlags.Count){$runtimeFlags[-1].Substring($runtimePrefix.Length)}
+    Assert-HiddenAcceptanceHost $launcher.host ([IO.Path]::GetFullPath([string]$launcher.directory,$repo)) $runtimeBin
+}
+if($CheckOnly){
+    & (Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1') -Descriptor $path -LogPath $log -CheckOnly
+    return
+}
+if(Test-Path -LiteralPath $log){throw 'This suite already ran; prepare a fresh suite to preserve its evidence'}
 # Always record pre-launch GPU load. Busy GPUs still permit work/correctness analysis,
 # but their wall-clock latency and FPS are not performance references.
 $gpuSamples=@()

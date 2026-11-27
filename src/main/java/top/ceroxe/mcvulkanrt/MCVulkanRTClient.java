@@ -24,7 +24,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
                     DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
         });
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.close());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
             TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
         }));
