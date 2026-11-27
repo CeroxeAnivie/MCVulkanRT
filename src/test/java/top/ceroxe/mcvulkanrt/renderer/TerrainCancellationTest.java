@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.lang.reflect.*;
 import java.util.List;
+import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.bridge.*;
@@ -11,13 +12,23 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Cancelling presentation must retain facts already accepted by the native submission. */
 class TerrainCancellationTest {
     private static Field field(Class<?> type,String name)throws Exception{var field=type.getDeclaredField(name);field.setAccessible(true);return field;}
+    private static Class<?> pendingType(){return java.util.Arrays.stream(TerrainRenderer.class.getDeclaredClasses())
+        .filter(nested->nested.getSimpleName().equals("Pending")).findFirst().orElseThrow();}
+    private static Object pending(CameraFrame camera,RenderFrameRequest request)throws Exception{
+        return pending(camera,request,0f);
+    }
+    private static Object pending(CameraFrame camera,RenderFrameRequest request,float rain)throws Exception{
+        var constructor=pendingType().getDeclaredConstructors()[0];constructor.setAccessible(true);
+        return constructor.newInstance(null,camera,new CompletableFuture<>(),0,
+            request.environment(),null,false,4,5,6,null,null,rain);
+    }
     private static FeatureGeometry.Part part(Object identity,float x) {
         var vertices=new FeatureVertices(new float[]{0,0,0,1,0,0,0,1,0},new float[0],new float[0],new float[0],new int[]{-1,-1,-1},new int[]{0,1,2});
         return new FeatureGeometry.Part(new FeatureGeometry.Material(null,true,false),vertices,2,
             new AffineTransform(new float[]{1,0,0,x,0,1,0,0,0,0,1,0}),identity);
     }
     @Test void sourceOnlyAcceptedRevisionAndFeaturePoseSurviveCancelledPresentation() throws Exception {
-        var terrain=new TerrainRenderer();var driver=new NativeLightingDriver();
+        var terrain=new TerrainRenderer(Path.of("build/test-runtime"));var driver=new NativeLightingDriver(Path.of("build/test-runtime"));
         field(TerrainRenderer.class,"driver").set(terrain,driver);field(TerrainRenderer.class,"revision").setLong(terrain,10);
         var features=(FeatureScene)field(TerrainRenderer.class,"features").get(terrain);Object identity=new Object();
         assertTrue(features.poll(new FeatureGeometry.Frame(0,0,0,List.of(part(identity,7)),true)));
@@ -42,6 +53,20 @@ class TerrainCancellationTest {
             var primitive=features.primitives().primitives().getFirst();
             assertEquals(9,primitive.transform().element(3));
             assertEquals(7,primitive.previousTransform().element(3),"Previous pose belongs to the submitted cancelled frame");
+        } finally {terrain.close();}
+    }
+    @Test void completedNativeFrameIsKeptForPresentationInsteadOfBeingReplaced() throws Exception {
+        var terrain=new TerrainRenderer(Path.of("build/test-runtime"));
+        var driver=new NativeLightingDriver(Path.of("build/test-runtime"));
+        var future=CompletableFuture.completedFuture((NativeLightingDriver.Packet)null);
+        var pendingType=pendingType();
+        var constructor=pendingType.getDeclaredConstructors()[0];constructor.setAccessible(true);
+        var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f);
+        field(TerrainRenderer.class,"driver").set(terrain,driver);
+        field(TerrainRenderer.class,"pending").set(terrain,pending);
+        try {
+            terrain.prepare(null,null);
+            assertSame(pending,field(TerrainRenderer.class,"pending").get(terrain));
         } finally {terrain.close();}
     }
 }

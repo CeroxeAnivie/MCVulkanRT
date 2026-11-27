@@ -13,7 +13,7 @@ public final class ShadowPathComparison {
     private static final int BLOCK=Math.max(4,Integer.getInteger("mcvulkanrt.shadowPathABBlockFrames",32));
     private static final RenderPipeline BEFORE=RenderPipeline.builder()
         .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt","benchmark/shadow_before"))
-        .withVertexShader("core/screenquad")
+        .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
         .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/shadow_reconstruct_before"))
         .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").build())
         .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL))

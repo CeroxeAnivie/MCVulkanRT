@@ -57,12 +57,12 @@ public final class LiquidMedia {
         return builder.build();
     }
     private static final RenderPipeline INTERIOR=RenderPipeline.builder().withLocation(id("pipeline/liquid_interior"))
-            .withVertexShader("core/screenquad").withFragmentShader(id("core/liquid_interior"))
+            .withVertexShader(id("core/screenquad")).withFragmentShader(id("core/liquid_interior"))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).withBindGroupLayout(FRAME)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("DepthSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL)).build();
     private static final RenderPipeline COMPOSITE=RenderPipeline.builder().withLocation(id("pipeline/liquid_composite"))
-            .withVertexShader("core/screenquad").withFragmentShader(id("core/liquid_composite"))
+            .withVertexShader(id("core/screenquad")).withFragmentShader(id("core/liquid_composite"))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).withBindGroupLayout(FRAME)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("NativeSampler").withSampler("OpticalDepthSampler").withSampler("LightSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA8_UNORM,ColorTargetState.WRITE_COLOR)).build();
@@ -270,11 +270,16 @@ public final class LiquidMedia {
                 encoder.copyTextureToTexture(target.getColorTexture(),nativeColor,0,0,0,0,0,target.width,target.height);
             }
             boolean immersed=interior!=null&&!interior.emissive();
-            if(immersed){
-                if(surfaceDepth==null){var device=RenderSystem.getDevice();surfaceDepth=device.createTexture(()->"MCVulkanRT water interface visibility",GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_RENDER_ATTACHMENT,sceneDepth.getFormat(),target.width,target.height,1,1);surfaceDepthView=device.createTextureView(surfaceDepth);}
-                encoder.copyTextureToTexture(target.getDepthTexture(),surfaceDepth,0,0,0,0,0,target.width,target.height);
+            if(surfaceDepth==null){var device=RenderSystem.getDevice();surfaceDepth=device.createTexture(()->"MCVulkanRT water interface visibility",GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_RENDER_ATTACHMENT,sceneDepth.getFormat(),target.width,target.height,1,1);surfaceDepthView=device.createTextureView(surfaceDepth);}
+            // Above water, test against the opaque snapshot captured before vanilla
+            // translucent water writes its own depth; otherwise tiny raster-depth
+            // differences make the custom surface alternate with the vanilla one.
+            var visibilityDepthView=target.getDepthTextureView();
+            if(!immersed){
+                encoder.copyTextureToTexture(sceneDepth,surfaceDepth,0,0,0,0,0,target.width,target.height);
+                visibilityDepthView=surfaceDepthView;
             }
-            try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid reflection and refraction",target.getColorTextureView(),Optional.empty(),immersed?surfaceDepthView:target.getDepthTextureView(),OptionalDouble.empty())){
+            try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid reflection and refraction",target.getColorTextureView(),Optional.empty(),visibilityDepthView,OptionalDouble.empty())){
                 pass.setPipeline(batchSections ? (immersed ? BATCH_IMMERSED_SURFACE : BATCH_SURFACE) : (immersed ? IMMERSED_SURFACE : SURFACE));pass.setUniform("LiquidFrame",uniform);
                 pass.setUniform("Globals",RenderSystem.getGlobalSettingsUniform());pass.setUniform("Projection",terrainProjection);
                 var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
@@ -350,7 +355,7 @@ public final class LiquidMedia {
         optical=device.createTexture(()->"MCVulkanRT liquid optical depth",GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);opticalView=device.createTextureView(optical);
         int usage=GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING;
         sceneColor=device.createTexture(()->"MCVulkanRT liquid opaque color",usage,GpuFormat.RGBA8_UNORM,width,height,1,Math.min(7,32-Integer.numberOfLeadingZeros(Math.max(width,height))));sceneView=device.createTextureView(sceneColor);
-        sceneDepth=device.createTexture(()->"MCVulkanRT liquid scene depth",usage|GpuTexture.USAGE_RENDER_ATTACHMENT,depthFormat,width,height,1,1);depthView=device.createTextureView(sceneDepth);
+        sceneDepth=device.createTexture(()->"MCVulkanRT liquid scene depth",usage|GpuTexture.USAGE_COPY_SRC|GpuTexture.USAGE_RENDER_ATTACHMENT,depthFormat,width,height,1,1);depthView=device.createTextureView(sceneDepth);
     }
     private static Matrix4d matrix(double[] rows){var m=new Matrix4d();for(int r=0;r<4;r++)for(int c=0;c<4;c++)m.set(c,r,rows[r*4+c]);return m;}
     private static void putMatrix(ByteBuffer data,Matrix4d m){for(int c=0;c<4;c++)for(int r=0;r<4;r++)data.putFloat((float)m.get(c,r));}

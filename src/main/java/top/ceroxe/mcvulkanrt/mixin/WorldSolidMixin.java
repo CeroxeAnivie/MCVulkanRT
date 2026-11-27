@@ -17,6 +17,7 @@ abstract class WorldSolidMixin {
     @Shadow private void executePhase(FeatureRenderPhase<?> phase, FeatureFrameContext context) { throw new AssertionError(); }
     @Inject(method = "executeSolid", at = @At("RETURN"))
     private void afterWorldSolids(CallbackInfo ci) {
+        // Compose once, after vanilla has written both terrain and solid entity depth.
         if (FeatureGeometry.worldFrame()) TerrainBridge.afterOpaque();
     }
     // MC 26.2's first translucent phase is the entity's textured ground shadow. It would

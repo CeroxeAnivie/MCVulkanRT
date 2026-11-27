@@ -17,10 +17,21 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 
 /** One producer task per actual trace; leases cross to GL once, with GPU fences intact. */
 final class NativeLightingDriver implements AutoCloseable {
+    private static final int STARTUP_PIPELINE_COUNT = 4;
+    private final Path runtimeCacheRoot;
+    NativeLightingDriver(Path runtimeCacheRoot){this.runtimeCacheRoot=Objects.requireNonNull(runtimeCacheRoot);}
     record Packet(RenderFrameRequest request,LightingFrameLease lease) { }
+    private Thread ownerThread;
     private final ExecutorService owner=Executors.newSingleThreadExecutor(r->{
-        var thread=new Thread(r,"MCVulkanRT-RTXPT-owner");thread.setDaemon(true);return thread;
+        ownerThread=new Thread(r,"MCVulkanRT-RTXPT-owner");ownerThread.setDaemon(true);return ownerThread;
     });
+    private final Object handoff=new Object();
+    // The producer publishes the packet and its CPU ownership together. No native work runs under this lock.
+    private Packet published;
+    private volatile boolean asyncClosing;
+    private volatile boolean startupComplete;
+    private volatile String startupStage = "等待原生光照初始化";
+    private final long startupStartedNanos = System.nanoTime();
     private final List<SceneTransaction> pending=new ArrayList<>();
     private final SparseLightingPublisher sources=new SparseLightingPublisher();
     private final SlowFrameDiagnostics slowFrames=Boolean.getBoolean("mcvulkanrt.nativeSlowFrames")?new SlowFrameDiagnostics():null;
@@ -31,9 +42,39 @@ final class NativeLightingDriver implements AutoCloseable {
     private long revision;
     private Future<Packet> current;
     private Packet retiring;
-    private boolean closing,closed;
+    private CompletableFuture<Void> asyncClose;
+    private boolean closing;
+    private volatile boolean closed;
 
     private void live(){if(closing)throw new IllegalStateException("Lighting driver is closing");}
+    String startupStatus(){
+        var progress=RtxptRenderers.startupProgress();
+        if(startupComplete)return "RTXPT 100% · 就绪";
+        String stage=progress.stage().equals("waiting")?startupStage:progress.stage();
+        return switch(stage){
+            case "acquiring-renderer-lifecycle", "创建原生 RTXPT session" -> "RTXPT 5% · 启动";
+            case "loading-packaged-shaders" -> "RTXPT 15% · 着色器";
+            case "initializing-device-factory" -> "RTXPT 25% · 设备";
+            case "initializing-rtxpt-session", "配置原生光照扩展" -> "RTXPT 35% · 初始化";
+            case "creating-compute-pso", "提交首个 RTXPT 帧" -> {
+                long completed=progress.cacheHits()+progress.cacheMisses();
+                if(!progress.activePso().isBlank())completed=Math.max(0,completed-1);
+                int pipeline= (int)Math.min(STARTUP_PIPELINE_COUNT,completed);
+                int percent=35+pipeline*12;
+                yield "RTXPT "+percent+"% · 光照管线";
+            }
+            case "selecting-hardware-adapter" -> "RTXPT 25% · 设备";
+            case "creating-path-tracer" -> "RTXPT 45% · 光追";
+            case "session-ready", "等待 RTXPT 首帧光照结果" -> "RTXPT 95% · 首帧";
+            default -> progress.terminalState().equals("failed")
+                    ? "RTXPT 初始化失败" : "RTXPT 0% · 启动";
+        };
+    }
+    private void startupStage(String stage){
+        if(stage.equals(startupStage))return;
+        startupStage=stage;
+        top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("RTXPT_STARTUP: stage={}",stage);
+    }
     void apply(SceneTransaction transaction){live();pending.add(transaction);}
     Future<Packet> prepare(RenderFrameRequest request,NativeLightingPlan requested,
             NativeLightingPublication attributes,List<SparseLightSource> blocks,List<SparseLightSource> dynamic,
@@ -43,9 +84,12 @@ final class NativeLightingDriver implements AutoCloseable {
         var transactions=List.copyOf(pending);pending.clear();
         Thread consumer=Thread.currentThread();
         current=owner.submit(()->{
+            if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
             long started=ComponentTiming.start();
             if(renderer==null){
-                renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested);
+                startupStage("创建原生 RTXPT session");
+                renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);
+                startupStage("配置原生光照扩展");
                 lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
                 sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
                 lighting.lightingReconstruction(NativeLightingReconstruction.NONE);plan=requested;
@@ -71,13 +115,19 @@ final class NativeLightingDriver implements AutoCloseable {
             Renderer.FrameSubmissionResult submission;
             long admissionStarted=ComponentTiming.start();
             while(true){
+                if(!startupComplete)startupStage("提交首个 RTXPT 帧");
                 long submitBegin=slowFrames==null?0:System.nanoTime();
                 var attempt=renderer.trySubmit(actual);
                 long submitEnd=slowFrames==null?0:System.nanoTime();
                 ComponentTiming.count("delivery.admissionAttempts",1);
                 if(slowFrames!=null&&attempt instanceof Renderer.FrameSubmitted value)
                     slowFrames.submitted(value.submission(),submitBegin,submitEnd);
-                if(attempt instanceof Renderer.FrameSubmitted value){submission=value.submission();break;}
+                if(attempt instanceof Renderer.FrameSubmitted value){
+                    submission=value.submission();
+                    if(!startupComplete)startupStage("等待 RTXPT 首帧光照结果");
+                    break;
+                }
+                if(asyncClosing)throw new CancellationException("Client shutdown stopped lighting frame admission");
                 pause(deadline);
             }
             ComponentTiming.end("api.traceSubmit",admissionStarted);
@@ -94,19 +144,33 @@ final class NativeLightingDriver implements AutoCloseable {
                                 ||attributes!=null&&frame.attributeGeneration()!=attributes.generation())
                             throw new IllegalStateException("RTXPT lighting sequence/revision/extent/clock/attributes mismatch");
                         var result=new Packet(actual,lease);
-                        lease.transferTo(consumer);
+                        if(!startupComplete){
+                            startupStage("首帧光照结果已取得");
+                            startupComplete=true;
+                        }
                         ComponentTiming.end("api.traceAcquire",completionStarted);
+                        boolean discard;
+                        synchronized(handoff){
+                            discard=asyncClosing;
+                            if(!discard){lease.transferTo(consumer);published=result;}
+                        }
+                        if(discard){lease.close();return null;}
                         return result;
                     }catch(RuntimeException|Error failure){lease.close();throw failure;}
                 }
+                if(asyncClosing)throw new CancellationException("Client shutdown stopped lighting frame polling");
                 pause(deadline);
             }
         });
         return current;
     }
+    boolean completed(Future<Packet> future){return future.isDone();}
     Packet complete(Future<Packet> future){
         if(future!=current)throw new IllegalStateException("Lighting producer task changed");
-        try{return await(future);}finally{current=null;}
+        try{return await(future);}finally{
+            current=null;
+            synchronized(handoff){published=null;}
+        }
     }
     Packet retire(){
         if(retiring==null&&current!=null)retiring=complete(current);
@@ -201,8 +265,54 @@ final class NativeLightingDriver implements AutoCloseable {
             if(!rows.isEmpty())Files.writeString(path,rows,StandardCharsets.UTF_8,StandardOpenOption.APPEND);
         }
     }
+    /** Call on the presentation thread after retiring its imported GPU resources. */
+    CompletionStage<Void> closeAsync(){
+        if(closed)return CompletableFuture.completedStage(null);
+        if(asyncClose!=null&&!asyncClose.isDone())return asyncClose.minimalCompletionStage();
+        closing=true;
+        synchronized(handoff){
+            if(!asyncClosing){
+                // A published or synchronously retired packet is still unimported.
+                // Only its consumer can transfer it back, and that operation is CPU-only.
+                var packet=retiring!=null?retiring:published;
+                if(packet!=null)packet.lease().transferTo(ownerThread);
+                published=packet;
+                retiring=null;
+                asyncClosing=true;
+            }
+        }
+        var frame=current;
+        current=null;
+        pending.clear();
+        var completion=new CompletableFuture<Void>();
+        asyncClose=completion;
+        owner.execute(()->finishAsyncClose(frame,completion));
+        return completion.minimalCompletionStage();
+    }
+
+    private void finishAsyncClose(Future<Packet> frame,CompletableFuture<Void> completion){
+        Throwable failure=null;
+        // The same executor ran this frame first. Observe its result or failure here.
+        if(frame!=null)try{await(frame);}catch(RuntimeException|Error e){failure=e;}
+        if(published!=null)try{published.lease().close();published=null;}
+            catch(RuntimeException|Error e){failure=append(failure,e);}
+        if(renderer!=null)try{renderer.close();renderer=null;}
+            catch(RuntimeException|Error e){failure=append(failure,e);}
+        if(published==null&&renderer==null){
+            sources.reset();owner.shutdown();closed=true;
+        }
+        if(failure==null)completion.complete(null);else completion.completeExceptionally(failure);
+    }
+
+    private static Throwable append(Throwable failure,Throwable next){
+        if(failure==null)return next;
+        if(failure!=next)failure.addSuppressed(next);
+        return failure;
+    }
+
     @Override public void close(){
         if(closed)return;
+        if(asyncClose!=null){await(closeAsync().toCompletableFuture());return;}
         closing=true;
         Throwable failure=null;
         try{retire();}catch(RuntimeException|Error e){failure=e;}

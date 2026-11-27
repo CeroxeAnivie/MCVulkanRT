@@ -140,9 +140,20 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             context.waitFor(client -> client.player.getAbilities().flying && !client.player.onGround()
                     && client.player.getAbilities().getFlyingSpeed() == SPEED, 600);
             long[] stableSince = {System.nanoTime()};
+            String[] lastWait = {null};
             context.waitFor(client -> {
-                if (!client.levelRenderer.hasRenderedAllSections() || missingChunks(client) != 0
-                        || RenderStatus.current().mode() != (RT_ENABLED ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED)) stableSince[0] = System.nanoTime();
+                var status = RenderStatus.current();
+                int missing = missingChunks(client);
+                boolean terrainReady = client.levelRenderer.hasRenderedAllSections();
+                if (!terrainReady || missing != 0
+                        || status.mode() != (RT_ENABLED ? RenderStatus.Mode.ACTIVE : RenderStatus.Mode.DISABLED)) {
+                    stableSince[0] = System.nanoTime();
+                    if (!status.detail().equals(lastWait[0])) {
+                        lastWait[0] = status.detail();
+                        MCVulkanRTClient.LOG.info("COMBINED_STRESS_WARMUP: status={}, reason={}, terrainReady={}, missingChunks={}",
+                                status.mode(), status.detail(), terrainReady, missing);
+                    }
+                }
                 return System.nanoTime() - stableSince[0] >= 3_000_000_000L;
             }, 3600);
             if (foreground) context.runOnClient(client -> GLFW.glfwFocusWindow(client.getWindow().handle()));
@@ -379,7 +390,8 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 : distance >= TICKS * STEP_BLOCKS * .98 && netDistance >= TICKS * STEP_BLOCKS * .88
                     && movingTicks >= TICKS * .98 && collisionTicks == 0 && visited.size() >= TICKS * .30;
         result.put("routeValid", routeValid);
-        result.put("valid",tick==TICKS && routeValid && fallback==0 && unexpected==0 && validFg);
+        result.put("waitingFrames",waiting);
+        result.put("valid",tick==TICKS && routeValid && waiting==0 && fallback==0 && unexpected==0 && validFg);
         Files.createDirectories(OUTPUT);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.csv"),csv,StandardCharsets.UTF_8);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.json"),new GsonBuilder().setPrettyPrinting().create().toJson(result)+"\n",StandardCharsets.UTF_8);

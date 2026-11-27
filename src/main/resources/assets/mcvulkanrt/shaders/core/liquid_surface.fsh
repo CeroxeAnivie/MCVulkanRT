@@ -218,7 +218,9 @@ void main(){
     float depth=textureLod(DepthSampler,candidate,0.0).r;
     bool valid=optical.a>.5&&(depth==0.0||dot(pointAt(candidate,depth)-p,interfaceNormal)<-.018);
     vec2 sampleUv=valid?candidate:uv;
-    vec3 through=linearColor(textureLod(SceneSampler,sampleUv,0.0).rgb);
+    float refractionFootprint=max(length(dFdx(candidate)*size),length(dFdy(candidate)*size));
+    float refractionLod=clamp(log2(max(1.0,refractionFootprint)),0.0,6.0);
+    vec3 through=linearColor(textureLod(SceneSampler,sampleUv,refractionLod).rgb);
     if(!leaving){
         vec3 thickness=valid?optical.rgb:textureLod(OpticalDepthSampler,uv,0.0).rgb;
         through=mix(scatter,through,exp(-max(thickness,vec3(0))*Control.y));

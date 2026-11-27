@@ -98,10 +98,10 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     if (RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE) {
                         throw new AssertionError("Terrain delivery stopped while moving the camera: " + RenderStatus.current());
                     }
-                    if (TerrainRenderer.tracedFrames() <= initialTraces) throw new AssertionError("Camera changes must invalidate shadow reuse");
+                    if (TerrainRenderer.tracedFrames() <= initialTraces) throw new AssertionError("Camera changes must deliver fresh lighting");
                 });
-                long initialReused = TerrainRenderer.reusedFrames();
-                context.waitFor(client -> TerrainRenderer.reusedFrames() > initialReused, 100);
+                long stationaryStart = TerrainRenderer.tracedFrames();
+                context.waitFor(client -> TerrainRenderer.tracedFrames() > stationaryStart + 5, 100);
                 context.takeScreenshot("mcvulkanrt-noon-terrain");
                 world.getServer().runOnServer(server -> server.getCommands().performPrefixedCommand(
                         server.createCommandSourceStack(), "time set 9000"));

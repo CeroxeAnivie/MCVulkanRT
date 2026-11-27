@@ -43,7 +43,7 @@ public final class ShadowPresenter implements AutoCloseable {
         if(penumbra)bindings.withSampler("PenumbraSampler");
         return RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"+(specular?"_specular":"")+(penumbra?"_penumbra":"")))
-            .withVertexShader("core/screenquad")
+            .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
             .withShaderDefine("DEBUG_SPECULAR",SPECULAR_DIAGNOSTIC?1:0)
             .withShaderDefine("SHADOW_RECONSTRUCTION",RECONSTRUCTION?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
@@ -55,7 +55,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
     private static final RenderPipeline RECONSTRUCTION_PIPELINE=RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt","pipeline/shadow_reconstruct"))
-            .withVertexShader("core/screenquad")
+            .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/shadow_reconstruct"))
             .withShaderDefine("SHADOW_MOTION",MOTION?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("HistorySampler").withUniform("ShadowMotion",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build())
@@ -105,10 +105,6 @@ public final class ShadowPresenter implements AutoCloseable {
     }
     public void retire() { }
     public void prepareFrame(int width, int height) { enableGpu(); }
-    public boolean presentCached(int width, int height) {
-        return mask != null && mask.getWidth(0) == width && mask.getHeight(0) == height
-                && prepareMask(width, height) && composite();
-    }
     public boolean present(LightingFrameLease lease) {
         try(lease) {
         var frame = lease.frame();

@@ -7,6 +7,8 @@ tasks.register('prepareAcceptanceClient') {
     description = 'Prepare an API 8.0.0 acceptance launch without opening a client.'
     def clientTask = tasks.named('runClientGameTest')
     dependsOn { clientTask.get().taskDependencies.getDependencies(clientTask.get()) }
+    def releaseJar = tasks.named('jar', Jar)
+    dependsOn releaseJar
     doLast {
         def run = clientTask.get()
         def outputPath = project.findProperty('acceptanceLaunchDescriptor')
@@ -26,6 +28,15 @@ tasks.register('prepareAcceptanceClient') {
         def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
         if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on acceptance classpath: ' + retired)
         def vm = run.allJvmArgs.collect { it.toString() }
+        def target = file(outputPath)
+        def modsDirectory = new File(target.parentFile, 'mods')
+        modsDirectory.mkdirs()
+        vm.add('-Dfabric.modsFolder=' + modsDirectory.absolutePath)
+        vm.add('-Dfabric.addMods=' + releaseJar.get().archiveFile.get().asFile.absolutePath)
+        def mainOutputs = sourceSets.main.output.files*.absolutePath as Set
+        classpath = classpath.findAll { entry ->
+            !mainOutputs.contains(entry) && !(new File(entry).name in ['renderer-api-8.0.0.jar', 'renderer-rtxpt-8.0.0.jar'])
+        }
         if (project.hasProperty('acceptanceRtxptRuntime'))
             vm.add('-Dtop.ceroxe.rt.rtxpt.runtime=' + file(project.property('acceptanceRtxptRuntime')).absolutePath)
         // Loom writes its classpath-only argfile in exec(), after this preparation task.
@@ -52,7 +63,6 @@ tasks.register('prepareAcceptanceClient') {
         def descriptor = [schema:1, sourceTask:run.name, host:host.absolutePath, hostSha256:sha,
             jvm:jvm.absolutePath, main:run.mainClass.get(), vm:vm, program:program,
             classpath:classpath, directory:directory.absolutePath, environmentOverrides:[:]]
-        def target = file(outputPath)
         target.parentFile.mkdirs()
         target.setText(JsonOutput.prettyPrint(JsonOutput.toJson(descriptor)) + '\n', 'UTF-8')
         logger.lifecycle('ACCEPTANCE_LAUNCH_PREPARED API=8.0.0 clientStarted=false descriptor=' + target)

@@ -11,6 +11,11 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
 
 /** Persistent chunk scene and current-frame RT lighting; MC retains exact color and depth. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
+    private final java.nio.file.Path runtimeCacheRoot;
+    public TerrainRenderer() {
+        this(net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().resolve("mcvulkanrt"));
+    }
+    TerrainRenderer(java.nio.file.Path runtimeCacheRoot) { this.runtimeCacheRoot = Objects.requireNonNull(runtimeCacheRoot); }
     private static volatile long deliveredFrames,tracedFrames,reusedFrames;
     private static volatile int shadowWidth,shadowHeight;
     public static long deliveredFrames(){return deliveredFrames;}
@@ -30,17 +35,21 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private NativeLightingHostResponse response;
     private FrameClock previousClock;
     private Pending pending;
-    private boolean reported,lightsDisabled,motionHadSources;
+    private boolean reported,lightsDisabled,motionHadSources,nativeReady;
     private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE,motionAtlasRevision=Long.MIN_VALUE;
     private EnvironmentState lastEnvironment;
     private NativeLightingPlan.Directional lastMoon;
     private float lastRain;
     private ResourceData lastDynamic;
     private NativeLightingHostResponse lastResponse;
-    private record Pending(TerrainFrame terrain,CameraFrame camera,RenderFrameRequest request,
+    private record Pending(TerrainFrame terrain,CameraFrame camera,
         Future<NativeLightingDriver.Packet> future,long started,EnvironmentState environment,ResourceData dynamic,
         boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response,
-        NativeLightingPlan.Directional moon,float rain) {}
+        NativeLightingPlan.Directional moon,float rain) {
+        boolean belongsTo(TerrainFrame terrain, CameraFrame camera) {
+            return this.terrain == terrain && this.camera == camera;
+        }
+    }
     public static RendererConfig configuration() {
         return RtxptRenderers.nativeLightingConfiguration().copyBuilder()
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L<<20,256L<<20,1280L<<20)).build();
@@ -48,11 +57,28 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
 
     @Override public void prepare(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disableEarlyRtSubmit"))return;
-        cancel();prepareFrame(terrain,camera);
+        if(pending!=null)return;
+        prepareFrame(terrain,camera);
     }
     @Override public void render(TerrainFrame terrain,CameraFrame camera){
-        if(pending==null||pending.terrain()!=terrain||pending.camera()!=camera){cancel();prepareFrame(terrain,camera);}
-        if(pending!=null)deliver();
+        // Cold setup may outlive its Minecraft frame. Drain its lease without
+        // importing it, then pair a fresh trace with this frame's depth.
+        if (pending != null && !pending.belongsTo(terrain, camera)) {
+            if (!nativeReady && !driver.completed(pending.future())) {
+                RenderStatus.waiting(driver.startupStatus());
+                return;
+            }
+            cancel();
+        }
+        if (pending == null) prepareFrame(terrain, camera);
+        if (pending == null) return;
+        if (!nativeReady && !driver.completed(pending.future())) {
+            RenderStatus.waiting(driver.startupStatus());
+            return;
+        }
+        // In steady state, early submission overlaps vanilla drawing. Waiting here
+        // pairs lighting with the exact terrain, entity pose, camera and GL depth.
+        deliver();
     }
     private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disabled")){RenderStatus.disabled();return;}
@@ -62,7 +88,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}
         if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
         long started=System.nanoTime();
-        if(driver==null){presenter.enableGpu();driver=new NativeLightingDriver();}
+        if(driver==null){presenter.enableGpu();driver=new NativeLightingDriver(runtimeCacheRoot);}
         int width=ShadowSampling.extent(camera.width),height=ShadowSampling.extent(camera.height);
         shadowWidth=width;shadowHeight=height;presenter.prepareFrame(width,height);
         var transaction=SceneTransaction.builder(revision+1);
@@ -93,7 +119,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var currentResponse=MinecraftLighting.hostResponse();
         var publication=attributes(currentResponse);
         var future=driver.prepare(request,requested,publication,sources.blocks(blocks),sources.dynamic(dynamic),range,timeout);
-        previousClock=clock;pending=new Pending(terrain,camera,request,future,started,environment,dynamic,
+        previousClock=clock;pending=new Pending(terrain,camera,future,started,environment,dynamic,
             ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,moon,rain);
     }
     private NativeLightingPublication attributes(NativeLightingHostResponse currentResponse){
@@ -151,7 +177,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
             presenter.frameCamera(value.camera(),compatible);
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            var packet=driver.complete(value.future());revision=packet.request().minimumSceneRevision();
+            var packet=driver.complete(value.future());revision=packet.request().minimumSceneRevision();nativeReady=true;
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceWait",deliveryStarted);
             long presentStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             boolean presented;
@@ -175,16 +201,24 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private void retirePending(){
         if(driver==null)return;
         var retired=driver.retire();
-        if(retired!=null){revision=retired.request().minimumSceneRevision();features.submitted(retired.request().primitiveBatch());}
+        if(retired!=null){revision=retired.request().minimumSceneRevision();features.submitted(retired.request().primitiveBatch());nativeReady=true;}
     }
-    @Override public void close(){
-        Throwable failure=cleanup(null,this::cancel);
+    @Override public void close(){close(true);}
+    @Override public void shutdown(){close(false);}
+    private void close(boolean waitForNative){
+        Throwable failure=null;
+        if(waitForNative)failure=cleanup(failure,this::cancel);
+        else pending=null;
         failure=cleanup(failure,presenter::close);
-        if(driver!=null)failure=cleanup(failure,()->{driver.close();driver=null;});
+        if(driver!=null)failure=cleanup(failure,()->{
+            if(waitForNative)driver.close();else driver.closeAsync();
+            driver=null;
+        });
         failure=cleanup(failure,atlas::close);failure=cleanup(failure,features::close);
         scene.reset();sources.reset();
         revision=sequence=attributeGeneration=0;atlasRevision=lightRevision=-1;lightData=List.of();response=null;previousClock=null;
         lastEnvironment=null;lastDynamic=null;lastResponse=null;
+        nativeReady=false;
         lastMoon=null;lastRain=0;
         motionLightRevision=motionSourceRevision=motionAtlasRevision=Long.MIN_VALUE;motionHadSources=false;lightsDisabled=false;reported=false;
         if(failure instanceof RuntimeException e)throw e;

@@ -70,6 +70,7 @@ final class LiquidMediaChecks {
             });
             context.waitTicks(4);
             context.runOnClient(client->{client.player.getAbilities().flying=true;client.player.setNoGravity(true);client.player.setDeltaMovement(0,0,0);});
+            context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE,1200);
             world.getConnection().waitForChunksRender(false,1200);
             if(Boolean.getBoolean("mcvulkanrt.liquidRegressionChecks")){
                 context.runOnClient(client->{client.getWindow().setWindowed(2560,1494);client.options.framerateLimit().set(net.minecraft.client.Options.UNLIMITED_FRAMERATE_CUTOFF);
@@ -174,7 +175,7 @@ final class LiquidMediaChecks {
                         });
                         context.waitTicks(5);
                         context.takeScreenshot("underwater-"+view+"-"+variant);
-                        if(view==0&&variant==0)context.runOnClient(client->captureOpticalTargets());
+                        if(view==0&&variant==0&&Boolean.getBoolean("mcvulkanrt.liquidCaptureOpticalTargets"))context.runOnClient(client->captureOpticalTargets());
                         context.runOnClient(client->{if(RenderStatus.current().mode()!=RenderStatus.Mode.ACTIVE)throw new AssertionError("Visual diagnostic lost RT: "+RenderStatus.current());});
                     }
                 }

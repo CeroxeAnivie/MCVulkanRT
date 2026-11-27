@@ -38,6 +38,7 @@ public final class TerrainBridge {
     public interface Sink extends AutoCloseable {
         default void prepare(TerrainFrame terrain,CameraFrame camera) {}
         void render(TerrainFrame terrain, CameraFrame camera);
+        default void shutdown(){close();}
         @Override void close();
     }
     private TerrainBridge() {}
@@ -142,4 +143,15 @@ public final class TerrainBridge {
         RenderStatus.waiting("等待世界");
     }
     public static void close() { LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }
+    public static void shutdown() {
+        Throwable failure=null;
+        try{LiquidMedia.close();}catch(RuntimeException|Error e){failure=e;}
+        var active=sink;sink=null;
+        if(active!=null)try{active.shutdown();}catch(RuntimeException|Error e){
+            if(failure==null)failure=e;else failure.addSuppressed(e);
+        }
+        frame=null;camera=null;finalProjection=null;world=null;selected.clear();
+        if(failure instanceof RuntimeException e)throw e;
+        if(failure instanceof Error e)throw e;
+    }
 }
