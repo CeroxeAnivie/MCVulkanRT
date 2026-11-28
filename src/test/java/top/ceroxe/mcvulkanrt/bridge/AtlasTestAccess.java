@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import java.lang.reflect.*;
 import java.util.*;
+import net.minecraft.resources.Identifier;
 
 /** Test-only staging of native atlas metadata; invokes production select/publish/feature logic. */
 public final class AtlasTestAccess {
@@ -9,15 +10,24 @@ public final class AtlasTestAccess {
     public record Staged(AtlasReader reader,AtlasReader.Tile left,AtlasReader.Tile right,int size){}
     private static void field(Object owner,String name,Object value)throws Exception{Field f=owner.getClass().getDeclaredField(name);f.setAccessible(true);f.set(owner,value);}
     public static AtlasReader.Tile tile(long id,int size,byte[] rgba)throws Exception{
-        var tile=new AtlasReader.Tile(id,0,0,1,1,size,size,null);field(tile,"rgba",rgba.clone());return tile;
+        var tile=new AtlasReader.Tile(id,0,0,1,1,size,size,null,null);stagePixels(tile,rgba);return tile;
     }
     public static Staged stage(AtlasReader atlas,long firstId,int size,byte[] left,byte[] right)throws Exception{
-        var a=new AtlasReader.Tile(firstId,0,0,.5f,1,size,size,null);var b=new AtlasReader.Tile(firstId+2,.5f,0,1,1,size,size,null);
-        field(a,"rgba",left.clone());field(b,"rgba",right.clone());
+        return stage(atlas,firstId,size,left,right,null,null);
+    }
+    public static Staged stage(AtlasReader atlas,long firstId,int size,byte[] left,byte[] right,Identifier leftName,Identifier rightName)throws Exception{
+        var a=new AtlasReader.Tile(firstId,0,0,.5f,1,size,size,null,leftName);var b=new AtlasReader.Tile(firstId+7,.5f,0,1,1,size,size,null,rightName);
+        stagePixels(a,left);stagePixels(b,right);
         int width=size*2,height=size,gridWidth=(width+15)/16;var grid=new AtlasReader.Tile[gridWidth*((height+15)/16)];Arrays.fill(grid,a);
         field(atlas,"width",width);field(atlas,"height",height);field(atlas,"gridWidth",gridWidth);field(atlas,"grid",grid);field(atlas,"tiles",List.of(a,b));
+        field(atlas,"torchTile",TorchFlameEmission.matches(leftName)?a:TorchFlameEmission.matches(rightName)?b:null);
         return new Staged(atlas,a,b,size);
     }
+    public static void stagePixels(AtlasReader.Tile tile,byte[] rgba)throws Exception{
+        field(tile,"rgba",rgba==null?null:rgba.clone());field(tile,"rgbCaptured",rgba!=null);
+        tile.invalidateTorchPatches();
+    }
+    public static void selectTerrain(AtlasReader atlas,TerrainFrame terrain){atlas.selectTerrain(terrain);}
     @SuppressWarnings("unchecked") public static void select(AtlasReader reader,AtlasReader.Tile tile,boolean doubleSided,boolean pixelsDirty)throws Exception{
         var select=AtlasReader.class.getDeclaredMethod("select",AtlasReader.Tile.class,boolean.class);select.setAccessible(true);select.invoke(reader,tile,doubleSided);
         if(pixelsDirty){Field f=AtlasReader.class.getDeclaredField("dirty");f.setAccessible(true);((Set<AtlasReader.Tile>)f.get(reader)).add(tile);}

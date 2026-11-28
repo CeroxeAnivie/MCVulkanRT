@@ -3,14 +3,12 @@ package top.ceroxe.mcvulkanrt.mixin;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadAtlas;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
-import net.fabricmc.fabric.api.client.renderer.v1.sprite.FabricTextureAtlas;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
 import top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 
@@ -23,7 +21,7 @@ abstract class IndigoTerrainRoughnessMixin {
         if(!SurfaceRoughness.ENABLED||!(consumer instanceof TerrainRoughness.Writer writer)||!writer.mcvulkanrt$capturesRoughness())return;
         var quad=(QuadView)(Object)this;
         if(quad.atlas()!=QuadAtlas.BLOCK)return;
-        var atlas=Minecraft.getInstance().getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
-        if(atlas instanceof FabricTextureAtlas fabricAtlas)writer.mcvulkanrt$roughnessQuad(fabricAtlas.spriteFinder().find(quad));
+        var finder=BlockAtlas.spriteFinder();
+        if(finder!=null)writer.mcvulkanrt$roughnessQuad(finder.find(quad));
     }
 }

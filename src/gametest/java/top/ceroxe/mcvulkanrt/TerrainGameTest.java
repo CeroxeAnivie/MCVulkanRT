@@ -17,6 +17,16 @@ public final class TerrainGameTest implements FabricClientGameTest {
     public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);AcceptanceBenchmark.updateHeightMotion(client);}
 
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.opticalCausticTest") || Boolean.getBoolean("mcvulkanrt.localCausticTest")) {
+            OpticalCausticGameTest.run(context, Boolean.getBoolean("mcvulkanrt.localCausticTest"));
+            return;
+        }
+        String probeScene = System.getProperty("mcvulkanrt.dielectricProbeScene");
+        if (probeScene != null) { top.ceroxe.mcvulkanrt.bridge.DielectricProbeGameTest.run(context, probeScene); return; }
+        if (Boolean.getBoolean("mcvulkanrt.stainedGlassTorchTest")) { StainedGlassTorchGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.opticalResourcePackTest")
+                || Boolean.getBoolean("mcvulkanrt.clearGlassVisualTest")) { OpticalResourcePackGameTest.run(context); return; }
+        if(Boolean.getBoolean("mcvulkanrt.dielectricPerformance")){DielectricPerformanceChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.liquidChecks")){LiquidMediaChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.combinedStress")){CombinedStressBenchmark.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.manualGeometryCheck")){top.ceroxe.mcvulkanrt.benchmark.ManualGeometryChecks.run(context);return;}

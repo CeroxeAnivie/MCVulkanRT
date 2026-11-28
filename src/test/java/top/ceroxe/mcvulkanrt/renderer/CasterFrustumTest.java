@@ -10,6 +10,14 @@ class CasterFrustumTest {
     private static final ShadowCasterVolume.Direction OFF=new ShadowCasterVolume.Direction(0,0,0,false);
     private static CasterFrustum frustum(){return new CasterFrustum(CameraFrame.create(1,1000,1000,new Matrix4f().setPerspective((float)Math.toRadians(65),1,1000,.05f,true),new Matrix4f(),0,0,0));}
     private static double[] box(double x,double y,double z){return new double[]{x-.1,y-.1,z-.1,x+.1,y+.1,z+.1};}
+    @Test void opticalGateKeepsEyeSectionAndOffscreenCrossingSections(){
+        var f=frustum();
+        assertTrue(f.mayHitSection(-16,-16,-64));
+        assertTrue(f.mayHitSection(32,0,-64));
+        assertTrue(f.mayHitSection(0,0,0));
+        assertFalse(f.mayHitSection(64,0,-32));
+        assertFalse(f.mayHitSection(-16,-16,16));
+    }
     @Test void rejectsUnrelatedCastersButNotVisibleOrUnknownGeometry(){
         var f=frustum();assertTrue(f.mayCast(box(0,0,-50),OFF,OFF));assertFalse(f.mayCast(box(0,0,50),OFF,OFF));
         assertFalse(f.mayCast(box(500,0,-5),new ShadowCasterVolume.Direction(0,1,0,true),OFF));

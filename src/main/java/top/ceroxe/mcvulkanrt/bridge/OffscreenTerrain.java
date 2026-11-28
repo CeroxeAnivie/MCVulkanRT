@@ -62,6 +62,8 @@ public final class OffscreenTerrain {
     private static TerrainFrame.SceneDelta residentDelta;
     private static final IdentityHashMap<Entry,Boolean> residentDirty=new IdentityHashMap<>();
     private static final ResidentSections residentNodes=new ResidentSections();
+    private static final Long2ObjectOpenHashMap<TerrainFrame.OpticalSection> opticalNodes=new Long2ObjectOpenHashMap<>();
+    private static TerrainFrame.OpticalSections residentOptics=TerrainFrame.OpticalSections.EMPTY;
     private static java.util.Map<TerrainFrame.Location,TerrainFrame.Section> previousFades=java.util.Map.of();
     private static List<TerrainFrame.Section> residentVisibleSections=List.of();
     private static int candidateMeshes;
@@ -112,6 +114,7 @@ public final class OffscreenTerrain {
     private static void clear() {
         lastStorageMoveNanos=System.nanoTime();
         residentOwner=new Object();residentRevision=0;residentDelta=null;residentDirty.clear();residentNodes.clear();
+        opticalNodes.clear();residentOptics=TerrainFrame.OpticalSections.EMPTY;
         residentVisibleSections=List.of();previousFades=java.util.Map.of();
         for(var entry:slots.values())expireLayerLifetimes(entry);
         dirty.clear();updates.clear();slots.clear();compiled.clear();selected.clear();extras.clear();
@@ -133,6 +136,7 @@ public final class OffscreenTerrain {
         if(entry.mesh==mesh&&entry.node==node&&entry.x==x&&entry.y==y&&entry.z==z)return;
         boolean meshChanged=entry.mesh!=mesh,originChanged=entry.x!=x||entry.y!=y||entry.z!=z;
         boolean hadGeometry=entry.meshes.length!=0;
+        boolean hadOptics=!entry.optics.isEmpty();
         if(originChanged||entry.node!=node)expireLayerLifetimes(entry);
         if(entry.node!=node) {
             if(nodes.get(entry.node)==entry)nodes.remove(entry.node);
@@ -144,8 +148,12 @@ public final class OffscreenTerrain {
         if(!complete&&!entry.incomplete)incompleteSlots++;
         else if(complete&&entry.incomplete)incompleteSlots--;
         entry.incomplete=!complete;
-        if(meshChanged)entry.meshes=mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete()
-                ?terrain.mcvulkanrt$meshes().values().toArray(TerrainMesh[]::new):NO_MESHES;
+        if(meshChanged){
+            if(mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete()){
+                entry.meshes=terrain.mcvulkanrt$meshes().values().toArray(TerrainMesh[]::new);
+                entry.optics=terrain.mcvulkanrt$opticalMedia();
+            }else{entry.meshes=NO_MESHES;entry.optics=List.of();}
+        }
         refreshLayerLifetimes(entry);
         if(meshChanged||originChanged) {
             entry.bounds=entry.meshes.length==0?NO_BOUNDS:new ShadowCasterVolume.Box[entry.meshes.length];
@@ -167,9 +175,9 @@ public final class OffscreenTerrain {
         }else if(entry.meshes.length!=0&&entry.index<0){entry.index=compiled.size();compiled.add(entry);}
         updateCasterColumn(entry);
         // Empty/reset slot lifecycle changes do not change any actual caster geometry.
-        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0)){
-            casterRevision++;residentDirty.put(entry,Boolean.TRUE);
-        }
+        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0))casterRevision++;
+        if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0||hadOptics||!entry.optics.isEmpty()))
+            residentDirty.put(entry,Boolean.TRUE);
         revision++;
     }
     private static void updateCasterColumn(Entry entry) {
@@ -344,21 +352,15 @@ public final class OffscreenTerrain {
         for(int i=0;i<visible.size();i++)if(previousCompileVisible[i]!=visible.get(i))return false;
         return true;
     }
-    static void waterBedSections(int x,int y,int z,java.util.List<RenderSection> result){
-        result.clear();
-        for(int sz=(z-24)>>4;sz<=(z+23)>>4;sz++)for(int sy=(y-32)>>4;sy<=(y+15)>>4;sy++)for(int sx=(x-24)>>4;sx<=(x+23)>>4;sx++){
-            var entry=nodes.get(SectionPos.asLong(sx,sy,sz));
-            if(entry!=null&&!entry.incomplete&&entry.mesh.hasRenderableLayers())result.add(entry.nativeSection);
-        }
-    }
     /** Stable all-direction scene. Consume native slot events instead of rescanning compiled geometry. */
     public static TerrainFrame residentFrame(long sequence,boolean complete,List<TerrainFrame.Section> visible){
-        return new TerrainFrame(sequence,complete,residentSections(visible),residentDelta);
+        return new TerrainFrame(sequence,complete,residentSections(visible),residentDelta,residentOptics);
     }
     public static List<TerrainFrame.Section> residentSections(List<TerrainFrame.Section> visible){
         long started=ComponentTiming.start();
         try{
             drain();
+            publishOpticalSections();
             var changed=new java.util.LinkedHashMap<TerrainFrame.Location,TerrainFrame.Section>();
             var removed=new java.util.LinkedHashSet<TerrainFrame.Location>();
             for(var entry:residentDirty.keySet())for(var old:entry.residentPublished){
@@ -366,7 +368,7 @@ public final class OffscreenTerrain {
             }
             for(var entry:residentDirty.keySet()){
                 var current=new ArrayList<TerrainFrame.Location>();
-                for(var mesh:entry.meshes)if(!mesh.layer.translucent()){
+                for(var mesh:entry.meshes){
                     var section=mesh.section(entry.x,entry.y,entry.z,1);var key=section.location();
                     current.add(key);residentNodes.put(key,section);changed.put(key,section);removed.remove(key);
                 }
@@ -374,7 +376,7 @@ public final class OffscreenTerrain {
             }
             residentDirty.clear();
             java.util.Map<TerrainFrame.Location,TerrainFrame.Section> fades=null;
-            for(var section:visible)if(section.visibility()!=1&&!section.mesh().layer.translucent()){
+            for(var section:visible)if(section.visibility()!=1){
                 if(fades==null)fades=new java.util.HashMap<>();fades.put(section.location(),section);
             }
             if(fades==null)fades=java.util.Map.of();
@@ -399,6 +401,30 @@ public final class OffscreenTerrain {
             ComponentTiming.count("scene.residentPublishedChanges",changed.size()+removed.size());
             return residentVisibleSections;
         }finally{ComponentTiming.end("offscreen.residentPublication",started);}
+    }
+    private static void publishOpticalSections(){
+        LongOpenHashSet removals=null;
+        ArrayList<TerrainFrame.OpticalSection> upserts=null;
+        for(var entry:residentDirty.keySet()){
+            var previous=entry.publishedOptics;
+            if(previous==null)continue;
+            if(!entry.optics.isEmpty()&&previous.x()==entry.x&&previous.y()==entry.y&&previous.z()==entry.z
+                    &&previous.media()==entry.optics)continue;
+            opticalNodes.remove(previous.key(),previous);
+            if(removals==null)removals=new LongOpenHashSet();
+            removals.add(previous.key());entry.publishedOptics=null;
+        }
+        for(var entry:residentDirty.keySet())if(entry.publishedOptics==null&&!entry.optics.isEmpty()){
+            var next=new TerrainFrame.OpticalSection(entry.x,entry.y,entry.z,entry.optics);
+            opticalNodes.put(next.key(),next);entry.publishedOptics=next;
+            if(removals!=null)removals.remove(next.key());
+            if(upserts==null)upserts=new ArrayList<>();
+            upserts.add(next);
+        }
+        if(removals==null&&upserts==null)return;
+        long previous=residentOptics.revision();
+        residentOptics=new TerrainFrame.OpticalSections(residentOwner,previous+1,previous,List.copyOf(opticalNodes.values()),
+            upserts==null?List.of():upserts,removals==null?List.of():List.copyOf(removals));
     }
     public static void append(List<TerrainFrame.Section> target) {
         long start=ComponentTiming.start();
@@ -658,6 +684,8 @@ public final class OffscreenTerrain {
                 new java.util.EnumMap<>(net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
         SectionMesh mesh;
         TerrainMesh[] meshes=NO_MESHES;
+        List<OpticalMediumMesh> optics=List.of();
+        TerrainFrame.OpticalSection publishedOptics;
         List<TerrainFrame.Location> residentPublished=List.of();
         ShadowCasterVolume.Box[] bounds=NO_BOUNDS;
         ShadowCasterVolume.Box combinedBounds;

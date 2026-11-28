@@ -10,13 +10,27 @@ import java.util.TreeMap;
 public final class DisplayShaderLayout {
     public static final String NAMESPACE = "mcvulkanrt";
     public static final int LIQUID_BATCH_SECTIONS = 96;
+    // Empty entries leave retired slots unbound without shifting live SPIR-V bindings.
     public static final List<String> SAMPLERS = List.of("InSampler", "DepthSampler", "NativeSampler",
             "ReconstructionSampler", "SpecularSampler", "PenumbraSampler", "HistorySampler", "SceneSampler",
-            "OpticalDepthSampler", "LightSampler", "AtlasSampler", "FootprintSampler");
+            "OpticalDepthSampler", "LightSampler", "", "ParticleDepthSampler");
     public static final List<String> BLOCKS = List.of("ShadowMotion", "LiquidFrame", "LiquidSection",
-            "Globals", "Projection", "BedSection");
+            "Globals", "Projection", "", "DielectricFrame", "DielectricSection", "SubmergedFrame", "IndirectFrame");
 
     private DisplayShaderLayout() { }
+
+    public static int samplerSlot(String name) {
+        // Blaze3D tracks twelve texture units. Liquid surfaces do not use the
+        // fullscreen input sampler, so their separate visibility depth reuses unit zero.
+        return SAMPLERS.indexOf(switch (name) {
+            case "LiquidVisibilitySampler" -> "InSampler";
+            case "DielectricSampler", "DielectricCoverageSampler" -> "ReconstructionSampler";
+            // Terrain composition never binds the reconstruction pass's history or the liquid scene snapshot.
+            case "ReceiverDistanceSampler" -> "HistorySampler";
+            case "IndirectSampler" -> "SceneSampler";
+            default -> name;
+        });
+    }
 
     public static String resource(String target, String name, String stage, Map<String, String> defines, Set<String> flags) {
         // Blaze3D passes fragment defines to both stages. The fullscreen vertex shader uses none.

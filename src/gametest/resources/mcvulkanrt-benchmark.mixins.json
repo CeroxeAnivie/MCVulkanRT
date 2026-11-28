@@ -11,6 +11,8 @@
     "LiquidPassTimingMixin",
     "LiquidDrawTimingMixin",
     "LiquidBufferTimingMixin",
+    "LiquidSmokeCaptureMixin$AfterTerrain",
+    "LiquidSmokeCaptureMixin$FinishWorld",
     "ThreadingAccessor",
     "AnisotropyOptionMixin",
     "ManualServerClockAccessor",

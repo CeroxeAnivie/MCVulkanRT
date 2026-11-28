@@ -19,6 +19,8 @@ public final class TerrainMesh {
     private final float[] sharedPositions;
     private final int[] packedLight;
     private float[] atlasCenters;
+    private float[] opaqueAtlasUv;
+    private int[] opaqueColors;
     private final int[] indices;
     private final int vertexStride;
     private final TerrainVertexFrames frames;
@@ -94,12 +96,17 @@ public final class TerrainMesh {
     public boolean hasAtlasCenters(){return atlasCenters!=null;}
     public float atlasCenterU(int quad){return atlasCenters[quad*2];}
     public float atlasCenterV(int quad){return atlasCenters[quad*2+1];}
+    public boolean hasOpaqueAppearance(){return opaqueAtlasUv!=null;}
+    public float opaqueAtlasUv(int vertex,int axis){return opaqueAtlasUv[vertex*2+axis];}
+    public boolean hasOpaqueColors(){return opaqueColors!=null;}
+    public int opaqueColor(int vertex){return opaqueColors[vertex];}
     public FloatBuffer shadowPositions(){return FloatBuffer.wrap(sharedPositions).asReadOnlyBuffer();}
     public float shadowLight(int vertex,int axis){return Math.clamp(((packedLight[vertex]>>>(axis*16))&65535)/240f,0f,1f);}
     public boolean sameOpaqueVertices(TerrainMesh other){
         return sharedPositions!=null&&other.sharedPositions!=null&&Arrays.equals(packedLight,other.packedLight)
                 &&MemorySegment.ofArray(sharedPositions).mismatch(MemorySegment.ofArray(other.sharedPositions))==-1
-                &&Arrays.equals(atlasCenters,other.atlasCenters);
+                &&Arrays.equals(atlasCenters,other.atlasCenters)
+                &&Arrays.equals(opaqueAtlasUv,other.opaqueAtlasUv)&&Arrays.equals(opaqueColors,other.opaqueColors);
     }
     public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials){
         return shadowAsset(residentId,exportedIndices,materials,new float[0]);
@@ -110,7 +117,8 @@ public final class TerrainMesh {
         for(int vertex=0;vertex<vertexCount;vertex++){
             light[vertex*2]=shadowLight(vertex,0);light[vertex*2+1]=shadowLight(vertex,1);
         }
-        return frames.adoptMesh(residentId,sharedPositions,uv,light,new int[0],exportedIndices,materials);
+        return frames.adoptMesh(residentId,sharedPositions,uv,light,opaqueColors==null?new int[0]:opaqueColors,
+                exportedIndices,materials);
     }
 
     public static TerrainMesh copy(MeshData mesh, boolean cutout) {
@@ -128,9 +136,12 @@ public final class TerrainMesh {
         ByteBuffer source = mesh.vertexBuffer().duplicate().order(ByteOrder.LITTLE_ENDIAN);
         if (source.remaining() != Math.multiplyExact(count, 28)) throw new IllegalArgumentException("Invalid vertex byte count");
         int sourcePosition=source.position();
-        // Raster retains the original BLOCK buffer. Opaque shadow casters need only xyz and the lightmap.
+        // Raster retains the original BLOCK buffer. Keep only the channels used by ray geometry and shading.
         int stride = layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID ? 16 : 28;
         float[] atlasCenters=stride==16?new float[count/4*2]:null;
+        // Lamp-side caustics also use these UVs when the camera dielectric signal is disabled.
+        float[] opaqueUv=stride==16?new float[count*2]:null;
+        int[] opaqueColors=null;
         byte[] vertices=stride==28?new byte[Math.multiplyExact(count,stride)]:null;
         float[] positions=stride==16?new float[Math.multiplyExact(count,3)]:null;
         int[] light=stride==16?new int[count]:null;
@@ -138,7 +149,16 @@ public final class TerrainMesh {
             float u=0,v=0;
             for(int corner=0;corner<4;corner++){
                 int offset=sourcePosition+(quad*4+corner)*28+16;
-                u+=source.getFloat(offset);v+=source.getFloat(offset+4);
+                float s=source.getFloat(offset),t=source.getFloat(offset+4);
+                u+=s;v+=t;
+                int vertex=quad*4+corner;
+                opaqueUv[vertex*2]=s;opaqueUv[vertex*2+1]=t;
+                int color=source.getInt(offset-4)|0xff000000;
+                if(opaqueColors==null&&color!=0xffffffff){
+                    opaqueColors=new int[count];
+                    Arrays.fill(opaqueColors,0,vertex,0xffffffff);
+                }
+                if(opaqueColors!=null)opaqueColors[vertex]=color;
             }
             atlasCenters[quad*2]=u*.25f;atlasCenters[quad*2+1]=v*.25f;
         }
@@ -173,6 +193,8 @@ public final class TerrainMesh {
         var captured=positions!=null?new TerrainMesh(positions,light,indices,count,normals)
                 :new TerrainMesh(vertices,indices,count,layer,normals,stride);
         captured.atlasCenters=atlasCenters;
+        captured.opaqueAtlasUv=opaqueUv;
+        captured.opaqueColors=opaqueColors;
         captured.emissiveVertices=mesh instanceof TerrainSurfaceFlags.Mesh flags?flags.mcvulkanrt$takeEmissiveVertices():null;
         captured.roughness=opaqueRoughness;
         return captured;
@@ -206,5 +228,5 @@ public final class TerrainMesh {
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+packedLight.length)*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
+    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+packedLight.length)*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.length*4L) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
 }

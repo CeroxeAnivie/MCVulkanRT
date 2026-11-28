@@ -30,9 +30,10 @@ class ShadowReconstructionGpuTest {
         for(int unit=0;unit<names.length;unit++)glUniform1i(glGetUniformLocation(p,names[unit]),unit);
         return p;
     }
-    private static int texture(int width,int height,int format,int channels,int type,ByteBuffer pixels) {
+    private static int texture(int width,int height,int format,int channels,int type,Buffer pixels) {
         int texture=glGenTextures();glBindTexture(GL_TEXTURE_2D,texture);
-        glTexImage2D(GL_TEXTURE_2D,0,format,width,height,0,channels,type,pixels);
+        if(pixels instanceof FloatBuffer floats)glTexImage2D(GL_TEXTURE_2D,0,format,width,height,0,channels,type,floats);
+        else glTexImage2D(GL_TEXTURE_2D,0,format,width,height,0,channels,type,(ByteBuffer)pixels);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);return texture;
     }
@@ -46,6 +47,57 @@ class ShadowReconstructionGpuTest {
         var image=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){int p=(y*w+x)*4;image.setRGB(x,h-1-y,(data[p]&255)<<16|(data[p+1]&255)<<8|data[p+2]&255);}
         ImageIO.write(image,"png",path.toFile());
+    }
+    @Test void reconstructedShadowRangeDoesNotBorrowAcrossCubeFaceDepthEdges()throws Exception {
+        assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR,4);GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR,5);
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
+        long window=GLFW.glfwCreateWindow(8,4,"Hidden cube-edge reconstruction regression",0,0);assertNotEquals(0,window);
+        GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
+        int composite=0,legacyComposite=0,vao=0,fbo=0;
+        int mask=0,depth=0,nativeColor=0,reconstruction=0,target=0;
+        try {
+            String compositeSource=source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define SHADOW_RECONSTRUCTION 1");
+            String legacySource=compositeSource.replace("if(difference<.03){low=min(low,factor);high=max(high,factor);}","low=min(low,factor);high=max(high,factor);");
+            assertNotEquals(compositeSource,legacySource,"Regression must compare against the former cross-depth range behavior");
+            legacyComposite=program(legacySource);composite=program(compositeSource);
+            vao=glGenVertexArrays();glBindVertexArray(vao);fbo=glGenFramebuffers();glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+            glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_FRAMEBUFFER_SRGB);
+            var maskPixels=ByteBuffer.allocateDirect(4*4*4);
+            for(int y=0;y<4;y++)for(int x=0;x<4;x++){
+                byte gain=(byte)(x==0?51:128);
+                maskPixels.put(gain).put(gain).put(gain).put((byte)255);
+            }maskPixels.flip();
+            mask=texture(4,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,maskPixels);
+            var depthPixels=ByteBuffer.allocateDirect(8*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            for(int y=0;y<4;y++)for(int x=0;x<8;x++)depthPixels.put(x<3?.5f:.8f);
+            depthPixels.flip();depth=texture(8,4,GL_R32F,GL_RED,GL_FLOAT,depthPixels);
+            var nativePixels=ByteBuffer.allocateDirect(8*4*4);
+            for(int i=0;i<8*4;i++)nativePixels.put((byte)120).put((byte)120).put((byte)120).put((byte)255);
+            nativePixels.flip();nativeColor=texture(8,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,nativePixels);
+            var reconstructionPixels=ByteBuffer.allocateDirect(4*4*4*Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            for(int i=0;i<4*4;i++)reconstructionPixels.put(1f).put(0f).put(-.75f).put(1f);
+            reconstructionPixels.flip();reconstruction=texture(4,4,GL_RGBA16F,GL_RGBA,GL_FLOAT,reconstructionPixels);
+            target=texture(8,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+            assertEquals(GL_FRAMEBUFFER_COMPLETE,glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            glViewport(0,0,8,4);bind(0,mask);bind(1,depth);bind(2,nativeColor);bind(3,reconstruction);
+            var output=ByteBuffer.allocateDirect(8*4*4);
+            glUseProgram(legacyComposite);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
+            int legacyShadedFacePixel=Byte.toUnsignedInt(output.get((1*8+2)*4));
+            output.clear();glUseProgram(composite);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
+            int shadedFacePixel=Byte.toUnsignedInt(output.get((1*8+2)*4));
+            assertTrue(legacyShadedFacePixel>75,"Legacy reconstruction must reproduce adjacent-face brightening; red="+legacyShadedFacePixel);
+            assertTrue(shadedFacePixel<=60,"Depth-aware reconstruction must preserve the shaded face; red="+shadedFacePixel);
+            System.out.println("CUBE_EDGE_SHADOW_RECONSTRUCTION legacyRed="+legacyShadedFacePixel+" fixedRed="+shadedFacePixel);
+            assertEquals(GL_NO_ERROR,glGetError());
+        } finally {
+            if(target!=0)glDeleteTextures(target);if(reconstruction!=0)glDeleteTextures(reconstruction);
+            if(nativeColor!=0)glDeleteTextures(nativeColor);if(depth!=0)glDeleteTextures(depth);if(mask!=0)glDeleteTextures(mask);
+            if(fbo!=0)glDeleteFramebuffers(fbo);if(vao!=0)glDeleteVertexArrays(vao);
+            if(legacyComposite!=0)glDeleteProgram(legacyComposite);if(composite!=0)glDeleteProgram(composite);
+            GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();
+        }
     }
     @Test void integratedCoverageAvoidsDoubleBlurWithoutChangingUnresolvedOrOpaqueSamples()throws Exception {
         assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);

@@ -5,10 +5,11 @@ import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
 import top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume;
 
 /** Necessary plane tests for the whole swept caster AABB, never a view-only entity test. */
-final class CasterFrustum {
+public final class CasterFrustum {
     private final double[][] planes=new double[6][4];
     private boolean valid=true;
-    CasterFrustum(CameraFrame camera){
+    private boolean sidePlanesValid=true;
+    public CasterFrustum(CameraFrame camera){
         double[] view=camera.cameraToWorld(),projection=camera.projection();
         Matrix4d v=new Matrix4d(),p=new Matrix4d();
         for(int row=0;row<4;row++)for(int col=0;col<4;col++){v.set(col,row,view[row*4+col]);p.set(col,row,projection[row*4+col]);}
@@ -18,12 +19,25 @@ final class CasterFrustum {
             planes[2][col]=p.get(col,3)+p.get(col,1);planes[3][col]=p.get(col,3)-p.get(col,1);
             planes[4][col]=p.get(col,2);planes[5][col]=p.get(col,3)-p.get(col,2);
         }
-        for(var plane:planes){double length=Math.sqrt(plane[0]*plane[0]+plane[1]*plane[1]+plane[2]*plane[2]);
-            if(!Double.isFinite(length)||length<1e-20){valid=false;continue;}for(int a=0;a<4;a++)plane[a]/=length;
-            for(double n:plane)valid&=Double.isFinite(n);
+        for(int i=0;i<planes.length;i++){
+            var plane=planes[i];double length=Math.sqrt(plane[0]*plane[0]+plane[1]*plane[1]+plane[2]*plane[2]);
+            boolean usable=Double.isFinite(length)&&length>=1e-20;
+            if(usable)for(int a=0;a<4;a++){plane[a]/=length;usable&=Double.isFinite(plane[a]);}
+            valid&=usable;
+            if(i<4)sidePlanesValid&=usable;
         }
     }
-    boolean mayCast(double[] box,ShadowCasterVolume.Direction sun,ShadowCasterVolume.Direction moon){
+    /** The optical primary ray begins at the eye, not at the raster near plane. */
+    boolean mayHitSection(int x,int y,int z){
+        if(!sidePlanesValid)return true;
+        for(int i=0;i<4;i++){
+            var p=planes[i];
+            double support=p[3]+p[0]*(x+(p[0]>=0?16.0:0))+p[1]*(y+(p[1]>=0?16.0:0))+p[2]*(z+(p[2]>=0?16.0:0));
+            if(support<-.001)return false;
+        }
+        return true;
+    }
+    public boolean mayCast(double[] box,ShadowCasterVolume.Direction sun,ShadowCasterVolume.Direction moon){
         if(!valid)return true;for(int i=0;i<6;i++)if(!Double.isFinite(box[i]))return true;
         return intersects(box,ShadowCasterVolume.LOCAL_REACH,null)||sun.active()&&intersects(box,.004,sun)||moon.active()&&intersects(box,.004,moon);
     }

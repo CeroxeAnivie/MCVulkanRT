@@ -11,6 +11,33 @@ import org.lwjgl.system.MemoryUtil;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainMeshTest {
+    @Test void translucentLayerRetainsTintAndAtlasCoordinatesForOpticalMaterials() {
+        try (var buffer = new ByteBufferBuilder(112)) {
+            long vertices = buffer.reserve(112);
+            MemoryUtil.memSet(vertices, 0, 112);
+            int tint = 0x8060a0ff;
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutFloat(vertices + i * 28L, i & 1);
+                MemoryUtil.memPutFloat(vertices + i * 28L + 4, i >> 1);
+                MemoryUtil.memPutInt(vertices + i * 28L + 12, tint);
+                MemoryUtil.memPutFloat(vertices + i * 28L + 16, .25f + (i & 1) * .5f);
+                MemoryUtil.memPutFloat(vertices + i * 28L + 20, .25f + (i >> 1) * .5f);
+            }
+            try (var data = new MeshData(buffer.build(), new MeshData.DrawState(
+                    DefaultVertexFormat.BLOCK, 4, 6, PrimitiveTopology.QUADS, IndexType.SHORT))) {
+                var snapshot = TerrainMesh.copy(data, net.minecraft.client.renderer.chunk.ChunkSectionLayer.TRANSLUCENT);
+                var packed = snapshot.vertices();
+                assertEquals(28, snapshot.vertexStride());
+                assertTrue(snapshot.textured());
+                for (int i = 0; i < 4; i++) {
+                    assertEquals(tint, packed.getInt(i * 28 + 12));
+                    assertEquals(.25f + (i & 1) * .5f, packed.getFloat(i * 28 + 16));
+                    assertEquals(.25f + (i >> 1) * .5f, packed.getFloat(i * 28 + 20));
+                }
+            }
+        }
+    }
+
     @Test void receiverBoundsIncludeCustomVerticesOutsideTheirSection() {
         try (var buffer = new ByteBufferBuilder(112)) {
             long vertices = buffer.reserve(112);
@@ -41,20 +68,24 @@ class TerrainMeshTest {
         int[] expected = {0, 1, 2, 2, 3, 0, 4, 5, 6, 6, 7, 4};
         assertEquals(expected.length, snapshot.indexCount());
         for (int i = 0; i < expected.length; i++) assertEquals(expected[i], snapshot.index(i));
-        assertEquals(144, snapshot.ownedArrayBytes());
+        assertTrue(snapshot.hasOpaqueAppearance());
+        assertTrue(snapshot.hasOpaqueColors());
+        assertEquals(240, snapshot.ownedArrayBytes());
         assertTrue(snapshot.sharesOpaquePositions());
         assertTrue(snapshot.hasAtlasCenters());
         assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterU(0)));
         assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterV(0)));
         assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterU(1)));
         assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterV(1)));
+        assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.opaqueAtlasUv(7,1)));
+        assertEquals(0xff121212, snapshot.opaqueColor(7));
         var asset=snapshot.shadowAsset(75,expected,new long[]{1,1,1,1});
         assertEquals(MemorySegment.ofBuffer(snapshot.shadowPositions()),MemorySegment.ofBuffer(asset.positions()),
                 "API must share the same immutable compiled position region");
         for(int vertex=0;vertex<snapshot.vertexCount;vertex++)for(int axis=0;axis<3;axis++)
             assertEquals(snapshot.vertices().getInt(vertex*16+axis*4),Float.floatToRawIntBits(asset.positions().get(vertex*3+axis)));
         assertTrue(snapshot.sameOpaqueVertices(snapshot));
-        var changedUv = java.util.Arrays.copyOf(snapshotBytes(), 224);
+        var changedUv = snapshotBytes();
         java.nio.ByteBuffer.wrap(changedUv).order(java.nio.ByteOrder.nativeOrder()).putFloat(16, 1f);
         var changedSnapshot = opaqueSnapshot(changedUv);
         assertFalse(snapshot.sameOpaqueVertices(changedSnapshot), "atlas-center changes invalidate opaque reuse");

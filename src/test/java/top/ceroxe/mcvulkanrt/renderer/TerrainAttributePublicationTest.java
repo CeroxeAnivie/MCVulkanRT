@@ -15,14 +15,19 @@ class TerrainAttributePublicationTest {
         var field=type.getDeclaredField(name);field.setAccessible(true);return field;
     }
     static TerrainMesh mesh(float x)throws Exception{
+        return mesh(x,ChunkSectionLayer.SOLID);
+    }
+    static TerrainMesh mesh(float x,ChunkSectionLayer layer)throws Exception{
+        return quad(layer,new float[]{x,0,0,x+1,0,0,x+1,1,0,x,1,0},0,0);
+    }
+    static TerrainMesh quad(ChunkSectionLayer layer,float[] points,float u,float v)throws Exception{
         var vertices=ByteBuffer.allocate(4*28).order(ByteOrder.LITTLE_ENDIAN);
-        float[] points={x,0,0,x+1,0,0,x+1,1,0,x,1,0};
         for(int i=0;i<4;i++){
             vertices.putFloat(points[i*3]).putFloat(points[i*3+1]).putFloat(points[i*3+2]);
-            vertices.putInt(-1).putFloat(0).putFloat(0).putShort((short)240).putShort((short)240);
+            vertices.putInt(-1).putFloat(u).putFloat(v).putShort((short)240).putShort((short)240);
         }
         var ctor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
-        ctor.setAccessible(true);return ctor.newInstance(vertices.array(),null,4,ChunkSectionLayer.SOLID,null,28);
+        ctor.setAccessible(true);return ctor.newInstance(vertices.array(),null,4,layer,null,28);
     }
     @Test void fadeDeltasRetainHostTableAndRealHostChangesStillPublish()throws Exception{
         var terrain=new TerrainRenderer(Path.of("build/test-runtime"));

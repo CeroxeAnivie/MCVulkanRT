@@ -2,7 +2,8 @@ package top.ceroxe.mcvulkanrt;
 
 import java.util.*;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-import net.minecraft.client.renderer.texture.*;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
 import top.ceroxe.mcvulkanrt.bridge.SpritePixels;
 import top.ceroxe.mcvulkanrt.mixin.TextureAtlasAccessor;
 import top.ceroxe.mcvulkanrt.lighting.EmissionColors;
@@ -15,9 +16,18 @@ final class AtlasAnimationBridgeChecks {
     }
     static void run(ClientGameTestContext context){
         try(var world=context.worldBuilder().create()){
+            try {
+                verify(context,world);
+            } finally {
+                // Stop the integrated server before Fabric disconnects a parked client.
+                world.getServer().runOnServer(server -> server.halt(false));
+            }
+        }
+    }
+    private static void verify(ClientGameTestContext context,net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext world){
             world.getConnection().waitForChunksRender();var probes=new ArrayList<Probe>();int[] counts=new int[4];
             context.runOnClient(client->{
-                var nativeAtlas=client.getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS);
+                var nativeAtlas=BlockAtlas.get(client);
                 if(!(nativeAtlas instanceof TextureAtlasAccessor access))throw new AssertionError("TextureAtlas accessor was not applied by Sponge");
                 for(var sprite:access.mcvulkanrt$sprites()){
                     if(!((Object)sprite.contents() instanceof SpritePixels pixels))throw new AssertionError("SpritePixels stable bridge was not mixed into "+sprite.contents().name());
@@ -48,6 +58,5 @@ final class AtlasAnimationBridgeChecks {
             if(counts[1]==0)throw new AssertionError("Actual native atlas animation clock never advanced");
             if(counts[2]==0)throw new AssertionError("Actual animated cutout alpha never changed; bridge fixture did not exercise animation holes");
             MCVulkanRTClient.LOG.info("ATLAS_SPONGE_BRIDGE_RUNTIME_OK sprites={} animatedCutout={} revisionChanges={} alphaChanges={} writerChanges={}",counts[0],probes.size(),counts[1],counts[2],counts[3]);
-        }
     }
 }

@@ -4,10 +4,15 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
 import java.util.List;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.resources.Identifier;
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
+import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
+import top.ceroxe.mcvulkanrt.bridge.AtlasTestAccess;
+import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -68,6 +73,65 @@ class ShadowShadersTest {
             assertTrue(gain(moonFrame,2)<.9,"Lunar direct light must trace the actual blocker");
             assertTrue(gain(moonFrame,0)>gain(moonFrame,2),"Lunar obstruction must retain its blue spectral weighting");
             System.out.println("V4_GPU_COLOR_DYNAMIC_OCCLUSION_MOVE_RETIRE_OK");
+        }
+    }
+    @Test void texturedTranslucentBlockerFiltersColoredEmissiveLight() throws Exception {
+        try (var renderer = NativeTestRenderer.open(TerrainRenderer.configuration()); var atlas=new AtlasReader()) {
+            var receiver = MeshAsset.triangles(1, new float[]{-5,-5,0, 5,-5,0, 5,5,0, -5,5,0},
+                    new int[]{0,1,2, 2,3,0}, 1);
+            // The blocker intersects the light ray, but is excluded from primary rays.
+            byte[] red={(byte)255,0,0,102};
+            var tile=AtlasTestAccess.stage(atlas,20,1,red,red,
+                Identifier.fromNamespaceAndPath("minecraft","block/red_stained_glass"),null).left();
+            var blocker=TerrainAttributePublicationTest.quad(ChunkSectionLayer.TRANSLUCENT,
+                new float[]{-1.8f,-2,1,-.4f,-2,1,-.4f,2,1,-1.8f,2,1},.25f,.5f);
+            var terrain=new TerrainFrame(1,true,List.of(blocker.section(0,0,0,1)));
+            var filteredScene=SceneTransaction.builder(2);
+            AtlasTestAccess.selectTerrain(atlas,terrain);
+            assertTrue(atlas.publish(filteredScene));
+            assertTrue(new RetainedTerrainScene().synchronize(terrain,atlas,filteredScene));
+            var tinted=filteredScene.build();
+            var optical=tinted.upserts().materials().getFirst();
+            var indexMatched=optical.toBuilder().indexOfRefraction(1f).build();
+            var highIndex=optical.toBuilder().indexOfRefraction(2.4f).build();
+            var opaque=MaterialAsset.builder(tile.transmissiveMaterialId()).doubleSided(true).build();
+            var camera = CameraState.lookAt(0, 0, 4, 0, 0, 0).build();
+            var staticData = new ResourceData(ByteBuffer.wrap(new BlockLightIndex().pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));
+            var dynamic = new top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer();
+            dynamic.begin();
+            dynamic.add(-3, .5, 2, 15, 0xff99cc, .1f);
+            var lighting = List.of(staticData, SurfaceVisibility.defaults(), dynamic.finish(null));
+
+            var scenes = List.of(
+                    SceneTransaction.builder(1).upsert(MaterialAsset.builder(1).build()).upsert(receiver)
+                            .upsert(SceneInstance.builder(1, 1).visibilityMask(1).build()).build(),
+                    tinted,
+                    SceneTransaction.builder(3).upsert(indexMatched).build(),
+                    SceneTransaction.builder(4).upsert(highIndex).build(),
+                    SceneTransaction.builder(5).upsert(opaque).build());
+            double[][] gains = new double[scenes.size()][3];
+            for (int phase = 0; phase < scenes.size(); phase++) {
+                long revision = renderer.apply(scenes.get(phase)).acceptedSceneRevision();
+                var request = NativeTestFrame.builder(phase + 1, 32, 32, camera)
+                        .minimumSceneRevision(revision).lightingInputs(lighting).build();
+                var frame = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
+                assertEquals(revision, frame.renderedSceneRevision());
+                for (int channel = 0; channel < 3; channel++) gains[phase][channel] = gain(frame, channel);
+            }
+
+            double[] clear = gains[0], filtered = gains[1], blocked = gains[4];
+            assertEquals(clear[0],gains[2][0],.01,"Index-matched interface must not reflect red light");
+            double retainedHighIndex=(gains[3][0]-1)/(gains[2][0]-1);
+            assertTrue(retainedHighIndex>.65&&retainedHighIndex<.88,"Oblique high-IOR interface must reflect some red light: "+retainedHighIndex);
+            String[] channels = {"red", "green", "blue"};
+            for (int channel = 0; channel < channels.length; channel++) {
+                String color = channels[channel];
+                assertTrue(clear[channel] > 5, "Unblocked emitter must contribute " + color + ": " + clear[channel]);
+                assertEquals(1, blocked[channel], .01, "Opaque blocker must fully shadow " + color);
+                double retained = (filtered[channel] - 1) / (clear[channel] - 1);
+                if (channel == 0) assertTrue(retained > .85, "Red texture must retain red illumination: " + retained);
+                else assertTrue(retained<.2,"Red stained-glass RGB must suppress " + color + " illumination: " + retained);
+            }
         }
     }
     @Test void publishedProgramTracesLocalOcclusionAndReceivesUpdatedData() throws Exception {

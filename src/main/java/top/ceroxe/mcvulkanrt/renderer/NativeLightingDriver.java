@@ -8,6 +8,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.LockSupport;
+import top.ceroxe.mcvulkanrt.RenderStatus;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 import top.ceroxe.rt.renderer.api.*;
@@ -17,7 +18,8 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 
 /** One producer task per actual trace; leases cross to GL once, with GPU fences intact. */
 final class NativeLightingDriver implements AutoCloseable {
-    private static final int STARTUP_PIPELINE_COUNT = 4;
+    private static final long STARTUP_SAMPLE_INTERVAL_NANOS = 250_000_000L;
+    private static final String OPENING_STAGE = "创建原生 RTXPT 会话";
     private final Path runtimeCacheRoot;
     NativeLightingDriver(Path runtimeCacheRoot){this.runtimeCacheRoot=Objects.requireNonNull(runtimeCacheRoot);}
     record Packet(RenderFrameRequest request,LightingFrameLease lease) { }
@@ -31,6 +33,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private volatile boolean asyncClosing;
     private volatile boolean startupComplete;
     private volatile String startupStage = "等待原生光照初始化";
+    private volatile RtxptRenderers.StartupProgress nativeStartupProgress;
     private final long startupStartedNanos = System.nanoTime();
     private final List<SceneTransaction> pending=new ArrayList<>();
     private final SparseLightingPublisher sources=new SparseLightingPublisher();
@@ -47,28 +50,37 @@ final class NativeLightingDriver implements AutoCloseable {
     private volatile boolean closed;
 
     private void live(){if(closing)throw new IllegalStateException("Lighting driver is closing");}
-    String startupStatus(){
-        var progress=RtxptRenderers.startupProgress();
-        if(startupComplete)return "RTXPT 100% · 就绪";
-        String stage=progress.stage().equals("waiting")?startupStage:progress.stage();
-        return switch(stage){
-            case "acquiring-renderer-lifecycle", "创建原生 RTXPT session" -> "RTXPT 5% · 启动";
-            case "loading-packaged-shaders" -> "RTXPT 15% · 着色器";
-            case "initializing-device-factory" -> "RTXPT 25% · 设备";
-            case "initializing-rtxpt-session", "配置原生光照扩展" -> "RTXPT 35% · 初始化";
-            case "creating-compute-pso", "提交首个 RTXPT 帧" -> {
-                long completed=progress.cacheHits()+progress.cacheMisses();
-                if(!progress.activePso().isBlank())completed=Math.max(0,completed-1);
-                int pipeline= (int)Math.min(STARTUP_PIPELINE_COUNT,completed);
-                int percent=35+pipeline*12;
-                yield "RTXPT "+percent+"% · 光照管线";
+    void reportStartup(){
+        String stage=startupStage;
+        var progress=nativeStartupProgress;
+        String activePso="";
+        if(OPENING_STAGE.equals(stage)&&progress!=null){
+            stage=switch(progress.stage()){
+                case "starting", "acquiring-renderer-lifecycle" -> OPENING_STAGE;
+                case "loading-packaged-shaders" -> "加载 RTXPT 着色器";
+                case "initializing-device-factory" -> "初始化 RTXPT 图形设备";
+                case "selecting-hardware-adapter" -> "选择 RTXPT 显卡";
+                case "initializing-rtxpt-session" -> "初始化 RTXPT 会话";
+                case "creating-path-tracer" -> "创建 RTXPT 路径追踪器";
+                case "creating-compute-pso" -> "准备 RTXPT 计算管线";
+                default -> "RTXPT 初始化："+progress.stage();
+            };
+            activePso=progress.activePso();
+        }
+        RenderStatus.starting(stage,activePso,startupStartedNanos);
+    }
+    private void sampleNativeStartup(){
+        try{
+            while(!Thread.currentThread().isInterrupted()&&!asyncClosing){
+                var progress=RtxptRenderers.startupProgress();
+                // The tracker is process-wide; an old session's terminal snapshot is not this startup.
+                nativeStartupProgress=progress.terminalState().equals("running")?progress:null;
+                LockSupport.parkNanos(STARTUP_SAMPLE_INTERVAL_NANOS);
             }
-            case "selecting-hardware-adapter" -> "RTXPT 25% · 设备";
-            case "creating-path-tracer" -> "RTXPT 45% · 光追";
-            case "session-ready", "等待 RTXPT 首帧光照结果" -> "RTXPT 95% · 首帧";
-            default -> progress.terminalState().equals("failed")
-                    ? "RTXPT 初始化失败" : "RTXPT 0% · 启动";
-        };
+        }catch(RuntimeException|LinkageError failure){
+            nativeStartupProgress=null;
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Unable to sample RTXPT startup progress",failure);
+        }
     }
     private void startupStage(String stage){
         if(stage.equals(startupStage))return;
@@ -87,14 +99,18 @@ final class NativeLightingDriver implements AutoCloseable {
             if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
             long started=ComponentTiming.start();
             if(renderer==null){
-                startupStage("创建原生 RTXPT session");
-                renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);
+                startupStage(OPENING_STAGE);
+                // The owner is inside native startup; polling must not wait on DLL loading on the render thread.
+                var sampler=Thread.ofVirtual().name("MCVulkanRT-RTXPT-startup-status").start(this::sampleNativeStartup);
+                try{renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);}
+                finally{sampler.interrupt();}
                 startupStage("配置原生光照扩展");
                 lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
                 sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
                 lighting.lightingReconstruction(NativeLightingReconstruction.NONE);plan=requested;
                 if(slowFrames!=null)slowFrames.initialize(renderer);
             } else if(!requested.equals(plan)){lighting.nativeLightingPlan(requested);plan=requested;}
+            if(!startupComplete)startupStage("上传 RTXPT 首帧场景和光照数据");
             SceneTransaction combined=null;
             // Terrain emits at most one transaction per submitted frame. Apply earlier
             // queued mutations first if preparation was cancelled before submission.
@@ -114,8 +130,8 @@ final class NativeLightingDriver implements AutoCloseable {
             long deadline=System.nanoTime()+timeout.toNanos();
             Renderer.FrameSubmissionResult submission;
             long admissionStarted=ComponentTiming.start();
+            if(!startupComplete)startupStage("提交首个 RTXPT 帧");
             while(true){
-                if(!startupComplete)startupStage("提交首个 RTXPT 帧");
                 long submitBegin=slowFrames==null?0:System.nanoTime();
                 var attempt=renderer.trySubmit(actual);
                 long submitEnd=slowFrames==null?0:System.nanoTime();

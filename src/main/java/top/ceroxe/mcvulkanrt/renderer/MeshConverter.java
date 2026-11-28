@@ -59,7 +59,8 @@ public final class MeshConverter {
                 if (a.getInt(ao + axis * 4) != b.getInt(bo + axis * 4)) return false;
             if (a.getInt(ao + previous.lightOffset()) != b.getInt(bo + next.lightOffset())) return false;
             if(next.cutout&&a.get(ao+15)!=b.get(bo+15))return false;
-            if (next.cutout && (a.getInt(ao + 16) != b.getInt(bo + 16)
+            if(next.layer.translucent()&&a.getInt(ao+12)!=b.getInt(bo+12))return false;
+            if ((next.cutout||next.layer.translucent()) && (a.getInt(ao + 16) != b.getInt(bo + 16)
                     || a.getInt(ao + 20) != b.getInt(bo + 20))) return false;
         }
         if(!previous.sequentialQuads()||!next.sequentialQuads())for (int index = 0; index < next.indexCount(); index++)
@@ -80,16 +81,20 @@ public final class MeshConverter {
         var uv=previous.textureCoordinates();var normals=previous.normals();
         var indices=previous.triangleIndices();var materials=previous.triangleMaterialIds();
         var colors=previous.vertexColorsRgba8();var frames=next.frames();
-        var roughness=next.roughness();
-        var roughnessUv=roughness==null?null:FloatBuffer.wrap(roughness.textureCoordinates(next.vertexCount,atlas));
-        if(previous.tangents().hasRemaining()||colors.remaining()!=(next.cutout&&hasShadowAlpha(next.vertices(),next.vertexCount)?next.vertexCount:0)
-                ||light.remaining()!=next.vertexCount*2
-                ||(roughnessUv!=null?!uv.equals(roughnessUv):uv.remaining()!=(next.cutout?next.vertexCount*2:0))
-                ||normals.remaining()!=(frames.hasAuthoredNormals()?next.vertexCount*3:0))return false;
         boolean shared=next.sharesOpaquePositions();
+        var tiles=next.textured()||atlas!=null&&shared&&next.hasAtlasCenters()?atlas.mapping(next):null;
+        boolean opaqueAppearance=tiles!=null&&next.hasOpaqueAppearance();
+        var roughness=tiles==null&&atlas!=null?next.roughness():null;
+        var roughnessUv=roughness==null?null:FloatBuffer.wrap(roughness.textureCoordinates(next.vertexCount,atlas));
+        int expectedColors=next.layer.translucent()||next.hasOpaqueColors()
+                ||next.cutout&&hasShadowAlpha(next.vertices(),next.vertexCount)?next.vertexCount:0;
+        if(previous.tangents().hasRemaining()||colors.remaining()!=expectedColors
+                ||light.remaining()!=next.vertexCount*2
+                ||(opaqueAppearance||next.textured()?uv.remaining()!=next.vertexCount*2
+                        :roughnessUv!=null?!uv.equals(roughnessUv):uv.hasRemaining())
+                ||normals.remaining()!=(frames.hasAuthoredNormals()?next.vertexCount*3:0))return false;
         if(shared&&MemorySegment.ofBuffer(positions).mismatch(MemorySegment.ofBuffer(next.shadowPositions()))!=-1)return false;
         var vertices=shared?null:next.vertices();
-        var tiles=next.cutout||shared&&next.hasAtlasCenters()?atlas.mapping(next):null;
         for(int vertex=0;vertex<next.vertexCount;vertex++){
             int offset=vertex*next.vertexStride();
             if(!shared)for(int axis=0;axis<3;axis++)
@@ -98,13 +103,22 @@ public final class MeshConverter {
                 float value=shared?next.shadowLight(vertex,axis):Math.clamp(Short.toUnsignedInt(vertices.getShort(offset+next.lightOffset()+axis*2))/240f,0f,1f);
                 if(Float.floatToRawIntBits(light.get(vertex*2+axis))!=Float.floatToRawIntBits(value))return false;
             }
-            if(colors.hasRemaining()&&colors.get(vertex)!=(vertices.getInt(offset+12)|0x00ffffff))return false;
-            if(next.cutout){
+            if(colors.hasRemaining()){
+                int packedColor=shared?next.opaqueColor(vertex):vertices.getInt(offset+12);
+                int expectedColor=shared||next.layer.translucent()?packedColor:packedColor|0x00ffffff;
+                if(colors.get(vertex)!=expectedColor)return false;
+            }
+            if(next.textured()){
                 var tile=tiles[vertex/4];
                 float u=(vertices.getFloat(offset+16)-tile.u0)/(tile.u1-tile.u0);
                 float v=(vertices.getFloat(offset+20)-tile.v0)/(tile.v1-tile.v0);
                 if(Float.floatToRawIntBits(uv.get(vertex*2))!=Float.floatToRawIntBits(u)
                         ||Float.floatToRawIntBits(uv.get(vertex*2+1))!=Float.floatToRawIntBits(v))return false;
+            }
+            if(opaqueAppearance){
+                var tile=tiles[vertex/4];
+                for(int axis=0;axis<2;axis++)if(Float.floatToRawIntBits(uv.get(vertex*2+axis))
+                        !=Float.floatToRawIntBits(opaqueTileUv(next,tile,vertex,axis)))return false;
             }
             if(frames.hasAuthoredNormals())for(int axis=0;axis<3;axis++)
                 if(Float.floatToRawIntBits(normals.get(vertex*3+axis))
@@ -114,7 +128,7 @@ public final class MeshConverter {
         for(int triangle=0;triangle<previous.triangleCount();triangle++){
             int vertex=next.index(triangle*3);
             long material=tiles==null?(roughness==null?1:roughness.materialId(vertex,atlas))
-                :next.cutout?tiles[vertex/4].id:tiles[vertex/4].opaqueMaterialId();
+                :terrainMaterial(next,tiles[vertex/4]);
             if(materials.get(triangle)!=(next.emissiveVertex(vertex)?0:material))return false;
         }
         return true;
@@ -214,28 +228,38 @@ public final class MeshConverter {
             int[] indices=shared==null?new int[mesh.indexCount()]:shared.indices;
             long[] materials=shared==null?new long[mesh.indexCount()/3]:shared.materials;
             if(shared==null){for(int i=0;i<indices.length;i++)indices[i]=mesh.index(i);Arrays.fill(materials,1L);}
-            var tiles=atlas.mapping(mesh);
-            var roughness=mesh.roughness();
-            materials=materials.clone();
-            for(int triangle=0;triangle<materials.length;triangle++){
-                int vertex=indices[triangle*3];
-                materials[triangle]=mesh.emissiveVertex(vertex)?0:tiles[vertex/4].opaqueMaterialId();
+            var tiles=atlas!=null&&mesh.hasAtlasCenters()?atlas.mapping(mesh):null;
+            var roughness=tiles==null&&atlas!=null?mesh.roughness():null;
+            if(tiles!=null||roughness!=null||mesh.hasEmissiveVertices()){
+                if(shared!=null)materials=materials.clone();
+                for(int triangle=0;triangle<materials.length;triangle++){
+                    int vertex=indices[triangle*3];
+                    materials[triangle]=mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
+                            :roughness==null?1:roughness.materialId(vertex,atlas);
+                }
+            }
+            if(tiles!=null&&mesh.hasOpaqueAppearance()){
+                float[] uv=new float[mesh.vertexCount*2];
+                for(int vertex=0;vertex<mesh.vertexCount;vertex++){
+                    var tile=tiles[vertex/4];
+                    uv[vertex*2]=opaqueTileUv(mesh,tile,vertex,0);
+                    uv[vertex*2+1]=opaqueTileUv(mesh,tile,vertex,1);
+                }
+                return mesh.shadowAsset(residentId,indices,materials,uv);
             }
             return roughness==null?mesh.shadowAsset(residentId,indices,materials)
                 :mesh.shadowAsset(residentId,indices,materials,roughness.textureCoordinates(mesh.vertexCount,atlas));
         }
-        var decoded=decode(residentId, mesh.vertices(), mesh.vertexCount, mesh.indexCount(), mesh::index, 1,
-                mesh.cutout ? atlas.mapping(mesh) : null, false, mesh.frames(), mesh.vertexStride(),shared);
-        if(!mesh.hasEmissiveVertices())return decoded;
-        var materials=new long[decoded.triangleCount()];decoded.triangleMaterialIds().get(materials);
-        for(int triangle=0;triangle<materials.length;triangle++)if(mesh.emissiveVertex(mesh.index(triangle*3)))materials[triangle]=0;
-        var positions=new float[mesh.vertexCount*3];decoded.positions().get(positions);
-        var indices=new int[mesh.indexCount()];decoded.triangleIndices().get(indices);
-        var light=new float[mesh.vertexCount*2];decoded.lightmapCoordinates().get(light);
-        var normals=new float[decoded.normals().remaining()];decoded.normals().get(normals);
-        var uv=new float[decoded.textureCoordinates().remaining()];decoded.textureCoordinates().get(uv);
-        var colors=new int[decoded.vertexColorsRgba8().remaining()];decoded.vertexColorsRgba8().get(colors);
-        return MeshAsset.adoptImmutableArrays(residentId,positions,normals,uv,light,colors,indices,materials);
+        var tiles=mesh.textured()?atlas.mapping(mesh):null;
+        return decode(residentId,mesh.vertices(),mesh.vertexCount,mesh.indexCount(),mesh::index,1,
+            tiles,mesh.layer.translucent(),mesh.frames(),mesh.vertexStride(),shared,mesh);
+    }
+    private static float opaqueTileUv(TerrainMesh mesh,AtlasReader.Tile tile,int vertex,int axis){
+        float lower=axis==0?tile.u0:tile.v0,upper=axis==0?tile.u1:tile.v1;
+        return (mesh.opaqueAtlasUv(vertex,axis)-lower)/(upper-lower);
+    }
+    private static long terrainMaterial(TerrainMesh mesh,AtlasReader.Tile tile){
+        return tile.terrainMaterial(mesh.cutout,mesh.layer.translucent());
     }
     static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material) {
@@ -253,16 +277,16 @@ public final class MeshConverter {
     private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
             TerrainVertexFrames frames, int stride) {
-        return decode(id,v,count,indexCount,index,material,tiles,fullAttributes,frames,stride,null);
+        return decode(id,v,count,indexCount,index,material,tiles,fullAttributes,frames,stride,null,null);
     }
     private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
-            TerrainVertexFrames frames, int stride,QuadChannels shared) {
-        // Native Minecraft owns color. Shadow geometry needs UVs only for alpha-tested sprites.
+            TerrainVertexFrames frames, int stride,QuadChannels shared,TerrainMesh terrain) {
+        // Cutouts only need alpha; transmissive geometry also consumes RGB tint.
         float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0], light = new float[count * 2];
         int[] colors = new int[fullAttributes || tiles!=null&&hasShadowAlpha(v,count) ? count : 0];
         int[] indices=shared==null?new int[indexCount]:shared.indices;
-        boolean sharedMaterials=shared!=null&&tiles==null&&material==1;
+        boolean sharedMaterials=shared!=null&&tiles==null&&material==1&&(terrain==null||!terrain.hasEmissiveVertices());
         long[] materials=sharedMaterials?shared.materials:new long[indexCount/3];
         if(!sharedMaterials)Arrays.fill(materials, material);
         for (int i = 0; i < count; i++) {
@@ -285,8 +309,10 @@ public final class MeshConverter {
             if (indices[t * 3 + 1] / 4 != quad || indices[t * 3 + 2] / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
-            materials[t] = tiles[quad].id;
+            materials[t]=terrain==null?tiles[quad].id:terrainMaterial(terrain,tiles[quad]);
         }
+        if(terrain!=null&&terrain.hasEmissiveVertices())for(int t=0;t<materials.length;t++)
+            if(terrain.emissiveVertex(indices[t*3]))materials[t]=0;
         // All decoded channels were created here; the shared normal snapshot is immutable.
         return frames.adoptMesh(id,positions,uv,light,colors,indices,materials);
     }

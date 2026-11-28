@@ -70,6 +70,19 @@ loom.runs.configureEach {
         if (project.hasProperty('v4LightTest')) vmArg '-Dmcvulkanrt.v4LightTest=true'
         if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
+        if (project.hasProperty('stainedGlassTorchTest')) vmArg '-Dmcvulkanrt.stainedGlassTorchTest=true'
+        if (project.hasProperty('opticalResourcePackTest')) vmArg '-Dmcvulkanrt.opticalResourcePackTest=true'
+        if (project.hasProperty('clearGlassVisualTest')) vmArg '-Dmcvulkanrt.clearGlassVisualTest=true'
+        if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
+        if (project.hasProperty('dielectricPerformanceScene')) {
+            vmArg '-Dmcvulkanrt.dielectricPerformance=true'
+            vmArg "-Dmcvulkanrt.dielectricPerformanceScene=${project.property('dielectricPerformanceScene')}"
+            if (!project.hasProperty('acceptanceSuite')) {
+                vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '1600'}"
+                vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '900'}"
+            }
+            if (project.hasProperty('disableDielectricRadiance')) vmArg '-Dmcvulkanrt.disableDielectricRadiance=true'
+        }
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
         if (project.hasProperty('nativeResizeControl')) {
             vmArg '-Dmcvulkanrt.nativeResizeControl=true'
@@ -137,11 +150,15 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 25
 }
+def modVersion = project.version.toString()
 processResources {
-    inputs.property 'version', project.version
-    filesMatching('fabric.mod.json') { expand version: project.version }
+    inputs.property 'version', modVersion
+    filesMatching('fabric.mod.json') { expand version: modVersion }
     exclude 'assets/mcvulkanrt/shaders/core/**'
     from(compileShaders)
+}
+tasks.named('jar', Jar) {
+    includeEmptyDirs = false
 }
 tasks.named('processGametestResources') {
     exclude 'assets/mcvulkanrt/shaders/core/**'
