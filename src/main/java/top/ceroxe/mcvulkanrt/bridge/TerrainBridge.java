@@ -25,9 +25,15 @@ public final class TerrainBridge {
     private static Object world;
     private static final List<TerrainFrame.Section> selected = new ArrayList<>();
     private static boolean worldPresented;
+    private static boolean opaqueReached;
+    private static boolean tookOver;
+    private static int missedStreak;
+    private static long missedAfterTakeover;
     private static boolean resourceReloading;
     public static boolean worldPresented(){return worldPresented;}
-    public static void beginWorld(){worldPresented=false;}
+    /** Number of unlit world frames after an initial take-over, excluding normal startup. */
+    public static long missedAfterTakeover(){return missedAfterTakeover;}
+    public static void beginWorld(){worldPresented=false;opaqueReached=false;}
     private static boolean complete;
     private static Sink sink;
     private static EnvironmentState environment = EnvironmentState.neutral();
@@ -37,7 +43,7 @@ public final class TerrainBridge {
 
     public interface Sink extends AutoCloseable {
         default void prepare(TerrainFrame terrain,CameraFrame camera) {}
-        void render(TerrainFrame terrain, CameraFrame camera);
+        boolean render(TerrainFrame terrain, CameraFrame camera);
         default void shutdown(){close();}
         @Override void close();
     }
@@ -105,23 +111,48 @@ public final class TerrainBridge {
         frame = OffscreenTerrain.residentFrame(++frameSequence,complete,selected);
         if(!resourceReloading&&frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
             try{sink.prepare(frame,camera);}
-            catch(RuntimeException|LinkageError failure){MCVulkanRTClient.LOG.error("Early current-frame RT preparation failed",failure);close();RenderStatus.failed();}
+            catch(RuntimeException|LinkageError failure){stopFailedSink("early-preparation",failure);}
         }
     }
     public static void afterOpaque() {
+        opaqueReached=true;
         var client = Minecraft.getInstance();
-        if (client.level != world) { world = client.level; frame = null; if (sink != null) sink.close(); }
+        if (client.level != world) {
+            world = client.level; frame = null; tookOver=false; missedStreak=0;
+            if (sink != null) sink.close();
+        }
         if (sink == null) return;
         if (resourceReloading) { RenderStatus.waiting("等待资源与区块同步"); return; }
         if (frame == null || !frame.complete() || camera == null || client.level == null) {
-            RenderStatus.waiting("等待完整场景"); return;
+            RenderStatus.waiting("等待完整场景");
+            return;
         }
-        try { long delivered=top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.deliveredFrames();
-            sink.render(frame, camera);worldPresented=top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.deliveredFrames()>delivered; }
+        try { worldPresented=sink.render(frame, camera); }
         catch (RuntimeException | LinkageError failure) {
-            MCVulkanRTClient.LOG.error("Terrain bridge stopped; original terrain remains available", failure); close();
-            RenderStatus.failed();
+            stopFailedSink("presentation",failure);
+            return;
         }
+    }
+    /** Account for the final world even if the opaque pass never called the RT hook. */
+    public static void endWorld() {
+        if(worldPresented){
+            if(missedStreak!=0) MCVulkanRTClient.LOG.info("RT_WORLD_FRAME_RESUMED: cameraSequence={}, missedFrames={}",projectionSequence,missedStreak);
+            tookOver=true; missedStreak=0;
+        }else if(tookOver){
+            if(RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE)RenderStatus.waiting("本帧 RT 未接管");
+            missedAfterTakeover++;
+            if(missedStreak++==0) MCVulkanRTClient.LOG.warn("RT_WORLD_FRAME_UNLIT: cameraSequence={}, opaqueReached={}, reason={}",
+                    projectionSequence,opaqueReached,RenderStatus.current().detail());
+        }
+    }
+    private static void stopFailedSink(String phase,Throwable failure) {
+        var failed=sink; sink=null; worldPresented=false;
+        RenderStatus.failed();
+        MCVulkanRTClient.LOG.error("RT_WORLD_PRESENTATION_STOPPED: phase={}, cameraSequence={}; original terrain remains available",
+                phase,projectionSequence,failure);
+        // Do not turn a presentation timeout into a synchronous join on the same GPU task.
+        try { if(failed!=null)failed.shutdown(); }
+        catch(RuntimeException|LinkageError releaseFailure){MCVulkanRTClient.LOG.error("Could not start RT shutdown",releaseFailure);}
     }
     /** Atlas UVs change before vanilla retires the compiled terrain using the old layout. */
     public static void beginResourceReload() {
@@ -141,6 +172,7 @@ public final class TerrainBridge {
         LiquidMedia.close();
         if (sink != null) sink.close();
         frame = null; camera = null; finalProjection = null; world = null; selected.clear();
+        tookOver=false; missedStreak=0;
         RenderStatus.waiting("等待世界");
     }
     public static void close() { LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }

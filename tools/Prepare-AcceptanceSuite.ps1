@@ -15,7 +15,7 @@ param(
     [switch]$EnableFrameGeneration,
     [switch]$RainShadows,
     [switch]$DebugSpecularPlane,
-    [ValidateSet('clear','dyed','water')][string]$DielectricProbeScene,
+    [ValidateSet('clear','dyed','water','submerged')][string]$DielectricProbeScene,
     [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
@@ -32,12 +32,19 @@ $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$Suite.ToLowerInvariant()+'-'+$stamp)}
 $descriptor=Join-Path $output 'launch.json'
-$runDirectory=if($DielectricProbeScene){Join-Path $output 'game'}else{$env:MCVULKANRT_ACCEPTANCE_DIRECTORY}
+$manualDirectory=$env:MCVULKANRT_ACCEPTANCE_DIRECTORY
+if($manualDirectory){
+    $manualDirectory=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($manualDirectory))
+    if($output.Equals($manualDirectory,[StringComparison]::OrdinalIgnoreCase) -or
+       $output.StartsWith($manualDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'Use an OutputDirectory outside the HMCL instance'
+    }
+}
+$runDirectory=if($visible){$manualDirectory}else{Join-Path $output 'game'}
 if(!$runDirectory){throw 'Set the user-level MCVULKANRT_ACCEPTANCE_DIRECTORY to the HMCL 26.2-RT-TEST instance directory'}
-$runDirectory=[IO.Path]::GetFullPath($runDirectory)
 $reports=Join-Path $output 'benchmark'
 $release=Join-Path $output 'inspection-finished'
-if(!$DielectricProbeScene -and (!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathType Leaf) -or
+if($visible -and (!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathType Leaf) -or
    !(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.jar') -PathType Leaf))){
     throw "The configured Minecraft acceptance instance is missing its 26.2-RT-TEST profile: $runDirectory"
 }

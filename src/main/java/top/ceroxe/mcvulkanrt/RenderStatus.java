@@ -2,7 +2,13 @@ package top.ceroxe.mcvulkanrt;
 
 public final class RenderStatus {
     public enum Mode { WAITING, ACTIVE, DISABLED, FALLBACK }
-    public record Startup(long startedNanos, String activePso) {}
+    public record Startup(long startedNanos, String activePso, long stageStartedNanos, int floor, int ceiling) {
+        /** A visual estimate within the current milestone. Native startup has no total work counter. */
+        public double estimatedPercent(long now) {
+            double seconds = Math.max(0, now - stageStartedNanos) / 1e9;
+            return floor + (ceiling - floor - .1) * seconds / (seconds + 2);
+        }
+    }
     public record Snapshot(Mode mode, String detail, int sections, double milliseconds, Startup startup) {}
     private static volatile Snapshot current = new Snapshot(Mode.WAITING, "等待世界", 0, 0, null);
     private static volatile String demonstration;
@@ -11,12 +17,15 @@ public final class RenderStatus {
     public static String demonstration() { return demonstration; }
     public static void demonstration(String message) { demonstration = message; }
     public static void waiting(String detail) { current = new Snapshot(Mode.WAITING, detail, 0, 0, null); }
-    public static void starting(String detail, String activePso, long startedNanos) {
+    public static void starting(String detail, String activePso, long startedNanos, int floor, int ceiling) {
         var previous = current;
         var startup = previous.startup();
-        if (startup != null && startup.startedNanos() == startedNanos
-                && startup.activePso().equals(activePso) && previous.detail().equals(detail)) return;
-        current = new Snapshot(Mode.WAITING, detail, 0, 0, new Startup(startedNanos, activePso));
+        boolean sameSession = startup != null && startup.startedNanos() == startedNanos;
+        if (sameSession && startup.floor() > floor) return;
+        boolean sameStage = sameSession && startup.floor() == floor;
+        if (sameStage && startup.activePso().equals(activePso) && previous.detail().equals(detail)) return;
+        long stageStarted = sameStage ? startup.stageStartedNanos() : System.nanoTime();
+        current = new Snapshot(Mode.WAITING, detail, 0, 0, new Startup(startedNanos, activePso, stageStarted, floor, ceiling));
     }
     public static void disabled() { current = new Snapshot(Mode.DISABLED, "已禁用", 0, 0, null); }
     public static void failed() { current = new Snapshot(Mode.FALLBACK, "故障回退，详见日志", 0, 0, null); }

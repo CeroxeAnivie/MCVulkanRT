@@ -37,15 +37,15 @@ abstract class BenchmarkShadowPassTimingMixin {
     private void mcvulkanrt$afterReconstruction(CallbackInfoReturnable<Boolean> ci){
         if(ENABLED)mcvulkanrt$reconstructionTimer[ShadowPathComparison.variant()].end();
     }
-    @Inject(method="composite",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V",ordinal=1,shift=At.Shift.BEFORE))
-    private void mcvulkanrt$beforeComposite(CallbackInfoReturnable<Boolean> ci){
+    @Inject(method="drawLighting",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V",shift=At.Shift.BEFORE))
+    private void mcvulkanrt$beforeComposite(CallbackInfo ci){
         if(!ENABLED)return;
         int variant=ShadowPathComparison.variant();
         if(mcvulkanrt$compositeTimer[variant]==null)mcvulkanrt$compositeTimer[variant]=new SampledGlPassTimer("gpu.gl.shadowComposite"+ShadowPathComparison.suffix());
         mcvulkanrt$compositeTimer[variant].begin();
     }
-    @Inject(method="composite",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V",ordinal=1,shift=At.Shift.AFTER))
-    private void mcvulkanrt$afterComposite(CallbackInfoReturnable<Boolean> ci){
+    @Inject(method="drawLighting",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V",shift=At.Shift.AFTER))
+    private void mcvulkanrt$afterComposite(CallbackInfo ci){
         if(ENABLED)mcvulkanrt$compositeTimer[ShadowPathComparison.variant()].end();
     }
     @Inject(method="close",at=@At("HEAD"))

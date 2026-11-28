@@ -1,6 +1,6 @@
 # V4 人工与隐藏窗口验收（API 8.0.0）
 
-先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录保存日志和验收证据，不覆盖历史证据；客户端实例目录从用户级环境变量 `MCVULKANRT_ACCEPTANCE_DIRECTORY` 读取，并校验其中的 26.2-RT-TEST 版本文件。构建与 GPU 测试串行，进程树上限 10 GiB。
+先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录保存日志和验收证据，不覆盖历史证据。隐藏客户端使用本轮输出目录下的 `game`，不会读写 HMCL 的设置和存档。只有可见套件从用户级环境变量 `MCVULKANRT_ACCEPTANCE_DIRECTORY` 读取并校验 HMCL 26.2-RT-TEST 实例。默认总内存预算为 10 GB，其中进程树提交量上限为 9.5 GB，另预留 0.5 GB 给启动脚本。
 
 - HiddenCombinedStress：隐藏窗口混合压测。默认在种子 20261025、视距 12、模拟 5、RT 除数 3 下持续飞行 600 tick，每 tick 水平前进 6 格。相机独立快速转动，路线用已加载区块的高度提前避障。报告累计位移、净位移、穿越区块和实际速度。`-LegacyCombinedStress` 可复测旧路线。
 - WindowedCombinedStress：同一混合路线在前台运行，用于 FG 开关对照。启动时传 `-ShowWindow`，保持前台直到采样结束。FG 和 Reflex 默认关闭。做 FG 对照时，两组使用相同的 `-FrameDeliveryProbe`，开 FG 的组额外传 `-EnableFrameGeneration` 和 `-FrameGenerationSdk`。
@@ -19,6 +19,8 @@
 
 启动：tools/Start-AcceptanceSuite.ps1 -Descriptor <本轮 launch.json>。人工验收额外传 -ShowWindow -TimeoutSeconds 0。准备命令不会打开游戏。
 
+异常退出时先看本轮 `process-result.json`：有十六进制退出码、超时标记、实际提交上限和峰值；`JobMemoryLimitNotification` 表示启动器收到 Windows 的内存上限通知。没收到不代表一定没有触及上限，可结合 `memory.csv` 和 `client.log` 排查。旧的隐藏套件描述文件如果指向 HMCL，需重新准备。
+
 代理等本机设置由调用进程提供，不写入仓库。
 
 人眼验收和 FG 前台对照使用可见窗口。其余快飞、摇头、光照正确性和鼠标坐标回归在隐藏窗口运行。
@@ -33,7 +35,31 @@
 
 ## API 8 隐藏 GPU 回归
 
-先运行 `tools/Prepare-NativeTests.ps1`，构建结束后再运行 `tools/Start-AcceptanceSuite.ps1 -Descriptor <本轮 launch.json>`。准备阶段只导出描述文件，运行阶段由 `rtrenderer_jvm_host.exe` 启动 JUnit，不能用普通 Gradle Test worker 初始化 RTXPT。所有窗口隐藏，构建与 GPU 串行，沿用 10 GiB 进程树上限和 GPU 采样。
+### 海带边缘石材条纹
+
+2026-11-28 人眼确认：对照图上排中间的 `lighting-gain-only` 已在海带边缘出现局部原版石材纹理条纹。该现象在加入间接光和镜面项之前就存在，不能归因于左下图才出现的间接光糊斑；两者分别跟踪。后续验收需保留 gain-only 同帧图，并比较条纹像素的原生颜色、深度和 RT 命中。
+
+### 玻璃和水面的移动闪烁
+
+从仓库根目录执行以下命令。将 `-DielectricProbeScene` 换成 `dyed`，并把探针坐标换成 `8.5,-57.5,8`，可复测火把前的彩色玻璃。
+
+```powershell
+$run = "build/acceptance/dielectric-motion-$(Get-Date -Format yyyyMMdd-HHmmss)"
+tools/Prepare-AcceptanceSuite.ps1 -Suite LightingCorrectness -DielectricProbeScene water -Width 960 -Height 720 -RenderDistance 5 -OutputDirectory $run
+$env:RTR_DIELECTRIC_PROBE_MOTION = '8.5,-56.111111,8.5,1,64'
+tools/Start-AcceptanceSuite.ps1 -Descriptor "$run/launch.json"
+Remove-Item Env:RTR_DIELECTRIC_PROBE_MOTION
+```
+
+探针参数为世界坐标 `x,y,z`、原生起始帧号、原生捕获帧数（1–64）。隐藏场景先停稳，再转动视角并返回原位；检查同一世界点的覆盖，水池还检查相邻姿态最终颜色是否跳变。用 `client.log` 中两侧的 `sequence` 对账：原生分段透射率、光路权重、终点材质和光照 → `stage=loaded` 共享纹理 → `stage=interface-after` 合成覆盖 → `stage=world-final`。`stage=no-signal` 表示该世界帧没有可用的介质信号，不是黑色光照。调试读回会改变帧时间，不用于性能对照。
+
+在诊断启动参数里加 `-Dmcvulkanrt.dielectricStageOutput=<输出目录>` 会保存指定姿态的分层画面和原始介质信号。用 `-Dmcvulkanrt.dielectricStagePhase=sweep-7` 可在断言失败前捕获突变姿态，省略则捕获 `sweep-14`。`dielectric-coarse-signal.f32` 前三个小端整数为宽、高、通道数，后续四通道是线性 RGB 和带符号的首界面距离，第一行在画面顶端。
+
+用 `-DielectricProbeScene submerged` 和 `RTR_DIELECTRIC_PROBE_MOTION='8.5,-55.5,14,1,64'` 验证连续水下位移。用 `stage=liquid-transfer` 对账渲染分辨率上的 9 片区域：检查海带和地形附近的实测液体光学厚度、入射颜色和加上水雾后的像素。彩玻璃场景也包含镜头位移。两项都拒绝首次接管后的任意原版世界帧；生产日志的 `RT_WORLD_FRAME_UNLIT` 和 `RT_WORLD_FRAME_RESUMED` 分别记录缺帧和恢复，不逐帧刷屏。缺帧日志里的 `opaqueReached=false` 表示当帧没有进入 RT 的不透明地形合成入口。
+
+### 共享导入与光照功能
+
+先运行 `tools/Prepare-NativeTests.ps1`，构建结束后再运行 `tools/Start-AcceptanceSuite.ps1 -Descriptor <本轮 launch.json>`。准备阶段只导出描述文件，运行阶段由 `rtrenderer_jvm_host.exe` 启动 JUnit，不能用普通 Gradle Test worker 初始化 RTXPT。所有窗口隐藏，构建与 GPU 串行，沿用上面的内存预算和 GPU 采样。
 
 可用 `-TestClasses top.ceroxe.mcvulkanrt.renderer.NativeSmokeTest` 先跑共享导入冒烟；多个类用逗号分隔。不指定时执行全部 native 标签测试。摘要和 XML 在本轮 `reports`，无测试、跳过、失败、异常均返回失败状态。
 

@@ -13,9 +13,9 @@ public final class DisplayShaderLayout {
     // Empty entries leave retired slots unbound without shifting live SPIR-V bindings.
     public static final List<String> SAMPLERS = List.of("InSampler", "DepthSampler", "NativeSampler",
             "ReconstructionSampler", "SpecularSampler", "PenumbraSampler", "HistorySampler", "SceneSampler",
-            "OpticalDepthSampler", "LightSampler", "", "ParticleDepthSampler");
+            "OpticalDepthSampler", "LightSampler", "DielectricRefinementSampler", "ParticleDepthSampler");
     public static final List<String> BLOCKS = List.of("ShadowMotion", "LiquidFrame", "LiquidSection",
-            "Globals", "Projection", "", "DielectricFrame", "DielectricSection", "SubmergedFrame", "IndirectFrame");
+            "Globals", "Projection", "", "DielectricFrame", "DielectricSection", "SubmergedFrame", "OpticalFrame");
 
     private DisplayShaderLayout() { }
 
@@ -26,7 +26,7 @@ public final class DisplayShaderLayout {
             case "LiquidVisibilitySampler" -> "InSampler";
             case "DielectricSampler", "DielectricCoverageSampler" -> "ReconstructionSampler";
             // Terrain composition never binds the reconstruction pass's history or the liquid scene snapshot.
-            case "ReceiverDistanceSampler" -> "HistorySampler";
+            case "ReceiverDistanceSampler", "ReceiverPlaneSampler" -> "HistorySampler";
             case "IndirectSampler" -> "SceneSampler";
             default -> name;
         });

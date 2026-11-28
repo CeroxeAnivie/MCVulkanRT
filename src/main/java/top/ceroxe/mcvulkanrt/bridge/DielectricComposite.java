@@ -29,6 +29,7 @@ import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import org.joml.Matrix4d;
+import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import org.lwjgl.system.MemoryUtil;
 
@@ -37,7 +38,7 @@ final class DielectricComposite implements AutoCloseable {
     private static final int ALIGNMENT = 256;
     private static final int FRAME_BYTES = 208;
     private static final int SUBMERGED_FRAME_BYTES = 2 * 16 * Float.BYTES;
-    private static final int SECTION_BYTES = 16;
+    private static final int SECTION_BYTES = 32;
     private static final Vector4f CLEAR = new Vector4f();
     private static final RenderPipeline PIPELINE = RenderPipeline.builder()
             .withLocation(id("pipeline/dielectric_composite"))
@@ -46,7 +47,9 @@ final class DielectricComposite implements AutoCloseable {
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
             .withDepthStencilState(DepthStencilState.DEFAULT)
             .withBindGroupLayout(BindGroupLayout.builder().withUniform("DielectricFrame", UniformType.UNIFORM_BUFFER)
-                    .withUniform("DielectricSection", UniformType.UNIFORM_BUFFER).withSampler("DielectricSampler").build())
+                    .withUniform("DielectricSection", UniformType.UNIFORM_BUFFER)
+                    .withUniform("Globals", UniformType.UNIFORM_BUFFER).withUniform("Projection", UniformType.UNIFORM_BUFFER)
+                    .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
             .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.R8_UNORM, ColorTargetState.WRITE_COLOR))
             .build();
@@ -161,7 +164,8 @@ final class DielectricComposite implements AutoCloseable {
         return true;
     }
 
-    GpuTextureView draw(RenderTarget target, CameraFrame camera, GpuTextureView radiance, long frame) {
+    GpuTextureView draw(RenderTarget target, CameraFrame camera, Matrix4fc terrainView,
+            GpuTextureView radiance, GpuTextureView refinement, long frame) {
         if (selected == 0 || camera == null || radiance == null || target == null
                 || target.getDepthTextureView() == null || target.getColorTexture().getFormat() != GpuFormat.RGBA8_UNORM
                 || target.width != camera.width || target.height != camera.height) return null;
@@ -177,10 +181,10 @@ final class DielectricComposite implements AutoCloseable {
         var cameraWorld = matrix(camera.cameraToWorld());
         var projection = new Matrix4d().m22(-1).m32(1).mul(matrix(camera.projection()));
         frameData.clear();
-        putMatrix(frameData, projection);
+        putMatrix(frameData, new Matrix4d(terrainView));
         putMatrix(frameData, new Matrix4d(projection).invert());
         putMatrix(frameData, new Matrix4d(cameraWorld).invert().m30(0).m31(0).m32(0));
-        frameData.putFloat(target.width).putFloat(target.height).putFloat(0).putFloat(0).flip();
+        frameData.putFloat(target.width).putFloat(target.height).putFloat(refinement != null ? 1 : 0).putFloat(0).flip();
         int bytes = Math.multiplyExact(selected, ALIGNMENT);
         if (offsets.capacity() < bytes)
             offsets = ByteBuffer.allocateDirect(Integer.highestOneBit(bytes - 1) << 1).order(ByteOrder.nativeOrder());
@@ -190,6 +194,7 @@ final class DielectricComposite implements AutoCloseable {
             offsets.position(i * ALIGNMENT);
             offsets.putFloat((float)(section.x - cameraWorld.m30())).putFloat((float)(section.y - cameraWorld.m31()))
                     .putFloat((float)(section.z - cameraWorld.m32())).putFloat(0);
+            offsets.putInt(section.x).putInt(section.y).putInt(section.z).putInt(0);
         }
         offsets.limit((selected - 1) * ALIGNMENT + SECTION_BYTES).position(0);
         for (int i = 0; i < selected; i++) {
@@ -210,7 +215,11 @@ final class DielectricComposite implements AutoCloseable {
         try (var pass = encoder.createRenderPass(attachments)) {
             pass.setPipeline(PIPELINE);
             pass.setUniform("DielectricFrame", frameUniform);
-            pass.bindTexture("DielectricSampler", radiance, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
+            pass.setUniform("Globals", RenderSystem.getGlobalSettingsUniform());
+            pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
+            var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            pass.bindTexture("DielectricSampler", radiance, sampler);
+            pass.bindTexture("DielectricRefinementSampler", refinement != null ? refinement : radiance, sampler);
             for (int i = 0; i < selected; i++) {
                 pass.setUniform("DielectricSection", sectionUniforms.slice((long)i * ALIGNMENT, SECTION_BYTES));
                 for (var source : visible.get(i).media) {

@@ -9,10 +9,13 @@ import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
 
 final class StatusHud {
     private static final long TEXT_REFRESH_NANOS = 250_000_000L;
+    private static final long STARTUP_REFRESH_NANOS = 80_000_000L;
     private static final long STARTUP_DOT_INTERVAL_NANOS = 150_000_000L;
     private static final int STARTUP_TEXT_X = 28;
     private static boolean visible=!Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
+    private static long startupRefreshed;
+    private static double displayedStartupPercent;
     private static RenderStatus.Mode mode;
     private static RenderStatus.Startup shownStartup;
     private static String first = "", hint = "", second = "", fg = "", frameTime = "", output = "", gpu = "";
@@ -27,7 +30,7 @@ final class StatusHud {
         HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, Identifier.fromNamespaceAndPath("mcvulkanrt", "status"), (graphics, delta) -> {
             if(!visible)return;
             Minecraft client = Minecraft.getInstance();
-            if (client.level == null) return;
+            if (client.level == null || client.gui.hud.isHidden()) return;
             var state = RenderStatus.current();
             int color = switch (state.mode()) {
                 case ACTIVE -> 0xff79ed9a;
@@ -38,6 +41,24 @@ final class StatusHud {
             long now = System.nanoTime();
             var startup = state.startup();
             long startupElapsed = startup == null ? 0 : now - startup.startedNanos();
+            if (startup != null && (now - startupRefreshed >= STARTUP_REFRESH_NANOS || shownStartup != startup)) {
+                double estimate = startup.estimatedPercent(now);
+                if (shownStartup == null || shownStartup.startedNanos() != startup.startedNanos()) {
+                    displayedStartupPercent = Math.min(estimate, 1);
+                } else {
+                    double smooth = -Math.expm1(-Math.min(now - startupRefreshed, 250_000_000L) / 250_000_000.0);
+                    displayedStartupPercent += Math.max(0, estimate - displayedStartupPercent) * smooth;
+                }
+                startupLine = String.format(Locale.ROOT, "约 %.1f%% | 已用 %.1f 秒",
+                        displayedStartupPercent, startupElapsed / 1e9);
+                if (!startup.activePso().isBlank()) startupLine += " | PSO: " + startup.activePso();
+                int available = graphics.guiWidth() - STARTUP_TEXT_X - 10;
+                if (client.font.width(startupLine) > available) {
+                    startupLine = client.font.plainSubstrByWidth(startupLine,
+                            Math.max(0, available - client.font.width("…"))) + "…";
+                }
+                startupRefreshed = now;
+            }
             if (now - refreshed >= TEXT_REFRESH_NANOS || mode != state.mode() || shownStartup != startup) {
                 first = "RT: " + state.detail();
                 hint = "按 H 隐藏 HUD";
@@ -68,20 +89,11 @@ final class StatusHud {
                         Math.max(client.font.width(fg), client.font.width(frameTime))) + 12;
                 contentWidth = Math.max(contentWidth, Math.max(client.font.width(gpu), client.font.width(output)) + 12);
                 contentWidth = Math.max(contentWidth, client.font.width(hint) + 12);
-                if (startup != null) {
-                    startupLine = String.format(Locale.ROOT, "已用 %.1f 秒", startupElapsed / 1e9);
-                    if (!startup.activePso().isBlank()) startupLine += " | PSO: " + startup.activePso();
-                    int available = graphics.guiWidth() - STARTUP_TEXT_X - 10;
-                    if (client.font.width(startupLine) > available) {
-                        startupLine = client.font.plainSubstrByWidth(startupLine,
-                                Math.max(0, available - client.font.width("…"))) + "…";
-                    }
-                    contentWidth = Math.max(contentWidth, client.font.width(startupLine) + STARTUP_TEXT_X + 2);
-                }
                 slow = timings.p95Ms() > 16.67;
                 refreshed = now; mode = state.mode(); shownStartup = startup;
             }
             int width = contentWidth;
+            if (startup != null) width = Math.max(width, client.font.width(startupLine) + STARTUP_TEXT_X + 2);
             String demonstration = RenderStatus.demonstration();
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
             int startupOffset = startup != null ? 11 : 0;

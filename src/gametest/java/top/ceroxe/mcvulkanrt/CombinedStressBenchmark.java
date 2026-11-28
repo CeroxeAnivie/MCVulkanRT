@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
 import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
+import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
@@ -36,7 +37,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final int TICKS = Integer.getInteger("mcvulkanrt.stressTicks", 600);
     private static final int LEG_TICKS = 60;
     private static final boolean LEGACY_ROUTE = Boolean.getBoolean("mcvulkanrt.legacyCombinedStress");
-    private static final double STEP_BLOCKS = 6;
+    private static final double STEP_BLOCKS = Boolean.getBoolean("mcvulkanrt.checkRtContinuity") ? .65 : 6;
     private static final int[] STREAM_HEADINGS = {0, 35, 0, -35};
     private static final boolean RT_ENABLED = !Boolean.getBoolean("mcvulkanrt.stressNoRt");
     private static final float SPEED = Float.parseFloat(System.getProperty("mcvulkanrt.stressFlyingSpeed", ".18"));
@@ -50,7 +51,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final String[] frameDetail = new String[CAPACITY];
     private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet visited = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private static volatile boolean running, finished;
-    private static long started, lastFrame, tracedBefore, reusedBefore;
+    private static long started, lastFrame, tracedBefore, reusedBefore, missedBefore, missedAfter;
     private static int tick, count, hardTurns, pauseTicks, jumpEdgeTick;
     private static int movingTicks, collisionTicks;
     private static double previousX, previousZ, distance, startX, startZ, minimumY;
@@ -175,6 +176,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 startX = previousX = client.player.getX(); startZ = previousZ = client.player.getZ();
                 minimumY = client.player.getY() - 24;
                 tracedBefore = RT_ENABLED ? TerrainRenderer.tracedFrames() : 0; reusedBefore = RT_ENABLED ? TerrainRenderer.reusedFrames() : 0;
+                missedBefore = TerrainBridge.missedAfterTakeover();
                 finished = false; lastFrame = 0; started = System.nanoTime();
                 sampleStartedUtc = Instant.now();
                 if (top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.ENABLED)
@@ -191,6 +193,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             try { RealtimeWindow.run(Duration.ofSeconds(TICKS / 20 + 120), () -> finished); }
             finally { context.runOnClient(client -> {
                 deliveryEnd = FrameDeliveryProbe.totals();
+                missedAfter = TerrainBridge.missedAfterTakeover();
                 sampleEndedUtc = Instant.now();
                 running = false;
                 releaseKeys(client);
@@ -388,10 +391,11 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         }
         boolean routeValid = LEGACY_ROUTE ? distance > 1000 && visited.size() > 50
                 : distance >= TICKS * STEP_BLOCKS * .98 && netDistance >= TICKS * STEP_BLOCKS * .88
-                    && movingTicks >= TICKS * .98 && collisionTicks == 0 && visited.size() >= TICKS * .30;
+                    && movingTicks >= TICKS * .98 && collisionTicks == 0 && visited.size() >= TICKS * STEP_BLOCKS / 20;
         result.put("routeValid", routeValid);
         result.put("waitingFrames",waiting);
-        result.put("valid",tick==TICKS && routeValid && waiting==0 && fallback==0 && unexpected==0 && validFg);
+        result.put("unlitWorldFrames",missedAfter-missedBefore);
+        result.put("valid",tick==TICKS && routeValid && waiting==0 && fallback==0 && unexpected==0 && missedAfter==missedBefore && validFg);
         Files.createDirectories(OUTPUT);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.csv"),csv,StandardCharsets.UTF_8);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.json"),new GsonBuilder().setPrettyPrinting().create().toJson(result)+"\n",StandardCharsets.UTF_8);
@@ -401,7 +405,8 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         if(!Boolean.TRUE.equals(result.get("valid")))throw new AssertionError("Invalid combined stress sample: "+result);
     }
     private static String routeName() {
-        return LEGACY_ROUTE ? "combined-stream-turn-shake-v1" : "combined-fast-traverse-v2";
+        return LEGACY_ROUTE ? "combined-stream-turn-shake-v1" :
+                Boolean.getBoolean("mcvulkanrt.checkRtContinuity") ? "combined-rt-continuity" : "combined-fast-traverse-v2";
     }
     private static double percentile(long[] sorted,double fraction){return sorted[(int)Math.ceil(count*fraction)-1]/1e6;}
 }
