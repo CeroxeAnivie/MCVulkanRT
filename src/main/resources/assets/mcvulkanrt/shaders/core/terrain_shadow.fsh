@@ -19,8 +19,7 @@ uniform sampler2D PenumbraSampler;
 #endif
 #if OPTICAL_DIFFUSE
 uniform sampler2D IndirectSampler;
-uniform sampler2D ReceiverDistanceSampler;
-layout(std140) uniform IndirectFrame { mat4 ClipFromView; mat4 ViewFromClip; };
+uniform sampler2D ReceiverPlaneSampler;
 #endif
 in vec2 texCoord;
 out vec4 fragColor;
@@ -40,6 +39,15 @@ float lineCoverage(float distance,vec2 width) {
     vec3 q=max(vec3(z-a,z-b,z-a-b),vec3(0));
     return clamp((z*z-q.x*q.x-q.y*q.y+q.z*q.z)/(2.0*a*b),0.0,1.0);
 }
+#if OPTICAL_DIFFUSE
+float receiverWeight(ivec2 samplePixel, vec2 rasterNdc, float depth) {
+    vec4 plane = texelFetch(ReceiverPlaneSampler, samplePixel, 0);
+    if (plane.w <= 0.0) return 0.0;
+    float error = abs(dot(plane.xyz, vec3(rasterNdc, 1.0)) - depth);
+    float tolerance = max(1e-8, depth * 2e-4);
+    return 1.0 - smoothstep(tolerance * .4, tolerance, error);
+}
+#endif
 #if SUN_PENUMBRA
 // Approximate the visible area of a uniform circular source clipped by an edge.
 float sunDiskCoverage(float distance,float radius) {
@@ -50,7 +58,7 @@ float penumbraDepth(ivec2 p,ivec2 size) {
     vec2 uv=(vec2(p)+.5)/vec2(size);
     return texture(DepthSampler,vec2(uv.x,1.0-uv.y)).r;
 }
-vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,ivec2 size,ivec2 nativeSize,float depth) {
+vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,ivec2 size,ivec2 nativeSize,float depth,vec2 rasterNdc) {
     float encodedLength=length(evidence.ba);
     if(evidence.g<=0.0||encodedLength<4.0-0.015)return factor;
     vec2 axis=evidence.ba*(evidence.r/encodedLength);
@@ -66,14 +74,23 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
     ivec2 lit=dark+step;
     if(any(lessThan(min(dark,lit),ivec2(0)))||any(greaterThanEqual(max(dark,lit),size)))return factor;
     if(texelFetch(PenumbraSampler,dark,0).r>=0.0||texelFetch(PenumbraSampler,lit,0).r<=0.0)return factor;
+#if OPTICAL_DIFFUSE
+    float receiverSupport=min(receiverWeight(anchor,rasterNdc,depth),
+        min(receiverWeight(dark,rasterNdc,depth),receiverWeight(lit,rasterNdc,depth)));
+    if(receiverSupport<=0.0)return factor;
+#else
     float z0=penumbraDepth(dark,size),z1=penumbraDepth(lit,size);
     if(min(z0,z1)<=0.0||max(abs(z0-depth),abs(z1-depth))>.03*depth)return factor;
+#endif
     vec3 darkGain=decodeGain(texelFetch(InSampler,dark,0).rgb);
     vec3 litGain=decodeGain(texelFetch(InSampler,lit,0).rgb);
     if(any(lessThan(litGain-darkGain,vec3(-.015)))||dot(litGain-darkGain,vec3(.2126,.7152,.0722))<=.003)return factor;
     float coverage=sunDiskCoverage(distance,radius);
     float weight=smoothstep(pixelRadius,pixelRadius+.25,radius);
     weight*=1.0-smoothstep(max(0.0,radius-.5),radius,abs(distance));
+#if OPTICAL_DIFFUSE
+    weight*=receiverSupport;
+#endif
     return mix(factor,mix(darkGain,litGain,coverage),weight);
 }
 #endif
@@ -84,39 +101,6 @@ vec3 linearToSrgb(vec3 color) {
     return mix(color*12.92,1.055*pow(max(color,vec3(0.0)),vec3(1.0/2.4))-.055,
         greaterThan(color,vec3(.0031308)));
 }
-#if OPTICAL_DIFFUSE
-bool opticalDepthSlope(ivec2 pixel,ivec2 axis,ivec2 size,float depth,float tolerance,out float slope) {
-    if(any(lessThan(pixel-axis,ivec2(0)))||any(greaterThanEqual(pixel+axis,size)))return false;
-    float before=texelFetch(DepthSampler,pixel-axis,0).r,after=texelFetch(DepthSampler,pixel+axis,0).r;
-    slope=(after-before)*.5;
-    return min(before,after)>0.0&&abs((before-depth)+(after-depth))<=tolerance;
-}
-vec3 opticalDiffuse(float depth,vec2 maskUv,ivec2 grid,ivec2 nativeSize) {
-    ivec2 anchor=ivec2(maskUv*vec2(grid));
-    if(any(lessThan(anchor,ivec2(0)))||any(greaterThanEqual(anchor,grid)))return vec3(0.0);
-    // Point-select exactly one RT receiver. Never blend neighboring bins or use opacity as a gain.
-    vec3 radiance=texelFetch(IndirectSampler,anchor,0).rgb;
-    if(!any(greaterThan(radiance,vec3(0.0))))return vec3(0.0);
-    float distance=texelFetch(ReceiverDistanceSampler,anchor,0).w;
-    if(!(distance>0.0))return vec3(0.0);
-    vec2 center=(vec2(anchor)+.5)/vec2(grid);
-    center.y=1.0-center.y;
-    vec4 nearPoint=ViewFromClip*vec4(center*2.0-1.0,1.0,1.0);
-    vec4 clipHit=ClipFromView*vec4(normalize(nearPoint.xyz/nearPoint.w)*distance,1.0);
-    float hitDepth=clipHit.z/clipHit.w;
-    if(!(hitDepth>0.0&&hitDepth<=1.0))return vec3(0.0);
-
-    // Raster depth is affine in screen space on a triangle. Compare at the RT ray center,
-    // extrapolating only on a locally continuous raster plane (no cross-depth dilation).
-    vec2 shift=center*vec2(nativeSize)-gl_FragCoord.xy,gradient=vec2(0.0);
-    const float subpixelTolerance=.001;
-    float tolerance=max(1e-9,depth*8e-5);
-    ivec2 pixel=ivec2(gl_FragCoord.xy);
-    if(abs(shift.x)>subpixelTolerance&&!opticalDepthSlope(pixel,ivec2(1,0),nativeSize,depth,tolerance,gradient.x))return vec3(0.0);
-    if(abs(shift.y)>subpixelTolerance&&!opticalDepthSlope(pixel,ivec2(0,1),nativeSize,depth,tolerance,gradient.y))return vec3(0.0);
-    return abs(hitDepth-(depth+dot(gradient,shift)))<=tolerance?radiance:vec3(0.0);
-}
-#endif
 vec3 composeLight(vec3 nativeColor,vec3 gain,vec3 specular,vec3 indirect) {
     vec3 diffuse=nativeColor*gain;
 #if DIRECTIONAL_SPECULAR
@@ -141,10 +125,8 @@ void main() {
     vec2 maskUv = vec2(texCoord.x, 1.0-texCoord.y);
     vec3 nativeColor=texelFetch(NativeSampler,ivec2(gl_FragCoord.xy),0).rgb,specular=vec3(0.0);
     vec3 indirect=vec3(0.0);
-#if OPTICAL_DIFFUSE
-    indirect=opticalDiffuse(centerDepth,maskUv,maskSize,nativeSize);
-#endif
     bool sameSize=all(equal(maskSize,nativeSize));
+    vec2 rasterNdc=texCoord*2.0-1.0;
 #if SUN_PENUMBRA
     // A planar fit is already stored on both sides of the edge. Point-select
     // on the correct receiver instead of mixing parameters across edges.
@@ -153,26 +135,35 @@ void main() {
     vec2 sunSample=maskUv*vec2(maskSize)-vec2(.5);
 #endif
     if (sameSize) {
+#if OPTICAL_DIFFUSE
+        ivec2 point=ivec2(maskUv*vec2(maskSize));
+        float match=receiverWeight(point,rasterNdc,centerDepth);
+        indirect=texelFetch(IndirectSampler,point,0).rgb*match;
+#else
+        float match=1.0;
+#endif
 #if DIRECTIONAL_SPECULAR
         vec4 reflection=texture(SpecularSampler,maskUv);
-        specular=reflection.rgb*reflection.a;
+        specular=reflection.rgb*(reflection.a*match);
 #endif
 #if DEBUG_SPECULAR
         fragColor=vec4(displaySpecularDiagnostic(specular),1.0);
         return;
 #endif
-        vec3 gain=decodeGain(texture(InSampler,maskUv).rgb);
+        vec3 gain=mix(vec3(1.0),decodeGain(texture(InSampler,maskUv).rgb),match);
 #if SUN_PENUMBRA
-        gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth);
+        gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
         fragColor = vec4(composeLight(nativeColor,gain,specular,indirect),1.0);
         return;
     }
-    // Only reconstruct the multiplicative lighting mask. Native color is never resampled.
     vec2 samplePosition = maskUv * vec2(maskSize) - vec2(0.5);
     ivec2 base = ivec2(floor(samplePosition));
     vec2 fraction = fract(samplePosition);
-    vec3 sum=vec3(0.0),nearest=vec3(1.0); float weights=0.0,bestDifference=1.0e20;
+    vec3 sum=vec3(0.0); float weights=0.0;
+#if !OPTICAL_DIFFUSE
+    vec3 nearest=vec3(1.0); float bestDifference=1.0e20;
+#endif
 #if DIRECTIONAL_SPECULAR
     float specularWeights=0.0;
 #endif
@@ -182,13 +173,21 @@ void main() {
 #endif
     for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
         ivec2 p = clamp(base+ivec2(x,y), ivec2(0), maskSize-ivec2(1));
+        vec2 axis = mix(vec2(1.0)-fraction, fraction, vec2(x,y));
+        float bilinear=axis.x*axis.y;
+#if OPTICAL_DIFFUSE
+        // All planes come from the RT receiver. Raster depth at the tap can
+        // belong to a different surface (e.g. a cutout or a thin silhouette).
+        float weight=bilinear*receiverWeight(p,rasterNdc,centerDepth);
+        if(weight<=0.0) continue;
+        indirect+=texelFetch(IndirectSampler,p,0).rgb*weight;
+        vec3 factor=decodeGain(texelFetch(InSampler,p,0).rgb);
+#else
         vec2 uv = (vec2(p)+vec2(0.5))/vec2(maskSize);
         uv.y = 1.0-uv.y;
         float depth = texture(DepthSampler, uv).r;
         if (depth <= 0.0) continue;
         float difference = abs(depth-centerDepth)/max(depth, centerDepth);
-        vec2 axis = mix(vec2(1.0)-fraction, fraction, vec2(x,y));
-        float bilinear=axis.x*axis.y;
 #if SHADOW_RECONSTRUCTION
         vec4 reconstruction=texelFetch(ReconstructionSampler,p,0);
         vec3 factor=reconstruction.a>0.0?decodeGain(texelFetch(InSampler,p,0).rgb):reconstruction.rgb;
@@ -207,15 +206,48 @@ void main() {
 #endif
         if (difference < bestDifference) { bestDifference = difference; nearest = factor; }
         float weight = bilinear*exp2(-64.0*difference);
+#endif
         sum += factor*weight; weights += weight;
 #if DIRECTIONAL_SPECULAR
+#if !OPTICAL_DIFFUSE
         if(difference<.03){
+#endif
             vec4 reflection=texelFetch(SpecularSampler,p,0);
             specular+=reflection.rgb*(reflection.a*weight);specularWeights+=weight;
+#if !OPTICAL_DIFFUSE
         }
 #endif
+#endif
     }
+#if OPTICAL_DIFFUSE
+    // Tiny amounts of valid support fade to neutral instead of flashing to a
+    // full-strength sample as it enters/leaves the reconstruction footprint.
+    float support=smoothstep(0.0,.4,weights);
+    float normalization=support/max(weights,1e-6);
+    vec3 factor=vec3(1.0-support)+sum*normalization;
+    indirect*=normalization;
+    // A thin silhouette can hide every coarse tap while leaving parts of
+    // the surface visible. Recover direct light from the surrounding ring,
+    // using the same plane test; never borrow the foreground or widen flux.
+    if(weights<.4){
+        vec3 outer=vec3(0.0);float outerWeight=0.0;
+        for(int y=-1;y<=2;++y)for(int x=-1;x<=2;++x){
+            if(x>=0&&x<=1&&y>=0&&y<=1)continue;
+            ivec2 p=base+ivec2(x,y);
+            if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,maskSize)))continue;
+            vec2 distance=abs(vec2(x,y)-fraction);
+            vec2 kernel=max(vec2(1.0)-.5*distance,vec2(0.0));
+            float w=kernel.x*kernel.y*receiverWeight(p,rasterNdc,centerDepth);
+            if(w<=0.0)continue;
+            outer+=decodeGain(texelFetch(InSampler,p,0).rgb)*w;
+            outerWeight+=w;
+        }
+        float recovered=(1.0-support)*smoothstep(0.0,.18,outerWeight);
+        factor+=(outer/max(outerWeight,1e-6)-vec3(1.0))*recovered;
+    }
+#else
     vec3 factor = weights > 1.0e-6 ? sum/weights : nearest;
+#endif
 #if SHADOW_RECONSTRUCTION
     if(lineDistance<1e10 && weights>1e-6 && bestDifference<.03) {
         if(stableWeight>1e-5)line.z=stableDistance/stableWeight;
@@ -225,10 +257,13 @@ void main() {
     }
 #endif
 #if SUN_PENUMBRA
-    factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth);
+    factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
 #if DIRECTIONAL_SPECULAR
     specular/=max(specularWeights,1.0e-6);
+#if OPTICAL_DIFFUSE
+    specular*=support;
+#endif
 #endif
 #if DEBUG_SPECULAR
     fragColor=vec4(displaySpecularDiagnostic(specular),1.0);

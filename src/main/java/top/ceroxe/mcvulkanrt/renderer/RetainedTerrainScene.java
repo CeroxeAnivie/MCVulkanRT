@@ -10,6 +10,7 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Native chunk/layer lifetime owns the scene; publications contain only changed slots. */
 final class RetainedTerrainScene {
+    private static final int RECEIVER = 1, SHADOW = 2, BOUNCE = 4, CULL_RECEIVER_BACKFACES = 8, DOUBLE_SIDED_SHADOW = 16;
     private static final class Node {
         final long id;AffineTransform transform;
         WeakReference<TerrainMesh> source;long sourceId;int fingerprint;float visibility;
@@ -119,7 +120,14 @@ final class RetainedTerrainScene {
         }
         if(fresh||moved||node.visibility!=section.visibility()){
             node.visibility=section.visibility();
-            attributes.add(new NativeLightingPublication.Instance(node.id,source.layer.translucent()?18:23,
+            int roles=SHADOW|DOUBLE_SIDED_SHADOW;
+            if(!source.layer.translucent()) {
+                roles|=RECEIVER|BOUNCE;
+                // The gain is composed onto the raster receiver. A backface that
+                // the terrain pipeline discarded cannot supply its lighting.
+                if(source.layer.pipeline().isCull())roles|=CULL_RECEIVER_BACKFACES;
+            }
+            attributes.add(new NativeLightingPublication.Instance(node.id,roles,
                 Math.max(0,node.visibility),0,1,1,0,0));
         }
         node.seen=epoch;return changed;

@@ -11,6 +11,9 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
 
 /** Persistent chunk scene and current-frame RT lighting; MC retains exact color and depth. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
+    // Startup remains nonblocking while native pipelines are created. After startup,
+    // retain the exact world/RT pair instead of alternating with unlit world frames.
+    private static final long MAX_PRESENTATION_WAIT_NANOS=Duration.ofSeconds(2).toNanos();
     private final java.nio.file.Path runtimeCacheRoot;
     public TerrainRenderer() {
         this(net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().resolve("mcvulkanrt"));
@@ -58,28 +61,46 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
 
     @Override public void prepare(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disableEarlyRtSubmit"))return;
-        if(pending!=null)return;
+        if(!readyForFrame(terrain,camera,0)||pending!=null)return;
         prepareFrame(terrain,camera);
     }
-    @Override public void render(TerrainFrame terrain,CameraFrame camera){
-        // Cold setup may outlive its Minecraft frame. Drain its lease without
-        // importing it, then pair a fresh trace with this frame's depth.
-        if (pending != null && !pending.belongsTo(terrain, camera)) {
-            if (!nativeReady && !driver.completed(pending.future())) {
-                driver.reportStartup();
-                return;
-            }
-            cancel();
-        }
+    @Override public boolean render(TerrainFrame terrain,CameraFrame camera){
+        long deadline=nativeReady?System.nanoTime()+Math.min(timeout.toNanos(),MAX_PRESENTATION_WAIT_NANOS):0;
+        if(!readyForFrame(terrain,camera,deadline)){if(!reported)driver.reportStartup();return false;}
         if (pending == null) prepareFrame(terrain, camera);
-        if (pending == null) return;
-        if (!nativeReady && !driver.completed(pending.future())) {
-            driver.reportStartup();
-            return;
+        if (pending == null) return false;
+        if (!awaitPresentation(pending.future(),deadline,"current lighting packet")) {
+            if(!reported)driver.reportStartup();
+            return false;
         }
-        // In steady state, early submission overlaps vanilla drawing. Waiting here
-        // pairs lighting with the exact terrain, entity pose, camera and GL depth.
-        deliver();
+        return deliver();
+    }
+    static boolean awaitPresentation(Future<?> completion,long deadline,String stage){
+        if(completion.isDone())return true;
+        if(deadline==0)return false;
+        if(NativeLightingDriver.awaitWithin(completion,Math.max(0,deadline-System.nanoTime())))return true;
+        throw presentationFailure(stage);
+    }
+    private static IllegalStateException presentationFailure(String stage){
+        return new IllegalStateException("RTXPT presentation "+(Thread.currentThread().isInterrupted()?"interrupted":"timed out")+": "+stage);
+    }
+    private boolean readyForFrame(TerrainFrame terrain,CameraFrame camera,long deadline){
+        if(driver==null)return true;
+        if(pending!=null&&!pending.belongsTo(terrain,camera)){
+            // Retire an abandoned render before submitting another, without
+            // ever importing its lighting against a different camera/depth pair.
+            if(!awaitPresentation(pending.future(),deadline,"previous lighting packet"))return false;
+            var stale=pending;pending=null;
+            driver.discardCompleted(stale.future());
+        }
+        if(!driver.discarding())return true;
+        var retired=driver.pollDiscard(deadline==0?0:Math.max(0,deadline-System.nanoTime()));
+        if(retired==null){
+            if(deadline!=0)throw presentationFailure("previous lighting packet release");
+            return false;
+        }
+        acceptRetired(retired);
+        return true;
     }
     private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disabled")){RenderStatus.disabled();return;}
@@ -113,7 +134,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var requested=directPlan(width,height,environment,moon,rain,
                 !cameraMedia.isEmpty()||hasOpticalCandidate(terrain.optics(),camera),!terrain.optics().resident().isEmpty(),
                 ShadowPresenter.LIGHTING_ENCODING);
-        var projection=ExactProjectionState.builder(width,height)
+        // The light grid is independent; exact pixel refinement uses the real raster viewport.
+        var projection=ExactProjectionState.builder(camera.width,camera.height)
             .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
             .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
             .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
@@ -168,7 +190,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var signals=java.util.EnumSet.of(NativeLightingPlan.Signal.DIRECT_GAIN);
         if(SurfaceRoughness.ENABLED)signals.add(OptionalLightingSignals.DIRECTIONAL_SPECULAR);
         if(ShadowPresenter.SUN_PENUMBRA)signals.add(OptionalLightingSignals.SUN_SHADOW_PENUMBRA);
-        if(cameraMaySeeOptics&&OptionalLightingSignals.DIELECTRIC_RADIANCE!=null)signals.add(OptionalLightingSignals.DIELECTRIC_RADIANCE);
+        if(cameraMaySeeOptics&&OptionalLightingSignals.DIELECTRIC_RADIANCE!=null){
+            signals.add(OptionalLightingSignals.DIELECTRIC_RADIANCE);
+            if(OptionalLightingSignals.DIELECTRIC_REFINEMENT!=null)signals.add(OptionalLightingSignals.DIELECTRIC_REFINEMENT);
+        }
         // A medium outside the camera frustum can still refract light onto a visible receiver.
         if(hasOpticalMedia&&encoding==NativeLightingPlan.Encoding.HDR_FLOAT16){
             signals.add(NativeLightingPlan.Signal.INDIRECT_DIFFUSE);
@@ -193,7 +218,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         float x=a.x()-b.x(),y=a.y()-b.y(),z=a.z()-b.z();
         return x*x+y*y+z*z<1e-6f&&Math.abs(a.weight()-b.weight())<.01f;
     }
-    private void deliver(){
+    private boolean deliver(){
         var value=pending;pending=null;
         try {
             boolean compatible=compatibleShadowSky(value.environment(),lastEnvironment)
@@ -214,7 +239,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             }
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceComposite",presentStarted);
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceDelivery",deliveryStarted);
-            if(!presented){RenderStatus.waiting("等待窗口颜色附件就绪");return;}
+            if(!presented){RenderStatus.waiting("等待窗口颜色附件就绪");return false;}
             deliveredFrames++;tracedFrames++;
             lastEnvironment=value.environment();lastDynamic=value.dynamic();lastResponse=value.response();
             lastMoon=value.moon();lastRain=value.rain();
@@ -222,13 +247,17 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             motionAtlasRevision=value.atlasRevision();motionHadSources=value.movingSources();
             RenderStatus.active(scene.size(),(System.nanoTime()-value.started())/1e6);
             if(!reported){MCVulkanRTClient.LOG.info("RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections={}, extent={}x{}",scene.size(),shadowWidth,shadowHeight);reported=true;}
+            return true;
         }finally{retirePending();}
     }
     private void cancel(){pending=null;retirePending();}
     private void retirePending(){
         if(driver==null)return;
         var retired=driver.retire();
-        if(retired!=null){revision=retired.request().minimumSceneRevision();features.submitted(retired.request().primitiveBatch());nativeReady=true;}
+        if(retired!=null)acceptRetired(retired.request());
+    }
+    private void acceptRetired(RenderFrameRequest request){
+        revision=request.minimumSceneRevision();features.submitted(request.primitiveBatch());nativeReady=true;
     }
     @Override public void close(){close(true);}
     @Override public void shutdown(){close(false);}

@@ -50,6 +50,7 @@ abstract class TerrainSelectionMixin {
     private void endWorld(CallbackInfo ci){
         try{LiquidMedia.composite();}finally{LiquidMedia.endFrame();OpticalFallbackDraw.end();}
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end();
+        TerrainBridge.endWorld();
     }
 
     @Inject(method = "prepareChunkRenders", at = @At("HEAD"))

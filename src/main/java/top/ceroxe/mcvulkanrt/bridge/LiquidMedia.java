@@ -104,7 +104,7 @@ public final class LiquidMedia {
     private static GpuTexture surfaceDepth,particleDepth;
     private static GpuTextureView surfaceDepthView,particleDepthView;
     private static GpuTextureView opticalView,sceneView,nativeView,depthView;
-    private static GpuTextureView dielectricRadiance,dielectricCoverage;
+    private static GpuTextureView dielectricRadiance,dielectricRefinement,dielectricCoverage;
     private static CameraFrame dielectricCamera,immersedCamera;
     private static DielectricProbe dielectricProbe;
     private static boolean submergedComposited;
@@ -149,7 +149,7 @@ public final class LiquidMedia {
         fog.skyEnd=Float.MAX_VALUE;fog.cloudEnd=Float.MAX_VALUE;
     }
     public static void begin(CameraRenderState current){
-        endFrame();
+        clearFrame();
         var world=Minecraft.getInstance().level;
         if(world!=level){close();level=world;}
         state=current;frame++;worldFrame=true;prepared=false;capturedFeatureDepth=false;camera=null;uniform=null;liquidFog=replacedFog!=0;replacedFog=0;
@@ -206,17 +206,20 @@ public final class LiquidMedia {
     public static void cameraImmersed(CameraFrame current,boolean immersed){
         if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame())immersedCamera=immersed?current:null;
     }
-    static void publishDielectricRadiance(CameraFrame current,GpuTextureView view){
+    static void publishDielectricRadiance(CameraFrame current,GpuTextureView view,GpuTextureView refinement){
         if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame()){
-            dielectricRadiance=view;dielectricCamera=current;
+            dielectricRadiance=view;dielectricRefinement=refinement;dielectricCamera=current;
         }
     }
-    static void probeDielectricRadiance(long sequence,long sceneRevision,CameraFrame current,GpuTextureView view){
+    static void probeDielectricRadiance(long sequence,long sceneRevision,CameraFrame current,GpuTextureView view,GpuTextureView refinement){
         if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame())
-            dielectricProbe=DielectricProbe.start(sequence,sceneRevision,current,view);
+            dielectricProbe=DielectricProbe.start(sequence,sceneRevision,current,view,refinement);
     }
     static void clearDielectricRadiance(GpuTextureView view){
-        if(dielectricRadiance==view){dielectricRadiance=null;dielectricCamera=null;}
+        if(dielectricRadiance==view){dielectricRadiance=null;dielectricRefinement=null;dielectricCamera=null;}
+    }
+    static DielectricProbe activeProbe(CameraFrame current){
+        return dielectricProbe!=null&&dielectricProbe.matches(current)?dielectricProbe:null;
     }
     /** Borrowed for this world frame at the lighting-grid extent. Positive alpha is the interface
      * distance with linear radiance in RGB; negative alpha is minus opaque hit distance with linear
@@ -226,12 +229,15 @@ public final class LiquidMedia {
     /** Borrowed resolved-pixel mask, valid after terrain composition and until endFrame. */
     public static GpuTextureView dielectricCoverage(){return dielectricCoverage;}
     public static void endFrame(){
-        if(dielectricProbe!=null){
-            var completed=dielectricProbe;
-            dielectricProbe=null;
-            if(completed.matches(TerrainBridge.cameraFrame()))completed.finish(Minecraft.getInstance().gameRenderer.mainRenderTarget());
-        }
-        dielectricRadiance=null;dielectricCoverage=null;dielectricCamera=null;immersedCamera=null;submergedComposited=false;
+        if(DielectricProbe.TRACKS_MOTION&&dielectricProbe==null)
+            dielectricProbe=DielectricProbe.missingSignal(TerrainBridge.cameraFrame());
+        if(dielectricProbe!=null&&dielectricProbe.matches(TerrainBridge.cameraFrame()))
+            dielectricProbe.finish(Minecraft.getInstance().gameRenderer.mainRenderTarget());
+        clearFrame();
+    }
+    private static void clearFrame(){
+        dielectricProbe=null;
+        dielectricRadiance=null;dielectricRefinement=null;dielectricCoverage=null;dielectricCamera=null;immersedCamera=null;submergedComposited=false;
     }
     /** Absorb opaque light before native translucent textures, particles and surfaces are drawn. */
     public static void beforeTranslucent(){
@@ -244,8 +250,11 @@ public final class LiquidMedia {
             return;
         }
         var target=Minecraft.getInstance().gameRenderer.mainRenderTarget();if(target.getDepthTextureView()==null)return;
+        var probe=activeProbe(camera);
+        if(probe!=null)probe.image("03-before-absorption",target.getColorTexture());
         if(!legacy){
             submergedComposited=DIELECTRIC.drawSubmerged(target,camera,dielectricRadiance,null,null,null,dielectricProbe);
+            if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
             return;
         }
         ensureTarget(target.width,target.height,target.getDepthTexture().getFormat());lastEffect=frame;
@@ -302,14 +311,21 @@ public final class LiquidMedia {
                 drawSections(pass);
             }
         }
-        // Resolve onto opaque main color now. The variant keeps legacy liquid shading only where
-        // the exact signal cannot be matched, so water extinction is never applied twice.
-        if(submerged)submergedComposited=DIELECTRIC.drawSubmerged(target,camera,dielectricRadiance,uniform,sceneView,opticalView,dielectricProbe);
+        // For cameras in a liquid, integrate straight eye-to-receiver segments at native
+        // framebuffer resolution. A coarse RT hit can miss a kelp leaf or a depth edge;
+        // that must not toggle the in-scattering term or change the attenuation formula.
+        // Traced reflected/refracted interfaces still resolve separately below.
+        if(submerged&&interior==null)submergedComposited=DIELECTRIC.drawSubmerged(target,camera,dielectricRadiance,uniform,sceneView,opticalView,dielectricProbe);
+        var lightmap=Minecraft.getInstance().gameRenderer.levelLightmap();
         if(!submergedComposited)try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid absorption",target.getColorTextureView(),Optional.empty())){
             pass.setPipeline(COMPOSITE);pass.setUniform("LiquidFrame",uniform);pass.bindTexture("NativeSampler",sceneView,sampler);pass.bindTexture("OpticalDepthSampler",opticalView,sampler);
-            pass.bindTexture("LightSampler",Minecraft.getInstance().gameRenderer.levelLightmap(),sampler);
+            pass.bindTexture("LightSampler",lightmap,sampler);
             pass.draw(3,1,0,0);
         }
+        if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
+        if(interior!=null&&dielectricProbe!=null&&dielectricProbe.matches(camera)&&DielectricProbe.TRACKS_MOTION)
+            dielectricProbe.liquidTransfer(target,sceneColor,optical,lightmap.texture(),waterHazeLightIndex,
+                    density*EXTINCTION_SCALE,sourceColor.x,sourceColor.y,sourceColor.z);
         if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")&&!dryVerified)verifyDry(target.getColorTexture(),target.width,target.height);
         prepared=true;
         if(!reported){reported=true;MCVulkanRTClient.LOG.info("LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, fresnel=true, refraction=true, boundedSSR=true, extraRtRays=0, volumeSteps=0, sections={}",selected);}
@@ -333,9 +349,21 @@ public final class LiquidMedia {
             var target=translucent!=null?translucent:client.gameRenderer.mainRenderTarget();
             var probe=dielectricProbe!=null&&dielectricProbe.matches(camera)?dielectricProbe:null;
             String layer=probe==null?null:translucent!=null?"translucent-terrain":"main";
-            if(probe!=null)probe.interfaceBefore(target,layer);
-            dielectricCoverage=DIELECTRIC.draw(target,camera,dielectricRadiance,frame);
-            if(probe!=null)probe.interfaceAfter(target,layer,dielectricCoverage);
+            if(probe!=null){
+                probe.image("05-before-interface",target.getColorTexture());
+                probe.interfaceBefore(target,layer);
+                if(probe.capturesImages()){
+                    probe.lightingPlane("interface-raw-radiance",dielectricRadiance.texture(),false);
+                    var depth=target.getDepthTexture();
+                    if(depth!=null)probe.lightingPlane("interface-raster-depth",depth,true);
+                }
+            }
+            dielectricCoverage=DIELECTRIC.draw(target,camera,terrainView,dielectricRadiance,dielectricRefinement,frame);
+            if(probe!=null){
+                probe.interfaceAfter(target,layer,dielectricCoverage);
+                probe.image("06-after-interface",target.getColorTexture());
+                if(dielectricCoverage!=null)probe.image("07-interface-coverage",dielectricCoverage.texture());
+            }
         }
         // Normal translucency draws smoke straight into the main target after terrain.
         // Do not repaint water over that alpha blend, even if the particle writes no depth.
@@ -394,6 +422,8 @@ public final class LiquidMedia {
                 drawSections(pass);
             }
         }
+        var probe=activeProbe(camera);
+        if(probe!=null)probe.image("08-after-liquid-surface",target.getColorTexture());
         compositedFrames++;prepared=false;
     }
     private static void verifyDry(GpuTexture output,int width,int height){
@@ -471,5 +501,5 @@ public final class LiquidMedia {
         if(nativeView!=null)nativeView.close();if(nativeColor!=null)nativeColor.close();if(depthView!=null)depthView.close();if(sceneDepth!=null)sceneDepth.close();
         opticalView=null;optical=null;sceneView=null;sceneColor=null;nativeView=null;nativeColor=null;depthView=null;sceneDepth=null;
     }
-    public static void close(){endFrame();DIELECTRIC.close();ARENA.close();for(var cached:GPU.values())cached.buffer.close();GPU.clear();SELECTED.clear();selected=0;closeTargets();prepared=false;worldFrame=false;camera=null;uniform=null;sections=null;state=null;interior=null;reported=false;}
+    public static void close(){clearFrame();DIELECTRIC.close();ARENA.close();for(var cached:GPU.values())cached.buffer.close();GPU.clear();SELECTED.clear();selected=0;closeTargets();prepared=false;worldFrame=false;camera=null;uniform=null;sections=null;state=null;interior=null;reported=false;}
 }

@@ -59,6 +59,17 @@ if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suit
 if(!$visible -and $ShowWindow){throw 'Automatic suites remain hidden; prepare WindowedManual for human inspection'}
 $log=Join-Path $directory 'client.log'
 $launcher=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json
+$runDirectory=[IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([string]$launcher.directory,$repo))
+if($runDirectory -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([string]$manifest.runDirectory,$repo))){
+    throw 'The descriptor game directory differs from the suite manifest; prepare a fresh suite'
+}
+if(!$visible -and $manifest.suite -ne 'NativeTests'){
+    $isolatedDirectory=Join-Path $directory 'game'
+    if($runDirectory -ne $isolatedDirectory -or
+       ((Get-Item -LiteralPath $isolatedDirectory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        throw 'Hidden clients require an isolated game directory inside this run; prepare a fresh suite'
+    }
+}
 $flags=@($launcher.vm)
 $actualVisible=($flags -contains '-Dmcvulkanrt.visibleAcceptance=true') -or ($flags -contains '-Dmcvulkanrt.visibleMotionDemo=true')
 if($actualVisible -ne $visible){throw 'Launch visibility differs from the suite manifest'}
@@ -68,7 +79,7 @@ if(!$visible -and $manifest.suite -ne 'NativeTests'){
     $runtimePrefix='-Dtop.ceroxe.rt.rtxpt.runtime='
     $runtimeFlags=@($flags | Where-Object {$_.StartsWith($runtimePrefix,[StringComparison]::Ordinal)})
     $runtimeBin=if($runtimeFlags.Count){$runtimeFlags[-1].Substring($runtimePrefix.Length)}
-    Assert-HiddenAcceptanceHost $launcher.host ([IO.Path]::GetFullPath([string]$launcher.directory,$repo)) $runtimeBin
+    Assert-HiddenAcceptanceHost $launcher.host $runDirectory $runtimeBin
 }
 if($CheckOnly){
     & (Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1') -Descriptor $path -LogPath $log -CheckOnly
@@ -116,7 +127,7 @@ if($gpuCommand){
     }catch{Write-Warning ('GPU sampler unavailable; client will continue: '+$_.Exception.Message)}
 }
 try{
-    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB $MemoryLimitGB -MemoryLogPath (Join-Path $directory 'memory.csv') -TimeoutSeconds $TimeoutSeconds
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $arguments -WorkingDirectory $repo -MemoryLimitGB $MemoryLimitGB -MemoryLogPath (Join-Path $directory 'memory.csv') -ResultLogPath (Join-Path $directory 'process-result.json') -TimeoutSeconds $TimeoutSeconds
     $clientExit=$LASTEXITCODE
 }finally{
     if($gpuSampler){

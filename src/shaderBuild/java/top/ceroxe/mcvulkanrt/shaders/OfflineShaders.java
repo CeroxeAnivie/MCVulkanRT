@@ -84,6 +84,7 @@ public final class OfflineShaders {
             shader("liquid_boundary", "vsh", batch, covered);
             shader("liquid_surface", "fsh", batch, covered);
         }
+        shader("optical_receiver", "fsh");
         for (String gain : List.of("0", "1")) {
             for (String motion : List.of("0", "1")) {
                 shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
@@ -93,7 +94,7 @@ public final class OfflineShaders {
                         "SHADOW_RECONSTRUCTION", bit(mask, 1), "DIRECTIONAL_SPECULAR", bit(mask, 2),
                         "SUN_PENUMBRA", bit(mask, 3),"OPTICAL_DIFFUSE","0"));
                 shader("terrain_shadow", "fsh", defines, Set.of());
-                if (gain.equals("1") && (mask & 1) == 0) {
+                if (gain.equals("1") && (mask & 3) == 0) {
                     defines.put("OPTICAL_DIFFUSE", "1");
                     shader("terrain_shadow", "fsh", defines, Set.of());
                 }

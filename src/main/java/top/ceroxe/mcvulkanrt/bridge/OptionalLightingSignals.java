@@ -2,19 +2,16 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import top.ceroxe.rt.renderer.api.NativeLightingPlan.Signal;
 
-/** Optional planes resolved against the renderer distribution on the runtime classpath. */
+/** API 8 signal toggles; each signal is part of the compile-time contract. */
 public final class OptionalLightingSignals {
-    public static final Signal DIRECTIONAL_SPECULAR = find("DIRECTIONAL_SPECULAR", "mcvulkanrt.disableDirectionalSpecular");
-    public static final Signal SUN_SHADOW_PENUMBRA = find("SUN_SHADOW_PENUMBRA", "mcvulkanrt.disableSunPenumbra");
-    public static final Signal DIELECTRIC_RADIANCE = find("DIELECTRIC_RADIANCE", "mcvulkanrt.disableDielectricRadiance");
+    public static final Signal DIRECTIONAL_SPECULAR = enabled(Signal.DIRECTIONAL_SPECULAR, "mcvulkanrt.disableDirectionalSpecular");
+    public static final Signal SUN_SHADOW_PENUMBRA = enabled(Signal.SUN_SHADOW_PENUMBRA, "mcvulkanrt.disableSunPenumbra");
+    public static final Signal DIELECTRIC_RADIANCE = enabled(Signal.DIELECTRIC_RADIANCE, "mcvulkanrt.disableDielectricRadiance");
+    public static final Signal DIELECTRIC_REFINEMENT = enabled(Signal.DIELECTRIC_REFINEMENT, "mcvulkanrt.disableDielectricRefinement");
 
     private OptionalLightingSignals() {}
 
-    private static Signal find(String name, String disableProperty) {
-        if (Boolean.getBoolean(disableProperty)) return null;
-        for (Signal signal : Signal.values()) {
-            if (signal.name().equals(name)) return signal;
-        }
-        return null;
+    private static Signal enabled(Signal signal, String disableProperty) {
+        return Boolean.getBoolean(disableProperty) ? null : signal;
     }
 }

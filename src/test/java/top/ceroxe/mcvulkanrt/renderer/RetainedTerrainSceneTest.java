@@ -44,6 +44,10 @@ class RetainedTerrainSceneTest {
             var mesh=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.CUTOUT);
             AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1))));
             var transaction=SceneTransaction.builder(1);assertTrue(atlas.publish(transaction));
+            var retained=new RetainedTerrainScene();
+            retained.synchronize(new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1))),atlas,transaction);
+            assertEquals(31,retained.attributes().getFirst().roles(),
+                    "The cutout terrain pipeline culls camera backfaces without culling shadows");
             var update=transaction.build().upserts();var material=update.materials().getFirst();
             var texture=update.textures().getFirst();
             assertEquals(tile.transmissiveMaterialId(),MeshConverter.convert(mesh,atlas).triangleMaterialIds().get(0));

@@ -5,6 +5,7 @@ Run a build command with a Windows process-tree memory limit.
 The default working directory is the repository root. Explicit relative working directories resolve
 from that root, and relative executable paths resolve from the selected working directory.
 Use -CheckPaths to resolve the command without launching it.
+Use -ResultLogPath to save the exit code, timeout and job memory diagnostics as JSON.
 Use -BackgroundDesktop only for windowed render proofs on a separate desktop.
 This never switches the interactive desktop.
 #>
@@ -14,6 +15,7 @@ param(
     [string]$WorkingDirectory = '',
     [ValidateRange(1, 1024)][double]$MemoryLimitGB = 10,
     [string]$MemoryLogPath = '',
+    [string]$ResultLogPath = '',
     [switch]$BackgroundDesktop,
     [ValidateRange(0,86400)][int]$TimeoutSeconds = 0,
     [switch]$CheckPaths
@@ -28,10 +30,14 @@ $executableName=if([IO.Path]::IsPathRooted($FilePath) -or $FilePath.Contains('/'
 }else{$FilePath}
 $buildExecutable=(Get-Command $executableName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $buildMemoryLog=if($MemoryLogPath){[IO.Path]::GetFullPath($(if([IO.Path]::IsPathRooted($MemoryLogPath)){$MemoryLogPath}else{Join-Path $buildDirectory $MemoryLogPath}))}else{''}
-if($buildMemoryLog){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($buildMemoryLog)) | Out-Null}
+$buildResultLog=if($ResultLogPath){[IO.Path]::GetFullPath($ResultLogPath,$buildDirectory)}else{''}
 if($CheckPaths){
-    [pscustomobject]@{Repository=$repo;Executable=$buildExecutable;WorkingDirectory=$buildDirectory;MemoryLimitGB=$MemoryLimitGB;BackgroundDesktop=[bool]$BackgroundDesktop;TimeoutSeconds=$TimeoutSeconds}
+    [pscustomobject]@{Repository=$repo;Executable=$buildExecutable;WorkingDirectory=$buildDirectory;MemoryLimitGB=$MemoryLimitGB;BackgroundDesktop=[bool]$BackgroundDesktop;TimeoutSeconds=$TimeoutSeconds;MemoryLogPath=$buildMemoryLog;ResultLogPath=$buildResultLog}
     return
+}
+if($buildMemoryLog -and $buildMemoryLog -eq $buildResultLog){throw 'The memory and process result logs must use different paths'}
+foreach($outputPath in @($buildMemoryLog,$buildResultLog)){
+    if($outputPath){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($outputPath)) | Out-Null}
 }
 
 
@@ -46,6 +52,19 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class RendererBoundedBuild {
+    const uint WaitTimeout = 258;
+    const uint JobMemoryLimitMessage = 10;
+    const int JobAssociateCompletionPortInformation = 7;
+    public sealed class Result {
+        public int ExitCode { get; set; }
+        public string ExitCodeHex { get; set; }
+        public uint RootProcessId { get; set; }
+        public bool TimedOut { get; set; }
+        public bool JobMemoryLimitNotification { get; set; }
+        public ulong JobCommitLimitBytes { get; set; }
+        public ulong? PeakJobCommitBytes { get; set; }
+        public double ElapsedSeconds { get; set; }
+    }
     [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
         public long ProcessTime, JobTime;
         public uint Flags;
@@ -77,6 +96,9 @@ public static class RendererBoundedBuild {
         public long UserTime, KernelTime, PeriodUserTime, PeriodKernelTime;
         public uint PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses;
     }
+    [StructLayout(LayoutKind.Sequential)] struct JobCompletionPort {
+        public IntPtr Key, Port;
+    }
     [StructLayout(LayoutKind.Sequential)] struct ProcessMemoryCountersEx2 {
         public uint Size, PageFaults;
         public UIntPtr PeakWorkingSet, WorkingSet, PeakPagedPool, PagedPool, PeakNonpagedPool, NonpagedPool;
@@ -88,6 +110,12 @@ public static class RendererBoundedBuild {
     static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetInformationJobObject(IntPtr job, int info, ref ExtendedLimits limits, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int info, ref JobCompletionPort port, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr CreateIoCompletionPort(IntPtr file, IntPtr existingPort, IntPtr key, uint threads);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetQueuedCompletionStatus(IntPtr port, out uint message, out IntPtr key, out IntPtr item, uint timeout);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool QueryInformationJobObject(IntPtr job, int info, ref ExtendedLimits limits, uint size, IntPtr length);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -101,8 +129,9 @@ public static class RendererBoundedBuild {
         IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string directory,
         ref Startup startup, out ProcessInfo process);
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint ResumeThread(IntPtr thread);
-    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
-    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateJobObject(IntPtr job, uint code);
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
@@ -156,17 +185,34 @@ public static class RendererBoundedBuild {
             output.Flush();
         } finally { Marshal.FreeHGlobal(data); }
     }
-    public static int Run(string executable, string[] arguments, string directory, double memoryLimitGB, string memoryLogPath, bool backgroundDesktop, int timeoutSeconds) {
+    static bool ReadJobMemoryNotification(IntPtr port) {
+        bool observed = false;
+        uint message;
+        IntPtr key, item;
+        while (GetQueuedCompletionStatus(port, out message, out key, out item, 0))
+            observed |= message == JobMemoryLimitMessage;
+        int error = Marshal.GetLastWin32Error();
+        if (error != WaitTimeout) throw new Win32Exception(error);
+        return observed;
+    }
+    public static Result Run(string executable, string[] arguments, string directory, double memoryLimitGB,
+            string memoryLogPath, bool backgroundDesktop, int timeoutSeconds) {
         IntPtr job = CreateJobObject(IntPtr.Zero, null);
         if (job == IntPtr.Zero) throw new Win32Exception();
         var process = new ProcessInfo();
         IntPtr desktop = IntPtr.Zero;
+        IntPtr port = IntPtr.Zero;
         StreamWriter memoryLog = null;
         var limits = new ExtendedLimits();
         limits.Basic.Flags = 0x200 | 0x2000; // JOB_MEMORY | KILL_ON_JOB_CLOSE
         limits.JobMemory = new UIntPtr((ulong)((memoryLimitGB - 0.5) * 1e9));
         uint size = (uint)Marshal.SizeOf(typeof(ExtendedLimits));
         try {
+            port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, IntPtr.Zero, 1);
+            if (port == IntPtr.Zero) throw new Win32Exception();
+            var association = new JobCompletionPort { Key = job, Port = port };
+            if (!SetInformationJobObject(job, JobAssociateCompletionPortInformation, ref association,
+                    (uint)Marshal.SizeOf(typeof(JobCompletionPort)))) throw new Win32Exception();
             if (!string.IsNullOrEmpty(memoryLogPath)) {
                 memoryLog = new StreamWriter(memoryLogPath, false, new UTF8Encoding(false));
                 memoryLog.WriteLine("utc,elapsed_seconds,process_id,name,private_bytes,working_set_bytes,job_peak_commit_bytes,private_working_set_bytes");
@@ -195,41 +241,65 @@ public static class RendererBoundedBuild {
             Console.WriteLine("Bounded build root PID={0}", process.ProcessId);
             var timer = Stopwatch.StartNew();
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception();
-            bool timedOut = false;
+            var result = new Result { RootProcessId = process.ProcessId, JobCommitLimitBytes = limits.JobMemory.ToUInt64() };
             uint sampleIntervalMs = memoryLog == null ? 1000u : 250u;
-            while (WaitForSingleObject(process.Process, sampleIntervalMs) == 258) {
+            while (true) {
+                uint wait = WaitForSingleObject(process.Process, sampleIntervalMs);
+                if (wait == 0) break;
+                if (wait != WaitTimeout) throw new Win32Exception();
+                result.JobMemoryLimitNotification |= ReadJobMemoryNotification(port);
                 SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds);
                 if (timeoutSeconds > 0 && timer.Elapsed.TotalSeconds >= timeoutSeconds) {
-                    timedOut = true;
+                    result.TimedOut = true;
                     Console.Error.WriteLine("Process-tree timeout after {0}s; stopping owned processes.", timeoutSeconds);
-                    if (!TerminateProcess(process.Process, 124)) throw new Win32Exception();
-                    WaitForSingleObject(process.Process, 5000);
+                    if (!TerminateJobObject(job, 124)) throw new Win32Exception();
+                    if (WaitForSingleObject(process.Process, 5000) != 0)
+                        throw new InvalidOperationException("Timed-out process did not exit after job termination.");
                     break;
                 }
             }
+            result.JobMemoryLimitNotification |= ReadJobMemoryNotification(port);
             SampleMemory(job, memoryLog, timer.Elapsed.TotalSeconds);
             timer.Stop();
             uint exit;
             if (!GetExitCodeProcess(process.Process, out exit)) throw new Win32Exception();
-            if (timedOut) exit = 124;
-            if (QueryInformationJobObject(job, 9, ref limits, size, IntPtr.Zero))
-                Console.WriteLine("Bounded build peak process-tree commit: {0:F3} GB; exit={1}",
-                    limits.PeakJobMemory.ToUInt64() / 1e9, exit);
+            result.ExitCode = unchecked((int)exit);
+            result.ExitCodeHex = "0x" + exit.ToString("X8", CultureInfo.InvariantCulture);
+            result.ElapsedSeconds = timer.Elapsed.TotalSeconds;
+            if (QueryInformationJobObject(job, 9, ref limits, size, IntPtr.Zero)) {
+                result.PeakJobCommitBytes = limits.PeakJobMemory.ToUInt64();
+                Console.WriteLine("Bounded build peak process-tree commit: {0:F3} GB; exit={1} ({2}); memoryLimitNotification={3}",
+                    result.PeakJobCommitBytes.Value / 1e9, result.ExitCode, result.ExitCodeHex, result.JobMemoryLimitNotification);
+            }
             Accounting accounting;
             if (QueryInformationJobObject(job, 1, out accounting, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero)) {
                 double cpuSeconds = (accounting.UserTime + accounting.KernelTime) / 1e7;
                 Console.WriteLine("Bounded build timing: wall={0:F3}s; tree CPU={1:F3}s; average busy cores={2:F2}",
                     timer.Elapsed.TotalSeconds, cpuSeconds, cpuSeconds / Math.Max(timer.Elapsed.TotalSeconds, 0.001));
             }
-            return unchecked((int)exit);
+            return result;
         } finally {
             if (memoryLog != null) memoryLog.Dispose();
             if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
             if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
             CloseHandle(job);
+            if (port != IntPtr.Zero) CloseHandle(port);
             if (desktop != IntPtr.Zero) CloseDesktop(desktop);
         }
     }
 }
 '@
-exit [RendererBoundedBuild]::Run($buildExecutable, $ArgumentList, $buildDirectory, $MemoryLimitGB, $buildMemoryLog, [bool]$BackgroundDesktop, $TimeoutSeconds)
+function Write-ProcessResult($Details){
+    if($buildResultLog){
+        [IO.File]::WriteAllText($buildResultLog, ($Details | ConvertTo-Json -Depth 3)+[Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    }
+}
+try {
+    $result=[RendererBoundedBuild]::Run($buildExecutable, $ArgumentList, $buildDirectory, $MemoryLimitGB, $buildMemoryLog, [bool]$BackgroundDesktop, $TimeoutSeconds)
+} catch {
+    Write-ProcessResult ([ordered]@{Schema=1;Status='launcherError';Error=$_.Exception.GetBaseException().Message})
+    throw
+}
+$status=if($result.TimedOut){'timeout'}elseif($result.ExitCode -ne 0){'processFailed'}else{'completed'}
+Write-ProcessResult ([ordered]@{Schema=1;Status=$status;Process=$result})
+exit $result.ExitCode

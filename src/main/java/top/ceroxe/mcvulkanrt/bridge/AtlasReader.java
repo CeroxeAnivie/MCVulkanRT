@@ -289,8 +289,10 @@ public final class AtlasReader implements AutoCloseable {
                 if(opaque==tile.rgba)opaque=opaque.clone();
                 opaque[i]=(byte)255;
             }
+            // Opaque ray terminals sample at sub-texel positions. Filter the
+            // per-sprite color without changing exact alpha tests on cutouts.
             transaction.upsert(TextureAsset.builder(tile.opaqueColorTextureId(),tile.width,tile.height).pixelsRgba8(opaque)
-                .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.SRGB).build());
+                .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.LINEAR).colorSpace(TextureAsset.ColorSpace.SRGB).build());
             ComponentTiming.count("atlas.uploadBytes",opaque.length);
         }
     }

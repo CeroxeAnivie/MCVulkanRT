@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -17,18 +18,28 @@ import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 import top.ceroxe.mcvulkanrt.RenderStatus;
+import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** A parked camera and a textured, coplanar receiver for the native/MC probe pair. */
 public final class DielectricProbeGameTest {
     private static final String DISABLED = "mcvulkanrt.disabled";
     private static final int WAIT_TICKS = 2400;
+    private static final Duration FIRST_PRESENT_TIMEOUT = Duration.ofMinutes(4);
+    // The fixed pool-center ray moves by a fraction of one brick texel per step.
+    // Allow small color changes from the host's 8-bit output and sub-texel filtering.
+    private static final float MAX_WATER_STEP = 4 / 255f;
+    // A torch silhouette may cross the probe once. Repeated large direction reversals
+    // along a one-way camera sweep expose grid-phase aliasing on the same edge.
+    private static final float DYED_FLASH_STEP = 12 / 255f;
 
     private DielectricProbeGameTest() {}
 
     public static void run(ClientGameTestContext context, String scene) {
-        if (!List.of("clear", "dyed", "water", "pane", "ice", "honey", "slime").contains(scene))
+        if (!List.of("clear", "dyed", "water", "submerged", "pane", "ice", "honey", "slime").contains(scene))
             throw new AssertionError("Unknown probe scene: " + scene);
+        if (scene.equals("submerged") && !DielectricProbe.TRACKS_MOTION)
+            throw new AssertionError("Set RTR_DIELECTRIC_PROBE_MOTION for submerged motion");
         if (!DielectricProbe.ENABLED || OptionalLightingSignals.DIELECTRIC_RADIANCE == null
                 || Boolean.getBoolean("mcvulkanrt.disableLiquidMedia") || Boolean.getBoolean("mcvulkanrt.disableLiquidSurface"))
             throw new AssertionError("Set RTR_DIELECTRIC_PROBE and use normal dielectric rendering");
@@ -49,12 +60,22 @@ public final class DielectricProbeGameTest {
                     client.options.fovEffectScale().set(0.0);
                     client.options.bobView().set(false);
                     client.options.improvedTransparency().set(false);
+                    client.options.pauseOnLostFocus = false;
                 });
                 var fixture = place(world, scene);
                 world.getConnection().waitForChunksRender(false, WAIT_TICKS);
-                if (scene.equals("water")) world.getServer().waitFor(server -> server.overworld().getFluidTicks().count() == 0, 200);
+                if (scene.equals("water") || scene.equals("submerged"))
+                    world.getServer().waitFor(server -> server.overworld().getFluidTicks().count() == 0, 200);
                 context.waitFor(client -> fixture.ready(), WAIT_TICKS);
-                context.runOnClient(client -> System.clearProperty(DISABLED));
+                if (!context.computeOnClient(client -> client.gui.hud.isHidden())) {
+                    context.getInput().pressKey(options -> options.keyToggleGui);
+                    context.waitFor(client -> client.gui.hud.isHidden(), WAIT_TICKS);
+                }
+                awaitFirstPresentation(context, scene);
+                if (DielectricProbe.TRACKS_MOTION) {
+                    captureMotion(context, scene, fixture);
+                    return;
+                }
                 context.waitFor(client -> {
                     if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK)
                         throw new AssertionError("Dielectric probe lost RT: " + RenderStatus.current());
@@ -64,8 +85,6 @@ public final class DielectricProbeGameTest {
                 if (!completion.readbackOk()) throw new AssertionError("Minecraft probe readback failed at sequence " + completion.sequence());
                 // The native probe polls its async staging readback on later render submissions.
                 context.waitTicks(8);
-                context.getInput().pressKey(options -> options.keyToggleGui);
-                context.waitTicks(2);
                 context.takeScreenshot("dielectric-probe-" + scene);
                 for (int sample = 1; sample <= 3; sample++) {
                     context.waitTicks(1);
@@ -82,6 +101,119 @@ public final class DielectricProbeGameTest {
             if (disabled == null) System.clearProperty(DISABLED);
             else System.setProperty(DISABLED, disabled);
         }
+    }
+
+    private static void awaitFirstPresentation(ClientGameTestContext context, String scene) {
+        long started = System.nanoTime();
+        long before = context.computeOnClient(client -> {
+            long frames = TerrainRenderer.tracedFrames();
+            System.clearProperty(DISABLED);
+            return frames;
+        });
+        // Cold driver PSO creation runs on the native owner and counts wall time, not game ticks.
+        // Only the client can increment tracedFrames after compositing a new RT result.
+        try {
+            RealtimeWindow.run(FIRST_PRESENT_TIMEOUT, () -> RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK
+                    || TerrainRenderer.tracedFrames() > before);
+        } catch (IllegalStateException failure) {
+            throw new AssertionError("Dielectric first-presentation wait failed: "
+                    + firstPresentationDetails(scene, started, before) + "; " + failure.getMessage(), failure);
+        }
+        if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK || TerrainRenderer.tracedFrames() <= before)
+            throw new AssertionError("Dielectric probe did not complete a healthy first RT presentation: "
+                    + firstPresentationDetails(scene, started, before));
+    }
+
+    private static String firstPresentationDetails(String scene, long started, long before) {
+        var status = RenderStatus.current();
+        var startup = status.startup();
+        return "scene=" + scene + ", elapsedMs=" + Duration.ofNanos(System.nanoTime() - started).toMillis()
+                + ", timeoutSeconds=" + FIRST_PRESENT_TIMEOUT.toSeconds()
+                + ", mode=" + status.mode() + ", detail=" + status.detail()
+                + ", activePso=" + (startup == null || startup.activePso().isBlank() ? "none" : startup.activePso())
+                + ", tracedBefore=" + before + ", tracedNow=" + TerrainRenderer.tracedFrames();
+    }
+
+    private static void captureMotion(ClientGameTestContext context, String scene, Fixture fixture) {
+        float initialYaw = context.computeOnClient(client -> client.player.getYRot());
+        float initialPitch = context.computeOnClient(client -> client.player.getXRot());
+        Vec3 initialPosition = context.computeOnClient(client -> client.player.position());
+        long missesBefore = context.computeOnClient(client -> TerrainBridge.missedAfterTakeover());
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE_FIXTURE scene={} mediumBlock={} cameraEye={}",
+                scene, fixture.medium, fixture.eye);
+        boolean water = scene.equals("water");
+        boolean submerged = scene.equals("submerged");
+        boolean dyed = scene.equals("dyed");
+        float[] previous = null;
+        float[] previousStep = new float[3];
+        int[] alternatingSteps = new int[3];
+        float maxDyedReversal = 0;
+        long checkedPixels = 0;
+        try {
+            for (int pose = 0; pose < 29; pose++) {
+                int step = pose;
+                int motion = pose < 4 || pose >= 25 ? 0 : pose <= 14 ? pose - 3 : 24 - pose;
+                String phase = (pose < 4 ? "parked" : pose < 25 ? "sweep" : "settled") + "-" + pose;
+                int before = context.computeOnClient(client -> {
+                    var player = client.player;
+                    player.setYRot(initialYaw + (water ? .45f : .32f) * motion);
+                    player.setXRot(initialPitch - (water ? .32f : .07f) * motion);
+                    // Keep the original stationary pool color A/B, but actually translate
+                    // in the glass regression instead of checking rotation alone.
+                    if (!water) player.setPos(initialPosition.x + (submerged ? .09 : .015) * motion, initialPosition.y,
+                            initialPosition.z + (submerged ? .16 : -.025) * motion);
+                    player.setOldPosAndRot();
+                    DielectricProbe.motionPhase(phase);
+                    return DielectricProbe.motionFrames();
+                });
+                context.waitFor(client -> {
+                    if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK)
+                        throw new AssertionError("Dielectric motion probe lost RT at pose " + step);
+                    return DielectricProbe.motionFrames() > before;
+                }, WAIT_TICKS);
+                var completion = context.computeOnClient(client -> DielectricProbe.completion());
+                if (!completion.readbackOk()) throw new AssertionError("Dielectric motion readback failed at " + phase);
+                if (completion.sequence() == 0 || (!submerged && !Float.valueOf(1).equals(completion.coverage())))
+                    throw new AssertionError("Visible dielectric lost coverage at " + phase + ": " + completion);
+                if (submerged) {
+                    var transfer = completion.liquid();
+                    if (transfer == null || transfer.attenuated() < transfer.pixels() / 2 || transfer.mismatched() != 0)
+                        throw new AssertionError("Underwater medium transfer is inconsistent at " + phase + ": " + transfer);
+                    checkedPixels += transfer.pixels();
+                }
+                if (pose == 3 || pose == 14 || pose == 28) context.takeScreenshot(scene + "-motion-" + pose);
+                float[] rgba = completion.finalRgba();
+                if (water && previous != null) {
+                    for (int channel = 0; channel < 3; channel++) {
+                        if (Math.abs(rgba[channel] - previous[channel]) > MAX_WATER_STEP)
+                            throw new AssertionError("Pool center changed abruptly at " + phase + ": channel " + channel
+                                    + " moved from " + previous[channel] + " to " + rgba[channel]);
+                    }
+                }
+                if (dyed && pose >= 5 && pose <= 14) {
+                    for (int channel = 0; channel < 3; channel++) {
+                        float change = rgba[channel] - previous[channel];
+                        float priorChange = previousStep[channel];
+                        if (change * priorChange < 0) {
+                            float reversal = Math.min(Math.abs(change), Math.abs(priorChange));
+                            maxDyedReversal = Math.max(maxDyedReversal, reversal);
+                            if (reversal >= DYED_FLASH_STEP && ++alternatingSteps[channel] >= 2)
+                                throw new AssertionError("Dyed glass repeatedly flashed at " + phase + ": channel " + channel
+                                        + " reversed by " + reversal + " on a one-way camera sweep");
+                        }
+                        previousStep[channel] = change;
+                    }
+                }
+                previous = rgba;
+            }
+        } finally {
+            context.runOnClient(client -> DielectricProbe.motionPhase(null));
+        }
+        context.waitTicks(8); // Let the native asynchronous staging copies drain.
+        long missed = context.computeOnClient(client -> TerrainBridge.missedAfterTakeover() - missesBefore);
+        if (missed != 0) throw new AssertionError("Motion made " + missed + " world frames fall back after RT takeover");
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE_MOTION_DONE scene={} frames={} unlitWorldFrames={} checkedLiquidPixels={} maxDyedReversal={}",
+                scene, context.computeOnClient(client -> DielectricProbe.motionFrames()), missed, checkedPixels, maxDyedReversal);
     }
 
     private static void captureYawSweep(ClientGameTestContext context, String scene) {
@@ -106,6 +238,7 @@ public final class DielectricProbeGameTest {
 
     private static Fixture place(TestSingleplayerContext world, String scene) {
         boolean water = scene.equals("water");
+        boolean submerged = scene.equals("submerged");
         boolean oblique = !water && !scene.equals("clear") && !scene.equals("dyed");
         for (String command : List.of("gamerule minecraft:spawn_mobs false", "gamerule minecraft:advance_time false",
                 "gamerule minecraft:advance_weather false", "time set midnight",
@@ -119,7 +252,21 @@ public final class DielectricProbeGameTest {
             var center = new BlockPos(x, y, z);
             Vec3 eye;
             float yaw = 0;
-            if (water) {
+            if (submerged) {
+                for (int dx = -7; dx <= 7; dx++) for (int dz = -7; dz <= 11; dz++) {
+                    boolean wall = Math.abs(dx) == 7 || dz == -7 || dz == 11;
+                    level.setBlock(center.offset(dx, -1, dz), (dx % 5 == 0 && dz % 4 == 0 ? Blocks.SEA_LANTERN : Blocks.STONE).defaultBlockState(), 2);
+                    for (int dy = 0; dy <= 5; dy++) level.setBlock(center.offset(dx, dy, dz),
+                            (wall ? Blocks.STONE : Blocks.WATER).defaultBlockState(), 2);
+                }
+                for (int dx = -6; dx <= 6; dx++) for (int dz = -1; dz <= 10; dz++) {
+                    if (Math.floorMod(dx * 3 + dz, 4) != 1) continue;
+                    int top = 1 + Math.floorMod(dx + dz, 4);
+                    for (int dy = 0; dy <= top; dy++) level.setBlock(center.offset(dx, dy, dz),
+                            (dy == top ? Blocks.KELP : Blocks.KELP_PLANT).defaultBlockState(), 2);
+                }
+                eye = new Vec3(x + .5, y + 2.5, z - 4.5);
+            } else if (water) {
                 for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
                     level.setBlockAndUpdate(center.offset(dx, -1, dz), Blocks.BRICKS.defaultBlockState());
                     boolean rim = Math.abs(dx) == 3 || Math.abs(dz) == 3;

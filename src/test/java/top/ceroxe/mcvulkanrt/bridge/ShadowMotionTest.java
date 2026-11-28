@@ -32,4 +32,20 @@ class ShadowMotionTest {
             }
         }
     }
+
+    @Test void opticalReceiverDirectionsUseWorldToViewRotationAndIgnoreCameraPosition() {
+        var worldNormal = new Vector3d(.3, .8, -.5).normalize();
+        for (float yaw : new float[]{0, .47f, 2.1f}) for (float pitch : new float[]{-.75f, 0, .33f}) {
+            var frame = camera(1, 29_999_999, 63, -29_999_999, yaw, pitch, 1.2f);
+            var expected = new Matrix4d().rotateX(pitch).rotateY(yaw).transformDirection(new Vector3d(worldNormal));
+            var rotation = frame.worldToViewRotation(new Matrix4d());
+            var actual = rotation.transformDirection(new Vector3d(worldNormal));
+            assertEquals(expected.x,actual.x,1e-7);
+            assertEquals(expected.y,actual.y,1e-7);
+            assertEquals(expected.z,actual.z,1e-7);
+            assertEquals(0, rotation.m30());
+            assertEquals(0, rotation.m31());
+            assertEquals(0, rotation.m32());
+        }
+    }
 }

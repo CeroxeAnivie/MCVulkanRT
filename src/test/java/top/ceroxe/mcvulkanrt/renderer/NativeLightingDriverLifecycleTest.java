@@ -14,6 +14,67 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure CPU ownership checks: no provider discovery, native initialization or GL context. */
 class NativeLightingDriverLifecycleTest {
+    @Test void steadyPresentationKeepsItsExactPacketPastTheFormer24MillisecondCutoff() {
+        var completion = new CompletableFuture<Void>();
+        assertFalse(TerrainRenderer.awaitPresentation(completion, 0, "cold startup"));
+        CompletableFuture.delayedExecutor(60, TimeUnit.MILLISECONDS).execute(() -> completion.complete(null));
+        assertTrue(TerrainRenderer.awaitPresentation(completion, System.nanoTime() + TimeUnit.SECONDS.toNanos(1), "current"));
+    }
+
+    @Test void expiredPresentationReportsARealFailureWithoutCancellingTheNativeOwner() {
+        var completion = new CompletableFuture<Void>();
+        var error = assertThrows(IllegalStateException.class,
+                () -> TerrainRenderer.awaitPresentation(completion, System.nanoTime() - 1, "current"));
+        assertEquals("RTXPT presentation timed out: current", error.getMessage());
+        assertFalse(completion.isDone());
+    }
+
+    @Test void presentationWaitBudgetDoesNotWaitBeyondDeadline() {
+        var pending=new CompletableFuture<NativeLightingDriver.Packet>();
+        assertFalse(NativeLightingDriver.awaitWithin(pending,0));
+        pending.complete(null);
+        assertTrue(NativeLightingDriver.awaitWithin(pending,0));
+    }
+
+    @Test void staleCompletedPacketIsReleasedByTheProducerBeforeItsRevisionIsReused() throws Exception {
+        var driver=driver();
+        var owner=(ExecutorService)field(driver,"owner");
+        var nativeThread=owner.submit(Thread::currentThread).get(2,TimeUnit.SECONDS);
+        var enteredRelease=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        var closes=new AtomicInteger();
+        var lease=new LightingFrameLease(){
+            @Override public void transferTo(Thread next){assertSame(nativeThread,next);}
+            @Override public Frame frame(){throw new AssertionError("Discard cannot inspect frame resources");}
+            @Override public void markImported(){throw new AssertionError("Discard cannot import a frame");}
+            @Override public void completionSignalEnqueued(){throw new AssertionError("Discard cannot signal GL completion");}
+            @Override public void close(){
+                assertSame(nativeThread,Thread.currentThread());
+                enteredRelease.countDown();
+                try{assertTrue(release.await(2,TimeUnit.SECONDS));}
+                catch(InterruptedException failure){throw new AssertionError(failure);}
+                closes.incrementAndGet();
+            }
+        };
+        var request=RenderFrameRequest.builder(1,16,16,CameraState.lookAt(0,0,4,0,0,0).build())
+                .minimumSceneRevision(9).build();
+        var future=CompletableFuture.completedFuture(new NativeLightingDriver.Packet(request,lease));
+        field(driver,"current",future);
+        try{
+            driver.discardCompleted(future);
+            assertTrue(enteredRelease.await(2,TimeUnit.SECONDS));
+            assertTrue(driver.discarding());
+            assertNull(driver.pollDiscard());
+            release.countDown();
+            owner.submit(()->{}).get(2,TimeUnit.SECONDS);
+            assertSame(request,driver.pollDiscard());
+            assertFalse(driver.discarding());
+            assertEquals(1,closes.get());
+        }finally{release.countDown();driver.close();}
+        assertEquals(1,closes.get());
+    }
+
+
     private static NativeLightingDriver driver() { return new NativeLightingDriver(Path.of("build/test-runtime")); }
     private static void field(Object target,String name,Object value) throws Exception {
         var field=target.getClass().getDeclaredField(name);field.setAccessible(true);field.set(target,value);
@@ -108,7 +169,7 @@ class NativeLightingDriverLifecycleTest {
             public NativeLightingDriver.Packet get(){throw new AssertionError("Render readiness must not block");}
             public NativeLightingDriver.Packet get(long timeout,TimeUnit unit){throw new AssertionError("Render readiness must not wait");}
         };
-        try { assertFalse(driver.completed(future)); }
+        try { assertFalse(TerrainRenderer.awaitPresentation(future,0,"startup")); }
         finally {((ExecutorService)field(driver,"owner")).shutdownNow();}
     }
     @Test void asyncCloseReturnsWhileSubmissionAndNativeCloseAreHeldOnTheOwner() throws Exception {

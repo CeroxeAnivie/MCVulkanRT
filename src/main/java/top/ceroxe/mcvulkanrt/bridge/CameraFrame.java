@@ -34,6 +34,13 @@ public final class CameraFrame {
     }
 
     public double[] cameraToWorld() { return cameraToWorld.clone(); }
+    /** Transforms world-space directions without adding the camera translation. */
+    Matrix4d worldToViewRotation(Matrix4d target) {
+        target.identity();
+        for (int column = 0; column < 3; column++) for (int row = 0; row < 3; row++)
+            target.set(column, row, cameraToWorld[column * 4 + row]);
+        return target;
+    }
     public double x() { return cameraToWorld[3]; }
     public double y() { return cameraToWorld[7]; }
     public double z() { return cameraToWorld[11]; }
