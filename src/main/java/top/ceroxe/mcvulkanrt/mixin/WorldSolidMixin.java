@@ -15,9 +15,10 @@ import net.minecraft.client.renderer.feature.phase.FeatureRenderPhase;
 @Mixin(FeatureRenderDispatcher.PreparedFrame.class)
 abstract class WorldSolidMixin {
     @Shadow private void executePhase(FeatureRenderPhase<?> phase, FeatureFrameContext context) { throw new AssertionError(); }
-    @Inject(method = "executeSolid", at = @At("RETURN"))
-    private void afterWorldSolids(CallbackInfo ci) {
-        // Compose once, after vanilla has written both terrain and solid entity depth.
+    @Inject(method = "executeSolid", at = @At("HEAD"))
+    private void compositeTerrainBeforeFeatures(CallbackInfo ci) {
+        // LevelRenderer has drawn opaque terrain, and the RT gain describes those
+        // receivers only. Apply it before native features write their own color and depth.
         if (FeatureGeometry.worldFrame()) TerrainBridge.afterOpaque();
     }
     // MC 26.2's first translucent phase is the entity's textured ground shadow. It would

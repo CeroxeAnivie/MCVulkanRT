@@ -26,6 +26,8 @@ public final class FeatureGeometry {
         }
     }
     public record Frame(int x, int y, int z, List<Part> parts, boolean complete) {}
+    private record CachedRange(Material material,int mask,com.mojang.blaze3d.vertex.VertexFormat format,
+            PrimitiveTopology topology,int count,FeatureVertices vertices) {}
     private static boolean active, complete, handPass;
     private static double cameraX, cameraY, cameraZ;
     private static int x, y, z;
@@ -33,11 +35,14 @@ public final class FeatureGeometry {
     private static int shadowParts;
     private static volatile int lastWorldShadowParts;
     private static final List<Part> parts = new ArrayList<>();
+    private static final List<CachedRange> worldDecodedRanges=new ArrayList<>(),handDecodedRanges=new ArrayList<>();
+    private static int decodedRangeIndex;
     private static final long BUDGET = Math.clamp(Long.getLong("mcvulkanrt.featureMiB", 32L), 8, 256) * 1048576;
     private FeatureGeometry() {}
     public static void begin(CameraRenderState camera) {
         handPass=false;
         active = true; complete = true; parts.clear(); bytes = 0; RigidFeatureCapture.clear();
+        decodedRangeIndex=0;
         shadowParts = 0; ModelPartGeometry.beginFrame();
         cameraX = camera.pos.x; cameraY = camera.pos.y; cameraZ = camera.pos.z;
         x = (int)Math.floor(cameraX / 16) * 16; y = (int)Math.floor(cameraY / 16) * 16;
@@ -46,6 +51,8 @@ public final class FeatureGeometry {
     public static void beginHand(CameraRenderState camera) { begin(camera);handPass=true; }
     public static void end() {
         if (!handPass) lastWorldShadowParts = shadowParts;
+        var decodedRanges=handPass?handDecodedRanges:worldDecodedRanges;
+        if(decodedRangeIndex<decodedRanges.size())decodedRanges.subList(decodedRangeIndex,decodedRanges.size()).clear();
         active = false; parts.clear(); RigidFeatureCapture.clear();
     }
     public static int lastWorldShadowParts() { return lastWorldShadowParts; }
@@ -128,10 +135,21 @@ public final class FeatureGeometry {
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
         int stride=mesh.drawState().format().getVertexSize();
-        var vertices=FeatureVertices.decode(mesh.vertexBuffer().slice(first*stride,(end-first)*stride),
-                mesh.drawState().format(),mesh.drawState().primitiveTopology(),end-first,
-                relativeCameraX(),relativeCameraY(),relativeCameraZ());
-        add(new Part(new Material(texture,!type.pipeline().isCull(),type.hasBlending()),vertices,mask));
+        var format=mesh.drawState().format();var topology=mesh.drawState().primitiveTopology();int count=end-first;
+        var material=new Material(texture,!type.pipeline().isCull(),type.hasBlending());
+        var source=mesh.vertexBuffer();double dx=relativeCameraX(),dy=relativeCameraY(),dz=relativeCameraZ();
+        var decodedRanges=handPass?handDecodedRanges:worldDecodedRanges;int index=decodedRangeIndex++;
+        FeatureVertices vertices;
+        if(index<decodedRanges.size()){
+            var previous=decodedRanges.get(index);
+            if(previous.material().equals(material)&&previous.mask()==mask&&previous.format()==format
+                    &&previous.topology()==topology&&previous.count()==count
+                    &&previous.vertices().matchesRange(source,format,topology,first,count,dx,dy,dz))vertices=previous.vertices();
+            else {vertices=FeatureVertices.decodeRange(source,format,topology,first,count,dx,dy,dz);
+                decodedRanges.set(index,new CachedRange(material,mask,format,topology,count,vertices));}
+        }else {vertices=FeatureVertices.decodeRange(source,format,topology,first,count,dx,dy,dz);
+            decodedRanges.add(new CachedRange(material,mask,format,topology,count,vertices));}
+        add(new Part(material,vertices,mask));
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.fallbackDecode",started);}
     }
 }

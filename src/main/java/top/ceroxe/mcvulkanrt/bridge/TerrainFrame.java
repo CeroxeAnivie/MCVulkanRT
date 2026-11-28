@@ -3,8 +3,9 @@ package top.ceroxe.mcvulkanrt.bridge;
 import java.util.List;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 
-public record TerrainFrame(long sequence,boolean complete,List<Section> sections,SceneDelta sceneDelta){
+public record TerrainFrame(long sequence,boolean complete,List<Section> sections,SceneDelta sceneDelta,OpticalSections optics){
     public TerrainFrame(long sequence,boolean complete,List<Section> sections){this(sequence,complete,sections,null);}
+    public TerrainFrame(long sequence,boolean complete,List<Section> sections,SceneDelta delta){this(sequence,complete,sections,delta,OpticalSections.EMPTY);}
     public TerrainFrame{if(!(sections instanceof ResidentSections.Snapshot))sections=List.copyOf(sections);}
     public record Section(TerrainMesh mesh,int x,int y,int z,float visibility){
         public Location location(){return new Location(x,y,z,mesh.layer);}
@@ -19,5 +20,15 @@ public record TerrainFrame(long sequence,boolean complete,List<Section> sections
     /** A consumer missing a publication falls back to the complete immutable snapshot. */
     public record SceneDelta(Object owner,long revision,long previousRevision,List<Section> upserts,List<Location> removals){
         public SceneDelta{upserts=List.copyOf(upserts);removals=List.copyOf(removals);}
+    }
+    public record OpticalSection(int x,int y,int z,List<OpticalMediumMesh> media){
+        public OpticalSection{media=List.copyOf(media);}
+        public long key(){return net.minecraft.core.SectionPos.asLong(x>>4,y>>4,z>>4);}
+    }
+    /** Only sections containing optical geometry are copied on an optical publication. */
+    public record OpticalSections(Object owner,long revision,long previousRevision,List<OpticalSection> resident,
+            List<OpticalSection> upserts,List<Long> removals){
+        static final OpticalSections EMPTY=new OpticalSections(new Object(),0,0,List.of(),List.of(),List.of());
+        public OpticalSections{resident=List.copyOf(resident);upserts=List.copyOf(upserts);removals=List.copyOf(removals);}
     }
 }

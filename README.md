@@ -1,6 +1,10 @@
-# MCVulkanRT 1.0.1
+# MCVulkanRT 1.0.3
 
-Minecraft 26.2 客户端 Fabric Mod，通过 RTRendererAPI 5.0.0 给原版地形增加彩色硬件光追直接光与遮挡。
+Minecraft 26.2 客户端 Fabric 模组。通过 RTRendererAPI 8.0.0 的 RTXPT 桥接层，为原版画面增加彩色光照、遮挡和透光材质的光学效果。
+
+1.0.3 为玻璃、染色玻璃、冰和水等介质分别计算透射、吸收和折射；穿过染色玻璃的光会改变接收面上的颜色。资源包可以为其他方块指定透光参数，见 [透光材质资源包](docs/optical-resource-pack-profiles.md)。本版也修复了远处水面覆盖近处烟雾的问题。
+
+安装见[构建与安装](#构建与安装)。下文的旧版本功能和性能数据仅用于查阅历史。
 
 ## 1.0.0 正式版范围
 
@@ -107,37 +111,22 @@ gradlew.bat runClientGameTest -PlocalLightTest
 
 ## 构建与安装
 
-Java 25、Fabric Loader 0.20.1、Fabric API 0.161.0+26.2。Gradle 使用单 worker、1 GiB 堆；开发客户端上限 3 GiB。推荐 MC 使用 OpenGL 显示后端，RTAPI 独立使用 Vulkan 硬件光追；开发任务默认使用这个组合。安装模组后保留 MC 的 OpenGL 设置即可，模组不强制更改用户图形选项。
+1.0.3 要求 Windows x64、支持 D3D12 光追的 NVIDIA 显卡、Java 25、Minecraft 26.2、Fabric Loader 0.20.1 和 Fabric API 0.161.0+26.2。Minecraft 使用 OpenGL 显示，光追由嵌入的 RTXPT D3D12 桥接层处理。
 
-```text
-gradlew.bat build
-gradlew.bat nativeSmoke
-gradlew.bat runClientGameTest -PlifecycleStress -PresourceReload
-gradlew.bat runClientGameTest -PterrainBenchmark -PvalidateResize
-gradlew.bat runClientGameTest -PvisibleMotionDemo -PbenchmarkWidth=2560 -PbenchmarkHeight=1600
-gradlew.bat runClientGameTest -PperformanceProbe -PbenchmarkWidth=2560 -PbenchmarkHeight=1600 -PjfrProfile=profile
-gradlew.bat runClientGameTest -PmotionProbe -PbenchmarkWidth=2560 -PbenchmarkHeight=1600 -PjfrProfile=motion
-gradlew.bat runClient -PmanualPlay -PlowLatencyGc
-gradlew.bat runClient -PmanualPlay
-```
+1. 关闭游戏，把旧版 MCVulkanRT 移出实例的 `mods`，保留 Fabric API。
+2. 放入 `mcvulkanrt-1.0.3.jar`，以 OpenGL 启动并进入世界。首次启动会解包预编译运行时；HUD 显示「接管成功」后即启用光追。
 
-将 `build/libs/mcvulkanrt-1.0.1.jar` 放入 Minecraft 26.2 的 mods 目录，同时安装 Fabric API。需要支持 Vulkan RT 的 GPU 与驱动；验证环境为 Windows x64、RTX 5080 Laptop GPU。API 的 renderer-api、renderer-core、renderer-nvidia 三个 5.0.0 模块嵌套打包；LWJGL、JOML 和 fastutil 复用 Minecraft 自带版本。
+`renderer-api` 与 `renderer-rtxpt` 8.0.0 已嵌入模组，不要另装 5.0.0 的实现。双显卡设备在 Windows 图形设置中将启动游戏的 Java 设为高性能，使 OpenGL 和 D3D12 使用同一块独显。
 
-需要测试 MC Vulkan 显示时可以加 `-PmcBackend=VULKAN`。本机该后端在 RT 从未开启的对照中仍出现窗口切换后的 `VK_ERROR_DEVICE_LOST`；0.3.1 推荐 OpenGL 显示以避开这条已知失败路径，硬件 RT 本身不受这个选择影响。
-
-混合显卡电脑需要同时核对 MC 显示 GPU 与 API RT GPU。Windows 图形设置应把实际启动 Minecraft 的 Java 可执行文件设为高性能；只选择 Vulkan RT 独显不足以保证 OpenGL 也在独显上。本机已为当前 Java 配置应用级独显优先，并由 MC 日志确认显示端切换至 RTX 5080。此配置不写死在模组中。
+从源码构建时，先让 Gradle 能解析 RTRendererAPI 的两个 8.0.0 模块，再运行 `gradlew.bat --no-daemon build`。模组位于 `build/libs/mcvulkanrt-1.0.3.jar`。GPU 回归和可选的 FG／Reflex 验证见[验收工具](docs/acceptance-suites.md)。
 
 可选 JVM 参数：
 
 - `-Dmcvulkanrt.disabled=true`：禁用 RT。
 - `-Dmcvulkanrt.timeoutMs=2000`：每帧提交和回传的总等待上限，范围 50–30000 ms。
-- `-Dmcvulkanrt.offscreenCacheMiB=16`：额外离屏 mesh cache 的估算预算，范围 0–128 MiB。
-- `-Dmcvulkanrt.cpuDelivery=true`：诊断时强制使用 CPU 帧交付。
-- `-Dmcvulkanrt.disableMaskReuse=true`：诊断时每帧重新追踪，不复用静止 mask。
 - `-Dmcvulkanrt.shadowScale=3`：仅阴影宽高的采样除数，默认3，范围1–5；1为原生阴影采样。
-- `-Dmcvulkanrt.spinWaitMicros=1500`：GPU等待和场景提交各自的短自旋预算，范围0–5000微秒，0关闭。预算耗尽即恢复退避休眠；不创建额外线程，但会增加渲染线程的CPU占用。
 
-左上角 HUD 显示接管状态、MC 实测 FPS、RT 接入段耗时、阴影与原生尺寸、最近 240 帧的 P95/峰值/超过 50 ms 的数量，以及已加载区块数和渲染队列状态。文字和统计格式化每 250ms 刷新。RT 毫秒包括场景更新、交付等待、复制与合成提交，不能当作纯 GPU 时间。JFR 的 mcvulkanrt.GpuTiming 定期记录 API 公开的累计 GPU timestamp，供区分 GPU 追踪与 CPU 交付成本。模组不额外限制 FPS，遵循游戏帧率/VSync 设置。
+左上角 HUD 显示接管状态、MC 实测 FPS、RT 接入段耗时、阴影与原生尺寸、最近 240 帧的 P95/峰值/超过 50 ms 的数量，以及已加载区块数和渲染队列状态。文字和统计格式化每 250ms 刷新。RT 毫秒包括场景更新、交付等待、复制与合成提交，不能当作纯 GPU 时间。模组不额外限制 FPS，遵循游戏帧率/VSync 设置。
 
 慢帧验收使用移动对照的 P99/P99.9、最慢帧、>16.7/25/33.3/50ms 次数和最长连续慢帧数。测试专用 `mcvulkanrt.SlowFrame` JFR 事件只记录超过8ms的真实帧间隔，直接与阶段事件、GC及执行栈对齐，不从帧时间中扣除加载或GC。15秒、约16格/秒的路线不等于长期高速飞行或冷区块生成验收。
 

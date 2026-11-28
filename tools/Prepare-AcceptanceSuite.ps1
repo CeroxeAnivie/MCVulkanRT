@@ -15,6 +15,7 @@ param(
     [switch]$EnableFrameGeneration,
     [switch]$RainShadows,
     [switch]$DebugSpecularPlane,
+    [ValidateSet('clear','dyed','water')][string]$DielectricProbeScene,
     [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
@@ -22,6 +23,7 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
+if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
 if($Suite -eq 'WindowedManual'){
     if(!$PSBoundParameters.ContainsKey('Width')){$Width=1600}
     if(!$PSBoundParameters.ContainsKey('Height')){$Height=900}
@@ -30,13 +32,13 @@ $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$Suite.ToLowerInvariant()+'-'+$stamp)}
 $descriptor=Join-Path $output 'launch.json'
-$runDirectory=$env:MCVULKANRT_ACCEPTANCE_DIRECTORY
+$runDirectory=if($DielectricProbeScene){Join-Path $output 'game'}else{$env:MCVULKANRT_ACCEPTANCE_DIRECTORY}
 if(!$runDirectory){throw 'Set the user-level MCVULKANRT_ACCEPTANCE_DIRECTORY to the HMCL 26.2-RT-TEST instance directory'}
 $runDirectory=[IO.Path]::GetFullPath($runDirectory)
 $reports=Join-Path $output 'benchmark'
 $release=Join-Path $output 'inspection-finished'
-if(!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathType Leaf) -or
-   !(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.jar') -PathType Leaf)){
+if(!$DielectricProbeScene -and (!(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.json') -PathType Leaf) -or
+   !(Test-Path -LiteralPath (Join-Path $runDirectory '26.2-RT-TEST.jar') -PathType Leaf))){
     throw "The configured Minecraft acceptance instance is missing its 26.2-RT-TEST profile: $runDirectory"
 }
 if($RtxptRuntime){
@@ -90,6 +92,7 @@ if($RainShadows){
     $arguments+=@('-PmanualAcceptanceOnly','-PrainShadowsAcceptance')
 }
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
+if($DielectricProbeScene){$arguments+='-PdielectricProbeScene='+$DielectricProbeScene}
 if($RtxptRuntime){
     $arguments+="-PacceptanceRtxptRuntime=$RtxptRuntime"
 }

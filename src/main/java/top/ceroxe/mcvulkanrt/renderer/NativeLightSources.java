@@ -85,7 +85,7 @@ final class NativeLightSources {
             int sx=b.getInt(record),sy=b.getInt(record+4),sz=b.getInt(record+8);
             for(int i=0;i<count;i++){
                 int p=offset+i*DynamicLightBuffer.STRIDE*4;
-                result.add(source((1L<<62)+result.size(),sx*16.0+b.getFloat(p),sy*16.0+b.getFloat(p+4),
+                result.add(source(DynamicLightBuffer.sourceId(b,p),sx*16.0+b.getFloat(p),sy*16.0+b.getFloat(p+4),
                         sz*16.0+b.getFloat(p+8),b.getFloat(p+28),b.getFloat(p+12),
                         b.getFloat(p+16),b.getFloat(p+20),b.getFloat(p+24),true));
             }

@@ -4,12 +4,12 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.component.BlockItemStateProperties;
 import net.minecraft.world.level.block.state.BlockState;
+import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
 import top.ceroxe.mcvulkanrt.mixin.*;
 
 /** Source intensity is authored state/model data; color is a cached texture-derived approximation. */
@@ -23,7 +23,7 @@ public final class EmissionMaterials {
     private static Object atlas;
     private EmissionMaterials() {}
     public static boolean pollReload() {
-        var texture = Minecraft.getInstance().getTextureManager().getTexture(TextureAtlas.LOCATION_BLOCKS).getTexture();
+        var texture = BlockAtlas.get(Minecraft.getInstance()).getTexture();
         if (texture == atlas) return false;
         atlas = texture; BLOCKS.clear(); EmissionColors.clear(); return true;
     }

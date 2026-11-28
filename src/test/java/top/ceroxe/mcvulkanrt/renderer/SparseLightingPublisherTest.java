@@ -4,6 +4,7 @@ import java.nio.LongBuffer;
 import java.util.*;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex.SectionRange;
+import top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -58,6 +59,32 @@ class SparseLightingPublisherTest {
         assertEquals(Set.of(1L,4L,1L<<62),control.accepted.keySet());
         publisher.apply(control,null,2,world,List.of(),range(2,2));
         assertEquals(Set.of(1L,2L,4L),control.accepted.keySet());
+    }
+    @Test void movingBetweenBucketsPublishesOnlyTheChangedLightEvenWhenCaptureOrderChanges() {
+        var buffer=new DynamicLightBuffer();var sources=new NativeLightSources();
+        var publisher=new SparseLightingPublisher();var control=new Control(4);
+        var moving=new Object();var stationary=new Object();
+        buffer.addKeyedObservation(moving,0,1.,2,3,15,0xff0000,.1f);
+        buffer.addKeyedObservation(stationary,0,1.,2,3,15,0x00ff00,.1f);
+        buffer.addKeyedObservation(stationary,1,1.,2,3,15,0x0000ff,.1f);
+        var initial=sources.dynamic(buffer.finish(null));
+        publisher.apply(control,null,0,List.of(),initial);
+        long movingId=initial.getFirst().id(), removedId=initial.getLast().id();
+
+        buffer.begin();
+        buffer.addKeyedObservation(stationary,1,1.,2,3,15,0x0000ff,.1f);
+        buffer.addKeyedObservation(stationary,0,1.,2,3,15,0x00ff00,.1f);
+        buffer.addKeyedObservation(moving,0,33.,2,3,15,0xff0000,.1f);
+        publisher.apply(control,null,1,List.of(),sources.dynamic(buffer.finish(null)));
+        assertEquals(List.of(movingId),control.upserts.stream().map(SparseLightSource::id).toList());
+        assertEquals(List.of(),control.removals);
+
+        buffer.begin();
+        buffer.addKeyedObservation(moving,0,33.,2,3,15,0xff0000,.1f);
+        buffer.addKeyedObservation(stationary,0,1.,2,3,15,0x00ff00,.1f);
+        publisher.apply(control,null,2,List.of(),sources.dynamic(buffer.finish(null)));
+        assertEquals(List.of(removedId),control.removals);
+        assertEquals(List.of(),control.upserts);
     }
     @Test void requiredOverflowFailsBeforeApiAdmissionAndDoesNotCommitSelection() {
         var publisher=new SparseLightingPublisher();var control=new Control(2);

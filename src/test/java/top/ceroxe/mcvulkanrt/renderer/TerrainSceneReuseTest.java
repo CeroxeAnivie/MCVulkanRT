@@ -3,11 +3,19 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import com.mojang.blaze3d.IndexType;
+import com.mojang.blaze3d.PrimitiveTopology;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.system.MemoryUtil;
+import top.ceroxe.mcvulkanrt.bridge.AtlasTestAccess;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
+import top.ceroxe.mcvulkanrt.bridge.TorchFlameEmission;
 import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
 import top.ceroxe.rt.renderer.api.MeshAsset;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
@@ -28,6 +36,15 @@ class TerrainSceneReuseTest {
         return constructor.newInstance(vertices,indices,4,cutout?ChunkSectionLayer.CUTOUT:ChunkSectionLayer.SOLID,capture,28);
     }
     private static TerrainMesh mesh(byte[] vertices,boolean cutout) throws Exception {return mesh(vertices,cutout,null,null);}
+    private static TerrainMesh capturedSolid(byte[] vertices) {
+        try(var buffer=new ByteBufferBuilder(vertices.length)){
+            MemoryUtil.memCopy(vertices,buffer.reserve(vertices.length),0,vertices.length);
+            try(var nativeMesh=new MeshData(buffer.build(),new MeshData.DrawState(
+                    DefaultVertexFormat.BLOCK,4,6,PrimitiveTopology.QUADS,IndexType.SHORT))){
+                return TerrainMesh.copy(nativeMesh,ChunkSectionLayer.SOLID);
+            }
+        }
+    }
     @Test void exactRecompileAndEquivalentExplicitIndicesRetainInputs() throws Exception {
         var a=mesh(vertices(),false);var b=mesh(vertices(),false,new int[]{0,1,2,2,3,0},null);
         assertTrue(MeshConverter.sameShadowInputs(a,b));
@@ -38,6 +55,56 @@ class TerrainSceneReuseTest {
         bytes.putInt(12,0x10203040).putFloat(16,.25f).putFloat(20,.75f);
         assertTrue(MeshConverter.sameShadowInputs(a,mesh(bytes.array(),false)));
         assertFalse(MeshConverter.sameShadowInputs(mesh(vertices(),true),mesh(bytes.array(),true)));
+    }
+    @Test void solidExportTracksCornerUvAndTintEvenWhenTheSpriteCenterDoesNotMove() throws Exception {
+        try(var atlas=new AtlasReader()){
+            var pixels=AtlasTestAccess.pattern(4,3);
+            var staged=AtlasTestAccess.stage(atlas,20,4,pixels,pixels);
+            var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
+            for(int offset=16;offset<bytes.capacity();offset+=28)bytes.putFloat(offset,bytes.getFloat(offset)*.5f);
+            var original=capturedSolid(bytes.array());
+            var asset=MeshConverter.convert(original,atlas);
+            assertEquals(staged.left().opaqueMaterialId(),asset.triangleMaterialIds().get());
+            assertEquals(java.nio.FloatBuffer.wrap(new float[]{0,0,1,0,1,1,0,1}),asset.textureCoordinates());
+            assertFalse(asset.vertexColorsRgba8().hasRemaining());
+            assertTrue(MeshConverter.sameShadowAssetInputs(asset,capturedSolid(bytes.array()),atlas));
+
+            bytes.putFloat(16,.125f).putFloat(44,.375f);
+            var remapped=capturedSolid(bytes.array());
+            assertEquals(original.atlasCenterU(0),remapped.atlasCenterU(0));
+            assertFalse(MeshConverter.sameShadowInputs(original,remapped));
+            assertFalse(MeshConverter.sameShadowAssetInputs(asset,remapped,atlas));
+
+            var remappedAsset=MeshConverter.convert(remapped,atlas);
+            bytes.putInt(12,0x80706050);
+            var tinted=capturedSolid(bytes.array());
+            assertFalse(MeshConverter.sameShadowInputs(remapped,tinted));
+            assertFalse(MeshConverter.sameShadowAssetInputs(remappedAsset,tinted,atlas));
+            assertEquals(0xff706050,MeshConverter.convert(tinted,atlas).vertexColorsRgba8().get());
+        }
+    }
+    @Test void opaqueTorchFacesPublishTheSameFlameMaskAsTheMaskedVariant() throws Exception {
+        try(var atlas=new AtlasReader()){
+            byte[] pixels=AtlasTestAccess.pattern(16,3);
+            var sprite=net.minecraft.resources.Identifier.withDefaultNamespace("block/torch");
+            var staged=AtlasTestAccess.stage(atlas,20,16,pixels,pixels,sprite,null);
+            var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
+            for(int offset=16;offset<bytes.capacity();offset+=28)bytes.putFloat(offset,bytes.getFloat(offset)*.5f);
+            var solid=capturedSolid(bytes.array());
+            AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(solid.section(0,0,0,1))));
+            AtlasTestAccess.select(atlas,staged.left(),false,false);
+            var transaction=SceneTransaction.builder(1);
+            assertTrue(atlas.publish(transaction));
+            var upserts=transaction.build().upserts();
+            assertEquals(2,upserts.materials().size());
+            var opaque=upserts.materials().stream().filter(material->material.id()==staged.left().opaqueMaterialId()).findFirst().orElseThrow();
+            var cutout=upserts.materials().stream().filter(material->material.id()==staged.left().materialId(false)).findFirst().orElseThrow();
+            assertEquals(TorchFlameEmission.DEFAULT_RADIANCE,opaque.emissiveRadiance());
+            assertEquals(opaque.emissiveTextureId(),cutout.emissiveTextureId());
+            assertEquals(1,upserts.textures().stream().filter(texture->texture.id()==opaque.emissiveTextureId()).count());
+            atlas.accepted();
+            assertFalse(atlas.publish(SceneTransaction.builder(2)));
+        }
     }
     @Test void positionLightmapTopologyAndLayerChangesRemainRealUpdates() throws Exception {
         var a=mesh(vertices(),false);var bytes=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);
@@ -80,9 +147,7 @@ class TerrainSceneReuseTest {
     @Test void cutoutUvMappingAndAtlasMaterialIdentitiesRemainExact() throws Exception {
         var atlas=new AtlasReader();var field=AtlasReader.class.getDeclaredField("meshTiles");field.setAccessible(true);
         var mapping=(java.util.Map<TerrainMesh,AtlasReader.Tile[]>)field.get(atlas);
-        var constructor=AtlasReader.Tile.class.getDeclaredConstructor(long.class,float.class,float.class,float.class,float.class,
-                int.class,int.class,top.ceroxe.mcvulkanrt.bridge.SpritePixels.class);constructor.setAccessible(true);
-        var tile=constructor.newInstance(7L,0f,0f,1f,1f,16,16,null);
+        var tile=top.ceroxe.mcvulkanrt.bridge.AtlasTestAccess.tile(7,16,new byte[16*16*4]);
         var source=mesh(vertices(),true);mapping.put(source,new AtlasReader.Tile[]{tile});
         var asset=MeshConverter.convert(source,atlas,91);
         var same=mesh(vertices(),true);mapping.put(same,new AtlasReader.Tile[]{tile});
@@ -90,7 +155,7 @@ class TerrainSceneReuseTest {
         var changed=ByteBuffer.wrap(vertices()).order(ByteOrder.LITTLE_ENDIAN);changed.putFloat(16,Math.nextUp(0f));
         var changedMesh=mesh(changed.array(),true);mapping.put(changedMesh,new AtlasReader.Tile[]{tile});
         assertFalse(MeshConverter.sameShadowAssetInputs(asset,changedMesh,atlas));
-        mapping.put(same,new AtlasReader.Tile[]{constructor.newInstance(8L,0f,0f,1f,1f,16,16,null)});
+        mapping.put(same,new AtlasReader.Tile[]{top.ceroxe.mcvulkanrt.bridge.AtlasTestAccess.tile(8,16,new byte[16*16*4])});
         assertFalse(MeshConverter.sameShadowAssetInputs(asset,same,atlas));
     }
     @Test void retiredNativeSourceCanBeReleasedWithoutLosingTheRendererIdentity() throws Exception {

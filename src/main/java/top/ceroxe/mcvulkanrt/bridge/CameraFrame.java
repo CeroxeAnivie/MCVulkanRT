@@ -34,6 +34,9 @@ public final class CameraFrame {
     }
 
     public double[] cameraToWorld() { return cameraToWorld.clone(); }
+    public double x() { return cameraToWorld[3]; }
+    public double y() { return cameraToWorld[7]; }
+    public double z() { return cameraToWorld[11]; }
     public double[] projection() { return projection.clone(); }
     public boolean sameView(CameraFrame other) {
         return other != null && width == other.width && height == other.height

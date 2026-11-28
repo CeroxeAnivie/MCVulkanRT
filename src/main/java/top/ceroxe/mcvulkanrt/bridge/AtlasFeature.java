@@ -28,12 +28,14 @@ public final class AtlasFeature {
                 indices[i+k]=mapped;
             }
         }
-        float[] p=new float[count*3],uv=new float[count*2],light=new float[count*2],normals=new float[source.normals().length==0?0:count*3];
+        // Rigid model geometry can omit the lightmap channel; remapping must preserve that absence.
+        float[] sourceLight=source.light(),light=sourceLight.length==0?sourceLight:new float[count*2];
+        float[] p=new float[count*3],uv=new float[count*2],normals=new float[source.normals().length==0?0:count*3];
         int[] colors=new int[count];
         for(int vertex=0;vertex<count;vertex++){
             int from=sourceVertices[vertex];var tile=vertexTiles[vertex];
             System.arraycopy(source.positions(),from*3,p,vertex*3,3);
-            System.arraycopy(source.light(),from*2,light,vertex*2,2);
+            if(light.length!=0)System.arraycopy(sourceLight,from*2,light,vertex*2,2);
             if(normals.length!=0)System.arraycopy(source.normals(),from*3,normals,vertex*3,3);
             colors[vertex]=source.colors()[from];
             uv[vertex*2]=(source.uv()[from*2]-tile.u0)/(tile.u1-tile.u0);

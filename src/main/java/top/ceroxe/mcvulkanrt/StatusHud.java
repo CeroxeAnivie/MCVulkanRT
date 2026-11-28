@@ -8,10 +8,15 @@ import net.minecraft.resources.Identifier;
 import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
 
 final class StatusHud {
+    private static final long TEXT_REFRESH_NANOS = 250_000_000L;
+    private static final long STARTUP_DOT_INTERVAL_NANOS = 150_000_000L;
+    private static final int STARTUP_TEXT_X = 28;
     private static boolean visible=!Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
     private static RenderStatus.Mode mode;
+    private static RenderStatus.Startup shownStartup;
     private static String first = "", hint = "", second = "", fg = "", frameTime = "", output = "", gpu = "";
+    private static String startupLine = "";
     private static int contentWidth;
     private static boolean slow;
     private StatusHud() {}
@@ -31,7 +36,9 @@ final class StatusHud {
                 case FALLBACK -> 0xffff7777;
             };
             long now = System.nanoTime();
-            if (now - refreshed >= 250_000_000L || mode != state.mode()) {
+            var startup = state.startup();
+            long startupElapsed = startup == null ? 0 : now - startup.startedNanos();
+            if (now - refreshed >= TEXT_REFRESH_NANOS || mode != state.mode() || shownStartup != startup) {
                 first = "RT: " + state.detail();
                 hint = "按 H 隐藏 HUD";
                 var delivery = FrameDeliveryProbe.stats();
@@ -61,22 +68,42 @@ final class StatusHud {
                         Math.max(client.font.width(fg), client.font.width(frameTime))) + 12;
                 contentWidth = Math.max(contentWidth, Math.max(client.font.width(gpu), client.font.width(output)) + 12);
                 contentWidth = Math.max(contentWidth, client.font.width(hint) + 12);
+                if (startup != null) {
+                    startupLine = String.format(Locale.ROOT, "已用 %.1f 秒", startupElapsed / 1e9);
+                    if (!startup.activePso().isBlank()) startupLine += " | PSO: " + startup.activePso();
+                    int available = graphics.guiWidth() - STARTUP_TEXT_X - 10;
+                    if (client.font.width(startupLine) > available) {
+                        startupLine = client.font.plainSubstrByWidth(startupLine,
+                                Math.max(0, available - client.font.width("…"))) + "…";
+                    }
+                    contentWidth = Math.max(contentWidth, client.font.width(startupLine) + STARTUP_TEXT_X + 2);
+                }
                 slow = timings.p95Ms() > 16.67;
-                refreshed = now; mode = state.mode();
+                refreshed = now; mode = state.mode(); shownStartup = startup;
             }
             int width = contentWidth;
             String demonstration = RenderStatus.demonstration();
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
+            int startupOffset = startup != null ? 11 : 0;
             int presentationOffset = FrameDeliveryProbe.FG_REQUESTED ? 11 : 0;
-            graphics.fill(4, 4, width + 4, (demonstration == null ? 74 : 85) + presentationOffset, 0xa010141c);
+            int statsOffset = startupOffset + presentationOffset;
+            graphics.fill(4, 4, width + 4, (demonstration == null ? 74 : 85) + statsOffset, 0xa010141c);
             graphics.text(client.font, first, 10, 8, color, true);
-            graphics.text(client.font, hint, 10, 19, 0xffaaaaaa, true);
-            graphics.text(client.font, second, 10, 30, 0xffeeeeee, true);
-            if (FrameDeliveryProbe.FG_REQUESTED) graphics.text(client.font, fg, 10, 41, 0xffeeeeee, true);
-            graphics.text(client.font, frameTime, 10, 41 + presentationOffset, slow ? 0xffffd078 : 0xffeeeeee, true);
-            graphics.text(client.font, output, 10, 52 + presentationOffset, 0xffeeeeee, true);
-            graphics.text(client.font, gpu, 10, 63 + presentationOffset, 0xffeeeeee, true);
-            if (demonstration != null) graphics.text(client.font, demonstration, 10, 74 + presentationOffset, 0xffffff79, true);
+            if (startup != null) {
+                int litDot = (int) (startupElapsed / STARTUP_DOT_INTERVAL_NANOS % 3);
+                for (int dot = 0; dot < 3; dot++) {
+                    int x = 10 + dot * 5;
+                    graphics.fill(x, 22, x + 3, 25, dot == litDot ? color : 0xff78684c);
+                }
+                graphics.text(client.font, startupLine, STARTUP_TEXT_X, 19, color, true);
+            }
+            graphics.text(client.font, hint, 10, 19 + startupOffset, 0xffaaaaaa, true);
+            graphics.text(client.font, second, 10, 30 + startupOffset, 0xffeeeeee, true);
+            if (FrameDeliveryProbe.FG_REQUESTED) graphics.text(client.font, fg, 10, 41 + startupOffset, 0xffeeeeee, true);
+            graphics.text(client.font, frameTime, 10, 41 + statsOffset, slow ? 0xffffd078 : 0xffeeeeee, true);
+            graphics.text(client.font, output, 10, 52 + statsOffset, 0xffeeeeee, true);
+            graphics.text(client.font, gpu, 10, 63 + statsOffset, 0xffeeeeee, true);
+            if (demonstration != null) graphics.text(client.font, demonstration, 10, 74 + statsOffset, 0xffffff79, true);
         });
     }
 }

@@ -59,6 +59,16 @@ class FeaturePrimitiveGpuTest {
                     assertEquals(255,Byte.toUnsignedInt(bytes[offset]),"Persistent opaque receiver and caster must publish ordinary metadata");
             }
             assertFalse(java.util.Arrays.equals(references.get(0),references.get(1)),"Fixture must distinguish blocked and translated casters");
+            // Changing only the ray role must update the native traversal mask even with the
+            // same resident BLAS, transform and active geometry count.
+            for(int mask:new int[]{4,2}){
+                revision=renderer.apply(SceneTransaction.builder(revision+1)
+                    .upsert(SceneInstance.builder(2,2).visibilityMask(mask).transform(poses[3]).build()).build()).acceptedSceneRevision();
+                var frame=FrameDelivery.render(renderer,NativeTestFrame.builder(++sequence,32,32,camera)
+                    .minimumSceneRevision(revision).lightingInputs(data).build(),Duration.ofSeconds(30));
+                byte[] actual=new byte[frame.pixels().remaining()];frame.pixels().duplicate().get(actual);
+                assertArrayEquals(references.get(mask==2?3:1),actual,"Mask-only publication must take effect on the same instance: "+mask);
+            }
             revision=renderer.apply(SceneTransaction.builder(revision+1).removeInstance(2).build()).acceptedSceneRevision();
             for(int i=0;i<poses.length;i++){
                 var primitive=PrimitiveInstance.builder(2).visibilityMask(2).transform(poses[i]).previousTransform(poses[i]).build();

@@ -9,4 +9,13 @@ import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 abstract class LiquidPassMixin {
     @Inject(method="executeTranslucent",at=@At("HEAD"))
     private void liquidDepth(CallbackInfo ci){LiquidMedia.beforeTranslucent();}
+
+    @Inject(method="executeTranslucent",at=@At("RETURN"))
+    private void liquidFeatureDepth(CallbackInfo ci){LiquidMedia.captureFeatureDepth();}
+
+    @Inject(method="executeTranslucentAfterTerrain",at=@At("HEAD"))
+    private void liquidBeforeParticles(CallbackInfo ci){LiquidMedia.compositeBeforeParticles();}
+
+    @Inject(method="executeTranslucentAfterTerrain",at=@At("RETURN"))
+    private void liquidSeparateParticleDepth(CallbackInfo ci){LiquidMedia.captureSeparateParticleDepth();}
 }

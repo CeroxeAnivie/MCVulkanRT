@@ -1,5 +1,35 @@
 import groovy.json.JsonOutput
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+// Keep a prepared run independent of later builds rewriting build/libs.
+def stageAcceptanceJar = { File source, File descriptor ->
+    def directory = new File(descriptor.parentFile, 'artifacts').toPath()
+    Files.createDirectories(directory)
+    def target = directory.resolve(source.name)
+    def pending = Files.createTempFile(directory, 'mod-', '.tmp')
+    try {
+        Files.copy(source.toPath(), pending, StandardCopyOption.REPLACE_EXISTING)
+        new ZipFile(pending.toFile()).withCloseable { jar ->
+            for (entry in ['fabric.mod.json', 'META-INF/jars/renderer-api-8.0.0.jar', 'META-INF/jars/renderer-rtxpt-8.0.0.jar']) {
+                if (jar.getEntry(entry) == null) throw new GradleException('Acceptance mod JAR is missing ' + entry)
+            }
+        }
+        Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        return target.toFile()
+    } catch (IOException failure) {
+        throw new GradleException('Could not stage the acceptance mod JAR: ' + source, failure)
+    } finally {
+        Files.deleteIfExists(pending)
+    }
+}
+
+def launchFile = { String property ->
+    def value = providers.gradleProperty(property).orNull
+    value == null ? null : file(value)
+}
 
 // Export Loom's actual JavaExec inputs; never start Minecraft inside the build JVM.
 tasks.register('prepareAcceptanceClient') {
@@ -9,12 +39,13 @@ tasks.register('prepareAcceptanceClient') {
     dependsOn { clientTask.get().taskDependencies.getDependencies(clientTask.get()) }
     def releaseJar = tasks.named('jar', Jar)
     dependsOn releaseJar
+    def target = launchFile('acceptanceLaunchDescriptor')
+    def host = launchFile('acceptanceJvmHost')
+    def runtime = launchFile('acceptanceRtxptRuntime')
+    def runDirectory = launchFile('acceptanceRunDirectory')
     doLast {
         def run = clientTask.get()
-        def outputPath = project.findProperty('acceptanceLaunchDescriptor')
-        def hostPath = project.findProperty('acceptanceJvmHost')
-        if (!outputPath || !hostPath) throw new GradleException('Supply acceptanceLaunchDescriptor and acceptanceJvmHost')
-        def host = file(hostPath)
+        if (target == null || host == null) throw new GradleException('Supply acceptanceLaunchDescriptor and acceptanceJvmHost')
         if (!host.isFile()) throw new GradleException('Native JVM host is missing: ' + host)
         def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }.get().metadata.installationPath.asFile
         def jvm = new File(javaHome, 'bin/server/jvm.dll')
@@ -28,17 +59,16 @@ tasks.register('prepareAcceptanceClient') {
         def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
         if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on acceptance classpath: ' + retired)
         def vm = run.allJvmArgs.collect { it.toString() }
-        def target = file(outputPath)
         def modsDirectory = new File(target.parentFile, 'mods')
         modsDirectory.mkdirs()
         vm.add('-Dfabric.modsFolder=' + modsDirectory.absolutePath)
-        vm.add('-Dfabric.addMods=' + releaseJar.get().archiveFile.get().asFile.absolutePath)
+        def candidate = stageAcceptanceJar(releaseJar.get().archiveFile.get().asFile, target)
+        vm.add('-Dfabric.addMods=' + candidate.absolutePath)
         def mainOutputs = sourceSets.main.output.files*.absolutePath as Set
         classpath = classpath.findAll { entry ->
             !mainOutputs.contains(entry) && !(new File(entry).name in ['renderer-api-8.0.0.jar', 'renderer-rtxpt-8.0.0.jar'])
         }
-        if (project.hasProperty('acceptanceRtxptRuntime'))
-            vm.add('-Dtop.ceroxe.rt.rtxpt.runtime=' + file(project.property('acceptanceRtxptRuntime')).absolutePath)
+        if (runtime != null) vm.add('-Dtop.ceroxe.rt.rtxpt.runtime=' + runtime.absolutePath)
         // Loom writes its classpath-only argfile in exec(), after this preparation task.
         // Export the already resolved run.classpath without requiring a game launch first.
         def loomClasspathFile = run.hasProperty('argFilePath') ? file(run.argFilePath.get()).canonicalFile : null
@@ -57,8 +87,7 @@ tasks.register('prepareAcceptanceClient') {
         def sha = MessageDigest.getInstance('SHA-256').digest(host.bytes).encodeHex().toString()
         // Loom can defer applying runDir until JavaExec.exec(). This export
         // deliberately never calls exec, so honor the requested isolated dir here.
-        def directory = project.hasProperty('acceptanceRunDirectory')
-            ? file(project.property('acceptanceRunDirectory')) : run.workingDir
+        def directory = runDirectory ?: run.workingDir
         directory.mkdirs()
         def descriptor = [schema:1, sourceTask:run.name, host:host.absolutePath, hostSha256:sha,
             jvm:jvm.absolutePath, main:run.mainClass.get(), vm:vm, program:program,
@@ -74,11 +103,13 @@ tasks.register('prepareNativeTests') {
     group = 'verification'
     description = 'Prepare hidden API 8 native JUnit tests without starting a JVM host or GPU work.'
     dependsOn tasks.named('testClasses')
+    def target = launchFile('acceptanceLaunchDescriptor')
+    def host = launchFile('acceptanceJvmHost')
+    def directory = launchFile('acceptanceRunDirectory') ?: projectDir
+    def configuredReports = launchFile('nativeTestReports')
+    def selected = providers.gradleProperty('nativeTestClasses').orNull
     doLast {
-        def outputPath = project.findProperty('acceptanceLaunchDescriptor')
-        def hostPath = project.findProperty('acceptanceJvmHost')
-        if (!outputPath || !hostPath) throw new GradleException('Supply acceptanceLaunchDescriptor and acceptanceJvmHost')
-        def host = file(hostPath)
+        if (target == null || host == null) throw new GradleException('Supply acceptanceLaunchDescriptor and acceptanceJvmHost')
         if (!host.isFile()) throw new GradleException('Native JVM host is missing: ' + host)
         def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }.get().metadata.installationPath.asFile
         def jvm = new File(javaHome, 'bin/server/jvm.dll')
@@ -91,13 +122,10 @@ tasks.register('prepareNativeTests') {
         }
         def retired = classpath.findAll { new File(it).name ==~ /renderer-(core|nvidia)-.*\.jar/ }
         if (!retired.isEmpty()) throw new GradleException('Retired API 5 Vulkan providers on native test classpath: ' + retired)
-        def target = file(outputPath)
-        def directory = project.hasProperty('acceptanceRunDirectory') ? file(project.property('acceptanceRunDirectory')) : project.projectDir
-        def reports = project.hasProperty('nativeTestReports') ? file(project.property('nativeTestReports')) : new File(target.parentFile,'reports')
+        def reports = configuredReports ?: new File(target.parentFile,'reports')
         directory.mkdirs(); target.parentFile.mkdirs()
         def program = [reports.absolutePath]
         program.addAll(sourceSets.test.output.classesDirs.files.collect { it.absolutePath })
-        def selected = project.findProperty('nativeTestClasses')
         def vm = ['-Xmx2g','-Dfile.encoding=UTF-8','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED']
         if (selected) vm.add('-Dmcvulkanrt.nativeTestClasses=' + selected)
         def sha = MessageDigest.getInstance('SHA-256').digest(host.bytes).encodeHex().toString()

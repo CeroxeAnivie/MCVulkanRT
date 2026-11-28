@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.nio.*;
 import java.lang.reflect.*;
 import java.util.*;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,7 +61,7 @@ final class AtlasOpacityGpuChecks {
     }
     static void reloadedAssetsFirstFrame()throws Exception{
         try(var fixture=new AtlasShadowGpuFixture();var atlas=new AtlasReader()){
-            var scene=new FeatureScene();var material=new FeatureGeometry.Material(TextureAtlas.LOCATION_BLOCKS,true,false);
+            var scene=new FeatureScene();var material=new FeatureGeometry.Material(BlockAtlas.TEXTURE_LOCATION,true,false);
             var part=new FeatureGeometry.Part(material,AtlasTestAccess.source(),2,AffineTransform.identity(),"native_atlas_reload_caster");
             selected(scene,part,atlas);byte[] previous=null;int compared=0;
             for(int epoch=0;epoch<3;epoch++){

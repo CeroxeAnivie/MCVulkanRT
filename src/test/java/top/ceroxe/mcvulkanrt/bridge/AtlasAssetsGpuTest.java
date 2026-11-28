@@ -25,17 +25,20 @@ class AtlasAssetsGpuTest {
             System.out.println("ATLAS_LAZY_MATERIAL_GPU_PIXELS_OK initialMaterials=1 addedMaterials=1 repeatedTextureUploads=0 shadowPixels="+AtlasShadowGpuFixture.SIZE*AtlasShadowGpuFixture.SIZE);
         }
     }
-    @Test void perTriangleSpriteUvExportMatchesIndependentLocalUvMeshesForEveryPixel()throws Exception{
+    @Test void atlasExportWithoutLightmapMatchesIndependentLocalUvMeshesForEveryPixel()throws Exception{
         try(var fixture=new AtlasShadowGpuFixture();var atlas=new AtlasReader()){
             byte[] left=AtlasTestAccess.pattern(4,0),right=AtlasTestAccess.pattern(4,1);var staged=AtlasTestAccess.stage(atlas,20,4,left,right);
             AtlasTestAccess.select(atlas,staged.left(),true,true);AtlasTestAccess.select(atlas,staged.right(),true,true);
-            var source=AtlasTestAccess.source();var material=new FeatureGeometry.Material(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS,true,false);
-            var actualMesh=atlas.feature(source,material).asset(2);var tx=fixture.transaction();assertTrue(atlas.publish(tx));
+            var source=AtlasTestAccess.source();var rigid=new FeatureVertices(source.positions(),source.uv(),new float[0],
+                    source.normals(),source.colors(),source.indices());
+            var material=new FeatureGeometry.Material(BlockAtlas.TEXTURE_LOCATION,true,false);
+            var actualMesh=atlas.feature(rigid,material).asset(2);assertFalse(actualMesh.lightmapCoordinates().hasRemaining());
+            var tx=fixture.transaction();assertTrue(atlas.publish(tx));
             byte[] actual=fixture.render(tx.upsert(actualMesh),AtlasShadowGpuFixture.caster(2));atlas.accepted();
             var reference=AtlasTestAccess.independentReference(2,staged.left().materialId(true),staged.right().materialId(true));
             byte[] expected=fixture.render(fixture.transaction().upsert(reference),AtlasShadowGpuFixture.caster(2));
             assertArrayEquals(expected,actual,"Native atlas per-triangle materials/local UVs differ from independent authored reference");
-            assertSame(atlas.feature(source,material),atlas.feature(source,material),"Exact immutable source export should be cached");
+            assertSame(atlas.feature(rigid,material),atlas.feature(rigid,material),"Exact immutable source export should be cached");
             assertTrue(AtlasShadowGpuFixture.differentPixels(fixture.clear(),actual)>20,"Mapping fixture must contain an actual shadow");
             // A deliberately wrong material assignment must be observably different, so the oracle cannot pass vacuously.
             var swapped=AtlasTestAccess.independentReference(2,staged.right().materialId(true),staged.left().materialId(true));

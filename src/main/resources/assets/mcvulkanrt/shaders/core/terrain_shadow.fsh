@@ -17,6 +17,11 @@ uniform sampler2D ReconstructionSampler;
 #if SUN_PENUMBRA
 uniform sampler2D PenumbraSampler;
 #endif
+#if OPTICAL_DIFFUSE
+uniform sampler2D IndirectSampler;
+uniform sampler2D ReceiverDistanceSampler;
+layout(std140) uniform IndirectFrame { mat4 ClipFromView; mat4 ViewFromClip; };
+#endif
 in vec2 texCoord;
 out vec4 fragColor;
 vec3 decodeGain(vec3 encoded) {
@@ -79,12 +84,47 @@ vec3 linearToSrgb(vec3 color) {
     return mix(color*12.92,1.055*pow(max(color,vec3(0.0)),vec3(1.0/2.4))-.055,
         greaterThan(color,vec3(.0031308)));
 }
-vec3 composeLight(vec3 nativeColor,vec3 gain,vec3 specular) {
+#if OPTICAL_DIFFUSE
+bool opticalDepthSlope(ivec2 pixel,ivec2 axis,ivec2 size,float depth,float tolerance,out float slope) {
+    if(any(lessThan(pixel-axis,ivec2(0)))||any(greaterThanEqual(pixel+axis,size)))return false;
+    float before=texelFetch(DepthSampler,pixel-axis,0).r,after=texelFetch(DepthSampler,pixel+axis,0).r;
+    slope=(after-before)*.5;
+    return min(before,after)>0.0&&abs((before-depth)+(after-depth))<=tolerance;
+}
+vec3 opticalDiffuse(float depth,vec2 maskUv,ivec2 grid,ivec2 nativeSize) {
+    ivec2 anchor=ivec2(maskUv*vec2(grid));
+    if(any(lessThan(anchor,ivec2(0)))||any(greaterThanEqual(anchor,grid)))return vec3(0.0);
+    // Point-select exactly one RT receiver. Never blend neighboring bins or use opacity as a gain.
+    vec3 radiance=texelFetch(IndirectSampler,anchor,0).rgb;
+    if(!any(greaterThan(radiance,vec3(0.0))))return vec3(0.0);
+    float distance=texelFetch(ReceiverDistanceSampler,anchor,0).w;
+    if(!(distance>0.0))return vec3(0.0);
+    vec2 center=(vec2(anchor)+.5)/vec2(grid);
+    center.y=1.0-center.y;
+    vec4 nearPoint=ViewFromClip*vec4(center*2.0-1.0,1.0,1.0);
+    vec4 clipHit=ClipFromView*vec4(normalize(nearPoint.xyz/nearPoint.w)*distance,1.0);
+    float hitDepth=clipHit.z/clipHit.w;
+    if(!(hitDepth>0.0&&hitDepth<=1.0))return vec3(0.0);
+
+    // Raster depth is affine in screen space on a triangle. Compare at the RT ray center,
+    // extrapolating only on a locally continuous raster plane (no cross-depth dilation).
+    vec2 shift=center*vec2(nativeSize)-gl_FragCoord.xy,gradient=vec2(0.0);
+    const float subpixelTolerance=.001;
+    float tolerance=max(1e-9,depth*8e-5);
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    if(abs(shift.x)>subpixelTolerance&&!opticalDepthSlope(pixel,ivec2(1,0),nativeSize,depth,tolerance,gradient.x))return vec3(0.0);
+    if(abs(shift.y)>subpixelTolerance&&!opticalDepthSlope(pixel,ivec2(0,1),nativeSize,depth,tolerance,gradient.y))return vec3(0.0);
+    return abs(hitDepth-(depth+dot(gradient,shift)))<=tolerance?radiance:vec3(0.0);
+}
+#endif
+vec3 composeLight(vec3 nativeColor,vec3 gain,vec3 specular,vec3 indirect) {
     vec3 diffuse=nativeColor*gain;
 #if DIRECTIONAL_SPECULAR
     const float MAX_LINEAR_REFLECTION=.12;
     vec3 reflection=clamp(specular,vec3(0.0),vec3(MAX_LINEAR_REFLECTION));
-    return linearToSrgb(srgbToLinear(diffuse)+reflection);
+    return linearToSrgb(srgbToLinear(diffuse)+reflection+indirect);
+#elif OPTICAL_DIFFUSE
+    return any(greaterThan(indirect,vec3(0.0)))?linearToSrgb(srgbToLinear(diffuse)+indirect):diffuse;
 #else
     return diffuse;
 #endif
@@ -100,6 +140,10 @@ void main() {
     ivec2 maskSize = textureSize(InSampler, 0), nativeSize = textureSize(DepthSampler, 0);
     vec2 maskUv = vec2(texCoord.x, 1.0-texCoord.y);
     vec3 nativeColor=texelFetch(NativeSampler,ivec2(gl_FragCoord.xy),0).rgb,specular=vec3(0.0);
+    vec3 indirect=vec3(0.0);
+#if OPTICAL_DIFFUSE
+    indirect=opticalDiffuse(centerDepth,maskUv,maskSize,nativeSize);
+#endif
     bool sameSize=all(equal(maskSize,nativeSize));
 #if SUN_PENUMBRA
     // A planar fit is already stored on both sides of the edge. Point-select
@@ -121,7 +165,7 @@ void main() {
 #if SUN_PENUMBRA
         gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth);
 #endif
-        fragColor = vec4(composeLight(nativeColor,gain,specular),1.0);
+        fragColor = vec4(composeLight(nativeColor,gain,specular,indirect),1.0);
         return;
     }
     // Only reconstruct the multiplicative lighting mask. Native color is never resampled.
@@ -148,7 +192,7 @@ void main() {
 #if SHADOW_RECONSTRUCTION
         vec4 reconstruction=texelFetch(ReconstructionSampler,p,0);
         vec3 factor=reconstruction.a>0.0?decodeGain(texelFetch(InSampler,p,0).rgb):reconstruction.rgb;
-        low=min(low,factor);high=max(high,factor);
+        if(difference<.03){low=min(low,factor);high=max(high,factor);}
         if(reconstruction.a>0.0 && difference<.03) {
             float distance=dot(reconstruction.xy,samplePosition-vec2(p))+reconstruction.z;
             if(stableWeight==0. || (dot(line.xy,reconstruction.xy)>.98&&abs(line.z-distance)<.5)) {
@@ -190,5 +234,5 @@ void main() {
     fragColor=vec4(displaySpecularDiagnostic(specular),1.0);
     return;
 #endif
-    fragColor = vec4(composeLight(nativeColor,factor,specular),1.0);
+    fragColor = vec4(composeLight(nativeColor,factor,specular,indirect),1.0);
 }

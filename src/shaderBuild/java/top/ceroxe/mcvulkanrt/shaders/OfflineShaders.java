@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -68,10 +69,10 @@ public final class OfflineShaders {
         shader("screenquad", "vsh");
         shader("liquid_interior", "fsh");
         shader("liquid_composite", "fsh");
-        shader("water_bed", "vsh");
-        shader("water_bed", "fsh");
-        shader("water_footprint", "vsh");
-        shader("water_footprint", "fsh");
+        shader("dielectric_composite", "vsh");
+        shader("dielectric_composite", "fsh");
+        shader("dielectric_submerged", "fsh");
+        shader("dielectric_submerged", "fsh", Map.of("LIQUID_FALLBACK", "1"), Set.of());
         shader("frame_generation_motion", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
@@ -79,15 +80,23 @@ public final class OfflineShaders {
             shader("liquid_boundary", "fsh", batch, Set.of());
             shader("liquid_boundary", "vsh", batch, Set.of("SURFACE_PASS"));
             shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS"));
+            var covered = Set.of("SURFACE_PASS", "DIELECTRIC_COVERAGE");
+            shader("liquid_boundary", "vsh", batch, covered);
+            shader("liquid_surface", "fsh", batch, covered);
         }
         for (String gain : List.of("0", "1")) {
             for (String motion : List.of("0", "1")) {
                 shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
             }
             for (int mask = 0; mask < 16; mask++) {
-                shader("terrain_shadow", "fsh", Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
+                var defines = new HashMap<>(Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
                         "SHADOW_RECONSTRUCTION", bit(mask, 1), "DIRECTIONAL_SPECULAR", bit(mask, 2),
-                        "SUN_PENUMBRA", bit(mask, 3)), Set.of());
+                        "SUN_PENUMBRA", bit(mask, 3),"OPTICAL_DIFFUSE","0"));
+                shader("terrain_shadow", "fsh", defines, Set.of());
+                if (gain.equals("1") && (mask & 1) == 0) {
+                    defines.put("OPTICAL_DIFFUSE", "1");
+                    shader("terrain_shadow", "fsh", defines, Set.of());
+                }
             }
         }
     }
@@ -135,15 +144,13 @@ public final class OfflineShaders {
         source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
         var attributes = switch (name) {
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
-            case "water_bed" -> List.of("Position", "Color", "UV0", "UV2");
-            case "water_footprint" -> List.of("Position", "Optics");
+            case "dielectric_composite" -> List.of("Position");
             default -> List.<String>of();
         };
         var varyings = switch (name) {
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope");
-            case "water_bed" -> List.of("uv", "lit", "height");
-            case "water_footprint" -> List.of("height", "emissive");
+            case "dielectric_composite" -> List.of("viewPosition");
             default -> List.of("texCoord");
         };
         source = INTERFACE.matcher(source).replaceAll(line -> {
@@ -154,7 +161,8 @@ public final class OfflineShaders {
             return Matcher.quoteReplacement("layout(location=" + location + ") " + line.group());
         });
         source = SAMPLER.matcher(source).replaceAll(line -> {
-            int slot = slot(DisplayShaderLayout.SAMPLERS, line.group(1));
+            int slot = DisplayShaderLayout.samplerSlot(line.group(1));
+            if(slot<0)throw new IllegalArgumentException("No binary sampler slot for "+line.group(1));
             return Matcher.quoteReplacement("layout(location=" + slot + ", binding=" + slot + ") " + line.group());
         });
         return BLOCK.matcher(source).replaceAll(line -> "layout(std140, binding="

@@ -81,6 +81,7 @@ public final class TerrainBridge {
     public static DistanceFogState fog() { return fog; }
     /** Render-thread snapshot for diagnostics; the frame and mesh data are immutable. */
     public static TerrainFrame snapshot() { return frame; }
+    public static CameraFrame cameraFrame() { return camera; }
     public static void camera(CameraRenderState state) {
         try {
             var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
@@ -96,7 +97,7 @@ public final class TerrainBridge {
             net.minecraft.core.BlockPos origin,float visibility) {
         if(layer!=ChunkSectionLayer.SOLID&&layer!=ChunkSectionLayer.CUTOUT)return;
         if(!(mesh instanceof CompiledTerrain terrain)||!terrain.mcvulkanrt$complete()){complete=false;return;}
-        var cpuMesh=terrain.mcvulkanrt$meshes().get(layer);
+        var cpuMesh=terrain.mcvulkanrt$mesh(layer);
         if(cpuMesh==null||cpuMesh.indexCount()!=draw.indexCount()){complete=false;return;}
         if(visibility!=1f)selected.add(cpuMesh.section(origin.getX(),origin.getY(),origin.getZ(),visibility));
     }

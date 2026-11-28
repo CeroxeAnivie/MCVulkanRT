@@ -12,6 +12,7 @@ public final class EntityLightStates {
     private static final java.util.ArrayList<EntityLightState> captured = new java.util.ArrayList<>();
     private static final java.util.Set<Entity> nativeEntities = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private static final java.util.IdentityHashMap<EntityRenderState, Entity> owners = new java.util.IdentityHashMap<>();
+    private static final java.util.IdentityHashMap<Entity, LivingEntityRenderState> currentStates = new java.util.IdentityHashMap<>();
     private static long frame;
     private static Object world;
     private static boolean extracting, ready, replacesGroundShadow;
@@ -23,6 +24,7 @@ public final class EntityLightStates {
         captured.clear();
         nativeEntities.clear();
         owners.clear();
+        currentStates.clear();
         frame++;
         world = null;
         extracting = ready = false;
@@ -43,7 +45,10 @@ public final class EntityLightStates {
     }
 
     public static void capture(Object renderer, Entity entity, float partial, EntityRenderState state) {
-        if (entity.level() == world && !queryActive()) owners.put(state, entity);
+        if (entity.level() == world && !queryActive()) {
+            owners.put(state, entity);
+            if (state instanceof LivingEntityRenderState living) currentStates.put(entity, living);
+        }
         if (extracting && entity.level() == world && !queryActive()) nativeEntities.add(entity);
         if (extracting && entity.level() == world && state instanceof LivingEntityRenderState living
                 && entity instanceof EntityLightState slot && slot.mcvulkanrt$needsLightState() && !queryActive()) {
@@ -62,6 +67,10 @@ public final class EntityLightStates {
                 var retained = slot.mcvulkanrt$lightState(renderer, frame, partial);
                 if (retained != null) return retained;
             }
+        }
+        if (ready && world == entity.level()) {
+            var retained=currentStates.get(entity);
+            if (retained != null) return retained;
         }
         // Offscreen and first-person entities still contribute light. Keep native extraction,
         // including renderer overrides, but this private query never consumes ground shadows.

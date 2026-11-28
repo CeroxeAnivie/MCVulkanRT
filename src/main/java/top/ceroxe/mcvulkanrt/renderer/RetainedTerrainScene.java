@@ -36,6 +36,7 @@ final class RetainedTerrainScene {
     }
     private final Map<TerrainFrame.Location,Node> nodes=new HashMap<>();
     private final MeshConverter.Residency meshes=new MeshConverter.Residency();
+    private final RetainedTorchEmitters torchEmitters=new RetainedTorchEmitters();
     private final Bounds bounds=new Bounds();
     private final ArrayDeque<Node> vacated=new ArrayDeque<>();
     private List<TerrainFrame.Section> previous;
@@ -56,6 +57,7 @@ final class RetainedTerrainScene {
                 // Reuse only within the same transaction; retire all unpaired slots.
                 for(var key:delta.removals()){
                     var node=nodes.remove(key);if(node==null)continue;
+                    torchEmitters.remove(key);
                     if(node.recyclable&&node.geometry.users()==1)vacated.addLast(node);
                     else {remove(node,transaction);changed=true;}
                 }
@@ -75,7 +77,8 @@ final class RetainedTerrainScene {
                 ComponentTiming.count("scene.residentDeltaNodes",delta.upserts().size()+delta.removals().size());
             }else{
                 for(var section:frame.sections())changed|=update(section,atlas,transaction,phase,nodes.get(section.location()),false);
-                for(var iterator=nodes.values().iterator();iterator.hasNext();){var node=iterator.next();if(node.seen==epoch)continue;
+                for(var iterator=nodes.entrySet().iterator();iterator.hasNext();){var entry=iterator.next();var node=entry.getValue();if(node.seen==epoch)continue;
+                    torchEmitters.remove(entry.getKey());
                     remove(node,transaction);iterator.remove();changed=true;
                 }
                 ComponentTiming.count("scene.residentSnapshotNodes",frame.sections().size());
@@ -102,10 +105,12 @@ final class RetainedTerrainScene {
                 ComponentTiming.count("scene.residentGeometryChanges",1);if(fresh)phase.newInstances++;else phase.meshReplacements++;changed=true;
             }
             if(changed||moved){
-                transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(3).build());
+                int rayMask=source.layer.translucent()?2:3;
+                transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(rayMask).build());
                 changed=true;
             }
             node.source=new WeakReference<>(source);node.sourceId=source.id;node.fingerprint=source.shadowFingerprint;
+            torchEmitters.replace(section,atlas);
             node.recyclable=recyclable(source);
             bounds.change(node.bounds,-1);
             node.bounds=new BlockLightIndex.SectionRange(lightSection(section.x(),source.minX,-1),lightSection(section.y(),source.minY,-1),lightSection(section.z(),source.minZ,-1),
@@ -114,7 +119,8 @@ final class RetainedTerrainScene {
         }
         if(fresh||moved||node.visibility!=section.visibility()){
             node.visibility=section.visibility();
-            attributes.add(new NativeLightingPublication.Instance(node.id,23,Math.max(0,node.visibility),0,1,1,0,0));
+            attributes.add(new NativeLightingPublication.Instance(node.id,source.layer.translucent()?18:23,
+                Math.max(0,node.visibility),0,1,1,0,0));
         }
         node.seen=epoch;return changed;
     }
@@ -127,7 +133,8 @@ final class RetainedTerrainScene {
         return (int)Math.clamp(Math.floor((origin+(double)local+margin*.01)/16.0)+margin,(double)Integer.MIN_VALUE,(double)Integer.MAX_VALUE);
     }
     List<NativeLightingPublication.Instance> attributes(){return attributes;}
+    List<OpticalTriangleEmitter> opticalTriangleEmitters(AtlasReader atlas){return torchEmitters.snapshot(atlas);}
     BlockLightIndex.SectionRange lightRange(){return range;}
     int size(){return nodes.size();}
-    void reset(){nodes.clear();meshes.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
+    void reset(){nodes.clear();meshes.reset();torchEmitters.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
 }

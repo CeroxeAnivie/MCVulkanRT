@@ -36,6 +36,43 @@ class FeatureSceneTest {
         assertEquals(1,update(scene,1,part(geometry(),null,0)).upserts().meshes().size());
         assertFalse(update(scene,2,part(geometry(),null,0)).hasChanges());scene.close();
     }
+    @Test void removingAnEarlyCasterDoesNotRebindTheUnchangedSuffix(){
+        var scene=new FeatureScene();var mesh=geometry();
+        var all=new FeatureGeometry.Part[1024];
+        for(int i=0;i<all.length;i++)all[i]=part(mesh,new Object(),i);
+        update(scene,1,all);var first=scene.primitives();scene.submitted(first);
+
+        var remaining=java.util.Arrays.copyOfRange(all,1,all.length);
+        assertFalse(update(scene,2,remaining).hasChanges());
+        var second=scene.primitives();
+        assertEquals(1023,second.size());
+        assertSame(first.primitives().getLast(),second.primitives().getFirst());
+        for(int i=1;i<second.size();i++)assertSame(first.primitives().get(i),second.primitives().get(i));
+
+        var moved=remaining[remaining.length-1];
+        remaining[remaining.length-1]=part(mesh,moved.identity(),2000);
+        scene.submitted(second);
+        assertFalse(update(scene,3,remaining).hasChanges());
+        var primitive=scene.primitives().primitives().getFirst();
+        assertEquals(2000f,primitive.transform().element(3));
+        assertEquals(1023f,primitive.previousTransform().element(3));
+        scene.close();
+    }
+    @Test void multipleHolesAndNewCastersRemainDenseWithoutDroppingLiveParts(){
+        var scene=new FeatureScene();var mesh=geometry();
+        var a=part(mesh,new Object(),1);var b=part(mesh,new Object(),2);
+        var c=part(mesh,new Object(),3);var d=part(mesh,new Object(),4);
+        var e=part(mesh,new Object(),5);var f=part(mesh,new Object(),6);
+        var g=part(mesh,new Object(),7);
+        update(scene,1,a,b,c,d,e,f);var first=scene.primitives();scene.submitted(first);
+        assertFalse(update(scene,2,e,c,g).hasChanges());
+        var next=scene.primitives();
+        assertEquals(List.of(7f,5f,3f),next.primitives().stream().map(p->p.transform().element(3)).toList());
+        assertSame(first.primitives().get(2),next.primitives().get(2));
+        assertFalse(update(scene,3,c,g,e).hasChanges());assertSame(next,scene.primitives());
+        assertEquals(1,update(scene,4).removals().meshIds().remaining());
+        assertTrue(scene.primitives().isEmpty());scene.close();
+    }
     @Test void incompleteCaptureDoesNotRepublishStaleCastersAndNextFrameRecovers(){
         var scene=new FeatureScene();var caster=part(geometry(),new Object(),0);
         update(scene,1,caster);
@@ -167,5 +204,15 @@ class FeatureSceneTest {
         for(double x:new double[]{-2,5})for(double y:new double[]{-3,6})for(double z:new double[]{-4,7})for(int a=0;a<3;a++){
             double p=transform.element(a*4)*x+transform.element(a*4+1)*y+transform.element(a*4+2)*z+transform.element(a*4+3);expected[a]=Math.min(expected[a],p);expected[a+3]=Math.max(expected[a+3],p);
         }assertArrayEquals(expected,actual,0);
+    }
+    @Test void affineBoundsCanReuseOutputStorage(){
+        double[] box={-2,-3,-4,5,6,7},out=new double[6];
+        var transform=new AffineTransform(new float[]{-2,.5f,1,11,1,3,-.5f,-7,0,2,-1,4});
+        FeatureBounds.transform(box,transform,out);
+        double[] expected=FeatureBounds.transform(box,transform);
+        assertArrayEquals(expected,out,0);
+        var moved=new AffineTransform(new float[]{1,0,0,3,0,1,0,4,0,0,1,5});
+        FeatureBounds.transform(box,moved,out);
+        assertArrayEquals(new double[]{1,1,1,8,10,12},out,0);
     }
 }

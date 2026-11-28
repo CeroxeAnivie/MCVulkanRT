@@ -18,6 +18,7 @@ public final class ClientDynamicLights {
     private static int entities, items, particles, layers, beams;
     private static float moonX, moonY, moonZ, moonIntensity;
     private static final EquipmentSlot[] EQUIPMENT = EquipmentSlot.values();
+    private static final int INTRINSIC_SLOT=0, SPECIAL_SLOT=1, ITEM_SLOT_BASE=2, LAYER_SLOT_BASE=32;
     private ClientDynamicLights() {}
     public static boolean hasMovingSources() { return buffer.sourceCount()>0; }
     public static int entitySources() { return entities; }
@@ -60,51 +61,52 @@ public final class ClientDynamicLights {
                     state=EntityLightStates.get(living,entity,partial);
                     color=EmissionColors.texture(living.getTextureLocation(state));
                 }
-                if (buffer.addObserved(entity,position.x(), position.y()+entity.getBbHeight()*.55, position.z(), Math.clamp(level,0,15),color,.12f)) entities++;
+                if (buffer.addKeyedObservation(entity,INTRINSIC_SLOT,position.x(),position.y()+entity.getBbHeight()*.55,position.z(),Math.clamp(level,0,15),color,.12f)) entities++;
             }
             if(renderer instanceof LivingEntityRenderer living) {
-                for(var layer:((LivingLayersAccess)living).mcvulkanrt$layers()) if(layer instanceof EmissionLayer light) {
+                var nativeLayers=((LivingLayersAccess)living).mcvulkanrt$layers();
+                for(int layerIndex=0;layerIndex<nativeLayers.size();layerIndex++) if(nativeLayers.get(layerIndex) instanceof EmissionLayer light) {
                     if(state==null) state=EntityLightStates.get(living,entity,partial);
                     var emission=light.mcvulkanrt$emission(state);
                     if(emission.level()!=0) {
-                        if (buffer.addObserved(layer,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f,emission.power())) layers++;
+                        if (buffer.addKeyedObservation(entity,LAYER_SLOT_BASE+layerIndex,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),emission.level(),emission.rgb(),.08f,emission.power())) layers++;
                     }
                 }
             }
             if(entity instanceof LightningBolt && ((LightningAccess)entity).mcvulkanrt$flashLife()>=0) {
-                LightVolumes.segment(buffer,position,position.add(0,128,0),15,0xe6e6ff,range);
+                LightVolumes.segment(buffer,entity,position,position.add(0,128,0),15,0xe6e6ff,range);
                 entities++;
             }
             if(entity instanceof net.minecraft.world.entity.monster.Guardian guardian && guardian.getActiveAttackTarget()!=null) {
                 float attack=guardian.getAttackAnimationScale(partial), energy=attack*attack;
                 int color=(64+(int)(191*energy))<<16 | (32+(int)(191*energy))<<8 | (128-(int)(64*energy));
-                LightVolumes.segment(buffer,guardian.getEyePosition(partial),guardian.getActiveAttackTarget().getPosition(partial)
+                LightVolumes.segment(buffer,entity,guardian.getEyePosition(partial),guardian.getActiveAttackTarget().getPosition(partial)
                         .add(0,guardian.getActiveAttackTarget().getBbHeight()*.5,0),15,color,range);
             }
             if(entity instanceof net.minecraft.world.entity.boss.enderdragon.EndCrystal crystal && crystal.getBeamTarget()!=null) {
-                LightVolumes.segment(buffer,position,net.minecraft.world.phys.Vec3.atCenterOf(crystal.getBeamTarget()),15,
+                LightVolumes.segment(buffer,entity,position,net.minecraft.world.phys.Vec3.atCenterOf(crystal.getBeamTarget()),15,
                         EmissionColors.texture(net.minecraft.client.renderer.entity.EnderDragonRenderer.CRYSTAL_BEAM_LOCATION),range);
             }
             if(entity instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon dragon) {
-                buffer.addObserved(entity,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),8,
+                buffer.addKeyedObservation(entity,SPECIAL_SLOT,position.x(),position.y()+entity.getBbHeight()*.8,position.z(),8,
                         EmissionColors.texture(net.minecraft.resources.Identifier.withDefaultNamespace("textures/entity/enderdragon/dragon_eyes.png")),.2f);
-                if(dragon.nearestCrystal!=null) LightVolumes.segment(buffer,position,dragon.nearestCrystal.getPosition(partial),15,
+                if(dragon.nearestCrystal!=null) LightVolumes.segment(buffer,entity,position,dragon.nearestCrystal.getPosition(partial),15,
                         EmissionColors.texture(net.minecraft.client.renderer.entity.EnderDragonRenderer.CRYSTAL_BEAM_LOCATION),range);
             }
             if (entity instanceof LivingEntity living) {
                 for (var slot : EQUIPMENT) {
                     var stack=living.getItemBySlot(slot);
                     var held=HeldItemLights.position(entity,slot);
-                    if (!stack.isEmpty()) addItem(stack,entity,held==null?position.x():held.x,
+                    if (!stack.isEmpty()) addItem(stack,entity,slot,held==null?position.x():held.x,
                             held==null?position.y()+living.getBbHeight()*.65:held.y,held==null?position.z():held.z);
                 }
-            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y()+.15:submittedItem.y,submittedItem==null?position.z():submittedItem.z);
-            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
+            } else if (entity instanceof ItemEntity item) addItem(item.getItem(),entity,EquipmentSlot.MAINHAND,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y()+.15:submittedItem.y,submittedItem==null?position.z():submittedItem.z);
+            else if (entity instanceof ItemFrame frame) addItem(frame.getItem(),entity,EquipmentSlot.MAINHAND,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
             else if (entity instanceof Display.ItemDisplay display && display.itemRenderState()!=null)
-                addItem(display.itemRenderState().itemStack(),entity,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
+                addItem(display.itemRenderState().itemStack(),entity,EquipmentSlot.MAINHAND,submittedItem==null?position.x():submittedItem.x,submittedItem==null?position.y():submittedItem.y,submittedItem==null?position.z():submittedItem.z);
             else if (entity instanceof Display.BlockDisplay display && display.blockRenderState()!=null) {
                 var emission=EmissionMaterials.block(display.blockRenderState().blockState());
-                buffer.addObserved(entity,position.x()+.5,position.y()+.5,position.z()+.5,emission.level(),emission.rgb(),.25f);
+                buffer.addKeyedObservation(entity,SPECIAL_SLOT,position.x()+.5,position.y()+.5,position.z()+.5,emission.level(),emission.rgb(),.25f);
             }
         }
         // The first-person camera entity is not necessarily in the render iteration in every backend.
@@ -124,9 +126,9 @@ public final class ClientDynamicLights {
         LightSources.capture(client.level,partial,buffer);
         return buffer;
     }
-    private static void addItem(ItemStack stack, Entity owner, double x, double y, double z) {
+    private static void addItem(ItemStack stack, Entity owner, EquipmentSlot slot, double x, double y, double z) {
         var emission=EmissionMaterials.item(stack,owner);
         if(emission.level()==0) return;
-        if (buffer.addObserved(owner,x,y,z,emission.level(),emission.rgb(),.08f)) items++;
+        if (buffer.addKeyedObservation(owner,ITEM_SLOT_BASE+slot.ordinal(),x,y,z,emission.level(),emission.rgb(),.08f)) items++;
     }
 }

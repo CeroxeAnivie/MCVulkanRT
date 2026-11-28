@@ -2,12 +2,14 @@ package top.ceroxe.mcvulkanrt;
 
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.impl.client.gametest.threading.ThreadingImpl;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.CameraType;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Util;
@@ -43,7 +45,13 @@ final class LiquidMediaChecks {
         }).create();
         try (CloseWorld cleanup = () -> {
             // Minecraft takes care of disconnecting and saving once the client loop has exited.
-            if (ThreadingImpl.isClientRunning) world.close();
+            if (!ThreadingImpl.isClientRunning || !ThreadingImpl.clientCanAcceptTasks) return;
+            // Minecraft 26.2 waits for the integrated server from the render thread.
+            // Fabric's deterministic phase barrier must be released during that wait.
+            var client = context.computeOnClient(instance -> instance);
+            var disconnected = client.submit(() -> client.disconnect(new TitleScreen(), false));
+            RealtimeWindow.run(Duration.ofMinutes(2), () -> disconnected.isDone() && !ThreadingImpl.isServerRunning);
+            disconnected.join();
         }) {
             for(var command:new String[]{"gamerule minecraft:spawn_mobs false","gamerule minecraft:advance_time false","gamerule minecraft:advance_weather false","time set 6000","weather clear","gamemode creative @a","kill @e[type=!minecraft:player]"})world.getServer().runCommand(command);
             int y=-55;
@@ -72,6 +80,10 @@ final class LiquidMediaChecks {
             context.runOnClient(client->{client.player.getAbilities().flying=true;client.player.setNoGravity(true);client.player.setDeltaMovement(0,0,0);});
             context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE,1200);
             world.getConnection().waitForChunksRender(false,1200);
+            if(Boolean.getBoolean("mcvulkanrt.liquidSmokeOnly")){
+                try{LiquidSmokeChecks.run(context,world,y,OUT);}finally{context.runOnClient(client->System.clearProperty("mcvulkanrt.liquidFreezeTime"));}
+                return;
+            }
             if(Boolean.getBoolean("mcvulkanrt.liquidRegressionChecks")){
                 context.runOnClient(client->{client.getWindow().setWindowed(2560,1494);client.options.framerateLimit().set(net.minecraft.client.Options.UNLIMITED_FRAMERATE_CUTOFF);
                     top.ceroxe.mcvulkanrt.benchmark.LiquidRegression.start(client.getSingleplayerServer());});
@@ -227,6 +239,7 @@ final class LiquidMediaChecks {
             context.runOnClient(client->{System.clearProperty("mcvulkanrt.disableLiquidMedia");System.setProperty("mcvulkanrt.checkLiquidDryIdentity","true");});
             context.waitTicks(3);
             context.runOnClient(client->{if(!LiquidMedia.dryIdentityVerified())throw new AssertionError("Dry same-frame identity was not checked");System.clearProperty("mcvulkanrt.checkLiquidDryIdentity");});
+            LiquidSmokeChecks.run(context,world,y,OUT);
             context.runOnClient(client->{System.clearProperty("mcvulkanrt.disableLiquidMedia");System.clearProperty("mcvulkanrt.liquidFreezeTime");});
             try{Files.createDirectories(OUT);Files.writeString(OUT.resolve("liquid-checks.csv"),report,StandardCharsets.UTF_8);}catch(Exception e){throw new IllegalStateException(e);}
             MCVulkanRTClient.LOG.info("LIQUID_CHECKS_PASS: waterBiomes=3 lava=true flowFixture=true waterloggedFixture=true surfaceImageChange=true drySameFrameIdentity=true outputs={}",OUT);
@@ -305,7 +318,7 @@ final class LiquidMediaChecks {
         MCVulkanRTClient.LOG.info("MANUAL_PAUSE_LAYOUT_OK: visibleWidgets={} allBoundsAndCentersChecked=true",checked);
     }
     /** Native screenshot readback leaves PACK_ROW_LENGTH set to the full window width. */
-    private static final class ReadbackPack implements AutoCloseable {
+    static final class ReadbackPack implements AutoCloseable {
         private final int[] names={0x0D05,0x0D02,0x0D03,0x0D04,0x806C,0x806B};
         private final int[] saved=new int[names.length];
         ReadbackPack(){for(int i=0;i<names.length;i++){saved[i]=org.lwjgl.opengl.GL11.glGetInteger(names[i]);org.lwjgl.opengl.GL11.glPixelStorei(names[i],i==0?1:0);}}

@@ -2,17 +2,34 @@ package top.ceroxe.mcvulkanrt.mixin;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.QuadInstance;
+import com.mojang.blaze3d.vertex.VertexSorting;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials;
+import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackMesh;
+import top.ceroxe.mcvulkanrt.bridge.OpticalMediumGeometry;
+import top.ceroxe.mcvulkanrt.bridge.OpticalRasterRegion;
+import top.ceroxe.mcvulkanrt.bridge.OptionalLightingSignals;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness;
@@ -21,6 +38,24 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 /** Vanilla and Fabric both obtain terrain writers here, before emitting vertices. */
 @Mixin(SectionCompiler.class)
 abstract class TerrainSectionCompilerMixin {
+    @Unique private OpticalBlockMaterials.Snapshot mcvulkanrt$optics;
+    @Unique private boolean mcvulkanrt$packCubeRasterOverride;
+
+    @Inject(method="<init>",at=@At("TAIL"))
+    private void pinOpticalProfiles(CallbackInfo ci){
+        mcvulkanrt$optics=OpticalBlockMaterials.snapshot();
+        mcvulkanrt$packCubeRasterOverride = mcvulkanrt$optics.hasPackCubes()
+                && OptionalLightingSignals.DIELECTRIC_RADIANCE != null
+                && !Boolean.getBoolean("mcvulkanrt.disabled") && !Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")
+                && !Boolean.getBoolean("mcvulkanrt.disableLiquidSurface") && !Boolean.getBoolean("mcvulkanrt.liquidShowNormals");
+    }
+
+    @ModifyVariable(method = "compile", at = @At("HEAD"), argsOnly = true)
+    private RenderSectionRegion compileRasterView(RenderSectionRegion region) {
+        return mcvulkanrt$packCubeRasterOverride && !(region instanceof OpticalRasterRegion)
+                ? new OpticalRasterRegion(region, mcvulkanrt$optics) : region;
+    }
+
     @WrapOperation(method={"lambda$compile$0","lambda$compile$1"},at=@At(value="INVOKE",
         target="Lcom/mojang/blaze3d/vertex/BufferBuilder;putBlockBakedQuad(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;Lcom/mojang/blaze3d/vertex/QuadInstance;)V"))
     private void captureMaterial(BufferBuilder writer,float x,float y,float z,BakedQuad quad,QuadInstance instance,Operation<Void> put){
@@ -28,13 +63,54 @@ abstract class TerrainSectionCompilerMixin {
         put.call(writer,x,y,z,quad,instance);
     }
     @Inject(method="compile",at=@At("HEAD"))
-    private void beginLiquids(CallbackInfoReturnable<SectionCompiler.Results> result){
+    private void beginLiquids(SectionPos section,RenderSectionRegion region,VertexSorting sorting,
+            SectionBufferBuilderPack builders,CallbackInfoReturnable<SectionCompiler.Results> result,
+            @Share("opticalCapture") LocalRef<OpticalMediumGeometry.Capture> captureRef){
+        if (region instanceof OpticalRasterRegion raster && raster.isFallback()) return;
         top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.begin();
+        captureRef.set(new OpticalMediumGeometry.Capture(section,mcvulkanrt$optics));
     }
+
+    @WrapOperation(method = "compile", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
+    private BlockState captureOpticalCandidate(RenderSectionRegion region, BlockPos pos, Operation<BlockState> read,
+            @Share("opticalCapture") LocalRef<OpticalMediumGeometry.Capture> captureRef) {
+        var raster = region instanceof OpticalRasterRegion view ? view : null;
+        BlockState state = read.call(raster == null ? region : raster.original(),pos);
+        var optical=captureRef.get();
+        if (optical != null && optical.captures(state)) optical.add(pos);
+        return raster == null ? state : raster.compileState(pos, state);
+    }
+
+    @WrapOperation(method = "compile", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/core/BlockPos;betweenClosed(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/BlockPos;)Ljava/lang/Iterable;"))
+    private Iterable<BlockPos> compilePositions(BlockPos min, BlockPos max, Operation<Iterable<BlockPos>> positions,
+            @Local(argsOnly = true) RenderSectionRegion region) {
+        // Replay only omitted models, while lighting and face culling still read the full original neighborhood.
+        if (region instanceof OpticalRasterRegion raster && raster.isFallback()) return raster.fallbackPositions();
+        return positions.call(min, max);
+    }
+
     @Inject(method="compile",at=@At("RETURN"))
-    private void prepareTerrainSnapshot(CallbackInfoReturnable<SectionCompiler.Results> result){
-        ((top.ceroxe.mcvulkanrt.bridge.LiquidMesh.Owner)(Object)result.getReturnValue()).mcvulkanrt$liquid(top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.finish());
-        ((TerrainCompileSnapshot)(Object)result.getReturnValue()).mcvulkanrt$prepareTerrain();
+    private void prepareTerrainSnapshot(SectionPos section,RenderSectionRegion region,VertexSorting sorting,
+            SectionBufferBuilderPack builders, CallbackInfoReturnable<SectionCompiler.Results> result,
+            @Share("opticalCapture") LocalRef<OpticalMediumGeometry.Capture> captureRef){
+        var raster = region instanceof OpticalRasterRegion view ? view : null;
+        if (raster != null && raster.isFallback()) return;
+        var compiled = result.getReturnValue();
+        ((top.ceroxe.mcvulkanrt.bridge.LiquidMesh.Owner)(Object)compiled).mcvulkanrt$liquid(top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.finish());
+        var capture = captureRef.get();
+        var original = raster == null ? region : raster.original();
+        ((TerrainCompileSnapshot)(Object)compiled).mcvulkanrt$prepareTerrain(
+                capture == null ? List.of() : capture.finish(original,section));
+        if (raster != null && raster.omittedModels()) {
+            var fallback = ((SectionCompiler)(Object)this).compile(section, raster.fallback(), sorting, builders);
+            try {
+                ((OpticalFallbackMesh.Owner)(Object)compiled).mcvulkanrt$opticalFallback(OpticalFallbackMesh.capture(fallback));
+            } finally {
+                fallback.release();
+            }
+        }
     }
 
     @Inject(method = "getOrBeginLayer", at = @At("RETURN"))

@@ -1,5 +1,10 @@
 #version 330
 uniform sampler2D DepthSampler;
+uniform sampler2D LiquidVisibilitySampler;
+uniform sampler2D ParticleDepthSampler;
+#ifdef DIELECTRIC_COVERAGE
+uniform sampler2D DielectricCoverageSampler;
+#endif
 uniform sampler2D SceneSampler;
 uniform sampler2D NativeSampler;
 uniform sampler2D OpticalDepthSampler;
@@ -88,6 +93,24 @@ bool reflection(vec3 p,vec3 direction,bool lava,out vec2 hitUv,out float hitTrav
 
 // The outward winding identifies the exit face, including sloped and falling water.
 void main(){
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+#ifdef DIELECTRIC_COVERAGE
+    if(texelFetch(DielectricCoverageSampler,pixel,0).r>0.0)discard;
+#endif
+    // Opaque lava (and water viewed from inside) can already own this pixel in
+    // native depth. A separately rasterized sloped face is not bit-exact there.
+    // Permit only D32 roundoff against native depth, not against other liquids.
+    uint nativeDepthBits=floatBitsToUint(texelFetch(LiquidVisibilitySampler,ivec2(gl_FragCoord.xy),0).r);
+    const uint nativeDepthTolerance=8u;
+    if(gl_FragCoord.z<uintBitsToFloat(nativeDepthBits-min(nativeDepthBits,nativeDepthTolerance)))discard;
+
+    // Keep translucent particles rendered before terrain when they are in front
+    // of this surface; the saved pre-translucent color does not contain them.
+    uint particleDepthBits=floatBitsToUint(texelFetch(ParticleDepthSampler,pixel,0).r);
+    uint solidDepthBits=floatBitsToUint(texelFetch(DepthSampler,pixel,0).r);
+    uint surfaceDepthBits=floatBitsToUint(gl_FragCoord.z);
+    if(particleDepthBits>max(surfaceDepthBits,solidDepthBits)+nativeDepthTolerance)discard;
+
     vec3 p=relativePosition,ray=p-EyeOffset.xyz;
     float eyeLength=length(ray);
     vec3 incident=ray/max(eyeLength,1e-4);

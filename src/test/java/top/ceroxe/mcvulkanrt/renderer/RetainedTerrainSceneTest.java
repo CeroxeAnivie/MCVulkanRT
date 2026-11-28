@@ -1,12 +1,103 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.util.List;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RetainedTerrainSceneTest {
+    @Test void translucentTerrainIsPublishedOnlyToShadowRays()throws Exception{
+        var scene=new RetainedTerrainScene();var source=TerrainAttributePublicationTest.mesh(0,
+                ChunkSectionLayer.TRANSLUCENT);
+        try(var atlas=new AtlasReader()){
+            byte[] rgba={(byte)255,17,3,102};
+            var tile=AtlasTestAccess.stage(atlas,40,1,rgba,rgba,sprite("red_stained_glass"),null).left();
+            var terrain=new TerrainFrame(1,true,List.of(source.section(0,0,0,1)));
+            AtlasTestAccess.selectTerrain(atlas,terrain);
+            var transaction=SceneTransaction.builder(1);
+            assertTrue(atlas.publish(transaction));
+            assertTrue(scene.synchronize(terrain,atlas,transaction));
+            var update=transaction.build().upserts();
+            var material=update.materials().getFirst();var texture=update.textures().getFirst();
+            assertEquals(2,update.instances().getFirst().visibilityMask());
+            assertEquals(18,scene.attributes().getFirst().roles());
+            assertEquals(tile.transmissiveMaterialId(),material.id());
+            assertEquals(material.id(),update.meshes().getFirst().triangleMaterialIds().get(0));
+            assertEquals(MaterialAsset.BlendMode.MASKED,material.blendMode());
+            assertEquals(1.5f,material.indexOfRefraction());
+            assertEquals(1f,material.transmission());
+            assertEquals(texture.id(),material.baseColorTextureId());
+            assertEquals(TextureAsset.ColorSpace.SRGB,texture.colorSpace());
+            byte[] published=new byte[rgba.length];texture.rgba8().get(published);
+            assertArrayEquals(rgba,published);
+            atlas.accepted();assertFalse(atlas.publish(SceneTransaction.builder(2)));
+        }finally{scene.reset();}
+    }
+
+    @Test void vanillaCutoutGlassUsesClearDielectricInsteadOfCoverage()throws Exception{
+        try(var atlas=new AtlasReader()){
+            byte[] rgba={(byte)255,0,0,(byte)255};
+            var tile=AtlasTestAccess.stage(atlas,40,1,rgba,rgba,sprite("glass"),null).left();
+            var mesh=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.CUTOUT);
+            AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1))));
+            var transaction=SceneTransaction.builder(1);assertTrue(atlas.publish(transaction));
+            var update=transaction.build().upserts();var material=update.materials().getFirst();
+            var texture=update.textures().getFirst();
+            assertEquals(tile.transmissiveMaterialId(),MeshConverter.convert(mesh,atlas).triangleMaterialIds().get(0));
+            assertEquals(texture.id(),material.baseColorTextureId());
+            assertEquals(TextureAsset.ColorSpace.SRGB,texture.colorSpace());
+            byte[] actual=new byte[rgba.length];texture.rgba8().get(actual);assertArrayEquals(rgba,actual);
+            assertEquals(1f,material.transmission());
+        }
+    }
+
+    private static Identifier sprite(String name){return Identifier.fromNamespaceAndPath("minecraft","block/"+name);}
+
+    @Test void clearGlassRetiringBeforeItsFirstSampleCanReenterAndPublish()throws Exception{
+        try(var atlas=new AtlasReader()){
+            byte[] rgba={-1,-1,-1,-1};
+            var tile=AtlasTestAccess.stage(atlas,40,1,null,rgba,sprite("glass"),null).left();
+            var mesh=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.CUTOUT);
+            var section=mesh.section(0,0,0,1);
+            AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(section)));
+            AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(2,true,List.of()));
+            assertFalse(atlas.publish(SceneTransaction.builder(1)));
+            atlas.accepted();
+
+            AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(3,true,List.of(section)));
+            AtlasTestAccess.stagePixels(tile,rgba);
+            var transaction=SceneTransaction.builder(2);
+            assertTrue(atlas.publish(transaction));
+            var updates=transaction.build().upserts();
+            assertEquals(updates.textures().getFirst().id(),updates.materials().getFirst().baseColorTextureId());
+        }
+    }
+
+    @Test void transparentGlassTexelsRemainDielectricAndStainedGlassKeepsItsFilterColor()throws Exception{
+        byte[] source={(byte)128,(byte)128,(byte)128,0};
+        byte[] clearExpected={(byte)255,(byte)255,(byte)255,(byte)255};
+        byte[] stainedExpected={(byte)128,(byte)128,(byte)128,(byte)255};
+        for(var sample:List.of(new OpticalSample("glass",clearExpected),
+                new OpticalSample("red_stained_glass",stainedExpected))){
+            try(var atlas=new AtlasReader()){
+                AtlasTestAccess.stage(atlas,80,1,source,source,sprite(sample.name()),null);
+                var mesh=TerrainAttributePublicationTest.quad(ChunkSectionLayer.TRANSLUCENT,
+                        new float[]{-1,-1,0,1,-1,0,1,1,0,-1,1,0},.25f,.5f);
+                AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1))));
+                var transaction=SceneTransaction.builder(1);assertTrue(atlas.publish(transaction));
+                var updates=transaction.build().upserts();var texture=updates.textures().getFirst();
+                byte[] published=new byte[sample.expected().length];texture.rgba8().get(published);
+                assertArrayEquals(sample.expected(),published,sample.name());
+                assertEquals(updates.materials().getFirst().baseColorTextureId(),texture.id());
+            }
+        }
+    }
+
+    private record OpticalSample(String name,byte[] expected){}
+
     @Test void equivalentRecompilesAndCameraOrderKeepGeometryAndInstanceIdentities()throws Exception{
         var scene=new RetainedTerrainScene();var a=TerrainAttributePublicationTest.mesh(0);
         var first=SceneTransaction.builder(1);

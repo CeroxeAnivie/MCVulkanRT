@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.lighting;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -10,12 +11,15 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BeaconBeamOwner;
 import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Chunk events capture initial emission; the block mutation hook handles subsequent state changes. */
 public final class ClientBlockLights {
     private static final BlockLightIndex INDEX = new BlockLightIndex();
     private static final Map<ChunkPos, LevelChunk> chunks = new HashMap<>();
+    private static final Map<ChunkPos, List<BlockEntity>> beaconChunks = new HashMap<>();
     private static final ArrayDeque<Scan> pending = new ArrayDeque<>();
     // scanPending runs on the client thread. replaceSection consumes both arrays synchronously.
     private static final byte[] scanLevels = new byte[4096];
@@ -32,8 +36,8 @@ public final class ClientBlockLights {
     public static int pendingChunks() { return pending.size(); }
     public static void captureBeams(DynamicLightBuffer buffer, BlockLightIndex.SectionRange range) {
         if(range==null) return;
-        for(var chunk:chunks.values()) for(var entity:chunk.getBlockEntities().values()) {
-            if(!(entity instanceof net.minecraft.world.level.block.entity.BeaconBeamOwner owner)) continue;
+        for(var chunk:beaconChunks.values()) for(var entity:chunk) {
+            if(!(entity instanceof BeaconBeamOwner owner)) continue;
             var pos=entity.getBlockPos();
             if(pos.getX()/16.0<range.minX()-1 || pos.getX()/16.0>range.maxX()+1
                     || pos.getZ()/16.0<range.minZ()-1 || pos.getZ()/16.0>range.maxZ()+1) continue;
@@ -44,7 +48,7 @@ public final class ClientBlockLights {
                 int top=bottom+(i==sections.size()-1 ? 2048 : section.getHeight());
                 // Sample long self-lit volumes, clipped to receiver bounds rather than a light-count cap.
                 int low=Math.max(bottom,range.minY()*16), high=Math.min(top,(range.maxY()+1)*16);
-                for(int y=low;y<high;y+=2) buffer.addObserved(entity,pos.getX()+.5,y+.5,pos.getZ()+.5,15,section.getColor(),.25f);
+                for(int y=low;y<high;y+=2) buffer.addKeyedObservation(entity,y,pos.getX()+.5,y+.5,pos.getZ()+.5,15,section.getColor(),.25f);
                 bottom=top;
             }
         }
@@ -54,11 +58,13 @@ public final class ClientBlockLights {
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
             if (level != world) { reset(); world = level; }
             chunks.put(chunk.getPos(), chunk);
+            refreshBeacons(chunk);
             INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
             pending.addLast(new Scan(chunk));
         });
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
             if (level != world || !chunks.remove(chunk.getPos(), chunk)) return;
+            beaconChunks.remove(chunk.getPos());
             INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> reset());
@@ -67,10 +73,20 @@ public final class ClientBlockLights {
 
     public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
         if (level == world) {
+            var chunk=chunks.get(new ChunkPos(position.getX()>>4,position.getZ()>>4));
+            if(chunk!=null)refreshBeacons(chunk);
             refreshEmission(position);
             // Exposing or sealing one face also changes the adjacent medium sources.
             for(var direction:FACES)refreshEmission(position.relative(direction));
         }
+    }
+
+    private static void refreshBeacons(LevelChunk chunk) {
+        var owners=new java.util.ArrayList<BlockEntity>();
+        for(var entity:chunk.getBlockEntities().values())
+            if(entity instanceof BeaconBeamOwner)owners.add(entity);
+        if(owners.isEmpty())beaconChunks.remove(chunk.getPos());
+        else beaconChunks.put(chunk.getPos(),List.copyOf(owners));
     }
 
     private static void refreshEmission(BlockPos position){
@@ -137,5 +153,5 @@ public final class ClientBlockLights {
         }
     }
 
-    public static void reset() { world = null; chunks.clear(); pending.clear(); INDEX.clear(); }
+    public static void reset() { world = null; chunks.clear(); beaconChunks.clear(); pending.clear(); INDEX.clear(); }
 }

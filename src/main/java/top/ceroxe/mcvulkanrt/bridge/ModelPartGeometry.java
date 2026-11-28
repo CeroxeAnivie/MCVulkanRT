@@ -6,16 +6,18 @@ import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import top.ceroxe.mcvulkanrt.lighting.EntityLightStates;
 import top.ceroxe.rt.renderer.api.AffineTransform;
 
 /** Borrow immutable baked cubes; native animation still supplies every current-frame pose. */
 public final class ModelPartGeometry {
-    private record Variant(TextureAtlasSprite sprite,int alpha) {}
+    private record Variant(TextureAtlasSprite sprite,int alpha,FeatureVertices vertices) {}
     private record Key(Object owner,Object part,FeatureGeometry.Material material,int occurrence) {}
-    private record Scope(Object owner,FeatureGeometry.Material material,TextureAtlasSprite sprite) {}
-    private static final Map<ModelPart,Map<Variant,FeatureVertices>> geometry=new WeakHashMap<>();
+    private record Scope(Object owner,FeatureGeometry.Material material,TextureAtlasSprite sprite,VertexConsumer shadowOutput) {}
+    private static final Map<ModelPart,List<Variant>> geometry=new WeakHashMap<>();
     private static final Map<Key,Integer> occurrences=new HashMap<>();
+    private static final float[] transformScratch=new float[12];
     private static Scope scope;
     private static long captures,builds;
     private ModelPartGeometry() {}
@@ -23,31 +25,38 @@ public final class ModelPartGeometry {
     public static long captures(){return captures;}
     public static long builds(){return builds;}
     public static Object begin(ModelFeatureRenderer.Submit<?> node){
+        return beginShadow(node,null);
+    }
+    public static Object beginShadow(ModelFeatureRenderer.Submit<?> node,VertexConsumer shadowOutput){
         Scope previous=scope;
         Object owner=node.state() instanceof EntityRenderState state?EntityLightStates.owner(state):node.model();
         if(owner==null)owner=node.model();
-        scope=new Scope(owner,FeatureGeometry.material(node.renderType()),node.sprite());
+        scope=new Scope(owner,FeatureGeometry.material(node.renderType()),node.sprite(),shadowOutput);
         return previous;
     }
     public static void end(Object previous){scope=(Scope)previous;}
+    /** Only the throwaway vertex output of the CPU shadow supplement can be omitted. */
+    public static boolean shadowOutput(VertexConsumer consumer){return scope!=null&&scope.shadowOutput==consumer;}
     public static boolean capture(ModelPart part,List<ModelPart.Cube> cubes,PoseStack.Pose pose,int color){
         if(scope==null||scope.material==null||!FeatureGeometry.worldFrame()||cubes.isEmpty()||!RigidFeatureCapture.canCapture())return false;
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
         int alpha=color>>>24;
         if(alpha==0)return false;
-        var variants=geometry.computeIfAbsent(part,key->new HashMap<>());
-        var variant=new Variant(scope.sprite,alpha);
-        var vertices=variants.get(variant);
-        if(vertices==null){vertices=decode(cubes,scope.sprite,alpha);variants.put(variant,vertices);builds++;}
-        if(vertices.indices().length==0)return false;
+        var variants=geometry.computeIfAbsent(part,key->new ArrayList<>(1));
+        FeatureVertices vertices=null;
+        for(var variant:variants)if(variant.sprite()==scope.sprite&&variant.alpha()==alpha){vertices=variant.vertices();break;}
+        if(vertices==null){vertices=decode(cubes,scope.sprite,alpha);variants.add(new Variant(scope.sprite,alpha,vertices));builds++;}
+        if(vertices.indexCount()==0)return false;
         var base=new Key(scope.owner,part,scope.material,0);
         int occurrence=occurrences.merge(base,1,Integer::sum)-1;
-        var key=new Key(scope.owner,part,scope.material,occurrence);
+        var key=occurrence==0?base:new Key(scope.owner,part,scope.material,occurrence);
         var m=pose.pose();
-        var transform=new AffineTransform(new float[]{m.m00(),m.m10(),m.m20(),(float)(m.m30()+FeatureGeometry.absoluteCameraX()),
-            m.m01(),m.m11(),m.m21(),(float)(m.m31()+FeatureGeometry.absoluteCameraY()),
-            m.m02(),m.m12(),m.m22(),(float)(m.m32()+FeatureGeometry.absoluteCameraZ())});
+        float[] elements=transformScratch;
+        elements[0]=m.m00();elements[1]=m.m10();elements[2]=m.m20();elements[3]=(float)(m.m30()+FeatureGeometry.absoluteCameraX());
+        elements[4]=m.m01();elements[5]=m.m11();elements[6]=m.m21();elements[7]=(float)(m.m31()+FeatureGeometry.absoluteCameraY());
+        elements[8]=m.m02();elements[9]=m.m12();elements[10]=m.m22();elements[11]=(float)(m.m32()+FeatureGeometry.absoluteCameraZ());
+        var transform=new AffineTransform(elements);
         boolean accepted=FeatureGeometry.add(new FeatureGeometry.Part(scope.material,vertices,2,transform,key));
         if(accepted)captures++;
         return accepted;

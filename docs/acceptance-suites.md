@@ -39,4 +39,4 @@
 
 通用视觉回归继续覆盖纹理动画、顶点 alpha、资源重载首帧、叶片覆盖及多层相关性、动态彩光、月光、原生响应和法线、帧图元及退场、GL 重建与运动。测试通过生产 `LightingFrameCopy` 导入真实共享纹理后读回；CPU 读回只属于验收。
 
-旧 Vulkan 私有 ABI、旧 shader 实现逐字对照及 TLAS mixin hook 测试保存在 `src/api5Reference/test` 和 `src/api5Reference/gametest`，不加入 API 8 编译。通用 TLAS 代际证书的 CPU 测试仍启用。这些归档不代表 API 8 画质验证通过，必须看实际 native 回归结果。
+API 8 的正式路径由 RTRendererAPI 的 NativeLighting 驱动；旧 Vulkan 私有 ABI、API 5 shader 实现和 TLAS mixin hook 归档已删除。当前保留的 `reference/shadow-r4` 与 `reference/shadow-height` 只作为活动合成回归测试的对照输入，不参与运行时渲染。

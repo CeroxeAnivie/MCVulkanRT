@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.bridge.OpticalProfileReload;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
@@ -14,6 +15,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public static final int DEFAULT_RENDER_DISTANCE = 12;
 
     @Override public void onInitializeClient() {
+        OpticalProfileReload.register();
         TerrainBridge.install(new TerrainRenderer());
         // The RT status HUD is user-controlled through a standard rebindable key.
         StatusHud.register();
