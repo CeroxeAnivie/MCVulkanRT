@@ -19,6 +19,7 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 /** One producer task per actual trace; leases cross to GL once, with GPU fences intact. */
 final class NativeLightingDriver implements AutoCloseable {
     private static final long STARTUP_SAMPLE_INTERVAL_NANOS = 250_000_000L;
+    private static final long STARTUP_FRAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final String OPENING_STAGE = "创建原生 RTXPT 会话";
     private enum StartupStage {
         INITIAL("等待原生光照初始化", 0, 8), OPENING(OPENING_STAGE, 8, 15),
@@ -50,6 +51,9 @@ final class NativeLightingDriver implements AutoCloseable {
     private Packet published;
     private volatile boolean asyncClosing;
     private volatile boolean startupComplete;
+    private volatile Future<?> opening;
+    private volatile Throwable openingFailure;
+    private volatile Thread startupSampler;
     private volatile StartupStage startupStage = StartupStage.INITIAL;
     private volatile RtxptRenderers.StartupProgress nativeStartupProgress;
     private final long startupStartedNanos = System.nanoTime();
@@ -74,7 +78,7 @@ final class NativeLightingDriver implements AutoCloseable {
         StartupStage stage=startupStage;
         var progress=nativeStartupProgress;
         String activePso="";
-        if(stage==StartupStage.OPENING&&progress!=null){
+        if(!startupComplete&&progress!=null){
             stage=switch(progress.stage()){
                 case "loading-packaged-shaders" -> StartupStage.SHADERS;
                 case "initializing-device-factory" -> StartupStage.DEVICE;
@@ -101,10 +105,85 @@ final class NativeLightingDriver implements AutoCloseable {
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Unable to sample RTXPT startup progress",failure);
         }
     }
+    private void startStartupSampling(){
+        if(startupSampler==null)startupSampler=Thread.ofVirtual().name("MCVulkanRT-RTXPT-startup-status").start(this::sampleNativeStartup);
+    }
+    private void stopStartupSampling(){
+        var sampler=startupSampler;
+        startupSampler=null;
+        if(sampler!=null)sampler.interrupt();
+        nativeStartupProgress=null;
+    }
     private void startupStage(StartupStage stage){
         if(stage==startupStage)return;
         startupStage=stage;
         top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("RTXPT_STARTUP: stage={}",stage.label);
+    }
+    synchronized void warmup(NativeLightingPlan initialPlan){
+        live();
+        if(opening!=null||renderer!=null)return;
+        opening=owner.submit(()->{
+            if(asyncClosing)return null;
+            startStartupSampling();
+            try{
+                openRenderer(initialPlan);
+                startupStage(StartupStage.PSO);
+                submitWarmupFrame(initialPlan);
+                startupStage(StartupStage.UPLOAD);
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("RTXPT_STARTUP_WARMUP_COMPLETE: width={}, height={}, nativeFrameSubmitted=true, leaseReturned=true",
+                        initialPlan.width(),initialPlan.height());
+            }
+            catch(RuntimeException|LinkageError failure){
+                openingFailure=failure;
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("RTXPT_STARTUP_FAILED: stage={}, action=world-frame-will-report-failure",
+                        startupStage.label,failure);
+                throw failure;
+            }finally{stopStartupSampling();}
+            return null;
+        });
+    }
+    private void openRenderer(NativeLightingPlan requested){
+        if(renderer!=null)return;
+        if(openingFailure!=null)throw new IllegalStateException("RTXPT startup warmup failed",openingFailure);
+        startupStage(StartupStage.OPENING);
+        try{
+            renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);
+            startupStage(StartupStage.CONFIGURE);
+            lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
+            sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
+            lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
+            plan=requested;
+            if(slowFrames!=null)slowFrames.initialize(renderer);
+        }catch(RuntimeException|LinkageError failure){
+            openingFailure=failure;
+            throw failure;
+        }
+    }
+    private void submitWarmupFrame(NativeLightingPlan requested){
+        var neutralResponse=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);
+        lighting.publishLightingAttributes(new NativeLightingPublication(1,List.of(),List.of(),null,null,neutralResponse));
+        var frame=RenderFrameRequest.builder(1,requested.width(),requested.height(),
+                CameraState.lookAt(0,0,4,0,0,0).build())
+                .environment(EnvironmentState.neutral()).build();
+        long deadline=System.nanoTime()+STARTUP_FRAME_TIMEOUT_NANOS;
+        while(true){
+            if(asyncClosing)throw new CancellationException("Client shutdown stopped RTXPT startup warmup");
+            var attempt=renderer.trySubmit(frame);
+            if(attempt instanceof Renderer.FrameSubmitted)break;
+            pause(deadline);
+        }
+        while(true){
+            if(asyncClosing)throw new CancellationException("Client shutdown stopped RTXPT startup frame acquisition");
+            var output=lighting.acquireLightingFrame();
+            if(output.isPresent()){
+                try(var lease=output.orElseThrow()){
+                    if(lease.frame().sequence()!=frame.sequence())
+                        throw new IllegalStateException("RTXPT startup frame sequence mismatch");
+                    return;
+                }
+            }
+            pause(deadline);
+        }
     }
     void apply(SceneTransaction transaction){live();pending.add(transaction);}
     Future<Packet> prepare(RenderFrameRequest request,NativeLightingPlan requested,
@@ -117,18 +196,9 @@ final class NativeLightingDriver implements AutoCloseable {
         current=owner.submit(()->{
             if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
             long started=ComponentTiming.start();
-            if(renderer==null){
-                startupStage(StartupStage.OPENING);
-                // The owner is inside native startup; polling must not wait on DLL loading on the render thread.
-                var sampler=Thread.ofVirtual().name("MCVulkanRT-RTXPT-startup-status").start(this::sampleNativeStartup);
-                try{renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);}
-                finally{sampler.interrupt();}
-                startupStage(StartupStage.CONFIGURE);
-                lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
-                sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
-                lighting.lightingReconstruction(NativeLightingReconstruction.NONE);plan=requested;
-                if(slowFrames!=null)slowFrames.initialize(renderer);
-            } else if(!requested.equals(plan)){lighting.nativeLightingPlan(requested);plan=requested;}
+            if(!startupComplete)startStartupSampling();
+            if(renderer==null)openRenderer(requested);
+            else if(!requested.equals(plan)){lighting.nativeLightingPlan(requested);plan=requested;}
             if(!startupComplete)startupStage(StartupStage.UPLOAD);
             SceneTransaction combined=null;
             // Terrain emits at most one transaction per submitted frame. Apply earlier
@@ -185,6 +255,7 @@ final class NativeLightingDriver implements AutoCloseable {
                         if(!startupComplete){
                             startupStage(StartupStage.PRESENT);
                             startupComplete=true;
+                            stopStartupSampling();
                         }
                         ComponentTiming.end("api.traceAcquire",completionStarted);
                         boolean discard;

@@ -16,7 +16,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
 
     @Override public void onInitializeClient() {
         OpticalProfileReload.register();
-        TerrainBridge.install(new TerrainRenderer());
+        var terrainRenderer=new TerrainRenderer();
+        TerrainBridge.install(terrainRenderer);
         // The RT status HUD is user-controlled through a standard rebindable key.
         StatusHud.register();
         // Requested startup default; the player can still change it in video settings.
@@ -24,6 +25,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
             client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
             LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}",
                     DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
+            var window=client.getWindow();
+            terrainRenderer.warmup(window.getWidth(),window.getHeight());
         });
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());

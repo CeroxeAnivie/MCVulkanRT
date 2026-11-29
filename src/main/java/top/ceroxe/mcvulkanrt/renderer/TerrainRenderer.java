@@ -60,6 +60,17 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L<<20,256L<<20,1280L<<20)).build();
     }
 
+    public void warmup(int framebufferWidth,int framebufferHeight){
+        if(Boolean.getBoolean("mcvulkanrt.disabled")||framebufferWidth<=0||framebufferHeight<=0)return;
+        if(driver==null)driver=new NativeLightingDriver(runtimeCacheRoot);
+        int width=ShadowSampling.extent(framebufferWidth),height=ShadowSampling.extent(framebufferHeight);
+        var environment=EnvironmentState.neutral();
+        var plan=directPlan(width,height,environment,null,0,true,true,ShadowPresenter.LIGHTING_ENCODING);
+        sequence=Math.max(sequence,1);
+        attributeGeneration=Math.max(attributeGeneration,1);
+        driver.warmup(plan);
+    }
+
     @Override public void prepare(TerrainFrame terrain,CameraFrame camera){
         if(Boolean.getBoolean("mcvulkanrt.disableEarlyRtSubmit"))return;
         if(!readyForFrame(terrain,camera,0)||pending!=null)return;

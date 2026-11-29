@@ -118,8 +118,9 @@ public final class TerrainBridge {
         opaqueReached=true;
         var client = Minecraft.getInstance();
         if (client.level != world) {
+            boolean replacingExistingWorld=world!=null;
             world = client.level; frame = null; tookOver=false; missedStreak=0;
-            if (sink != null) sink.close();
+            if (replacingExistingWorld&&sink != null) sink.close();
         }
         if (sink == null) return;
         if (resourceReloading) { RenderStatus.waiting("等待资源与区块同步"); return; }
