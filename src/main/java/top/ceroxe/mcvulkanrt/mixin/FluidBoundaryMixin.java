@@ -4,10 +4,10 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.renderer.block.FluidRenderer;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -18,11 +18,16 @@ import top.ceroxe.mcvulkanrt.bridge.*;
 abstract class FluidBoundaryMixin {
     @Inject(method="tesselate",at=@At("HEAD"))
     private void fluid(BlockAndTintGetter level,BlockPos pos,FluidRenderer.Output output,BlockState block,FluidState fluid,CallbackInfo ci){
-        var capture=LiquidBoundaryCapture.fluid();capture.profile=LiquidOptics.at(fluid,level,pos);capture.flowX=capture.flowZ=capture.topInset=0;capture.blockY=pos.getY()&15;
+        var capture=LiquidBoundaryCapture.fluid();
+        capture.rasterOnly=fluid.is(FluidTags.WATER);
+        capture.profile=capture.rasterOnly?null:LiquidOptics.profile(fluid);
+        capture.flowX=capture.flowZ=capture.topInset=0;capture.blockY=pos.getY()&15;
     }
     @Redirect(method="tesselate",at=@At(value="INVOKE",target="Lnet/minecraft/world/level/material/FluidState;getFlow(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/Vec3;"))
     private net.minecraft.world.phys.Vec3 flow(FluidState fluid,net.minecraft.world.level.BlockGetter level,BlockPos pos){
-        var flow=fluid.getFlow(level,pos);var capture=LiquidBoundaryCapture.fluid();capture.flowX=(float)flow.x;capture.flowZ=(float)flow.z;return flow;
+        var flow=fluid.getFlow(level,pos);var capture=LiquidBoundaryCapture.fluid();
+        if(capture.profile!=null){capture.flowX=(float)flow.x;capture.flowZ=(float)flow.z;}
+        return flow;
     }
     // Capture the outward face once. Vanilla may emit its reverse a second time for drawing.
     @Inject(method="addFace",at=@At("HEAD"))
@@ -30,7 +35,13 @@ abstract class FluidBoundaryMixin {
             float x1,float y1,float z1,float u1,float v1,float x2,float y2,float z2,float u2,float v2,
             float x3,float y3,float z3,float u3,float v3,int color,int light,boolean back,CallbackInfo ci){
         var capture=LiquidBoundaryCapture.fluid();
-        if(capture.profile!=null&&capture.profile.emissive()&&builder instanceof com.mojang.blaze3d.vertex.BufferBuilder buffer){
+        if(capture.rasterOnly){
+            if(builder instanceof com.mojang.blaze3d.vertex.BufferBuilder buffer)
+                ((TerrainSurfaceFlags.Writer)buffer).mcvulkanrt$rasterOnlyQuads(((BufferBuilderAccess)buffer).mcvulkanrt$vertices()/4,back?2:1);
+            return;
+        }
+        if(capture.profile==null)return;
+        if(capture.profile.emissive()&&builder instanceof com.mojang.blaze3d.vertex.BufferBuilder buffer){
             ((TerrainSurfaceFlags.Writer)buffer).mcvulkanrt$emissiveVertices(((BufferBuilderAccess)buffer).mcvulkanrt$vertices(),back?8:4);
         }
         float normalY=(z1-z0)*(x2-x0)-(x1-x0)*(z2-z0);

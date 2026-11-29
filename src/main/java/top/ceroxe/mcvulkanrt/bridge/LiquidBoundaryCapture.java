@@ -9,6 +9,7 @@ public final class LiquidBoundaryCapture {
     private static final int MAX_RETAINED_FLOATS=128*1024;
     public static final class FluidCapture {
         public LiquidOptics.Profile profile;public float flowX,flowZ,blockY,topInset;
+        public boolean rasterOnly;
     }
     private static final ThreadLocal<FluidCapture> FLUID=ThreadLocal.withInitial(FluidCapture::new);
     public static FluidCapture fluid(){return FLUID.get();}
@@ -55,7 +56,7 @@ public final class LiquidBoundaryCapture {
         data[size++]=u;data[size++]=v;data[size++]=Float.intBitsToFloat(rgba);data[size++]=Float.intBitsToFloat(light);
         data[size++]=p.medium().indexOfRefraction();data[size++]=p.emissive()?1:0;
         data[size++]=p.emissive()?flowX:p.roughness();data[size++]=p.emissive()?flowZ:(float)Math.sqrt(flowX*flowX+flowZ*flowZ);
-        // Raster-only offsets open a volume at flowing columns and the waterline.
+        // Raster-only offsets open a volume at flowing columns and fluid boundaries.
         // Undo them only in the integration geometry, preserving native surface pixels.
         data[size++]=snapX!=0?(float)Math.rint(x):x;
         data[size++]=y<=blockY+.002f?blockY:y+topInset;

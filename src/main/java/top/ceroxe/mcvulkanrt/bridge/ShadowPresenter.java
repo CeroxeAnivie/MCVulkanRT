@@ -160,7 +160,8 @@ public final class ShadowPresenter implements AutoCloseable {
         }
         if(hasDielectric&&dielectric==null){
             dielectric=RenderSystem.getDevice().createTexture(()->"MCVulkanRT dielectric radiance",
-                GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA32_FLOAT,frame.width(),frame.height(),1,1);
+                GpuTexture.USAGE_COPY_SRC|GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,
+                GpuFormat.RGBA32_FLOAT,frame.width(),frame.height(),1,1);
             dielectricView=RenderSystem.getDevice().createTextureView(dielectric);
         }
         boolean copyRefinement=hasDielectric&&hasRefinement&&currentCamera!=null

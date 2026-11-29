@@ -74,7 +74,6 @@
     "FluidBoundaryMixin",
     "LiquidFogMixin",
     "LiquidPassMixin",
-    "LiquidOverlayMixin",
     "StagedBufferReuseMixin"
   ],
   "injectors": {

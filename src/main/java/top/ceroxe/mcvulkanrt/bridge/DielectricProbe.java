@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -39,11 +40,11 @@ final class DielectricProbe {
     private static long lastMotionCamera = Long.MIN_VALUE;
     private static int motionFrames;
     private static int poseFrames;
+    private static double[] motionTarget;
     private static boolean recorded;
     private static Completion completion;
 
-    record Completion(long sequence, boolean readbackOk, Float coverage, float[] finalRgba, LiquidTransfer liquid) {}
-    record LiquidTransfer(int pixels, int attenuated, int mismatched, double maxError) {}
+    record Completion(long sequence, boolean readbackOk, Float coverage, float[] finalRgba, float[] trackedRgba) {}
 
     private record Motion(double x, double y, double z, long firstSequence, int count) {
         static Motion fromEnvironment() {
@@ -65,6 +66,10 @@ final class DielectricProbe {
         }
 
         Config project(CameraFrame camera) {
+            return project(camera, x, y, z);
+        }
+
+        Config project(CameraFrame camera, double x, double y, double z) {
             var view = matrix(camera.cameraToWorld()).invert().transform(new Vector4d(x, y, z, 1));
             var clip = matrix(camera.projection()).transform(view);
             double u = .5 + .5 * clip.x / clip.w, v = .5 - .5 * clip.y / clip.w;
@@ -111,14 +116,15 @@ final class DielectricProbe {
     private final CameraFrame camera;
     private final String phase;
     private final Pixel signalPixel, nativePixel;
+    private final Config trackedUv;
     private final int nativeGlY;
     private final Path stageOutput;
     private boolean resolvedPass;
-    private boolean submergedPass;
-    private LiquidTransfer liquidTransfer;
-    private boolean readbackOk = true;
+
+        private boolean readbackOk = true;
     private Float coverage;
     private float[] finalRgba;
+    private float[] trackedRgba;
 
     static DielectricProbe start(long sequence, long sceneRevision, CameraFrame camera, GpuTextureView signal, GpuTextureView refinement) {
         if (MOTION != null) return motion(sequence, sceneRevision, camera, signal, refinement);
@@ -131,6 +137,8 @@ final class DielectricProbe {
         motionPhase = phase;
         poseFrames = 0;
     }
+    static void motionTarget(double x, double y, double z) { motionTarget = new double[]{x, y, z}; }
+    static void clearMotionTarget() { motionTarget = null; }
     static int motionFrames() { return motionFrames; }
 
     static DielectricProbe missingSignal(CameraFrame camera) {
@@ -140,7 +148,8 @@ final class DielectricProbe {
     private static DielectricProbe motion(long sequence, long sceneRevision, CameraFrame camera, GpuTextureView signal, GpuTextureView refinement) {
         if (motionPhase == null || camera == null || lastMotionCamera == camera.sequence || poseFrames >= MAX_READBACKS_PER_POSE)
             return null;
-        var uv = MOTION.project(camera);
+        var uv = motionTarget == null ? MOTION.project(camera)
+                : MOTION.project(camera, motionTarget[0], motionTarget[1], motionTarget[2]);
         if (uv == null) return null;
         lastMotionCamera = camera.sequence;
         return new DielectricProbe(sequence, sceneRevision, camera, signal, refinement, uv, motionPhase);
@@ -156,7 +165,8 @@ final class DielectricProbe {
         this.sequence = sequence;
         this.camera = camera;
         this.phase = phase;
-        stageOutput = STAGE_OUTPUT != null && phase.equals(STAGE_PHASE) && poseFrames == 0
+        this.trackedUv = uv;
+        stageOutput = STAGE_OUTPUT != null && phase.equals(STAGE_PHASE) && (MOTION != null || poseFrames == 0)
                 ? Path.of(STAGE_OUTPUT).resolve(Long.toUnsignedString(sequence)) : null;
         nativePixel = Pixel.fromUv(uv, camera.width, camera.height);
         nativeGlY = camera.height - 1 - nativePixel.y;
@@ -236,58 +246,12 @@ final class DielectricProbe {
         framebuffer("interface-after", layer, target, coverage);
     }
 
-    void submerged(RenderTarget target, boolean after, boolean fallback) {
-        submergedPass |= after;
-        framebuffer(after ? "submerged-after" : "submerged-before", fallback ? "main+legacy-fallback" : "main", target, null);
-    }
-
-    void liquidTransfer(RenderTarget target, GpuTexture opaque, GpuTexture optical, GpuTexture lightmap,
-                        int lightIndex, float scale, float red, float green, float blue) {
-        capture("liquid-transfer", () -> {
-            float[] source = {red, green, blue};
-            float[] light = lightIndex < 0 ? new float[]{1,1,1} :
-                    read(lightmap, lightIndex % 16, lightIndex / 16, 1, 1, GL11.GL_RGBA, 4);
-            for (int c = 0; c < 3; c++) source[c] = (float) Math.pow(Math.max(0, source[c] * light[c]), 2.2);
-            int pixels = 0, attenuated = 0, mismatched = 0;
-            double maxError = 0;
-            // Include the tracked point and neighboring screen regions, not just one
-            // texel or an average that can hide holes beside fine cutout geometry.
-            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-                int w = Math.min(17, target.width), h = Math.min(17, target.height);
-                int x = Math.clamp(nativePixel.x + dx * target.width / 8 - w / 2, 0, target.width - w);
-                int y = Math.clamp(nativeGlY + dy * target.height / 8 - h / 2, 0, target.height - h);
-                float[] before = read(opaque, x, y, w, h, GL11.GL_RGBA, 4);
-                float[] extinction = read(optical, x, y, w, h, GL11.GL_RGBA, 4);
-                float[] after = read(target.getColorTexture(), x, y, w, h, GL11.GL_RGBA, 4);
-                for (int i = 0; i < before.length; i += 4) {
-                    boolean water = Math.max(extinction[i], Math.max(extinction[i+1], extinction[i+2])) >= 1e-5f;
-                    double error = 0;
-                    for (int c = 0; c < 3; c++) {
-                        double expected = before[i+c];
-                        if (water) {
-                            double t = Math.exp(-Math.min(Math.max(0, extinction[i+c]) * scale, 80));
-                            expected = Math.pow(Math.pow(expected, 2.2) * t + source[c] * (1 - t), 1 / 2.2);
-                        }
-                        error = Math.max(error, Math.abs(after[i+c] - Math.clamp(expected, 0, 1)));
-                    }
-                    if (water) attenuated++;
-                    if (!(error <= 2.0 / 255)) mismatched++;
-                    maxError = Math.max(maxError, error);
-                    pixels++;
-                }
-            }
-            liquidTransfer = new LiquidTransfer(pixels, attenuated, mismatched, maxError);
-            MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=liquid-transfer sequence={} cameraSequence={} phase={} {}",
-                    sequence, camera.sequence, phase, liquidTransfer);
-        });
-    }
-
     void finish(RenderTarget target) {
         image("09-world-final", target.getColorTexture());
         framebuffer("world-final", "main", target, null);
-        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=complete sequence={} cameraSequence={} phase={} interfacePass={} submergedPass={} readbackOk={}",
-                sequence, camera.sequence, phase, resolvedPass, submergedPass, readbackOk);
-        completion = new Completion(sequence, readbackOk, coverage, finalRgba, liquidTransfer);
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=complete sequence={} cameraSequence={} phase={} interfacePass={} readbackOk={}",
+                sequence, camera.sequence, phase, resolvedPass, readbackOk);
+        completion = new Completion(sequence, readbackOk, coverage, finalRgba, trackedRgba);
         if (MOTION != null) { motionFrames++; poseFrames++; }
     }
 
@@ -355,7 +319,10 @@ final class DielectricProbe {
                 throw new IllegalStateException("target extent " + target.width + "x" + target.height + " differs from camera");
             int x = nativePixel.x;
             float[] color = read(target.getColorTexture(), x, nativeGlY, 1, 1, GL11.GL_RGBA, 4);
-            if (stage.equals("world-final")) finalRgba = color;
+            if (stage.equals("world-final")) {
+                finalRgba = color;
+                if (MOTION != null) trackedRgba = trackedColor(target.getColorTexture());
+            }
             GpuTexture depth = target.getDepthTexture();
             Float reverseDepth = depth == null ? null : read(depth, x, nativeGlY, 1, 1, GL11.GL_DEPTH_COMPONENT, 1)[0];
             Float covered = coverage == null ? null : read(coverage.texture(), x, nativeGlY, 1, 1, GL11.GL_RED, 1)[0];
@@ -364,6 +331,24 @@ final class DielectricProbe {
                     + "framebufferRgba={} reverseDepth={} coverage={}", stage, sequence, camera.sequence, layer, nativePixel,
                     Arrays.toString(color), reverseDepth, covered);
         });
+    }
+
+    private float[] trackedColor(GpuTexture color) {
+        double x = Math.clamp(trackedUv.u * camera.width - 0.5, 0, camera.width - 1);
+        double y = Math.clamp((1 - trackedUv.v) * camera.height - 0.5, 0, camera.height - 1);
+        int left = (int)x, bottom = (int)y;
+        int columns = Math.min(2, camera.width - left), rows = Math.min(2, camera.height - bottom);
+        float[] taps = read(color, left, bottom, columns, rows, GL11.GL_RGBA, 4);
+        float[] result = new float[4];
+        for (int row = 0; row < rows; row++) for (int column = 0; column < columns; column++) {
+            double weight = (column == 0 ? 1 - (x - left) : x - left)
+                    * (row == 0 ? 1 - (y - bottom) : y - bottom);
+            for (int channel = 0; channel < 4; channel++)
+                result[channel] += (float)(weight * taps[(row * columns + column) * 4 + channel]);
+        }
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=tracked-color sequence={} phase={} uv={},{} rgba={}",
+                sequence, phase, trackedUv.u, trackedUv.v, Arrays.toString(result));
+        return result;
     }
 
     private void capture(String stage, Runnable operation) {

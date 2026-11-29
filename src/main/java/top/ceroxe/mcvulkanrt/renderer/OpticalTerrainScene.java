@@ -8,6 +8,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
@@ -72,8 +75,30 @@ final class OpticalTerrainScene {
         long material=material(source,transaction);boolean fresh=node==null;
         if(fresh)node=new Node(MESH_BASE+nextMesh++,INSTANCE_BASE+nextInstance++);
         node.source=source;
-        var medium=source.medium();var mesh=MeshAsset.builder(node.mesh,source.positions(),source.indices(),
-                materialIdsForTriangles(material,source.triangleCount())).build();
+        var medium=source.medium();
+        var positions=source.positions();
+        var meshBuilder=MeshAsset.builder(node.mesh,positions,source.indices(),
+                materialIdsForTriangles(material,source.triangleCount()));
+        var mesh=meshBuilder.build();
+        if(!mesh.isClosedManifold()){
+            String dumpPath=System.getProperty("mcvulkanrt.invalidMediumDump");
+            if(dumpPath!=null&&!dumpPath.isBlank())try{
+                var dump=new StringBuilder(mesh.vertexCount()*48+mesh.triangleCount()*24);
+                dump.append("o ").append(source.profileId()).append('_').append(section.x()).append('_')
+                        .append(section.y()).append('_').append(section.z()).append('\n');
+                var indices=source.indices();
+                for(int vertex=0;vertex<positions.length;vertex+=3)dump.append("v ").append(positions[vertex]).append(' ')
+                        .append(positions[vertex+1]).append(' ').append(positions[vertex+2]).append('\n');
+                for(int index=0;index<indices.length;index+=3)dump.append("f ").append(indices[index]+1).append(' ')
+                        .append(indices[index+1]+1).append(' ').append(indices[index+2]+1).append('\n');
+                Files.writeString(Path.of(dumpPath),dump,StandardCharsets.UTF_8);
+            }catch(java.io.IOException failure){
+                throw new IllegalStateException("Could not dump invalid optical medium mesh to "+dumpPath,failure);
+            }
+            throw new IllegalArgumentException("Optical medium mesh is not a closed outward-wound manifold: profile="
+                    +source.profileId()+", section=("+section.x()+","+section.y()+","+section.z()+"), vertices="
+                    +mesh.vertexCount()+", triangles="+mesh.triangleCount()+", dump="+dumpPath);
+        }
         transaction.upsert(mesh);
         var transform=new AffineTransform(new float[]{1,0,0,section.x(),0,1,0,section.y(),0,0,1,section.z()});
         // Retained raster surfaces already own straight-line colored shadows. The closed

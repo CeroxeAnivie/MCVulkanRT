@@ -44,7 +44,6 @@ class OpticalProfileReloadTest {
         write("high", BLOCKS + "packed_ice.json", CUBE.replace("1.4", "1.8"));
         write("high", PRESETS + "glass.json", CLEAR);
         write("high", PRESETS + "stained_glass/" + DyeColor.RED.getName() + ".json", CLEAR);
-        write("high", PRESETS + "water.json", CLEAR);
         try (var manager = resources("low", "high")) {
             var snapshot = OpticalProfileReload.read(manager);
             var packed = snapshot.forBlock(Blocks.PACKED_ICE.defaultBlockState());
@@ -58,8 +57,6 @@ class OpticalProfileReloadTest {
             assertEquals("stained_glass:red", stained.id());
             assertSame(stained, snapshot.forBlock(Blocks.STAINED_GLASS_PANE.red().defaultBlockState()));
             assertSame(OpticalBlockMaterials.ICE, snapshot.forBlock(Blocks.ICE.defaultBlockState()));
-            assertEquals("water", snapshot.water().id());
-            assertEquals(glass.medium(), snapshot.water().medium());
         }
     }
 

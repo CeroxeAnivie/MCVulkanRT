@@ -17,9 +17,12 @@ abstract class TerrainNormalMeshMixin implements TerrainVertexFrames.Mesh,top.ce
     @Unique private java.util.BitSet mcvulkanrt$emissive;
     @Override public void mcvulkanrt$emissiveVertices(java.util.BitSet value){mcvulkanrt$emissive=value;}
     @Override public java.util.BitSet mcvulkanrt$takeEmissiveVertices(){var value=mcvulkanrt$emissive;mcvulkanrt$emissive=null;return value;}
+    @Unique private java.util.BitSet mcvulkanrt$rasterOnly;
+    @Override public void mcvulkanrt$rasterOnlyQuads(java.util.BitSet value){mcvulkanrt$rasterOnly=value;}
+    @Override public java.util.BitSet mcvulkanrt$takeRasterOnlyQuads(){var value=mcvulkanrt$rasterOnly;mcvulkanrt$rasterOnly=null;return value;}
     @Unique private TerrainVertexFrames.Capture mcvulkanrt$normals;
     public void mcvulkanrt$normals(TerrainVertexFrames.Capture value){mcvulkanrt$normals=value;}
     public TerrainVertexFrames.Capture mcvulkanrt$takeNormals(){var value=mcvulkanrt$normals;mcvulkanrt$normals=null;return value;}
     @Inject(method="close",at=@At("HEAD"))
-    private void release(CallbackInfo ci){mcvulkanrt$normals=null;mcvulkanrt$emissive=null;mcvulkanrt$roughness=null;}
+    private void release(CallbackInfo ci){mcvulkanrt$normals=null;mcvulkanrt$emissive=null;mcvulkanrt$rasterOnly=null;mcvulkanrt$roughness=null;}
 }

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.IntBuffer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
@@ -12,7 +13,6 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.IronBarsBlock;
-import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -150,54 +150,6 @@ class OpticalMediumMeshTest {
         assertEquals(10, signedVolume(mesh), 2e-4);
     }
 
-    @Test void glassAndWaterKeepOppositelyWoundBoundaries() {
-        var glass = Blocks.GLASS.defaultBlockState();
-        var water = Blocks.WATER.defaultBlockState();
-        for (int x : new int[]{5, 15}) {
-            var blocks = Map.of(p(x, 5, 5), glass, p(x + 1, 5, 5), water);
-            var left = medium(capture(blocks, 0), "glass");
-            var right = medium(capture(blocks, x == 15 ? 1 : 0), "water");
-
-            assertClosedVolume(left, 1);
-            assertTrue(asAsset(right).isClosedManifold());
-            assertTrue(signedVolume(right) > 0);
-            assertEquals(1, planeAreaX(left, x + 1), 1e-7);
-            assertTrue(planeAreaX(right, x == 15 ? 0 : x + 1) < 0);
-        }
-    }
-
-    @Test void waterloggedPaneClipsWaterAndRetainsTheGlassThickness() {
-        var pane = Blocks.GLASS_PANE.defaultBlockState().setValue(IronBarsBlock.WEST, true)
-                .setValue(IronBarsBlock.EAST, true).setValue(IronBarsBlock.WATERLOGGED, true);
-        var water = Blocks.WATER.defaultBlockState();
-        var blocks = Map.of(p(5, 15, 5), pane, p(5, 16, 5), water, p(6, 15, 5), water, p(6, 16, 5), water);
-        var meshes = capture(blocks, 0);
-
-        assertEquals(2, meshes.size());
-        assertClosedVolume(medium(meshes, "glass"), 2 / 16.0);
-        var wet = medium(meshes, "water");
-        assertClosedVolume(wet, 2 - 2 / 16.0);
-        // Only the pane's footprint separates water at the shared face.
-        assertEquals(-2 / 16.0, planeAreaX(wet, 6), 1e-7);
-        assertTrue(planeTriangles(wet, 1, 16) > 0);
-    }
-
-    @Test void waterloggedPaneAndFlowingWaterJoinAcrossASectionBoundary() {
-        var pane = Blocks.GLASS_PANE.defaultBlockState().setValue(IronBarsBlock.WEST, true)
-                .setValue(IronBarsBlock.EAST, true).setValue(IronBarsBlock.WATERLOGGED, true);
-        var flowing = Blocks.WATER.defaultBlockState().setValue(LiquidBlock.LEVEL, 4);
-        var blocks = Map.of(p(15, 2, 3), pane, p(16, 2, 3), flowing);
-        var left = medium(capture(blocks, 0), "water");
-        var right = medium(capture(blocks, 1), "water");
-
-        assertTrue(asAsset(left).isClosedManifold());
-        assertTrue(asAsset(right).isClosedManifold());
-        assertEquals(4, planeTriangles(left, 0, 16));
-        assertEquals(2, planeTriangles(right, 0, 0));
-        assertEquals(maxAtX(left, 16), maxAtX(right, 0));
-        assertEquals(planeAreaX(right, 0) * (-7 / 8.0), planeAreaX(left, 16), 1e-6);
-    }
-
     @Test void stainedBlockAndPaneShareAnAbsorbingProfile() {
         var redGlass = Blocks.STAINED_GLASS.red().defaultBlockState();
         var redPane = Blocks.STAINED_GLASS_PANE.red().defaultBlockState()
@@ -211,87 +163,13 @@ class OpticalMediumMeshTest {
         assertClosedVolume(mesh, 1 + 2 / 16.0);
     }
 
-    @Test void waterSlopesWithIdenticalCrossSectionCaps() {
-        var water = Blocks.WATER.defaultBlockState();
-        var flowing = water.setValue(LiquidBlock.LEVEL, 4);
-        var blocks = Map.of(p(15, 2, 3), water, p(16, 2, 3), flowing, p(17, 2, 3), flowing);
-        var left = only(capture(blocks, 0));
-        var right = only(capture(blocks, 1));
-
-        assertEquals("water", left.profileId());
-        assertTrue(asAsset(left).isClosedManifold());
-        assertTrue(asAsset(right).isClosedManifold());
-        assertEquals(2, planeTriangles(left, 0, 16));
-        assertEquals(2, planeTriangles(right, 0, 0));
-        assertEquals(0, planeTriangles(left, left.interfaceIndexView(), 0, 16));
-        assertEquals(0, planeTriangles(right, right.interfaceIndexView(), 0, 0));
-        assertEquals(0, planeTriangles(right, 0, 1));
-        assertEquals(maxAtX(left, 16), maxAtX(right, 0));
-        assertTrue(maxAtX(right, 2) < maxAtX(right, 0));
-    }
-
-    @Test void opaqueSeabedContactsDoNotCompositeButExposedWaterDoes() {
-        var water = Blocks.WATER.defaultBlockState();
-        var stone = Blocks.STONE.defaultBlockState();
-        var mesh = only(capture(Map.of(p(5, 2, 5), water, p(4, 2, 5), stone, p(5, 1, 5), stone), 0));
-
-        assertTrue(asAsset(mesh).isClosedManifold());
-        assertEquals(2, planeTriangles(mesh, 0, 5));
-        assertEquals(2, planeTriangles(mesh, 1, 2));
-        assertEquals(0, planeTriangles(mesh, mesh.interfaceIndexView(), 0, 5));
-        assertEquals(0, planeTriangles(mesh, mesh.interfaceIndexView(), 1, 2));
-        assertEquals(2, planeTriangles(mesh, mesh.interfaceIndexView(), 0, 6));
-        assertEquals(8, mesh.interfaceTriangleCount());
-    }
-
-    @Test void slabHidesOnlyACompletelyCoveredWaterFace() {
-        var water = Blocks.WATER.defaultBlockState();
-        var shallow = water.setValue(LiquidBlock.LEVEL, 7);
-        var slab = Blocks.STONE_SLAB.defaultBlockState();
-        var source = only(capture(Map.of(p(5, 2, 5), water, p(4, 2, 5), slab), 0));
-        var flow = only(capture(Map.of(p(5, 2, 5), shallow, p(4, 2, 5), slab), 0));
-
-        assertEquals(2, planeTriangles(source, source.interfaceIndexView(), 0, 5));
-        assertTrue(asAsset(flow).isClosedManifold());
-        assertEquals(2, planeTriangles(flow, 0, 5));
-        assertEquals(0, planeTriangles(flow, flow.interfaceIndexView(), 0, 5));
-    }
-
-    @Test void splittingAPinchedWaterEdgeDoesNotExposeItsSeabedContacts() {
-        var water = Blocks.WATER.defaultBlockState();
-        var stone = Blocks.STONE.defaultBlockState();
-        Map<BlockPos, BlockState> blocks = new HashMap<>();
-        for (int x = 5; x <= 6; x++) {
-            for (int z = 5; z <= 6; z++) {
-                blocks.put(p(x, 5, z), water);
-                blocks.put(p(x, 6, z), x == z ? water : stone);
-                blocks.put(p(x, 7, z), water);
-            }
-        }
-        var mesh = only(capture(blocks, 0));
-        assertTrue(asAsset(mesh).isClosedManifold());
-        assertTrue(referencesPinchMidpoint(mesh, mesh.indexView()));
-        assertFalse(referencesPinchMidpoint(mesh, mesh.interfaceIndexView()));
-    }
-
-    private static boolean referencesPinchMidpoint(OpticalMediumMesh mesh, IntBuffer indices) {
-        var p = mesh.positionView();
-        while (indices.hasRemaining()) {
-            int i = indices.get() * 3;
-            if (Math.abs(p.get(i) - 6) < 1e-4 && p.get(i + 1) == 6.5f && Math.abs(p.get(i + 2) - 6) < 1e-4)
-                return true;
-        }
-        return false;
-    }
-
-    @Test void varyingWaterHeightsRemainOneClosedMesh() {
-        var source = Blocks.WATER.defaultBlockState();
-        var flowing = source.setValue(LiquidBlock.LEVEL, 4);
-        var blocks = Map.of(p(5, 2, 5), source, p(6, 2, 5), flowing, p(5, 2, 6), flowing);
-        var mesh = only(capture(blocks, 0));
-        assertTrue(asAsset(mesh).isClosedManifold());
-        assertTrue(mesh.contains(5.25f, 2.01f, 5.25f));
-        assertFalse(mesh.contains(5.25f, 2.99f, 5.25f));
+    @Test void waterUsesNativeGeometryAndWaterloggedPaneKeepsItsSolidOptics() {
+        var dry = Blocks.GLASS_PANE.defaultBlockState().setValue(IronBarsBlock.EAST, true);
+        var wet = dry.setValue(IronBarsBlock.WATERLOGGED, true);
+        var dryMesh = only(capture(Map.of(p(5, 5, 5), dry), 0));
+        var wetMesh = only(capture(Map.of(p(5, 5, 5), wet, p(6, 5, 5), Blocks.WATER.defaultBlockState()), 0));
+        assertArrayEquals(dryMesh.positions(), wetMesh.positions());
+        assertArrayEquals(dryMesh.indices(), wetMesh.indices());
     }
 
     @Test void captureExcludesOpaqueAndUnmodelledMaterials() {
@@ -303,10 +181,15 @@ class OpticalMediumMeshTest {
     private static BlockPos p(int x, int y, int z) { return new BlockPos(x, y, z); }
 
     private static List<OpticalMediumMesh> capture(Map<BlockPos, BlockState> blocks, int sectionX) {
-        var capture = new OpticalMediumGeometry.Capture(SectionPos.of(sectionX, 0, 0));
+        return capture(blocks, sectionX, 0, 0);
+    }
+
+    private static List<OpticalMediumMesh> capture(Map<BlockPos, BlockState> blocks, int sectionX, int sectionY, int sectionZ) {
+        var capture = new OpticalMediumGeometry.Capture(SectionPos.of(sectionX, sectionY, sectionZ));
         blocks.forEach((pos, state) -> { if (capture.captures(state)) capture.add(pos); });
         var air = Blocks.AIR.defaultBlockState();
-        return capture.finish((x, y, z) -> blocks.getOrDefault(p(x + sectionX * 16, y, z), air));
+        return capture.finish((x, y, z) -> blocks.getOrDefault(
+                p(x + sectionX * 16, y + sectionY * 16, z + sectionZ * 16), air));
     }
 
     private static OpticalMediumMesh only(List<OpticalMediumMesh> meshes) {
@@ -350,6 +233,26 @@ class OpticalMediumMeshTest {
         return volume / 6;
     }
 
+    private static String boundaryEdges(OpticalMediumMesh mesh) {
+        var points = mesh.positionView();
+        var indices = mesh.indexView();
+        Map<String, Integer> edges = new HashMap<>();
+        while (indices.hasRemaining()) {
+            int a = indices.get(), b = indices.get(), c = indices.get();
+            addEdge(edges, points, a, b);
+            addEdge(edges, points, b, c);
+            addEdge(edges, points, c, a);
+        }
+        return edges.entrySet().stream().filter(entry -> entry.getValue() != 2).limit(12).toList().toString();
+    }
+
+    private static void addEdge(Map<String, Integer> edges, java.nio.FloatBuffer points, int a, int b) {
+        String first = points.get(a * 3) + "," + points.get(a * 3 + 1) + "," + points.get(a * 3 + 2);
+        String second = points.get(b * 3) + "," + points.get(b * 3 + 1) + "," + points.get(b * 3 + 2);
+        String key = first.compareTo(second) < 0 ? first + "|" + second : second + "|" + first;
+        edges.merge(key, 1, Integer::sum);
+    }
+
     private static int planeTriangles(OpticalMediumMesh mesh, int axis, float coordinate) {
         return planeTriangles(mesh, mesh.indexView(), axis, coordinate);
     }
@@ -371,13 +274,6 @@ class OpticalMediumMeshTest {
             min = Math.min(min, p.get(i)); max = Math.max(max, p.get(i));
         }
         return max - min;
-    }
-
-    private static float maxAtX(OpticalMediumMesh mesh, float x) {
-        var p = mesh.positionView();
-        float max = Float.NEGATIVE_INFINITY;
-        for (int i = 0; i < p.limit(); i += 3) if (p.get(i) == x) max = Math.max(max, p.get(i + 1));
-        return max;
     }
 
     private static MeshAsset asAsset(OpticalMediumMesh mesh) {

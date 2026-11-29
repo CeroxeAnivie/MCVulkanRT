@@ -11,6 +11,30 @@ import org.lwjgl.system.MemoryUtil;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainMeshTest {
+    @Test void rasterOnlyWaterQuadsAreOmittedWithoutChangingOtherSurfaces() {
+        int stride = 28;
+        var source = java.nio.ByteBuffer.allocate(16 * stride).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int vertex = 0; vertex < 16; vertex++) source.putFloat(vertex * stride, vertex);
+        var rasterOnly = new java.util.BitSet();
+        rasterOnly.set(0);
+        rasterOnly.set(2);
+        var emissive = new java.util.BitSet();
+        emissive.set(12, 16);
+        var layer = net.minecraft.client.renderer.chunk.ChunkSectionLayer.TRANSLUCENT;
+        var rayMesh = TerrainMesh.copyRayQuads(source, 16, layer, rasterOnly, emissive);
+        assertEquals(8, rayMesh.vertexCount);
+        assertEquals(12, rayMesh.indexCount());
+        var vertices = rayMesh.vertices();
+        for (int vertex = 0; vertex < 8; vertex++) {
+            assertEquals(vertex < 4 ? vertex + 4 : vertex + 8, vertices.getFloat(vertex * stride));
+            assertEquals(vertex >= 4, rayMesh.emissiveVertex(vertex));
+        }
+        assertEquals(0, source.position());
+        assertEquals(8, source.getFloat(8 * stride));
+        rasterOnly.set(0, 4);
+        assertNull(TerrainMesh.copyRayQuads(source, 16, layer, rasterOnly, null));
+    }
+
     @Test void translucentLayerRetainsTintAndAtlasCoordinatesForOpticalMaterials() {
         try (var buffer = new ByteBufferBuilder(112)) {
             long vertices = buffer.reserve(112);

@@ -31,7 +31,8 @@ public interface CompiledTerrain {
             var copies=new EnumMap<ChunkSectionLayer,TerrainMesh>(ChunkSectionLayer.class);
             var meshIndex=new TerrainMesh[LAYER_COUNT];
             results.renderedLayers.forEach((layer,mesh)->{
-                var copy=TerrainMesh.copy(mesh,layer);copies.put(layer,copy);meshIndex[layer.ordinal()]=copy;
+                var copy=TerrainMesh.copy(mesh,layer);
+                if(copy!=null){copies.put(layer,copy);meshIndex[layer.ordinal()]=copy;}
             });
             return new Snapshot(Map.copyOf(copies),meshIndex,opticalMedia,true);
         }catch(RuntimeException failure){

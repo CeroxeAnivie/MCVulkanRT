@@ -22,14 +22,13 @@ public final class OpticalBlockMaterials {
     static final Profile ICE = profile("ice", 1.31f, .025f, .018f, .012f);
     static final Profile HONEY = profile("honey", 1.49f, .32f, .12f, .025f);
     static final Profile SLIME = profile("slime", 1.38f, .14f, .035f, .21f);
-    static final Profile WATER = new Profile("water", LiquidOptics.WATER.medium());
     private static final Profile[] STAINED = new Profile[DyeColor.values().length];
     private static final Map<String, Profile> PRESETS;
     private static volatile Snapshot active;
 
     static {
         var presets = new HashMap<String, Profile>();
-        for (var preset : new Profile[]{GLASS, ICE, HONEY, SLIME, WATER}) presets.put(preset.id(), preset);
+        for (var preset : new Profile[]{GLASS, ICE, HONEY, SLIME}) presets.put(preset.id(), preset);
         for (DyeColor color : DyeColor.values()) {
             int rgb = color.getTextureDiffuseColor();
             STAINED[color.ordinal()] = profile("stained_glass:" + color.getName(), 1.52f,
@@ -78,19 +77,16 @@ public final class OpticalBlockMaterials {
             if (authored != null) profiles.put(block, presets.getOrDefault(authored.id(), authored));
         }
         profiles.putAll(additional);
-        return new Snapshot(profiles, new IdentityHashMap<>(additional), presets.getOrDefault(WATER.id(), WATER));
+        return new Snapshot(profiles, new IdentityHashMap<>(additional));
     }
 
     /** Immutable after publication. A lookup is one identity-map probe and allocates nothing. */
     public static final class Snapshot {
         private final IdentityHashMap<Block, Profile> profiles;
         private final IdentityHashMap<Block, Profile> packCubes;
-        private final Profile water;
-
-        private Snapshot(IdentityHashMap<Block, Profile> profiles, IdentityHashMap<Block, Profile> packCubes, Profile water) {
+        private Snapshot(IdentityHashMap<Block, Profile> profiles, IdentityHashMap<Block, Profile> packCubes) {
             this.profiles = profiles;
             this.packCubes = packCubes;
-            this.water = water;
         }
 
         public boolean hasPackCubes() { return !packCubes.isEmpty(); }
@@ -98,7 +94,6 @@ public final class OpticalBlockMaterials {
             return !state.isAir() && packCubes.containsKey(state.getBlock()) ? Blocks.AIR.defaultBlockState() : state;
         }
         Profile forBlock(BlockState state) { return profiles.get(state.getBlock()); }
-        Profile water() { return water; }
     }
 
     static boolean isPane(BlockState state) {

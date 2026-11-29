@@ -60,7 +60,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 .resources(RendererResourceOptions.medium().withAssetBytes(1024L<<20,256L<<20,1280L<<20)).build();
     }
 
-    public void warmup(int framebufferWidth,int framebufferHeight){
+    @Override public void warmup(int framebufferWidth,int framebufferHeight){
         if(Boolean.getBoolean("mcvulkanrt.disabled")||framebufferWidth<=0||framebufferHeight<=0)return;
         if(driver==null)driver=new NativeLightingDriver(runtimeCacheRoot);
         int width=ShadowSampling.extent(framebufferWidth),height=ShadowSampling.extent(framebufferHeight);
@@ -251,7 +251,6 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             boolean presented;
             try(var lease=packet.lease()){
                 acceptNativePacket(packet.request());
-                LiquidMedia.cameraImmersed(value.camera(),!packet.request().cameraMediumInstanceIds().orElseThrow().isEmpty());
                 presented=presenter.present(lease);
             }
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceComposite",presentStarted);

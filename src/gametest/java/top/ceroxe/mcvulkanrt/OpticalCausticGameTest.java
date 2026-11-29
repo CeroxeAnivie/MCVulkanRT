@@ -296,7 +296,7 @@ final class OpticalCausticGameTest {
         var values = new float[width * height * 4];
         var pixels = MemoryUtil.memAllocFloat(values.length);
         int packBuffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
-        try (var pack = new LiquidMediaChecks.ReadbackPack()) {
+        try (var pack = new ReadbackPack()) {
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
             GL45.glGetTextureSubImage(texture.glId(), 0, 0, 0, 0, width, height, 1, GL11.GL_RGBA, GL11.GL_FLOAT, pixels);
             int error = GL11.glGetError();
