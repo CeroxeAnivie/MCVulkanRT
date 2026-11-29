@@ -149,7 +149,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         float rain=TerrainBridge.rainAmount();
         var cameraMedia=optics.containingInstances(camera.x(),camera.y(),camera.z());
         var requested=directPlan(width,height,environment,moon,rain,
-                !cameraMedia.isEmpty()||hasOpticalCandidate(terrain.optics(),camera),!terrain.optics().resident().isEmpty(),
+                !cameraMedia.isEmpty()||hasOpticalCandidate(terrain.optics(),camera),
+                !SKIP_OPTICAL_DIFFUSE && !terrain.optics().resident().isEmpty(),
                 ShadowPresenter.LIGHTING_ENCODING);
         // The light grid is independent; exact pixel refinement uses the real raster viewport.
         var projection=ExactProjectionState.builder(camera.width,camera.height)
@@ -199,8 +200,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         return lightData.getFirst();
     }
+    // WaterSweep can bypass light deposition without changing camera transport or scene geometry.
+    private static final boolean SKIP_OPTICAL_DIFFUSE = Boolean.getBoolean("mcvulkanrt.acceptanceSuite")
+            && Boolean.getBoolean("mcvulkanrt.waterSweepSkipOpticalDiffuse");
+
     static NativeLightingPlan directPlan(int width,int height,EnvironmentState environment,NativeLightingPlan.Directional moon,float rain,
-            boolean cameraMaySeeOptics,boolean hasOpticalMedia,NativeLightingPlan.Encoding encoding) {
+            boolean cameraMaySeeOptics,boolean requestOpticalDiffuse,NativeLightingPlan.Encoding encoding) {
         var sun=new NativeLightingPlan.Directional(-environment.sunDirectionX(),-environment.sunDirectionY(),-environment.sunDirectionZ(),
                 environment.sunIntensity(),1,1,1);
         var style=new NativeLightingStyle(Boolean.getBoolean("mcvulkanrt.legacyHostResponse")?NativeLightingStyle.AdditionMode.HOST_RESPONSE_PARTIAL_SKY_V1:NativeLightingStyle.AdditionMode.HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1,0,0,.55f,.18f,.8f,.9f,1,0,255,1);
@@ -212,7 +217,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             if(OptionalLightingSignals.DIELECTRIC_REFINEMENT!=null)signals.add(OptionalLightingSignals.DIELECTRIC_REFINEMENT);
         }
         // A medium outside the camera frustum can still refract light onto a visible receiver.
-        if(hasOpticalMedia&&encoding==NativeLightingPlan.Encoding.HDR_FLOAT16){
+        if(requestOpticalDiffuse&&encoding==NativeLightingPlan.Encoding.HDR_FLOAT16){
             signals.add(NativeLightingPlan.Signal.INDIRECT_DIFFUSE);
             signals.add(NativeLightingPlan.Signal.NORMAL_DISTANCE);
         }

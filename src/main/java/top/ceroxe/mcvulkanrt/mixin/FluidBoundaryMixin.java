@@ -1,5 +1,6 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.renderer.block.FluidRenderer;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
@@ -20,12 +21,26 @@ abstract class FluidBoundaryMixin {
     private void fluid(BlockAndTintGetter level,BlockPos pos,FluidRenderer.Output output,BlockState block,FluidState fluid,CallbackInfo ci){
         var capture=LiquidBoundaryCapture.fluid();
         capture.rasterOnly=fluid.is(FluidTags.WATER);
+        if(WaterMediumGeometry.ENABLED&&capture.rasterOnly)
+            WaterMediumGeometry.waterCell(pos.getX()&15,pos.getY()&15,pos.getZ()&15,fluid.getHeight(level,pos));
         capture.profile=capture.rasterOnly?null:LiquidOptics.profile(fluid);
         capture.flowX=capture.flowZ=capture.topInset=0;capture.blockY=pos.getY()&15;
+    }
+    // Capture the joined height locals before vanilla subtracts polygon offsets. The slot order
+    // is NE, NW, SE, SW in 26.2; the unit-top triangulation uses NW, SW, SE, NE.
+    @Inject(method="tesselate",at=@At(value="INVOKE",target="Lnet/minecraft/core/BlockPos;getX()I",ordinal=0))
+    private void waterTopHeights(BlockAndTintGetter level,BlockPos pos,FluidRenderer.Output output,BlockState block,
+            FluidState fluid,CallbackInfo ci,@Local(index=29) float ne,@Local(index=30) float nw,
+            @Local(index=31) float se,@Local(index=32) float sw){
+        if(WaterMediumGeometry.ENABLED&&LiquidBoundaryCapture.fluid().rasterOnly)
+            WaterMediumGeometry.cornerHeights(pos.getX()&15,pos.getY()&15,pos.getZ()&15,nw,sw,se,ne);
     }
     @Redirect(method="tesselate",at=@At(value="INVOKE",target="Lnet/minecraft/world/level/material/FluidState;getFlow(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/Vec3;"))
     private net.minecraft.world.phys.Vec3 flow(FluidState fluid,net.minecraft.world.level.BlockGetter level,BlockPos pos){
         var flow=fluid.getFlow(level,pos);var capture=LiquidBoundaryCapture.fluid();
+        // Vanilla only asks for flow in this method after the top passes its occlusion test.
+        if(WaterMediumGeometry.ENABLED&&capture.rasterOnly)
+            WaterMediumGeometry.rasterTop(pos.getX()&15,pos.getY()&15,pos.getZ()&15);
         if(capture.profile!=null){capture.flowX=(float)flow.x;capture.flowZ=(float)flow.z;}
         return flow;
     }

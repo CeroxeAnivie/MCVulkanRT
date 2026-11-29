@@ -42,13 +42,13 @@ loom.runs.configureEach {
     if (name == 'clientGameTest') {
         vmArg '-Xmx2304m'
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane']) {
+        for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','experimentalWater','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
         }
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
-        for (propertyName in ['dielectricStageOutput','dielectricStagePhase']) {
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {

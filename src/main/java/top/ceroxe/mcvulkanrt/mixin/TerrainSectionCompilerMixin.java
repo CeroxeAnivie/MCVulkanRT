@@ -8,6 +8,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Share;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
@@ -28,12 +29,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials;
 import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackMesh;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumGeometry;
+import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
 import top.ceroxe.mcvulkanrt.bridge.OpticalRasterRegion;
 import top.ceroxe.mcvulkanrt.bridge.OptionalLightingSignals;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
+import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
 
 /** Vanilla and Fabric both obtain terrain writers here, before emitting vertices. */
 @Mixin(SectionCompiler.class)
@@ -68,6 +71,7 @@ abstract class TerrainSectionCompilerMixin {
             @Share("opticalCapture") LocalRef<OpticalMediumGeometry.Capture> captureRef){
         if (region instanceof OpticalRasterRegion raster && raster.isFallback()) return;
         top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.begin();
+        if (WaterMediumGeometry.ENABLED) WaterMediumGeometry.beginSection();
         captureRef.set(new OpticalMediumGeometry.Capture(section,mcvulkanrt$optics));
     }
 
@@ -101,8 +105,19 @@ abstract class TerrainSectionCompilerMixin {
         ((top.ceroxe.mcvulkanrt.bridge.LiquidMesh.Owner)(Object)compiled).mcvulkanrt$liquid(top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.finish());
         var capture = captureRef.get();
         var original = raster == null ? region : raster.original();
-        ((TerrainCompileSnapshot)(Object)compiled).mcvulkanrt$prepareTerrain(
-                capture == null ? List.of() : capture.finish(original,section));
+        List<OpticalMediumMesh> media = capture == null ? List.of() : capture.finish(original,section);
+        if (WaterMediumGeometry.ENABLED) {
+            var water = WaterMediumGeometry.finishSection();
+            if (water != null) {
+                if (media.isEmpty()) media = List.of(water);
+                else {
+                    var both = new ArrayList<>(media);
+                    both.add(water);
+                    media = List.copyOf(both);
+                }
+            }
+        }
+        ((TerrainCompileSnapshot)(Object)compiled).mcvulkanrt$prepareTerrain(media);
         if (raster != null && raster.omittedModels()) {
             var fallback = ((SectionCompiler)(Object)this).compile(section, raster.fallback(), sorting, builders);
             try {

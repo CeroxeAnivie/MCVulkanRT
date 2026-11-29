@@ -9,6 +9,37 @@
 - WindowedManual：人工验收用，默认 1600×900。采样后停止自动移动并交还键鼠。H 显隐 HUD。创建本轮 `inspection-finished` 文件可结束验收。
 - LightingCorrectness：隐藏窗口光照检查。
 - VanillaWaterSmoke：隐藏窗口验证原版水面和近处烟雾的遮挡关系，分别覆盖普通和改进透明度两种设置。
+- WaterSweep：复制指定的 1122 存档后隐藏运行，原存档不参与游戏启动。`-WaterSweepRoute` 可选 `ocean`、`ocean-up`、`ocean-floor`、`ocean-top`（真实海景），或 `pool-top`、`pool-top-open`、`pool-flow`、`pool-up`、`pool-up-night`、`pool-floor`、`pool-reload`、`pool-waterlogged`、`pool-side`（在副本内创建固定标记池；`pool-top-open` 在池顶标记板中心开天窗，用于区分遮光与有天光的池底照明；`pool-flow` 打开池壁让水流出，再冻结流体形状做重复采样；`pool-reload` 将相机传送离开以卸载池区块，再返回重载后采样；`pool-waterlogged` 在池内加入水浸木台阶，并沿 Z 轴穿过 z=240 的 section 边界采样；`pool-side` 从池内水平看向池外标记，并横穿水体所在的 section 边界，逐帧验证射线没有被内部封口挡住）。
+
+`pool-side` 采样完成后，用 RTXPT 信号纹素中心和同帧相机矩阵核对首命中是否落在池外水界面。该验证将光子距离与 Minecraft 碰撞射线到实体方块面的距离分开：
+
+```powershell
+python tools/Verify-WaterSidePhoton.py `
+  --log build/acceptance/<本轮目录>/client.log `
+  --camera build/acceptance/<本轮目录>/benchmark/pool-side-960x720-camera.csv
+```
+
+完整的 `pool-side` 路线应输出 `WATER_SIDE_PHOTON_PASS frames=88`。
+
+流动水的自由表面可能是斜面，不能拿流体方块的体素边界代替真实首界面。需要检查逐光子命中时，给启动描述追加 `-Dmcvulkanrt.waterBoundaryDumpDir=<目录>` 和 `-Dmcvulkanrt.waterBoundaryDumpSections=<section列表>`。section 列表使用世界坐标并以分号分隔，例如 `-640/64/240;-624/64/240`，只导出指定 section，避免写出视距内所有水网格。将导出的 OBJ 传给：
+
+```powershell
+python tools/Verify-WaterPhotonMesh.py `
+  --log build/acceptance/<本轮目录>/client.log `
+  --camera build/acceptance/<本轮目录>/benchmark/pool-flow-960x720-camera.csv `
+  --route pool-flow `
+  --mesh <目录>/water_-640_64_240.obj
+```
+
+该检查也可用于 `pool-top` 和 `pool-waterlogged`。运行前设置 `RTR_DIELECTRIC_PROBE_MOTION` 启用逐帧光子读回，并对与射线相交的每个导出 section 重复传入 `--mesh`。验证器按同帧相机和信号纹素中心计算 OBJ 的最近物理边界交点；跨 section 的配对封口相互抵消，单边界面才计入首命中。
+
+### 水体重做阶段 0–1 里程碑
+
+从 `c47e00f6` 的原版水基线起步。关闭实验水时沿用原版水；本阶段只验收水体边界和遮挡，不把路径命中当作光学画质通过，也不启用波浪或焦散。
+
+- 同一 `1.0.3` 候选的九条隐藏路线均捕获 88 帧。静水顶面、流动水和水浸台阶的每帧首界面均与导出的水网格一致，最大偏差分别为 0.00000685、0.00000255、0.00003140 格。池侧开口及区块卸载重载路线每帧均命中真实池侧界面。
+- `pool-top` 的 88 条池底碰撞射线都命中黄色接收面。`pool-side`、`pool-up`、`pool-top` 和 `pool-top-open` 的连续帧检测未报异常跳变。Fancy 和 Fabulous 的近处烟雾分别通过 5001 和 2487 个前景像素的遮挡检查。
+- `WaterMediumGeometryTest` 7/7 通过。候选 JAR SHA-256：`215DE0D1A08E2D0009AC9DAA7AE13B7C483889542462A37DEAF0D0AF6FA2B268`。
 
 准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/rtxpt 8.0.0。
 
@@ -35,6 +66,12 @@
 鼠标隐藏回归使用 `mcvulkanrt.manualGeometryCheck=true` 与 `mcvulkanrt.geometryOutput=<绝对路径>`：6 种尺寸（含 2560×1490）×3 种 GUI 缩放×9 个点。它先检查 GLFW 与 MC 尺寸，再通过实际注册的回调注入测试点，验证原版鼠标处理器的悬停和按钮命中；隐藏测试仅模拟焦点，不操作系统鼠标。该测试覆盖窗口变大、缩小和恢复尺寸；不把它称为可见窗口的最大化或跨显示器 DPI 人眼验收。
 
 ## API 8 隐藏 GPU 回归
+
+### 水体连续帧
+
+用 `-Suite WaterSweep -WaterSweepRoute ocean -WaterSweepSave <已关闭的1122存档目录> -Width 960 -Height 720` 准备，再用生成的 `launch.json` 启动。每条路线写入 88 帧：静止 12 帧、横移 64 帧、静止 12 帧，跨一个区块边界。RGBA8 行顺序从画面底部开始；同名前缀的 `-camera.csv` 记录逐帧相机矩阵和姿态。测试验证采样和接管状态；采到完整帧不等于画质通过。读回只在验收中运行，不作性能数据。
+
+加 `-WaterSweepTiming` 重放同一条路线。它关闭垂直同步并取消帧率限制，跳过像素读回，输出 87 个相邻世界帧结束之间的间隔。用 `-ExperimentalWater` 打开新水。对照时加 `-WaterSweepSkipOpticalDiffuse` 可关闭折射光照沉积，保留水体几何和相机折射。
 
 ### 彩色玻璃移动回归
 

@@ -18,7 +18,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
-import top.ceroxe.mcvulkanrt.bridge.GlassSweepProbe;
+import top.ceroxe.mcvulkanrt.bridge.DielectricSweepProbe;
 
 /** Continuous frame capture of the four-block fixture in an isolated 1122 copy. */
 public final class GlassSweepGameTest {
@@ -63,7 +63,7 @@ public final class GlassSweepGameTest {
                 } finally {
                     context.runOnClient(client -> {
                         active = null;
-                        GlassSweepProbe.clear();
+                        DielectricSweepProbe.clear();
                     });
                 }
                 if (capture.unlit != 0) throw new AssertionError("Glass sweep lost RT on " + capture.unlit + " frames");
@@ -98,7 +98,7 @@ public final class GlassSweepGameTest {
     public static void beforeFrame() {
         if (active != null && active.frames < FRAMES) {
             setPose(Minecraft.getInstance(), active.frames);
-            GlassSweepProbe.frame(active.frames);
+            DielectricSweepProbe.frame("glass", active.frames);
         }
     }
 

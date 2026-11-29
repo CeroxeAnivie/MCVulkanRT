@@ -10,6 +10,7 @@
     "ReflectionCompositeMixin",
     "LiquidSmokeCaptureMixin$AfterTerrain",
     "LiquidSmokeCaptureMixin$FinishWorld",
+    "WaterSweepCameraMixin",
     "ThreadingAccessor",
     "AnisotropyOptionMixin",
     "ManualServerClockAccessor",

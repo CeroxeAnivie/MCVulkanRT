@@ -5,6 +5,7 @@ layout(std140) uniform DielectricFrame {
     mat4 TerrainView; mat4 ViewFromClip; mat4 ViewRotation; vec4 Viewport;
 };
 in vec3 viewPosition;
+flat in int waterSurface;
 layout(location=0) out vec4 fragColor;
 layout(location=1) out float resolved;
 
@@ -35,7 +36,7 @@ vec4 refinementTexel(uint index, uint width) {
     return texelFetch(DielectricRefinementSampler, ivec2(index % width, index / width), 0);
 }
 
-bool resolveRefinement(uvec2 pixel, uvec2 size, uvec2 viewport, vec3 normal, float plane, out vec3 radiance) {
+bool refinementSample(uvec2 pixel, uvec2 size, uvec2 viewport, out vec4 exactSample) {
     // The coarse grid and packed atlas have the same extent and top-left row order.
     uvec2 cell = (2u * pixel + 1u) * size / (2u * viewport);
     uint flatCell = cell.y * size.x + cell.x;
@@ -57,7 +58,8 @@ bool resolveRefinement(uvec2 pixel, uvec2 size, uvec2 viewport, vec3 normal, flo
     if (any(greaterThanEqual(offset, stride))) return false;
     uint payload = metadataTexels + job * jobStride + offset.y * stride.x + offset.x;
     if (payload >= texelCount) return false;
-    return matchRay(refinementTexel(payload, size.x), ivec2(pixel), ivec2(viewport), normal, plane, radiance);
+    exactSample = refinementTexel(payload, size.x);
+    return true;
 }
 
 bool sameRadianceRegion(vec3 reference, vec3 tap) {
@@ -87,9 +89,17 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
                        nearWeight.x * delta.y, delta.x * delta.y);
     ivec2 corner = base + nearCorner;
     vec3 center = vec3(0.0), horizontal = vec3(0.0), vertical = vec3(0.0), diagonal = vec3(0.0);
-    bool centerValid = Viewport.z > 0.0
-            && resolveRefinement(uvec2(pixelCenter), uvec2(size), uvec2(viewport), normal, plane, center);
-    if (!centerValid) centerValid = resolveRay(corner, size, normal, plane, center);
+    vec4 exactSample;
+    bool hasExact = Viewport.z > 0.0 && refinementSample(uvec2(pixelCenter), uvec2(size), uvec2(viewport), exactSample);
+    bool centerValid = hasExact && matchRay(exactSample, ivec2(pixelCenter), viewport, normal, plane, center);
+    if (waterSurface != 0 && hasExact && exactSample.a < 0.0) return false;
+    if (!centerValid && all(greaterThanEqual(corner, ivec2(0))) && all(lessThan(corner, size))) {
+        vec4 coarseSample = texelFetch(DielectricSampler, corner, 0);
+        // A negative distance describes a straight receiver. A neighboring ray's
+        // interface depth can match this plane even across the receiver silhouette.
+        if (waterSurface != 0 && coarseSample.a < 0.0) return false;
+        centerValid = matchRay(coarseSample, corner, size, normal, plane, center);
+    }
     bool horizontalValid = weights.y > 0.0 && resolveRay(corner + ivec2(span.x, 0), size, normal, plane, horizontal);
     bool verticalValid = weights.z > 0.0 && resolveRay(corner + ivec2(0, span.y), size, normal, plane, vertical);
     bool diagonalValid = weights.w > 0.0 && resolveRay(corner + span, size, normal, plane, diagonal);

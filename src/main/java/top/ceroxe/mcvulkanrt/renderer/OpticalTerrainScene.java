@@ -11,6 +11,7 @@ import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Set;
 import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
@@ -20,6 +21,9 @@ import top.ceroxe.rt.renderer.api.*;
 final class OpticalTerrainScene {
     private static final long MESH_BASE=1L<<56,INSTANCE_BASE=1L<<57,MATERIAL_BASE=1L<<58;
     private static final int SECTION_SIZE=16;
+    private static final String WATER_BOUNDARY_DUMP_DIR=System.getProperty("mcvulkanrt.waterBoundaryDumpDir");
+    private static final Set<Long> WATER_BOUNDARY_DUMP_SECTIONS=parseDumpSections(
+            System.getProperty("mcvulkanrt.waterBoundaryDumpSections"));
     private record Key(long section,String profile) {}
     private static final class Node {
         final long mesh,instance;
@@ -77,6 +81,7 @@ final class OpticalTerrainScene {
         node.source=source;
         var medium=source.medium();
         var positions=source.positions();
+        dumpWaterBoundaryMesh(section,source,positions);
         var meshBuilder=MeshAsset.builder(node.mesh,positions,source.indices(),
                 materialIdsForTriangles(material,source.triangleCount()));
         var mesh=meshBuilder.build();
@@ -114,6 +119,40 @@ final class OpticalTerrainScene {
         attributes.add(new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0));
         generation++;
         return true;
+    }
+
+    private static void dumpWaterBoundaryMesh(TerrainFrame.OpticalSection section,OpticalMediumMesh source,float[] positions){
+        if(WATER_BOUNDARY_DUMP_DIR==null||!source.profileId().equals("water"))return;
+        if(!WATER_BOUNDARY_DUMP_SECTIONS.isEmpty()&&!WATER_BOUNDARY_DUMP_SECTIONS.contains(section.key()))return;
+        var output=new StringBuilder(positions.length*24+source.triangleCount()*32);
+        output.append("# section-local water mesh, exported in world coordinates\n");
+        output.append("# section ").append(section.x()).append(' ').append(section.y()).append(' ').append(section.z()).append('\n');
+        for(int i=0;i<positions.length;i+=3)output.append("v ")
+                .append(positions[i]+section.x()).append(' ')
+                .append(positions[i+1]+section.y()).append(' ')
+                .append(positions[i+2]+section.z()).append('\n');
+        var indices=source.indices();
+        for(int i=0;i<indices.length;i+=3)output.append("f ")
+                .append(indices[i]+1).append(' ').append(indices[i+1]+1).append(' ').append(indices[i+2]+1).append('\n');
+        var path=Path.of(WATER_BOUNDARY_DUMP_DIR).resolve("water_"+section.x()+"_"+section.y()+"_"+section.z()+".obj");
+        try{
+            Files.createDirectories(path.getParent());
+            Files.writeString(path,output,StandardCharsets.UTF_8);
+        }catch(java.io.IOException failure){
+            throw new IllegalStateException("Could not dump water medium mesh to "+path,failure);
+        }
+    }
+
+    private static Set<Long> parseDumpSections(String value){
+        if(value==null||value.isBlank())return Set.of();
+        var sections=new HashSet<Long>();
+        for(String entry:value.split(";")){
+            String[] coordinates=entry.split("/",-1);
+            if(coordinates.length!=3)throw new IllegalArgumentException("Invalid water mesh dump section: "+entry);
+            int x=Integer.parseInt(coordinates[0]),y=Integer.parseInt(coordinates[1]),z=Integer.parseInt(coordinates[2]);
+            sections.add(SectionPos.asLong(Math.floorDiv(x,SECTION_SIZE),Math.floorDiv(y,SECTION_SIZE),Math.floorDiv(z,SECTION_SIZE)));
+        }
+        return Set.copyOf(sections);
     }
 
     private long material(OpticalMediumMesh source,SceneTransaction.Builder transaction){
