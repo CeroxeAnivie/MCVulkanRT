@@ -57,6 +57,40 @@ final class AcceptanceBenchmark {
     static {
         ClientTickEvents.END_CLIENT_TICK.register(AcceptanceBenchmark::moveAndTurn);
     }
+    static void probeSavedWorldStartup(ClientGameTestContext context, String save) {
+        if (VISIBLE_ACCEPTANCE) throw new IllegalArgumentException("The saved-world startup probe must be hidden");
+        long started = System.nanoTime();
+        try {
+            context.runOnClient(client -> {
+                client.options.renderDistance().set(RENDER_DISTANCE);
+                client.options.simulationDistance().set(5);
+                client.options.pauseOnLostFocus = false;
+                client.createWorldOpenFlows().openWorld(save, () -> { throw new AssertionError("World opening cancelled: " + save); });
+            });
+            awaitStartupAndFrames(context, started);
+        } finally {
+            disconnectAcceptanceWorld(context);
+        }
+    }
+    private static void awaitStartupAndFrames(ClientGameTestContext context, long started) {
+        long before = TerrainRenderer.deliveredFrames();
+        long[] ready = {0};
+        context.waitFor(client -> {
+            var status = RenderStatus.current();
+            if (status.mode() == RenderStatus.Mode.FALLBACK) {
+                throw new AssertionError("RTXPT startup probe fell back: " + status.detail());
+            }
+            if (status.mode() != RenderStatus.Mode.ACTIVE) return false;
+            if (ready[0] == 0) {
+                ready[0] = (System.nanoTime() - started) / 1_000_000;
+                MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROBE_READY: elapsedMs={}, sections={}, extent={}x{}, view={}, deliveredFrames={}",
+                        ready[0], status.sections(), client.getWindow().getWidth(), client.getWindow().getHeight(),
+                        client.options.renderDistance().get(), TerrainRenderer.deliveredFrames());
+            }
+            return TerrainRenderer.deliveredFrames() - before >= 60;
+        }, 72000);
+        MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROBE_PASSED: deliveredFrames={}", TerrainRenderer.deliveredFrames() - before);
+    }
     static void run(ClientGameTestContext context) {
         String previousDisabled = System.getProperty("mcvulkanrt.disabled");
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!Boolean.getBoolean("mcvulkanrt.rtOnly")));
@@ -118,24 +152,7 @@ final class AcceptanceBenchmark {
                 long startupProbeStarted = System.nanoTime();
                 view(context, world, 0, 0, 135, "valley");
                 if (Boolean.getBoolean("mcvulkanrt.startupCacheProbe")) {
-                    long[] lastProgressReport = {0};
-                    context.waitFor(client -> {
-                        var status = RenderStatus.current();
-                        if (status.mode() == RenderStatus.Mode.FALLBACK) {
-                            throw new AssertionError("RTXPT startup probe fell back: " + status.detail());
-                        }
-                        long now = System.nanoTime();
-                        if (now - lastProgressReport[0] >= 1_000_000_000L) {
-                            lastProgressReport[0] = now;
-                            MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROGRESS: elapsedMs={}, mode={}, detail={}",
-                                    (now - startupProbeStarted) / 1_000_000, status.mode(), status.detail());
-                        }
-                        return status.mode() == RenderStatus.Mode.ACTIVE;
-                    }, 72000);
-                    var status = RenderStatus.current();
-                    MCVulkanRTClient.LOG.info("RTXPT_STARTUP_PROBE_READY: elapsedMs={}, mode={}, detail={}, deliveredFrames={}",
-                            (System.nanoTime() - startupProbeStarted) / 1_000_000, status.mode(), status.detail(),
-                            TerrainRenderer.deliveredFrames());
+                    awaitStartupAndFrames(context, startupProbeStarted);
                     return;
                 }
                 if(Boolean.getBoolean("mcvulkanrt.reloadRegression")) {
@@ -171,18 +188,16 @@ final class AcceptanceBenchmark {
 
     private record AcceptanceCleanup(ClientGameTestContext context, TestSingleplayerContext world) implements AutoCloseable {
         @Override public void close() {
-            if (!clientRunning()) return;
-            context.runOnClient(client -> FrameProbe.stopIfRunning());
-
-            var client = context.computeOnClient(instance -> instance);
-            var disconnected = client.submit(() -> client.disconnect(new TitleScreen(), false));
-            RealtimeWindow.run(Duration.ofMinutes(2), () -> disconnected.isDone() && !ThreadingImpl.isServerRunning);
-            disconnected.join();
+            disconnectAcceptanceWorld(context);
         }
-
-        private static boolean clientRunning() {
-            return ThreadingImpl.clientCanAcceptTasks && ThreadingImpl.isClientRunning;
-        }
+    }
+    static void disconnectAcceptanceWorld(ClientGameTestContext context) {
+        if (!ThreadingImpl.clientCanAcceptTasks || !ThreadingImpl.isClientRunning) return;
+        context.runOnClient(client -> FrameProbe.stopIfRunning());
+        var client = context.computeOnClient(instance -> instance);
+        var disconnected = client.submit(() -> client.disconnect(new TitleScreen(), false));
+        RealtimeWindow.run(Duration.ofMinutes(2), () -> disconnected.isDone() && !ThreadingImpl.isServerRunning);
+        disconnected.join();
     }
     private static void rainShadows(ClientGameTestContext context, TestSingleplayerContext world) {
         world.getServer().runCommand("gamerule minecraft:send_command_feedback false");

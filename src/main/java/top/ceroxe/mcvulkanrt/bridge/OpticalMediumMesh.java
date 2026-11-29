@@ -5,6 +5,8 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Arrays;
+import java.util.BitSet;
+import net.minecraft.core.Direction;
 import top.ceroxe.rt.renderer.api.Medium;
 
 /** Section-local outward triangles grouped by one stable optical profile. */
@@ -13,13 +15,16 @@ public final class OpticalMediumMesh {
     private final Medium medium;
     private final float[] positions;
     private final int[] indices;
+    private final int[] interfaceIndices;
+    private final byte[] rasterFaces;
     private final OpticalMediumContainment containment;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
-        this(profileId, medium, positions, indices, false);
+        this(profileId, medium, positions, indices, null, null, false);
     }
 
-    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, boolean owned) {
+    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices,
+            int[] interfaceIndices, byte[] rasterFaces, boolean owned) {
         if (profileId == null || profileId.isBlank() || medium == null || positions == null || indices == null
                 || positions.length % 3 != 0 || indices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid optical medium mesh");
@@ -28,6 +33,8 @@ public final class OpticalMediumMesh {
         this.medium = medium;
         this.positions = owned ? positions : positions.clone();
         this.indices = owned ? indices : indices.clone();
+        this.interfaceIndices = interfaceIndices == null ? this.indices : interfaceIndices;
+        this.rasterFaces = rasterFaces;
         for (int index : this.indices) {
             if (index < 0 || index >= positions.length / 3) throw new IllegalArgumentException("Invalid triangle index");
         }
@@ -40,6 +47,11 @@ public final class OpticalMediumMesh {
     public int[] indices() { return indices.clone(); }
     public FloatBuffer positionView() { return FloatBuffer.wrap(positions).asReadOnlyBuffer(); }
     public IntBuffer indexView() { return IntBuffer.wrap(indices).asReadOnlyBuffer(); }
+    IntBuffer interfaceIndexView() { return IntBuffer.wrap(interfaceIndices).asReadOnlyBuffer(); }
+    int interfaceTriangleCount() { return interfaceIndices.length / 3; }
+    boolean hasRasterFaces() { return rasterFaces != null; }
+    int rasterVertexCount() { return rasterFaces.length * 4; }
+    int rasterFace(int vertex) { return rasterFaces[vertex >>> 2]; }
     public int triangleCount() { return indices.length / 3; }
 
     /**
@@ -58,17 +70,37 @@ public final class OpticalMediumMesh {
         private int vertices;
         private int indexCount;
         private int owner;
+        private BitSet hiddenFaces;
+        private byte[] rasterFaces;
+
+        Builder() {}
+        Builder(boolean water) { if (water) rasterFaces = new byte[owners.length]; }
 
         void cell(int x, int y, int z) {
             owner = x | z << 6 | y << 12;
         }
 
-        void face(float ax, float ay, float az, float bx, float by, float bz,
+        void face(Direction face, boolean visible, float ax, float ay, float az, float bx, float by, float bz,
                 float cx, float cy, float cz, float dx, float dy, float dz) {
             ensure(4, 6);
             int first = vertices;
             int quad = first >>> 2;
-            if (quad == owners.length) owners = Arrays.copyOf(owners, quad * 2);
+            if (!visible) {
+                if (hiddenFaces == null) hiddenFaces = new BitSet();
+                hiddenFaces.set(quad);
+            }
+            if (quad == owners.length) {
+                owners = Arrays.copyOf(owners, quad * 2);
+                if (rasterFaces != null) rasterFaces = Arrays.copyOf(rasterFaces, owners.length);
+            }
+            if (rasterFaces != null) rasterFaces[quad] = switch (face) {
+                case DOWN -> 0;
+                case UP -> 1;
+                case NORTH -> 2;
+                case SOUTH -> 3;
+                case WEST -> 4;
+                case EAST -> 5;
+            };
             owners[quad] = owner;
             vertex(ax, ay, az); vertex(bx, by, bz); vertex(cx, cy, cz); vertex(dx, dy, dz);
             indices[indexCount++] = first; indices[indexCount++] = first + 1; indices[indexCount++] = first + 2;
@@ -90,6 +122,28 @@ public final class OpticalMediumMesh {
         }
 
         OpticalMediumMesh build(String id, Medium medium) {
+            // Raster quads keep their own face direction. RT-only edge splits can share a
+            // midpoint across two faces; that midpoint has no single raster inset direction.
+            int[] visible = null;
+            byte[] faces = null;
+            if (rasterFaces != null) {
+                int quads = vertices >>> 2;
+                faces = Arrays.copyOf(rasterFaces, quads);
+                visible = new int[(quads - (hiddenFaces == null ? 0 : hiddenFaces.cardinality())) * 6];
+                if (hiddenFaces == null) {
+                    System.arraycopy(indices, 0, visible, 0, visible.length);
+                } else {
+                    int offset = 0;
+                    for (int first = hiddenFaces.nextClearBit(0); first < quads;) {
+                        int hidden = hiddenFaces.nextSetBit(first);
+                        int end = hidden < 0 ? quads : hidden;
+                        int length = (end - first) * 6;
+                        System.arraycopy(indices, first * 6, visible, offset, length);
+                        offset += length;
+                        first = hiddenFaces.nextClearBit(end);
+                    }
+                }
+            }
             // A single occupied cell cannot pinch against itself.
             for (int quad = 1; quad < (vertices >>> 2); quad++) {
                 if (owners[quad] == owners[0]) continue;
@@ -97,7 +151,7 @@ public final class OpticalMediumMesh {
                 break;
             }
             return new OpticalMediumMesh(id, medium, Arrays.copyOf(positions, vertices * 3),
-                    Arrays.copyOf(indices, indexCount), true);
+                    Arrays.copyOf(indices, indexCount), visible, faces, true);
         }
 
         private void separateTangencies() {

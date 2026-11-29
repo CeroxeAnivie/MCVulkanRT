@@ -14,6 +14,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     // Startup remains nonblocking while native pipelines are created. After startup,
     // retain the exact world/RT pair instead of alternating with unlit world frames.
     private static final long MAX_PRESENTATION_WAIT_NANOS=Duration.ofSeconds(2).toNanos();
+    private static final long FIRST_PRESENTATION_WAIT_NANOS=Duration.ofMillis(50).toNanos();
     private final java.nio.file.Path runtimeCacheRoot;
     public TerrainRenderer() {
         this(net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().resolve("mcvulkanrt"));
@@ -39,7 +40,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private NativeLightingHostResponse response;
     private FrameClock previousClock;
     private Pending pending;
-    private boolean reported,lightsDisabled,motionHadSources,nativeReady;
+    private boolean hasPresented,lightsDisabled,motionHadSources,hasNativePacket;
     private long motionLightRevision=Long.MIN_VALUE,motionSourceRevision=Long.MIN_VALUE,motionAtlasRevision=Long.MIN_VALUE;
     private EnvironmentState lastEnvironment;
     private NativeLightingPlan.Directional lastMoon;
@@ -65,12 +66,17 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         prepareFrame(terrain,camera);
     }
     @Override public boolean render(TerrainFrame terrain,CameraFrame camera){
-        long deadline=nativeReady?System.nanoTime()+Math.min(timeout.toNanos(),MAX_PRESENTATION_WAIT_NANOS):0;
-        if(!readyForFrame(terrain,camera,deadline)){if(!reported)driver.reportStartup();return false;}
+        long deadline=hasPresented?System.nanoTime()+Math.min(timeout.toNanos(),MAX_PRESENTATION_WAIT_NANOS):0;
+        if(!readyForFrame(terrain,camera,deadline)){if(!hasPresented)driver.reportStartup();return false;}
         if (pending == null) prepareFrame(terrain, camera);
         if (pending == null) return false;
-        if (!awaitPresentation(pending.future(),deadline,"current lighting packet")) {
-            if(!reported)driver.reportStartup();
+        // After native boot, give this exact camera packet a chance to catch up.
+        // A miss before the first composite is not a loss of RT presentation.
+        var completion=pending.future();
+        boolean ready=hasPresented?awaitPresentation(completion,deadline,"current lighting packet")
+                :completion.isDone()||(hasNativePacket&&NativeLightingDriver.awaitWithin(completion,FIRST_PRESENTATION_WAIT_NANOS));
+        if (!ready) {
+            if(!hasPresented)driver.reportStartup();
             return false;
         }
         return deliver();
@@ -99,7 +105,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             if(deadline!=0)throw presentationFailure("previous lighting packet release");
             return false;
         }
-        acceptRetired(retired);
+        acceptNativePacket(retired);
         return true;
     }
     private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
@@ -228,12 +234,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
             presenter.frameCamera(value.camera(),compatible);
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-            var packet=driver.complete(value.future());revision=packet.request().minimumSceneRevision();nativeReady=true;
+            var packet=driver.complete(value.future());
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceWait",deliveryStarted);
             long presentStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             boolean presented;
             try(var lease=packet.lease()){
-                features.submitted(packet.request().primitiveBatch());
+                acceptNativePacket(packet.request());
                 LiquidMedia.cameraImmersed(value.camera(),!packet.request().cameraMediumInstanceIds().orElseThrow().isEmpty());
                 presented=presenter.present(lease);
             }
@@ -246,7 +252,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             motionLightRevision=value.lightRevision();motionSourceRevision=value.sourceRevision();
             motionAtlasRevision=value.atlasRevision();motionHadSources=value.movingSources();
             RenderStatus.active(scene.size(),(System.nanoTime()-value.started())/1e6);
-            if(!reported){MCVulkanRTClient.LOG.info("RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections={}, extent={}x{}",scene.size(),shadowWidth,shadowHeight);reported=true;}
+            if(!hasPresented){MCVulkanRTClient.LOG.info("RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections={}, extent={}x{}",scene.size(),shadowWidth,shadowHeight);hasPresented=true;}
             return true;
         }finally{retirePending();}
     }
@@ -254,10 +260,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private void retirePending(){
         if(driver==null)return;
         var retired=driver.retire();
-        if(retired!=null)acceptRetired(retired.request());
+        if(retired!=null)acceptNativePacket(retired.request());
     }
-    private void acceptRetired(RenderFrameRequest request){
-        revision=request.minimumSceneRevision();features.submitted(request.primitiveBatch());nativeReady=true;
+    private void acceptNativePacket(RenderFrameRequest request){
+        revision=request.minimumSceneRevision();features.submitted(request.primitiveBatch());hasNativePacket=true;
     }
     @Override public void close(){close(true);}
     @Override public void shutdown(){close(false);}
@@ -274,9 +280,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         scene.reset();optics.reset();sources.reset();
         revision=sequence=attributeGeneration=0;atlasRevision=lightRevision=-1;lightData=List.of();response=null;previousClock=null;
         lastEnvironment=null;lastDynamic=null;lastResponse=null;
-        nativeReady=false;
+        hasNativePacket=false;
         lastMoon=null;lastRain=0;
-        motionLightRevision=motionSourceRevision=motionAtlasRevision=Long.MIN_VALUE;motionHadSources=false;lightsDisabled=false;reported=false;
+        motionLightRevision=motionSourceRevision=motionAtlasRevision=Long.MIN_VALUE;motionHadSources=false;lightsDisabled=false;hasPresented=false;
         if(failure instanceof RuntimeException e)throw e;
         if(failure instanceof Error e)throw e;
     }

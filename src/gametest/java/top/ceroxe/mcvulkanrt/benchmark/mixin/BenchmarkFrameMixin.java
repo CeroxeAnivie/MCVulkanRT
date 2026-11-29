@@ -12,6 +12,7 @@ import top.ceroxe.mcvulkanrt.benchmark.FrameProbe;
 abstract class BenchmarkFrameMixin {
     @Inject(method = "runTick", at = @At("HEAD"))
     private void cameraShake(boolean advanceGameTime, CallbackInfo ci) {
+        top.ceroxe.mcvulkanrt.GlassSweepGameTest.beforeFrame();
         top.ceroxe.mcvulkanrt.benchmark.LiquidRegression.beforeFrame();
         top.ceroxe.mcvulkanrt.benchmark.ShadowPathComparison.startFrame();
         top.ceroxe.mcvulkanrt.TerrainGameTest.updateCameraShake(net.minecraft.client.Minecraft.getInstance());
@@ -19,4 +20,9 @@ abstract class BenchmarkFrameMixin {
 
     @Inject(method = "runTick", at = @At("RETURN"))
     private void completedFrame(boolean advanceGameTime, CallbackInfo ci) { FrameProbe.frame(); }
+
+    @Inject(method = "renderFrame", at = @At("HEAD"))
+    private void isolateGlassFromAmbientParticles(CallbackInfo ci) {
+        top.ceroxe.mcvulkanrt.GlassSweepGameTest.clearParticlesBeforeRender();
+    }
 }
