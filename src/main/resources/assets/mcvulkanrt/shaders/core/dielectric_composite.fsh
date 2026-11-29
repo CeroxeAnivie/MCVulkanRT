@@ -118,7 +118,6 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
             / dot(weights, vec4(1.0));
     return true;
 }
-
 void main() {
     vec3 normal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
     float plane = dot(normal, viewPosition);

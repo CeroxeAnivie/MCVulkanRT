@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.IntBuffer;
 import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
@@ -222,9 +223,65 @@ class OpticalMediumMeshTest {
         assertTrue(asAsset(right).isClosedManifold());
         assertEquals(2, planeTriangles(left, 0, 16));
         assertEquals(2, planeTriangles(right, 0, 0));
+        assertEquals(0, planeTriangles(left, left.interfaceIndexView(), 0, 16));
+        assertEquals(0, planeTriangles(right, right.interfaceIndexView(), 0, 0));
         assertEquals(0, planeTriangles(right, 0, 1));
         assertEquals(maxAtX(left, 16), maxAtX(right, 0));
         assertTrue(maxAtX(right, 2) < maxAtX(right, 0));
+    }
+
+    @Test void opaqueSeabedContactsDoNotCompositeButExposedWaterDoes() {
+        var water = Blocks.WATER.defaultBlockState();
+        var stone = Blocks.STONE.defaultBlockState();
+        var mesh = only(capture(Map.of(p(5, 2, 5), water, p(4, 2, 5), stone, p(5, 1, 5), stone), 0));
+
+        assertTrue(asAsset(mesh).isClosedManifold());
+        assertEquals(2, planeTriangles(mesh, 0, 5));
+        assertEquals(2, planeTriangles(mesh, 1, 2));
+        assertEquals(0, planeTriangles(mesh, mesh.interfaceIndexView(), 0, 5));
+        assertEquals(0, planeTriangles(mesh, mesh.interfaceIndexView(), 1, 2));
+        assertEquals(2, planeTriangles(mesh, mesh.interfaceIndexView(), 0, 6));
+        assertEquals(8, mesh.interfaceTriangleCount());
+    }
+
+    @Test void slabHidesOnlyACompletelyCoveredWaterFace() {
+        var water = Blocks.WATER.defaultBlockState();
+        var shallow = water.setValue(LiquidBlock.LEVEL, 7);
+        var slab = Blocks.STONE_SLAB.defaultBlockState();
+        var source = only(capture(Map.of(p(5, 2, 5), water, p(4, 2, 5), slab), 0));
+        var flow = only(capture(Map.of(p(5, 2, 5), shallow, p(4, 2, 5), slab), 0));
+
+        assertEquals(2, planeTriangles(source, source.interfaceIndexView(), 0, 5));
+        assertTrue(asAsset(flow).isClosedManifold());
+        assertEquals(2, planeTriangles(flow, 0, 5));
+        assertEquals(0, planeTriangles(flow, flow.interfaceIndexView(), 0, 5));
+    }
+
+    @Test void splittingAPinchedWaterEdgeDoesNotExposeItsSeabedContacts() {
+        var water = Blocks.WATER.defaultBlockState();
+        var stone = Blocks.STONE.defaultBlockState();
+        Map<BlockPos, BlockState> blocks = new HashMap<>();
+        for (int x = 5; x <= 6; x++) {
+            for (int z = 5; z <= 6; z++) {
+                blocks.put(p(x, 5, z), water);
+                blocks.put(p(x, 6, z), x == z ? water : stone);
+                blocks.put(p(x, 7, z), water);
+            }
+        }
+        var mesh = only(capture(blocks, 0));
+        assertTrue(asAsset(mesh).isClosedManifold());
+        assertTrue(referencesPinchMidpoint(mesh, mesh.indexView()));
+        assertFalse(referencesPinchMidpoint(mesh, mesh.interfaceIndexView()));
+    }
+
+    private static boolean referencesPinchMidpoint(OpticalMediumMesh mesh, IntBuffer indices) {
+        var p = mesh.positionView();
+        while (indices.hasRemaining()) {
+            int i = indices.get() * 3;
+            if (Math.abs(p.get(i) - 6) < 1e-4 && p.get(i + 1) == 6.5f && Math.abs(p.get(i + 2) - 6) < 1e-4)
+                return true;
+        }
+        return false;
     }
 
     @Test void varyingWaterHeightsRemainOneClosedMesh() {
@@ -294,8 +351,11 @@ class OpticalMediumMeshTest {
     }
 
     private static int planeTriangles(OpticalMediumMesh mesh, int axis, float coordinate) {
+        return planeTriangles(mesh, mesh.indexView(), axis, coordinate);
+    }
+
+    private static int planeTriangles(OpticalMediumMesh mesh, IntBuffer indices, int axis, float coordinate) {
         var p = mesh.positionView();
-        var indices = mesh.indexView();
         int triangles = 0;
         while (indices.hasRemaining()) {
             float a = p.get(indices.get() * 3 + axis), b = p.get(indices.get() * 3 + axis), c = p.get(indices.get() * 3 + axis);

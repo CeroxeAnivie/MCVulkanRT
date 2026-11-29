@@ -17,6 +17,12 @@ public final class TerrainGameTest implements FabricClientGameTest {
     public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);AcceptanceBenchmark.updateHeightMotion(client);}
 
     @Override public void runTest(ClientGameTestContext context) {
+        String oceanSave = System.getProperty("mcvulkanrt.oceanSweepSave");
+        if (oceanSave != null) { OceanSweepGameTest.run(context, oceanSave); return; }
+        var glassSave = System.getProperty("mcvulkanrt.glassSweepSave");
+        if (glassSave != null) { GlassSweepGameTest.run(context, glassSave); return; }
+        String startupSave = System.getProperty("mcvulkanrt.startupProbeSave");
+        if (startupSave != null) { AcceptanceBenchmark.probeSavedWorldStartup(context, startupSave); return; }
         if (Boolean.getBoolean("mcvulkanrt.opticalCausticTest") || Boolean.getBoolean("mcvulkanrt.localCausticTest")) {
             OpticalCausticGameTest.run(context, Boolean.getBoolean("mcvulkanrt.localCausticTest"));
             return;

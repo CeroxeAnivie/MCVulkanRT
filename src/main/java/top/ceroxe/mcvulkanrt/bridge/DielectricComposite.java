@@ -12,6 +12,7 @@ import com.mojang.blaze3d.pipeline.DepthStencilState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.BlendFactor;
+import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.shaders.UniformType;
 import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderPassDescriptor;
@@ -40,20 +41,31 @@ final class DielectricComposite implements AutoCloseable {
     private static final int SUBMERGED_FRAME_BYTES = 2 * 16 * Float.BYTES;
     private static final int SECTION_BYTES = 32;
     private static final Vector4f CLEAR = new Vector4f();
-    private static final RenderPipeline PIPELINE = RenderPipeline.builder()
-            .withLocation(id("pipeline/dielectric_composite"))
+    // The host and optical meshes rasterize the same interface independently.
+    // On reversed D32F depth, a small positive raster bias lets the optical draw
+    // win that numerical tie without relaxing the test against foreground geometry.
+    private static final float COPLANAR_DEPTH_BIAS_UNITS = 32.0f;
+    private static final RenderPipeline LIQUID_INTERFACE = interfacePipeline(false), SOLID_INTERFACE = interfacePipeline(true);
+    private static final RenderPipeline SUBMERGED = submerged(false), SUBMERGED_WITH_FALLBACK = submerged(true);
+
+    private static RenderPipeline interfacePipeline(boolean solid) {
+        var vertices = VertexFormat.builder(0).addAttribute("Position", GpuFormat.RGB32_FLOAT);
+        if (!solid) vertices.addAttribute("WaterFace", GpuFormat.R32_UINT);
+        var builder = RenderPipeline.builder()
+            .withLocation(id(solid ? "pipeline/dielectric_solid" : "pipeline/dielectric_composite"))
             .withVertexShader(id("core/dielectric_composite")).withFragmentShader(id("core/dielectric_composite"))
-            .withVertexBinding(0, VertexFormat.builder(0).addAttribute("Position", GpuFormat.RGB32_FLOAT).build())
+            .withVertexBinding(0, vertices.build())
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
-            .withDepthStencilState(DepthStencilState.DEFAULT)
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true, 0, COPLANAR_DEPTH_BIAS_UNITS))
             .withBindGroupLayout(BindGroupLayout.builder().withUniform("DielectricFrame", UniformType.UNIFORM_BUFFER)
                     .withUniform("DielectricSection", UniformType.UNIFORM_BUFFER)
                     .withUniform("Globals", UniformType.UNIFORM_BUFFER).withUniform("Projection", UniformType.UNIFORM_BUFFER)
                     .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
-            .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.R8_UNORM, ColorTargetState.WRITE_COLOR))
-            .build();
-    private static final RenderPipeline SUBMERGED = submerged(false), SUBMERGED_WITH_FALLBACK = submerged(true);
+            .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.R8_UNORM, ColorTargetState.WRITE_COLOR));
+        if (solid) builder.withShaderDefine("SOLID_OPTICAL_FILTER");
+        return builder.build();
+    }
 
     private static RenderPipeline submerged(boolean fallback) {
         var multiply = new BlendFunction(BlendFactor.ZERO, BlendFactor.SRC_COLOR, BlendFactor.ZERO, BlendFactor.ONE);
@@ -80,18 +92,31 @@ final class DielectricComposite implements AutoCloseable {
     private static final class Mesh implements AutoCloseable {
         final GpuBuffer positions, indices;
         final int indexCount;
+        final RenderPipeline pipeline;
         long lastUsed;
 
         Mesh(OpticalMediumMesh source) {
+            boolean water = source.hasRasterFaces();
+            pipeline = water ? LIQUID_INTERFACE : SOLID_INTERFACE;
             var vertices = source.positionView();
-            var elements = source.indexView();
+            var elements = source.interfaceIndexView();
             indexCount = elements.remaining();
             var device = RenderSystem.getDevice();
-            var upload = MemoryUtil.memAlloc(Math.max(vertices.remaining(), indexCount) * Integer.BYTES);
+            int vertexBytes = water ? source.rasterVertexCount() * 4 * Integer.BYTES : vertices.remaining() * Float.BYTES;
+            var upload = MemoryUtil.memAlloc(Math.max(vertexBytes, indexCount * Integer.BYTES));
             try {
-                upload.asFloatBuffer().put(vertices);
+                if (water) {
+                    for (int i = 0; i < source.rasterVertexCount(); i++) {
+                        upload.putFloat(vertices.get()).putFloat(vertices.get()).putFloat(vertices.get());
+                        upload.putInt(source.rasterFace(i));
+                    }
+                    upload.flip();
+                } else {
+                    upload.asFloatBuffer().put(vertices);
+                    upload.limit(vertexBytes);
+                }
                 positions = device.createBuffer(() -> "Dielectric interface positions", GpuBuffer.USAGE_VERTEX,
-                        upload.limit(vertices.limit() * Float.BYTES));
+                        upload);
                 try {
                     upload.clear().asIntBuffer().put(elements);
                     indices = device.createBuffer(() -> "Dielectric interface indices", GpuBuffer.USAGE_INDEX,
@@ -124,7 +149,11 @@ final class DielectricComposite implements AutoCloseable {
     }
 
     void select(List<OpticalMediumMesh> media, int x, int y, int z) {
-        if (media.isEmpty()) return;
+        boolean hasInterface = false;
+        for (var source : media) {
+            if (source.interfaceTriangleCount() != 0) { hasInterface = true; break; }
+        }
+        if (!hasInterface) return;
         if (selected == visible.size()) visible.add(new Section());
         var section = visible.get(selected++);
         section.media = media;
@@ -199,7 +228,7 @@ final class DielectricComposite implements AutoCloseable {
         offsets.limit((selected - 1) * ALIGNMENT + SECTION_BYTES).position(0);
         for (int i = 0; i < selected; i++) {
             for (var source : visible.get(i).media) {
-                if (source.triangleCount() != 0) meshes.computeIfAbsent(source, Mesh::new).lastUsed = frame;
+                if (source.interfaceTriangleCount() != 0) meshes.computeIfAbsent(source, Mesh::new).lastUsed = frame;
             }
         }
         var encoder = device.createCommandEncoder();
@@ -213,18 +242,22 @@ final class DielectricComposite implements AutoCloseable {
                 .withDepthAttachment(target.getDepthTextureView())
                 .withRenderArea(new RenderPass.RenderArea(0, 0, colorView.getWidth(0), colorView.getHeight(0)));
         try (var pass = encoder.createRenderPass(attachments)) {
-            pass.setPipeline(PIPELINE);
             pass.setUniform("DielectricFrame", frameUniform);
             pass.setUniform("Globals", RenderSystem.getGlobalSettingsUniform());
             pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("DielectricSampler", radiance, sampler);
             pass.bindTexture("DielectricRefinementSampler", refinement != null ? refinement : radiance, sampler);
+            RenderPipeline boundPipeline = null;
             for (int i = 0; i < selected; i++) {
                 pass.setUniform("DielectricSection", sectionUniforms.slice((long)i * ALIGNMENT, SECTION_BYTES));
                 for (var source : visible.get(i).media) {
                     var mesh = meshes.get(source);
                     if (mesh == null) continue;
+                    if (boundPipeline != mesh.pipeline) {
+                        pass.setPipeline(mesh.pipeline);
+                        boundPipeline = mesh.pipeline;
+                    }
                     pass.setVertexBuffer(0, mesh.positions.slice());
                     pass.setIndexBuffer(mesh.indices, IndexType.INT);
                     pass.drawIndexed(mesh.indexCount, 1, 0, 0, 0);

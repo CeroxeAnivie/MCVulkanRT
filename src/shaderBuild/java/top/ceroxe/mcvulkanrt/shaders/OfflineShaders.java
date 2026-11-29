@@ -71,6 +71,8 @@ public final class OfflineShaders {
         shader("liquid_composite", "fsh");
         shader("dielectric_composite", "vsh");
         shader("dielectric_composite", "fsh");
+        shader("dielectric_composite", "vsh", Map.of(), Set.of("SOLID_OPTICAL_FILTER"));
+        shader("dielectric_composite", "fsh", Map.of(), Set.of("SOLID_OPTICAL_FILTER"));
         shader("dielectric_submerged", "fsh");
         shader("dielectric_submerged", "fsh", Map.of("LIQUID_FALLBACK", "1"), Set.of());
         shader("frame_generation_motion", "comp");
@@ -145,7 +147,7 @@ public final class OfflineShaders {
         source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
         var attributes = switch (name) {
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
-            case "dielectric_composite" -> List.of("Position");
+            case "dielectric_composite" -> List.of("Position", "WaterFace");
             default -> List.<String>of();
         };
         var varyings = switch (name) {

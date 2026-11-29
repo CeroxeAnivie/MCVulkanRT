@@ -9,10 +9,12 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.phys.shapes.Shapes;
 import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials.Profile;
 
 /** Compiles dielectric exteriors from block occupancy rather than culled raster quads. */
@@ -116,7 +118,7 @@ public final class OpticalMediumGeometry {
                 if (waterMasks != null && waterMasks[key] != 0) {
                     var water = optics.water();
                     emit(x, y, z, waterMasks[key], splitWater, waterMasks, null, water, samples,
-                            meshes.computeIfAbsent(water, ignored -> new OpticalMediumMesh.Builder()));
+                            meshes.computeIfAbsent(water, ignored -> new OpticalMediumMesh.Builder(true)));
                 }
             }
             List<OpticalMediumMesh> result = new ArrayList<>(meshes.size());
@@ -147,6 +149,19 @@ public final class OpticalMediumGeometry {
         }
 
         boolean water(int x, int y, int z) { return isWater(state(x, y, z).getFluidState()); }
+
+        boolean exposed(int x, int y, int z, Direction face, float height) {
+            BlockState neighbor = state(x + face.getStepX(), y + face.getStepY(), z + face.getStepZ());
+            // A closed water volume includes section caps and contacts with opaque blocks.
+            // Cull fully covered faces, not exposed strips beside partial blocks or below a ceiling.
+            if (isWater(neighbor.getFluidState())) return false;
+            if (face == Direction.UP && height < 1.0f) return true;
+            var occluder = neighbor.getFaceOcclusionShape(face.getOpposite());
+            if (occluder == Shapes.block()) return false;
+            if (occluder.isEmpty()) return true;
+            var waterBounds = height == 1.0f ? Shapes.block() : Shapes.box(0, 0, 0, 1, height, 1);
+            return !Shapes.blockOccludes(waterBounds, occluder, face);
+        }
 
         @SuppressWarnings("deprecation") // Match the solid/non-solid corner rule in the vanilla fluid renderer.
         float waterHeight(int x, int y, int z) {
@@ -187,12 +202,18 @@ public final class OpticalMediumGeometry {
         }
         if (!split) {
             builder.cell(x * 3 + 1, y, z * 3 + 1);
-            if (north == 0) north(builder, x, x + 1, y, nw, ne, z);
-            if (south == 0) south(builder, x, x + 1, y, sw, se, z + 1);
-            if (west == 0) west(builder, x, y, nw, sw, z, z + 1);
-            if (east == 0) east(builder, x + 1, y, ne, se, z, z + 1);
-            if (down == 0) bottom(builder, x, x + 1, y, z, z + 1);
-            if (up == 0) top(builder, x, x + 1, z, z + 1, nw, sw, se, ne);
+            if (north == 0) north(builder, x, x + 1, y, nw, ne, z,
+                    water == null || water.exposed(x, y, z, Direction.NORTH, Math.max(nw, ne) - y));
+            if (south == 0) south(builder, x, x + 1, y, sw, se, z + 1,
+                    water == null || water.exposed(x, y, z, Direction.SOUTH, Math.max(sw, se) - y));
+            if (west == 0) west(builder, x, y, nw, sw, z, z + 1,
+                    water == null || water.exposed(x, y, z, Direction.WEST, Math.max(nw, sw) - y));
+            if (east == 0) east(builder, x + 1, y, ne, se, z, z + 1,
+                    water == null || water.exposed(x, y, z, Direction.EAST, Math.max(ne, se) - y));
+            if (down == 0) bottom(builder, x, x + 1, y, z, z + 1,
+                    water == null || water.exposed(x, y, z, Direction.DOWN, 1));
+            if (up == 0) top(builder, x, x + 1, z, z + 1, nw, sw, se, ne,
+                    water == null || water.exposed(x, y, z, Direction.UP, Math.min(Math.min(nw, ne), Math.min(sw, se)) - y));
             return;
         }
         for (int bits = mask; bits != 0; bits &= bits - 1) {
@@ -203,12 +224,18 @@ public final class OpticalMediumGeometry {
             float a = interpolate(nw, sw, se, ne, u0, v0), b = interpolate(nw, sw, se, ne, u0, v1);
             float c = interpolate(nw, sw, se, ne, u1, v1), d = interpolate(nw, sw, se, ne, u1, v0);
             builder.cell(x * 3 + sx, y, z * 3 + sz);
-            if (((sz == 0 ? north : mask << 3) & bit) == 0) north(builder, x0, x1, y, a, d, z0);
-            if (((sz == 2 ? south : mask >>> 3) & bit) == 0) south(builder, x0, x1, y, b, c, z1);
-            if (((sx == 0 ? west : mask << 1) & bit) == 0) west(builder, x0, y, a, b, z0, z1);
-            if (((sx == 2 ? east : mask >>> 1) & bit) == 0) east(builder, x1, y, d, c, z0, z1);
-            if ((down & bit) == 0) bottom(builder, x0, x1, y, z0, z1);
-            if ((up & bit) == 0) top(builder, x0, x1, z0, z1, a, b, c, d);
+            if (((sz == 0 ? north : mask << 3) & bit) == 0) north(builder, x0, x1, y, a, d, z0,
+                    water == null || (sz == 0 && water.exposed(x, y, z, Direction.NORTH, Math.max(a, d) - y)));
+            if (((sz == 2 ? south : mask >>> 3) & bit) == 0) south(builder, x0, x1, y, b, c, z1,
+                    water == null || (sz == 2 && water.exposed(x, y, z, Direction.SOUTH, Math.max(b, c) - y)));
+            if (((sx == 0 ? west : mask << 1) & bit) == 0) west(builder, x0, y, a, b, z0, z1,
+                    water == null || (sx == 0 && water.exposed(x, y, z, Direction.WEST, Math.max(a, b) - y)));
+            if (((sx == 2 ? east : mask >>> 1) & bit) == 0) east(builder, x1, y, d, c, z0, z1,
+                    water == null || (sx == 2 && water.exposed(x, y, z, Direction.EAST, Math.max(d, c) - y)));
+            if ((down & bit) == 0) bottom(builder, x0, x1, y, z0, z1,
+                    water == null || water.exposed(x, y, z, Direction.DOWN, 1));
+            if ((up & bit) == 0) top(builder, x0, x1, z0, z1, a, b, c, d,
+                    water == null || water.exposed(x, y, z, Direction.UP, Math.min(Math.min(a, b), Math.min(c, d)) - y));
         }
     }
 
@@ -268,28 +295,28 @@ public final class OpticalMediumGeometry {
         return ((mask & 5) << 1) | ((mask & 10) >>> 1) | ((mask & 3) << 2) | ((mask & 12) >>> 2);
     }
 
-    private static void north(OpticalMediumMesh.Builder b, float x0, float x1, float y, float left, float right, float z) {
-        b.face(x0,y,z, x0,left,z, x1,right,z, x1,y,z);
+    private static void north(OpticalMediumMesh.Builder b, float x0, float x1, float y, float left, float right, float z, boolean visible) {
+        b.face(Direction.NORTH, visible, x0,y,z, x0,left,z, x1,right,z, x1,y,z);
     }
 
-    private static void south(OpticalMediumMesh.Builder b, float x0, float x1, float y, float left, float right, float z) {
-        b.face(x0,y,z, x1,y,z, x1,right,z, x0,left,z);
+    private static void south(OpticalMediumMesh.Builder b, float x0, float x1, float y, float left, float right, float z, boolean visible) {
+        b.face(Direction.SOUTH, visible, x0,y,z, x1,y,z, x1,right,z, x0,left,z);
     }
 
-    private static void west(OpticalMediumMesh.Builder b, float x, float y, float near, float far, float z0, float z1) {
-        b.face(x,y,z0, x,y,z1, x,far,z1, x,near,z0);
+    private static void west(OpticalMediumMesh.Builder b, float x, float y, float near, float far, float z0, float z1, boolean visible) {
+        b.face(Direction.WEST, visible, x,y,z0, x,y,z1, x,far,z1, x,near,z0);
     }
 
-    private static void east(OpticalMediumMesh.Builder b, float x, float y, float near, float far, float z0, float z1) {
-        b.face(x,y,z0, x,near,z0, x,far,z1, x,y,z1);
+    private static void east(OpticalMediumMesh.Builder b, float x, float y, float near, float far, float z0, float z1, boolean visible) {
+        b.face(Direction.EAST, visible, x,y,z0, x,near,z0, x,far,z1, x,y,z1);
     }
 
     private static void top(OpticalMediumMesh.Builder b, float x0, float x1, float z0, float z1,
-            float nw, float sw, float se, float ne) {
-        b.face(x0,nw,z0, x0,sw,z1, x1,se,z1, x1,ne,z0);
+            float nw, float sw, float se, float ne, boolean visible) {
+        b.face(Direction.UP, visible, x0,nw,z0, x0,sw,z1, x1,se,z1, x1,ne,z0);
     }
 
-    private static void bottom(OpticalMediumMesh.Builder b, float x0, float x1, float y, float z0, float z1) {
-        b.face(x0,y,z0, x1,y,z0, x1,y,z1, x0,y,z1);
+    private static void bottom(OpticalMediumMesh.Builder b, float x0, float x1, float y, float z0, float z1, boolean visible) {
+        b.face(Direction.DOWN, visible, x0,y,z0, x1,y,z0, x1,y,z1, x0,y,z1);
     }
 }

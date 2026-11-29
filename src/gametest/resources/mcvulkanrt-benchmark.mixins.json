@@ -13,6 +13,8 @@
     "LiquidBufferTimingMixin",
     "LiquidSmokeCaptureMixin$AfterTerrain",
     "LiquidSmokeCaptureMixin$FinishWorld",
+    "OceanSweepFrameMixin$LockCamera",
+    "OceanSweepFrameMixin$AfterWorldRender",
     "ThreadingAccessor",
     "AnisotropyOptionMixin",
     "ManualServerClockAccessor",

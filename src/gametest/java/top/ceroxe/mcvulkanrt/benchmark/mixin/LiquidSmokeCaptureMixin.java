@@ -25,6 +25,7 @@ final class LiquidSmokeCaptureMixin {
         @Inject(method = "render", at = @At("RETURN"), order = 2000)
         private void captureColor(CallbackInfo ci) {
             LiquidSmokeChecks.captureColor();
+            top.ceroxe.mcvulkanrt.GlassSweepGameTest.captureWorld();
         }
     }
 }
