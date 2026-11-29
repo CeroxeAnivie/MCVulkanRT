@@ -149,7 +149,7 @@ public final class OfflineShaders {
         var varyings = switch (name) {
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");
-            case "dielectric_composite" -> List.of("viewPosition");
+            case "dielectric_composite" -> List.of("viewPosition", "waterSurface");
             default -> List.of("texCoord");
         };
         source = INTERFACE.matcher(source).replaceAll(line -> {

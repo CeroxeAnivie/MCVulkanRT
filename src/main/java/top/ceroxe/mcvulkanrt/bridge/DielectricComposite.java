@@ -44,6 +44,7 @@ final class DielectricComposite implements AutoCloseable {
     // On reversed D32F depth, a small positive raster bias lets the optical draw
     // win that numerical tie without relaxing the test against foreground geometry.
     private static final float COPLANAR_DEPTH_BIAS_UNITS = 32.0f;
+    private static final float VANILLA_WATER_TOP_OFFSET = -.001f;
     private static final RenderPipeline SOLID_INTERFACE = interfacePipeline();
 
     private static RenderPipeline interfacePipeline() {
@@ -66,7 +67,7 @@ final class DielectricComposite implements AutoCloseable {
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
 
     private static final class Section {
-        int x, y, z;
+        int x, y, z, waterSlot;
         List<OpticalMediumMesh> media;
     }
 
@@ -79,8 +80,10 @@ final class DielectricComposite implements AutoCloseable {
         Mesh(OpticalMediumMesh source) {
             var vertices = source.positionView();
             var elements = source.indexView();
-            indexCount = elements.remaining();
+            indexCount = source.rasterIndexCount();
+            elements.limit(indexCount);
             var device = RenderSystem.getDevice();
+            if (source.hasWaterSurfaceRange()) vertices.limit(indexCount / 6 * 4 * 3);
             int vertexBytes = vertices.remaining() * Float.BYTES;
             var upload = MemoryUtil.memAlloc(Math.max(vertexBytes, indexCount * Integer.BYTES));
             try {
@@ -121,7 +124,7 @@ final class DielectricComposite implements AutoCloseable {
     void select(List<OpticalMediumMesh> media, int x, int y, int z) {
         boolean hasInterface = false;
         for (var source : media) {
-            if (source.triangleCount() != 0) { hasInterface = true; break; }
+            if (source.rasterIndexCount() != 0) { hasInterface = true; break; }
         }
         if (!hasInterface) return;
         if (selected == visible.size()) visible.add(new Section());
@@ -152,21 +155,30 @@ final class DielectricComposite implements AutoCloseable {
         putMatrix(frameData, new Matrix4d(cameraWorld).invert().m30(0).m31(0).m32(0));
         frameData.putFloat(target.width).putFloat(target.height).putFloat(refinement != null ? 1 : 0)
                 .putFloat(0).flip();
-        int bytes = Math.multiplyExact(selected, ALIGNMENT);
+        int slots = selected;
+        for (int i = 0; i < selected; i++) {
+            var section = visible.get(i);
+            section.waterSlot = -1;
+            for (var source : section.media) {
+                if (source.hasWaterSurfaceRange() && source.rasterIndexCount() != 0) {
+                    section.waterSlot = slots++;
+                    break;
+                }
+            }
+        }
+        int bytes = Math.multiplyExact(slots, ALIGNMENT);
         if (offsets.capacity() < bytes)
             offsets = ByteBuffer.allocateDirect(Integer.highestOneBit(bytes - 1) << 1).order(ByteOrder.nativeOrder());
         offsets.clear();
         for (int i = 0; i < selected; i++) {
             var section = visible.get(i);
-            offsets.position(i * ALIGNMENT);
-            offsets.putFloat((float)(section.x - cameraWorld.m30())).putFloat((float)(section.y - cameraWorld.m31()))
-                    .putFloat((float)(section.z - cameraWorld.m32())).putFloat(0);
-            offsets.putInt(section.x).putInt(section.y).putInt(section.z).putInt(0);
+            writeSection(i, section, cameraWorld, 0);
+            if (section.waterSlot >= 0) writeSection(section.waterSlot, section, cameraWorld, VANILLA_WATER_TOP_OFFSET);
         }
-        offsets.limit((selected - 1) * ALIGNMENT + SECTION_BYTES).position(0);
+        offsets.limit((slots - 1) * ALIGNMENT + SECTION_BYTES).position(0);
         for (int i = 0; i < selected; i++) {
             for (var source : visible.get(i).media) {
-                if (source.triangleCount() != 0) meshes.computeIfAbsent(source, Mesh::new).lastUsed = frame;
+                if (source.rasterIndexCount() != 0) meshes.computeIfAbsent(source, Mesh::new).lastUsed = frame;
             }
         }
         var encoder = device.createCommandEncoder();
@@ -188,10 +200,16 @@ final class DielectricComposite implements AutoCloseable {
             pass.bindTexture("DielectricRefinementSampler", refinement != null ? refinement : radiance, sampler);
             pass.setPipeline(SOLID_INTERFACE);
             for (int i = 0; i < selected; i++) {
-                pass.setUniform("DielectricSection", sectionUniforms.slice((long)i * ALIGNMENT, SECTION_BYTES));
-                for (var source : visible.get(i).media) {
+                var section = visible.get(i);
+                int boundSlot = -1;
+                for (var source : section.media) {
                     var mesh = meshes.get(source);
                     if (mesh == null) continue;
+                    int slot = source.hasWaterSurfaceRange() ? section.waterSlot : i;
+                    if (boundSlot != slot) {
+                        pass.setUniform("DielectricSection", sectionUniforms.slice((long) slot * ALIGNMENT, SECTION_BYTES));
+                        boundSlot = slot;
+                    }
                     pass.setVertexBuffer(0, mesh.positions.slice());
                     pass.setIndexBuffer(mesh.indices, IndexType.INT);
                     pass.drawIndexed(mesh.indexCount, 1, 0, 0, 0);
@@ -199,6 +217,13 @@ final class DielectricComposite implements AutoCloseable {
             }
         }
         return maskView;
+    }
+
+    private void writeSection(int slot, Section section, Matrix4d cameraWorld, float renderOffset) {
+        offsets.position(slot * ALIGNMENT);
+        offsets.putFloat((float) (section.x - cameraWorld.m30())).putFloat((float) (section.y - cameraWorld.m31()))
+                .putFloat((float) (section.z - cameraWorld.m32())).putFloat(renderOffset);
+        offsets.putInt(section.x).putInt(section.y).putInt(section.z).putInt(0);
     }
 
     void expire(long frame) {

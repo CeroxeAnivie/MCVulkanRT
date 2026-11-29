@@ -13,13 +13,14 @@ public final class OpticalMediumMesh {
     private final Medium medium;
     private final float[] positions;
     private final int[] indices;
+    private final int rasterIndexCount;
     private final OpticalMediumContainment containment;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
-        this(profileId, medium, positions, indices, false);
+        this(profileId, medium, positions, indices, -1, false);
     }
 
-    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, boolean owned) {
+    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, boolean owned) {
         if (profileId == null || profileId.isBlank() || medium == null || positions == null || indices == null
                 || positions.length % 3 != 0 || indices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid optical medium mesh");
@@ -28,6 +29,7 @@ public final class OpticalMediumMesh {
         this.medium = medium;
         this.positions = owned ? positions : positions.clone();
         this.indices = owned ? indices : indices.clone();
+        this.rasterIndexCount = rasterIndexCount;
         for (int index : this.indices) {
             if (index < 0 || index >= positions.length / 3) throw new IllegalArgumentException("Invalid triangle index");
         }
@@ -41,6 +43,8 @@ public final class OpticalMediumMesh {
     public FloatBuffer positionView() { return FloatBuffer.wrap(positions).asReadOnlyBuffer(); }
     public IntBuffer indexView() { return IntBuffer.wrap(indices).asReadOnlyBuffer(); }
     public int triangleCount() { return indices.length / 3; }
+    int rasterIndexCount() { return rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
+    boolean hasWaterSurfaceRange() { return rasterIndexCount >= 0; }
 
     /**
      * Tests the closed, oriented geometry in section-local coordinates without allocating.
@@ -57,6 +61,7 @@ public final class OpticalMediumMesh {
         private int[] owners = new int[8];
         private int vertices;
         private int indexCount;
+        private int rasterIndexCount = -1;
         private int owner;
         void cell(int x, int y, int z) {
             owner = x | z << 6 | y << 12;
@@ -80,6 +85,7 @@ public final class OpticalMediumMesh {
         }
 
         boolean isEmpty() { return indexCount == 0; }
+        void endWaterSurfaceRange() { rasterIndexCount = indexCount; }
 
         private void ensure(int vertexCount, int triangleIndices) {
             int neededVertices = (vertices + vertexCount) * 3;
@@ -96,7 +102,7 @@ public final class OpticalMediumMesh {
                 break;
             }
             return new OpticalMediumMesh(id, medium, Arrays.copyOf(positions, vertices * 3),
-                    Arrays.copyOf(indices, indexCount), true);
+                    Arrays.copyOf(indices, indexCount), rasterIndexCount, true);
         }
 
         private void separateTangencies() {

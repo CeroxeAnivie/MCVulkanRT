@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','VanillaWaterSmoke')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','VanillaWaterSmoke','WaterSweep')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -18,6 +18,11 @@ param(
     [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
     [string]$DielectricStageOutput='',
     [string]$DielectricStagePhase='sweep-14',
+    [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','pool-top','pool-top-open','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
+    [string]$WaterSweepSave,
+    [switch]$ExperimentalWater,
+    [switch]$WaterSweepTiming,
+    [switch]$WaterSweepSkipOpticalDiffuse,
     [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
@@ -26,11 +31,19 @@ $ErrorActionPreference='Stop'
 $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
 if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
+if($ExperimentalWater -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'ExperimentalWater requires WaterSweep or VanillaWaterSmoke'}
+if($WaterSweepTiming -and $Suite -ne 'WaterSweep'){throw 'WaterSweepTiming requires the hidden WaterSweep suite'}
+if($WaterSweepSkipOpticalDiffuse -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'WaterSweepSkipOpticalDiffuse requires WaterSweep or VanillaWaterSmoke'}
 if($Suite -eq 'WindowedManual'){
     if(!$PSBoundParameters.ContainsKey('Width')){$Width=1600}
     if(!$PSBoundParameters.ContainsKey('Height')){$Height=900}
 }
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+if($Suite -eq 'WaterSweep'){
+    if(!$WaterSweepSave){throw 'WaterSweep requires the path to the 1122 fixture save'}
+    $WaterSweepSave=(Resolve-Path -LiteralPath $WaterSweepSave).Path
+    if(!(Test-Path -LiteralPath (Join-Path $WaterSweepSave 'level.dat') -PathType Leaf)){throw 'WaterSweep source must be a closed fixture save with level.dat'}
+}
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$Suite.ToLowerInvariant()+'-'+$stamp)}
 $descriptor=Join-Path $output 'launch.json'
@@ -101,6 +114,10 @@ if($RainShadows){
     $arguments+=@('-PmanualAcceptanceOnly','-PrainShadowsAcceptance')
 }
 if($Suite -eq 'VanillaWaterSmoke'){$arguments+='-PvanillaWaterSmoke'}
+if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepRoute=$WaterSweepRoute"}
+if($ExperimentalWater){$arguments+='-PexperimentalWater'}
+if($WaterSweepTiming){$arguments+='-PwaterSweepTiming'}
+if($WaterSweepSkipOpticalDiffuse){$arguments+='-PwaterSweepSkipOpticalDiffuse'}
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
 if($DielectricProbeScene){$arguments+='-PdielectricProbeScene='+$DielectricProbeScene}
 if($DielectricStageOutput){$arguments+='-PdielectricStageOutput='+[IO.Path]::GetFullPath($DielectricStageOutput,$repo)}
@@ -123,6 +140,25 @@ $buildArguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-Acceptan
 & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $buildArguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds 900
 if($LASTEXITCODE -ne 0){throw "Acceptance preparation failed: exit=$LASTEXITCODE"}
 if(!(Test-Path -LiteralPath $descriptor -PathType Leaf)){throw 'No native launch descriptor was produced'}
+if($Suite -eq 'WaterSweep'){
+    $saves=Join-Path $runDirectory 'saves'
+    New-Item -ItemType Directory -Path $saves -Force | Out-Null
+    Copy-Item -LiteralPath $WaterSweepSave -Destination (Join-Path $saves 'water-sweep') -Recurse
+    $savedLevel=Join-Path $saves 'water-sweep/level.dat'
+    if(!(Test-Path -LiteralPath $savedLevel -PathType Leaf)){throw 'WaterSweep fixture copy is missing level.dat'}
+    $launch=Get-Content -LiteralPath $descriptor -Raw -Encoding UTF8|ConvertFrom-Json
+    $modFlag=@($launch.vm | Where-Object {$_.StartsWith('-Dfabric.addMods=',[StringComparison]::Ordinal)})
+    if($modFlag.Count -ne 1){throw 'WaterSweep requires exactly one packaged MCVulkanRT artifact'}
+    $modJar=$modFlag[0].Substring('-Dfabric.addMods='.Length)
+    $fixture=[ordered]@{route=$WaterSweepRoute; experimentalWater=[bool]$ExperimentalWater;
+        timingOnly=[bool]$WaterSweepTiming; skipOpticalDiffuse=[bool]$WaterSweepSkipOpticalDiffuse;
+        levelDatSha256=(Get-FileHash -LiteralPath $savedLevel).Hash; modJarSha256=(Get-FileHash -LiteralPath $modJar).Hash;
+        jvmHostSha256=$launch.hostSha256}
+    if($RtxptRuntime){
+        $fixture.rtxptDllSha256=(Get-FileHash -LiteralPath (Join-Path $RtxptRuntime 'rtrenderer_rtxpt.dll')).Hash
+    }
+    [IO.File]::WriteAllText((Join-Path $output 'water-fixture.json'),($fixture|ConvertTo-Json)+[Environment]::NewLine,$utf8)
+}
 $optionsPath=Join-Path $runDirectory 'options.txt'
 $optionsLines=if(Test-Path -LiteralPath $optionsPath -PathType Leaf){[IO.File]::ReadAllLines($optionsPath,[Text.Encoding]::UTF8)}else{@()}
 $anisotropyEntries=@($optionsLines|Where-Object {$_ -match '^maxAnisotropyBit:'})

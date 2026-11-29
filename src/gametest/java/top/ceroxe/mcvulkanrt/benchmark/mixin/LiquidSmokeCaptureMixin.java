@@ -26,6 +26,7 @@ final class LiquidSmokeCaptureMixin {
         private void captureColor(CallbackInfo ci) {
             LiquidSmokeChecks.captureColor();
             top.ceroxe.mcvulkanrt.GlassSweepGameTest.captureWorld();
+            top.ceroxe.mcvulkanrt.WaterSweepGameTest.captureWorld();
         }
     }
 }
