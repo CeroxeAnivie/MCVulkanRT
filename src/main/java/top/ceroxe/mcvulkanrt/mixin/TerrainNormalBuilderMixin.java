@@ -28,6 +28,11 @@ abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder,
         mcvulkanrt$roughness.add(vertices,contents.name(),kind==2);
     }
     @Unique private java.util.BitSet mcvulkanrt$emissive;
+    @Unique private java.util.BitSet mcvulkanrt$rasterOnly;
+    @Override public void mcvulkanrt$rasterOnlyQuads(int first,int count){
+        if(mcvulkanrt$rasterOnly==null)mcvulkanrt$rasterOnly=new java.util.BitSet();
+        mcvulkanrt$rasterOnly.set(first,first+count);
+    }
     @Override public void mcvulkanrt$emissiveVertices(int first,int count){
         if(mcvulkanrt$emissive==null)mcvulkanrt$emissive=new java.util.BitSet();
         mcvulkanrt$emissive.set(first,first+count);
@@ -56,8 +61,9 @@ abstract class TerrainNormalBuilderMixin implements TerrainVertexFrames.Builder,
         if(mesh!=null){
             if(mcvulkanrt$normals!=null)((TerrainVertexFrames.Mesh)mesh).mcvulkanrt$normals(mcvulkanrt$normals);
             if(mcvulkanrt$emissive!=null)((top.ceroxe.mcvulkanrt.bridge.TerrainSurfaceFlags.Mesh)mesh).mcvulkanrt$emissiveVertices(mcvulkanrt$emissive);
+            if(mcvulkanrt$rasterOnly!=null)((top.ceroxe.mcvulkanrt.bridge.TerrainSurfaceFlags.Mesh)mesh).mcvulkanrt$rasterOnlyQuads(mcvulkanrt$rasterOnly);
             if(mcvulkanrt$roughness!=null)((TerrainRoughness.Mesh)mesh).mcvulkanrt$roughness(mcvulkanrt$roughness);
         }
-        mcvulkanrt$normals=null;mcvulkanrt$emissive=null;mcvulkanrt$roughness=null;
+        mcvulkanrt$normals=null;mcvulkanrt$emissive=null;mcvulkanrt$rasterOnly=null;mcvulkanrt$roughness=null;
     }
 }

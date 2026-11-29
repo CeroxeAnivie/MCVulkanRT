@@ -179,8 +179,6 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 missedBefore = TerrainBridge.missedAfterTakeover();
                 finished = false; lastFrame = 0; started = System.nanoTime();
                 sampleStartedUtc = Instant.now();
-                if (top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.ENABLED)
-                    top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.reset();
                 ComponentTiming.beginWindow(RT_ENABLED, true);
                 ComponentTiming.nameWindow("combined-stress");
                 deliveryStart = FrameDeliveryProbe.totals();
@@ -400,8 +398,6 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         Files.writeString(OUTPUT.resolve("combined-stress-rt.csv"),csv,StandardCharsets.UTF_8);
         Files.writeString(OUTPUT.resolve("combined-stress-rt.json"),new GsonBuilder().setPrettyPrinting().create().toJson(result)+"\n",StandardCharsets.UTF_8);
         MCVulkanRTClient.LOG.info("COMBINED_STRESS_RESULT: {}",result);
-        if (top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.ENABLED)
-            top.ceroxe.mcvulkanrt.benchmark.LiquidPassTiming.report("combined-stress");
         if(!Boolean.TRUE.equals(result.get("valid")))throw new AssertionError("Invalid combined stress sample: "+result);
     }
     private static String routeName() {

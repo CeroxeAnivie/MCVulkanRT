@@ -30,6 +30,7 @@ public final class TerrainBridge {
     private static int missedStreak;
     private static long missedAfterTakeover;
     private static boolean resourceReloading;
+    private static boolean startupWarmupStarted;
     public static boolean worldPresented(){return worldPresented;}
     /** Number of unlit world frames after an initial take-over, excluding normal startup. */
     public static long missedAfterTakeover(){return missedAfterTakeover;}
@@ -42,6 +43,7 @@ public final class TerrainBridge {
     private static DistanceFogState fog = DistanceFogState.disabled();
 
     public interface Sink extends AutoCloseable {
+        default void warmup(int framebufferWidth,int framebufferHeight) {}
         default void prepare(TerrainFrame terrain,CameraFrame camera) {}
         boolean render(TerrainFrame terrain, CameraFrame camera);
         default void shutdown(){close();}
@@ -168,6 +170,12 @@ public final class TerrainBridge {
         frame = null;
         selected.clear();
         MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: nativeGeometryInvalidated=true, automaticResume=true");
+        var client=Minecraft.getInstance();
+        if(!startupWarmupStarted&&sink!=null){
+            startupWarmupStarted=true;
+            var window=client.getWindow();
+            sink.warmup(window.getWidth(),window.getHeight());
+        }
     }
     public static void reset() {
         LiquidMedia.close();

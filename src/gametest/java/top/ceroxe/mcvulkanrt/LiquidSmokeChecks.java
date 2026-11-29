@@ -11,17 +11,18 @@ import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.client.particle.CampfireSmokeParticle;
 import net.minecraft.core.particles.ParticleTypes;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL45;
-import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 
 /** Real world-frame regression for a vanilla after-terrain smoke particle over distant water. */
 public final class LiquidSmokeChecks {
-    private static final String DISABLE_SURFACE = "mcvulkanrt.disableLiquidSurface";
-    private static final String REQUIRE_TRACED = "mcvulkanrt.requireTracedLiquidSmoke";
     private static final double CAMERA_X = 6.5, CAMERA_Z = 3.5, SMOKE_DISTANCE = 3;
     private static final float PITCH = 16;
     private static final int SIDE = 160, MIN_OVERLAP = 80;
@@ -33,7 +34,36 @@ public final class LiquidSmokeChecks {
 
     private LiquidSmokeChecks() {}
 
-    static void run(ClientGameTestContext context, TestSingleplayerContext world, int poolY, Path output) {
+    static void run(ClientGameTestContext context) {
+        var output = Path.of(System.getProperty("mcvulkanrt.benchmarkOutput", "benchmark"));
+        try (var world = context.worldBuilder().adjustSettings(creator -> {
+            var flat = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)
+                    .getOrThrow(WorldPresets.FLAT);
+            creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(flat));
+            creator.setSeed("20261117");
+            creator.setGenerateStructures(false);
+            creator.setAllowCommands(true);
+        }).create()) {
+            try {
+                context.runOnClient(client -> {
+                    client.options.setCameraType(CameraType.FIRST_PERSON);
+                    client.options.renderDistance().set(5);
+                    client.options.pauseOnLostFocus = false;
+                });
+                for (String command : new String[]{"gamerule minecraft:spawn_mobs false", "gamerule minecraft:advance_time false",
+                        "time set noon", "weather clear", "gamemode spectator @a",
+                        "fill 0 -56 0 12 -49 20 minecraft:stone", "fill 1 -55 1 11 -48 19 minecraft:air",
+                        "fill 1 -55 1 11 -51 19 minecraft:water", "fill 1 -55 19 11 -50 19 minecraft:white_concrete"}) {
+                    world.getServer().runCommand(command);
+                }
+                runInPool(context, world, -55, output);
+            } finally {
+                world.getServer().runOnServer(server -> server.halt(false));
+            }
+        }
+    }
+
+    private static void runInPool(ClientGameTestContext context, TestSingleplayerContext world, int poolY, Path output) {
         String mode = System.getProperty("mcvulkanrt.liquidSmokeMode", "both");
         boolean[] paths = switch (mode) {
             case "fancy" -> new boolean[]{false};
@@ -42,7 +72,6 @@ public final class LiquidSmokeChecks {
             default -> throw new IllegalArgumentException("Expected liquidSmokeMode=fancy, fabulous or both: " + mode);
         };
         boolean previousTransparency = context.computeOnClient(client -> client.options.improvedTransparency().get());
-        String previousSurface = System.getProperty(DISABLE_SURFACE);
         world.getServer().runOnServer(server -> {
             var player = server.getPlayerList().getPlayers().getFirst();
             player.teleportTo(server.overworld(), CAMERA_X, poolY + 6.5, CAMERA_Z, Set.of(), 0, PITCH, true);
@@ -61,12 +90,15 @@ public final class LiquidSmokeChecks {
                 context.waitFor(client -> client.gameRenderer.gameRenderState().useShaderTransparency() == fabulous, 100);
                 world.getConnection().waitForChunksRender(false, 1200);
                 context.waitTicks(12);
-                Sample nativeWater = capture(context, fabulous, false, false);
-                Sample optWater = capture(context, fabulous, false, true);
+                context.waitFor(client -> {
+                    var status = RenderStatus.current();
+                    if (status.mode() == RenderStatus.Mode.FALLBACK) throw new AssertionError("RT unavailable: " + status);
+                    return status.mode() == RenderStatus.Mode.ACTIVE;
+                }, 2400);
+                Sample water = capture(context, fabulous, false);
                 context.runOnClient(LiquidSmokeChecks::spawnSmoke);
-                Sample nativeSmoke = capture(context, fabulous, true, false);
-                Sample optSmoke = capture(context, fabulous, true, true);
-                verify(fabulous ? "fabulous" : "fancy", output, nativeWater, optWater, nativeSmoke, optSmoke);
+                Sample smoke = capture(context, fabulous, true);
+                verify(fabulous ? "fabulous" : "fancy", output, water, smoke);
             }
         } finally {
             context.runOnClient(client -> {
@@ -74,8 +106,6 @@ public final class LiquidSmokeChecks {
                 completed = null;
                 client.particleEngine.clearParticles();
                 client.options.improvedTransparency().set(previousTransparency);
-                if (previousSurface == null) System.clearProperty(DISABLE_SURFACE);
-                else System.setProperty(DISABLE_SURFACE, previousSurface);
             });
             world.getServer().runCommand("tick unfreeze");
         }
@@ -91,11 +121,10 @@ public final class LiquidSmokeChecks {
         client.particleEngine.tick(); // Move the spawn queue into the render group; the frozen world holds this pose.
     }
 
-    private static Sample capture(ClientGameTestContext context, boolean fabulous, boolean smoke, boolean optics) {
+    private static Sample capture(ClientGameTestContext context, boolean fabulous, boolean smoke) {
         context.runOnClient(client -> {
-            System.setProperty(DISABLE_SURFACE, Boolean.toString(!optics));
             completed = null;
-            pending = new Capture(fabulous, smoke, optics && Boolean.getBoolean(REQUIRE_TRACED), LiquidMedia.compositedFrames());
+            pending = new Capture(fabulous, smoke);
         });
         context.waitFor(client -> completed != null, 100);
         return context.computeOnClient(client -> completed);
@@ -113,17 +142,9 @@ public final class LiquidSmokeChecks {
         var target = capture.fabulous ? (capture.smoke ? particles : translucent) : client.gameRenderer.mainRenderTarget();
         var texture = glTexture(target.getDepthTexture());
         capture.depth = new float[SIDE * SIDE];
-        try (var pack = new LiquidMediaChecks.ReadbackPack()) {
+        try (var pack = new ReadbackPack()) {
             GL45.glGetTextureSubImage(texture.glId(), 0, origin(texture.getWidth(0)), origin(texture.getHeight(0)), 0,
                     SIDE, SIDE, 1, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, capture.depth);
-            if (capture.requireTraced) {
-                var coverage = LiquidMedia.dielectricCoverage();
-                if (coverage == null) throw new AssertionError("No same-frame dielectric coverage; the smoke test would only exercise fallback optics");
-                var mask = glTexture(coverage.texture());
-                capture.coverage = new int[SIDE * SIDE];
-                GL45.glGetTextureSubImage(mask.glId(), 0, origin(mask.getWidth(0)), origin(mask.getHeight(0)), 0,
-                        SIDE, SIDE, 1, GL11.GL_RED, GL11.GL_UNSIGNED_INT, capture.coverage);
-            }
         }
     }
 
@@ -132,18 +153,18 @@ public final class LiquidSmokeChecks {
         if (capture == null) return;
         pending = null;
         if (capture.depth == null) throw new AssertionError("World frame did not run the after-terrain particle pass");
-        if (RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE || LiquidMedia.compositedFrames() <= capture.compositesBefore) {
-            throw new AssertionError("World frame did not composite liquid media on the active renderer: " + RenderStatus.current());
+        if (RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE) {
+            throw new AssertionError("World frame did not use the active renderer: " + RenderStatus.current());
         }
         var texture = glTexture(Minecraft.getInstance().gameRenderer.mainRenderTarget().getColorTexture());
         int[] rgba = new int[SIDE * SIDE];
-        try (var pack = new LiquidMediaChecks.ReadbackPack()) {
+        try (var pack = new ReadbackPack()) {
             GL45.glGetTextureSubImage(texture.glId(), 0, origin(texture.getWidth(0)), origin(texture.getHeight(0)), 0,
                     SIDE, SIDE, 1, GL11.GL_RGBA, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, rgba);
         }
         int error = GL11.glGetError();
         if (error != GL11.GL_NO_ERROR) throw new AssertionError("Smoke frame readback GL error: 0x" + Integer.toHexString(error));
-        completed = new Sample(rgba, capture.depth, capture.coverage);
+        completed = new Sample(rgba, capture.depth);
     }
 
     private static GlTexture glTexture(GpuTexture texture) {
@@ -156,62 +177,27 @@ public final class LiquidSmokeChecks {
         return (extent - SIDE) / 2;
     }
 
-    private static void verify(String mode, Path output, Sample water, Sample opticalWater, Sample smoke, Sample opticalSmoke) {
-        int nativeForeground = 0, affectedOverlap = 0, nearerWithOptics = 0, retained = 0;
-        int tracedOverlap = 0, tracedNearer = 0, tracedRetained = 0;
-        double depthGap = 0;
+    private static void verify(String mode, Path output, Sample water, Sample smoke) {
+        int foreground = 0;
         for (int i = 0; i < water.rgba.length; i++) {
-            int nativeSignal = chroma(smoke.rgba[i]) - chroma(water.rgba[i]);
-            if (!(water.depth[i] > 0 && smoke.depth[i] > water.depth[i] + DEPTH_EPSILON) || nativeSignal < 16) continue;
-            nativeForeground++;
-            if (opticalWater.coverage != null && opticalWater.coverage[i] != 0 && opticalSmoke.coverage[i] != 0) {
-                tracedOverlap++;
-                if (opticalSmoke.depth[i] > opticalWater.depth[i] + DEPTH_EPSILON) {
-                    tracedNearer++;
-                    if (chroma(opticalSmoke.rgba[i]) - chroma(opticalWater.rgba[i]) >= Math.max(8, nativeSignal / 3)) tracedRetained++;
-                }
-            }
-            if (distance(water.rgba[i], opticalWater.rgba[i]) < 12) continue;
-            affectedOverlap++;
-            depthGap += smoke.depth[i] - water.depth[i];
-            if (!(opticalSmoke.depth[i] > opticalWater.depth[i] + DEPTH_EPSILON)) continue;
-            nearerWithOptics++;
-            int opticalSignal = chroma(opticalSmoke.rgba[i]) - chroma(opticalWater.rgba[i]);
-            if (opticalSignal >= Math.max(8, nativeSignal / 3)) retained++;
+            if (water.depth[i] > 0 && smoke.depth[i] > water.depth[i] + DEPTH_EPSILON
+                    && chroma(smoke.rgba[i]) - chroma(water.rgba[i]) >= 16) foreground++;
         }
-        String stats = "mode=" + mode + ", nativeForeground=" + nativeForeground + ", waterOpticsOverlap=" + affectedOverlap
-                + ", foregroundDepthWithOptics=" + nearerWithOptics + ", retained=" + retained
-                + ", tracedOverlap=" + tracedOverlap + ", tracedNearer=" + tracedNearer + ", tracedRetained=" + tracedRetained
-                + ", meanReverseDepthGap=" + depthGap / Math.max(1, affectedOverlap);
+        String stats = "mode=" + mode + ", visibleForegroundPixels=" + foreground;
         try {
             Files.createDirectories(output);
             writeCrop(output, mode, "native-water", water);
-            writeCrop(output, mode, "optical-water", opticalWater);
             writeCrop(output, mode, "native-smoke", smoke);
-            writeCrop(output, mode, "optical-smoke", opticalSmoke);
             Files.writeString(output.resolve("liquid-smoke-" + mode + ".txt"), stats + "\n");
         } catch (IOException failure) {
             throw new IllegalStateException("Could not save liquid smoke evidence", failure);
         }
-        if (nativeForeground < MIN_OVERLAP || affectedOverlap < MIN_OVERLAP) {
-            throw new AssertionError("Smoke/water fixture did not overlap active surface optics: " + stats);
-        }
-        if (nearerWithOptics * 10 < affectedOverlap * 9 || retained * 4 < affectedOverlap * 3) {
-            throw new AssertionError("The distant water erased foreground smoke: " + stats);
-        }
-        if (opticalWater.coverage != null && (tracedOverlap < MIN_OVERLAP
-                || tracedNearer * 10 < tracedOverlap * 9 || tracedRetained * 4 < tracedOverlap * 3)) {
-            throw new AssertionError("Traced water did not cover the smoke fixture or erased foreground smoke: " + stats);
-        }
+        if (foreground < MIN_OVERLAP) throw new AssertionError("Foreground smoke disappeared over water: " + stats);
         MCVulkanRTClient.LOG.info("LIQUID_FOREGROUND_SMOKE_PASS: {}, outputs={}", stats, output);
     }
 
     private static int chroma(int rgba) {
         return red(rgba) - (green(rgba) + blue(rgba)) / 2;
-    }
-
-    private static int distance(int a, int b) {
-        return Math.abs(red(a) - red(b)) + Math.abs(green(a) - green(b)) + Math.abs(blue(a) - blue(b));
     }
 
     private static int red(int rgba) { return rgba & 255; }
@@ -230,18 +216,14 @@ public final class LiquidSmokeChecks {
     }
 
     private static final class Capture {
-        final boolean fabulous, smoke, requireTraced;
-        final long compositesBefore;
+        final boolean fabulous, smoke;
         float[] depth;
-        int[] coverage;
 
-        Capture(boolean fabulous, boolean smoke, boolean requireTraced, long compositesBefore) {
+        Capture(boolean fabulous, boolean smoke) {
             this.fabulous = fabulous;
             this.smoke = smoke;
-            this.requireTraced = requireTraced;
-            this.compositesBefore = compositesBefore;
         }
     }
 
-    private record Sample(int[] rgba, float[] depth, int[] coverage) {}
+    private record Sample(int[] rgba, float[] depth) {}
 }

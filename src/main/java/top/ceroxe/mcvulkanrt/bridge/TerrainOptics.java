@@ -6,7 +6,6 @@ import net.minecraft.resources.Identifier;
 public final class TerrainOptics {
     public static final float DEFAULT_IOR = 1.5f;
     public static final float ICE_IOR = 1.31f;
-    public static final float WATER_IOR = 1.333f;
 
     private TerrainOptics() {}
 
@@ -14,7 +13,6 @@ public final class TerrainOptics {
         if (sprite == null) return DEFAULT_IOR;
         String path = sprite.getPath();
         String name = path.substring(path.lastIndexOf('/') + 1);
-        if(isWaterSprite(sprite))return WATER_IOR;
         return isIceSprite(name) ? ICE_IOR : DEFAULT_IOR;
     }
 
@@ -48,9 +46,5 @@ public final class TerrainOptics {
                 &&sprite.getPath().equals("block/tinted_glass");
     }
 
-    private static boolean isWaterSprite(Identifier sprite){
-        if(sprite==null)return false;
-        String path=sprite.getPath();
-        return path.endsWith("/water_still")||path.endsWith("/water_flow")||path.endsWith("/water_overlay");
-    }
+
 }

@@ -48,6 +48,9 @@ loom.runs.configureEach {
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhase']) {
+            if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
+        }
         if (project.hasProperty('acceptanceSuite')) {
             vmArg '-Dmcvulkanrt.benchmarkWidth=' + (project.findProperty('benchmarkWidth') ?: '2560')
             vmArg '-Dmcvulkanrt.benchmarkHeight=' + (project.findProperty('benchmarkHeight') ?: '1600')
@@ -74,6 +77,7 @@ loom.runs.configureEach {
         if (project.hasProperty('opticalResourcePackTest')) vmArg '-Dmcvulkanrt.opticalResourcePackTest=true'
         if (project.hasProperty('clearGlassVisualTest')) vmArg '-Dmcvulkanrt.clearGlassVisualTest=true'
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
+        if (project.hasProperty('vanillaWaterSmoke')) vmArg '-Dmcvulkanrt.vanillaWaterSmoke=true'
         if (project.hasProperty('dielectricPerformanceScene')) {
             vmArg '-Dmcvulkanrt.dielectricPerformance=true'
             vmArg "-Dmcvulkanrt.dielectricPerformanceScene=${project.property('dielectricPerformanceScene')}"

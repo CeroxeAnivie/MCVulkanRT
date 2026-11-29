@@ -5,6 +5,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
+import java.util.BitSet;
 import top.ceroxe.rt.renderer.api.MeshAsset;
 import java.util.concurrent.atomic.AtomicLong;
 import com.mojang.blaze3d.PrimitiveTopology;
@@ -135,6 +136,11 @@ public final class TerrainMesh {
         }
         ByteBuffer source = mesh.vertexBuffer().duplicate().order(ByteOrder.LITTLE_ENDIAN);
         if (source.remaining() != Math.multiplyExact(count, 28)) throw new IllegalArgumentException("Invalid vertex byte count");
+        var flags = mesh instanceof TerrainSurfaceFlags.Mesh tagged ? tagged : null;
+        var rasterOnly = flags == null ? null : flags.mcvulkanrt$takeRasterOnlyQuads();
+        var emissive = flags == null ? null : flags.mcvulkanrt$takeEmissiveVertices();
+        if (layer.translucent() && rasterOnly != null)
+            return copyRayQuads(source, count, layer, rasterOnly, emissive);
         int sourcePosition=source.position();
         // Raster retains the original BLOCK buffer. Keep only the channels used by ray geometry and shading.
         int stride = layer == net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID ? 16 : 28;
@@ -195,8 +201,35 @@ public final class TerrainMesh {
         captured.atlasCenters=atlasCenters;
         captured.opaqueAtlasUv=opaqueUv;
         captured.opaqueColors=opaqueColors;
-        captured.emissiveVertices=mesh instanceof TerrainSurfaceFlags.Mesh flags?flags.mcvulkanrt$takeEmissiveVertices():null;
+        captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
+        return captured;
+    }
+
+    static TerrainMesh copyRayQuads(ByteBuffer source,int count,net.minecraft.client.renderer.chunk.ChunkSectionLayer layer,
+            BitSet rasterOnly,BitSet emissive) {
+        final int stride = 28;
+        final int quadBytes = 4 * stride;
+        int quads = count / 4;
+        if (rasterOnly.length() > quads) throw new IllegalArgumentException("Raster-only quad exceeds vertex buffer");
+        int rayQuads = quads - rasterOnly.cardinality();
+        if (rayQuads == 0) return null;
+        byte[] packed = new byte[Math.multiplyExact(rayQuads, quadBytes)];
+        BitSet packedEmission = emissive == null ? null : new BitSet();
+        int writtenQuads = 0;
+        for (int first = rasterOnly.nextClearBit(0); first < quads; ) {
+            int end = rasterOnly.nextSetBit(first);
+            if (end < 0) end = quads;
+            source.get(source.position() + first * quadBytes, packed, writtenQuads * quadBytes, (end - first) * quadBytes);
+            if (emissive != null) for (int vertex = emissive.nextSetBit(first * 4); vertex >= 0 && vertex < end * 4;
+                    vertex = emissive.nextSetBit(vertex + 1))
+                packedEmission.set(writtenQuads * 4 + vertex - first * 4);
+            writtenQuads += end - first;
+            first = rasterOnly.nextClearBit(end);
+        }
+        // Minecraft's sorted index buffer remains on the raster mesh. Rays can use sequential quads.
+        var captured = new TerrainMesh(packed, null, rayQuads * 4, layer, null, stride);
+        captured.emissiveVertices = packedEmission != null && !packedEmission.isEmpty() ? packedEmission : null;
         return captured;
     }
 

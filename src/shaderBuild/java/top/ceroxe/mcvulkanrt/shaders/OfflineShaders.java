@@ -19,7 +19,7 @@ import static org.lwjgl.util.shaderc.Shaderc.*;
 /** Builds all supported display variants without a game process or GPU. */
 public final class OfflineShaders {
     private static final Pattern VERSION = Pattern.compile("(?m)^#version [^\\r\\n]+\\R");
-    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <minecraft:([a-z_.]+)>\\R");
+    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <(minecraft|mcvulkanrt):([a-z_.]+)>\\R");
     private static final Pattern INTERFACE = Pattern.compile("(?m)^((?:flat )?)(in|out) [a-z0-9]+ (\\w+);");
     private static final Pattern SAMPLER = Pattern.compile("(?m)^uniform sampler2D (\\w+);");
     private static final Pattern BLOCK = Pattern.compile("(?m)^layout\\(std140\\) uniform (\\w+)");
@@ -71,10 +71,6 @@ public final class OfflineShaders {
         shader("liquid_composite", "fsh");
         shader("dielectric_composite", "vsh");
         shader("dielectric_composite", "fsh");
-        shader("dielectric_composite", "vsh", Map.of(), Set.of("SOLID_OPTICAL_FILTER"));
-        shader("dielectric_composite", "fsh", Map.of(), Set.of("SOLID_OPTICAL_FILTER"));
-        shader("dielectric_submerged", "fsh");
-        shader("dielectric_submerged", "fsh", Map.of("LIQUID_FALLBACK", "1"), Set.of());
         shader("frame_generation_motion", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
@@ -82,9 +78,6 @@ public final class OfflineShaders {
             shader("liquid_boundary", "fsh", batch, Set.of());
             shader("liquid_boundary", "vsh", batch, Set.of("SURFACE_PASS"));
             shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS"));
-            var covered = Set.of("SURFACE_PASS", "DIELECTRIC_COVERAGE");
-            shader("liquid_boundary", "vsh", batch, covered);
-            shader("liquid_surface", "fsh", batch, covered);
         }
         shader("optical_receiver", "fsh");
         for (String gain : List.of("0", "1")) {
@@ -124,7 +117,10 @@ public final class OfflineShaders {
         var imports = IMPORT.matcher(source);
         var expanded = new StringBuilder();
         while (imports.find()) {
-            String include = VERSION.matcher(minecraftShader("include/" + imports.group(1))).replaceFirst("");
+            String include = imports.group(1).equals("minecraft")
+                    ? minecraftShader("include/" + imports.group(2))
+                    : Files.readString(sources.resolve(imports.group(2)), UTF_8);
+            include = VERSION.matcher(include).replaceFirst("");
             imports.appendReplacement(expanded, Matcher.quoteReplacement(include + '\n'));
         }
         source = imports.appendTail(expanded).toString();
@@ -147,12 +143,12 @@ public final class OfflineShaders {
         source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
         var attributes = switch (name) {
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
-            case "dielectric_composite" -> List.of("Position", "WaterFace");
+            case "dielectric_composite" -> List.of("Position");
             default -> List.<String>of();
         };
         var varyings = switch (name) {
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
-                    "fluidLight", "fluidOptics", "surfaceSlope");
+                    "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");
             case "dielectric_composite" -> List.of("viewPosition");
             default -> List.of("texCoord");
         };

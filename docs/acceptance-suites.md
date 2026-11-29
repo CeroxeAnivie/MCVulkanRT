@@ -8,6 +8,7 @@
 - HiddenRainShadows：在隐藏窗口生成雨天、晴天和夜间截图。需要单看反射信号时，准备阶段加 `-DebugSpecularPlane`。
 - WindowedManual：人工验收用，默认 1600×900。采样后停止自动移动并交还键鼠。H 显隐 HUD。创建本轮 `inspection-finished` 文件可结束验收。
 - LightingCorrectness：隐藏窗口光照检查。
+- VanillaWaterSmoke：隐藏窗口验证原版水面和近处烟雾的遮挡关系，分别覆盖普通和改进透明度两种设置。
 
 准备参数：-Suite、-OutputDirectory、-Width、-Height、-RenderDistance、-ShadowScale、-JvmHost、-GradleExecutable、-InitScript。原生启动器可从 RTR_JVM_HOST 或本机安装目录发现；描述文件校验其 SHA256。它仅负责启动 JVM，渲染依赖严格校验为 API/rtxpt 8.0.0。
 
@@ -35,27 +36,23 @@
 
 ## API 8 隐藏 GPU 回归
 
-### 海带边缘石材条纹
+### 彩色玻璃移动回归
 
-2026-11-28 人眼确认：对照图上排中间的 `lighting-gain-only` 已在海带边缘出现局部原版石材纹理条纹。该现象在加入间接光和镜面项之前就存在，不能归因于左下图才出现的间接光糊斑；两者分别跟踪。后续验收需保留 gain-only 同帧图，并比较条纹像素的原生颜色、深度和 RT 命中。
-
-### 玻璃和水面的移动闪烁
-
-从仓库根目录执行以下命令。将 `-DielectricProbeScene` 换成 `dyed`，并把探针坐标换成 `8.5,-57.5,8`，可复测火把前的彩色玻璃。
+从仓库根目录执行以下命令，验证在火把前横移时的彩色玻璃。
 
 ```powershell
 $run = "build/acceptance/dielectric-motion-$(Get-Date -Format yyyyMMdd-HHmmss)"
-tools/Prepare-AcceptanceSuite.ps1 -Suite LightingCorrectness -DielectricProbeScene water -Width 960 -Height 720 -RenderDistance 5 -OutputDirectory $run
-$env:RTR_DIELECTRIC_PROBE_MOTION = '8.5,-56.111111,8.5,1,64'
+tools/Prepare-AcceptanceSuite.ps1 -Suite LightingCorrectness -DielectricProbeScene dyed -Width 960 -Height 720 -RenderDistance 5 -OutputDirectory $run
+$env:RTR_DIELECTRIC_PROBE_MOTION = '8.5,-57.5,8,1,64'
 tools/Start-AcceptanceSuite.ps1 -Descriptor "$run/launch.json"
 Remove-Item Env:RTR_DIELECTRIC_PROBE_MOTION
 ```
 
-探针参数为世界坐标 `x,y,z`、原生起始帧号、原生捕获帧数（1–64）。隐藏场景先停稳，再转动视角并返回原位；检查同一世界点的覆盖，水池还检查相邻姿态最终颜色是否跳变。用 `client.log` 中两侧的 `sequence` 对账：原生分段透射率、光路权重、终点材质和光照 → `stage=loaded` 共享纹理 → `stage=interface-after` 合成覆盖 → `stage=world-final`。`stage=no-signal` 表示该世界帧没有可用的介质信号，不是黑色光照。调试读回会改变帧时间，不用于性能对照。
+探针参数依次为世界坐标 `x,y,z`、原生起始帧号和原生捕获帧数（1–64）。测试跟踪同一世界点的覆盖和最终颜色。用 `client.log` 中两侧的 `sequence` 串起原生路径、共享纹理读入、合成和最终画面。`stage=no-signal` 表示该帧缺少介质信号。调试读回会改变帧时间。
 
 在诊断启动参数里加 `-Dmcvulkanrt.dielectricStageOutput=<输出目录>` 会保存指定姿态的分层画面和原始介质信号。用 `-Dmcvulkanrt.dielectricStagePhase=sweep-7` 可在断言失败前捕获突变姿态，省略则捕获 `sweep-14`。`dielectric-coarse-signal.f32` 前三个小端整数为宽、高、通道数，后续四通道是线性 RGB 和带符号的首界面距离，第一行在画面顶端。
 
-用 `-DielectricProbeScene submerged` 和 `RTR_DIELECTRIC_PROBE_MOTION='8.5,-55.5,14,1,64'` 验证连续水下位移。用 `stage=liquid-transfer` 对账渲染分辨率上的 9 片区域：检查海带和地形附近的实测液体光学厚度、入射颜色和加上水雾后的像素。彩玻璃场景也包含镜头位移。两项都拒绝首次接管后的任意原版世界帧；生产日志的 `RT_WORLD_FRAME_UNLIT` 和 `RT_WORLD_FRAME_RESUMED` 分别记录缺帧和恢复，不逐帧刷屏。缺帧日志里的 `opaqueReached=false` 表示当帧没有进入 RT 的不透明地形合成入口。
+测试检查 RT 接管后的连续帧。生产日志的 `RT_WORLD_FRAME_UNLIT` 和 `RT_WORLD_FRAME_RESUMED` 分别记录缺帧和恢复。`opaqueReached=false` 表示当帧没有进入 RT 的不透明地形合成入口。
 
 ### 共享导入与光照功能
 

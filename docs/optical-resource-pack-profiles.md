@@ -29,7 +29,7 @@ For clear glass, add `assets/mcvulkanrt/mcvulkanrt/optical_presets/glass.json`:
 }
 ```
 
-Other preset filenames in that directory are `ice.json` (ice and frosted ice), `honey.json`, `slime.json`, `water.json`, and `stained_glass/<dye>.json` (for example, `stained_glass/light_blue.json`). A glass preset applies to both the matching glass block and pane. The water preset applies to the compiled water volume, including waterlogged shapes supported by the existing compiler. Overrides leave the authored geometry unchanged and must not specify `geometry`.
+Other preset filenames in that directory are `ice.json` (ice and frosted ice), `honey.json`, `slime.json`, and `stained_glass/<dye>.json` (for example, `stained_glass/light_blue.json`). A glass preset applies to both the matching glass block and pane. Overrides leave the authored geometry unchanged and must not specify `geometry`. Minecraft renders water, including water in waterlogged blocks, using its original pipeline.
 
 Both optical numbers are required. `index_of_refraction` is a scalar from 1 to 4, inclusive. `absorption` is exactly three finite nonnegative numbers in linear red, green, blue order, measured per block of travel. For a channel with coefficient `a`, bulk transmission after `d` blocks is `exp(-a * d)`; surface reflection is separate.
 

@@ -64,7 +64,7 @@ bool sameRadianceRegion(vec3 reference, vec3 tap) {
     // The transport signal carries first-interface depth but no terminal-surface ID.
     // A strong discontinuity on that plane should stay an edge, even when both rays
     // agree on the interface. Test RGB separately so a dyed edge cannot hide in luma.
-    const float maxContrast = 2.0;
+    const float maxContrast = 2.5;
     const float darkTolerance = 0.001;
     return all(lessThanEqual(max(reference, tap), maxContrast * min(reference, tap) + darkTolerance));
 }
@@ -73,9 +73,6 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
     ivec2 viewport = ivec2(Viewport.xy);
     if (all(equal(size, viewport)))
         return resolveRay(ivec2(pixelCenter), size, normal, plane, radiance);
-    if (Viewport.z > 0.0 && resolveRefinement(uvec2(pixelCenter), uvec2(size), uvec2(viewport), normal, plane, radiance))
-        return true;
-
     // Use the same four samples as bilinear filtering.
     // Match the raster plane first, then use the closest surviving ray to select
     // which side of a radiance discontinuity this fragment reconstructs.
@@ -90,7 +87,9 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
                        nearWeight.x * delta.y, delta.x * delta.y);
     ivec2 corner = base + nearCorner;
     vec3 center = vec3(0.0), horizontal = vec3(0.0), vertical = vec3(0.0), diagonal = vec3(0.0);
-    bool centerValid = resolveRay(corner, size, normal, plane, center);
+    bool centerValid = Viewport.z > 0.0
+            && resolveRefinement(uvec2(pixelCenter), uvec2(size), uvec2(viewport), normal, plane, center);
+    if (!centerValid) centerValid = resolveRay(corner, size, normal, plane, center);
     bool horizontalValid = weights.y > 0.0 && resolveRay(corner + ivec2(span.x, 0), size, normal, plane, horizontal);
     bool verticalValid = weights.z > 0.0 && resolveRay(corner + ivec2(0, span.y), size, normal, plane, vertical);
     bool diagonalValid = weights.w > 0.0 && resolveRay(corner + span, size, normal, plane, diagonal);
@@ -118,6 +117,7 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
             / dot(weights, vec4(1.0));
     return true;
 }
+
 void main() {
     vec3 normal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
     float plane = dot(normal, viewPosition);

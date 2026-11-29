@@ -41,14 +41,12 @@ final class DielectricPerformanceChecks {
     private static final double CAMERA_X = 16.5, CAMERA_Y = -49.5, CAMERA_Z = 4.5;
     private static final float PITCH = 30;
     private static final Pose CAMERA = new Pose(new Vec3(CAMERA_X, CAMERA_Y, CAMERA_Z), 0, PITCH);
-    private static final Pose SUBMERGED_CAMERA = new Pose(new Vec3(CAMERA_X, CAMERA_Y - 5, 7.5), 0, PITCH);
     private static final Duration SAMPLE_TIME = Duration.ofSeconds(8);
     private static final Duration WINDOW_TIMEOUT = Duration.ofSeconds(90);
     private static final int WARM_FRAMES = 120, SAMPLE_FRAMES = 300;
 
     private enum Scene {
-        DRY("dry", 0, 0), SPARSE_GLASS("sparse-glass", .0015, .12), LARGE_WATER("large-water", .25, 1),
-        SUBMERGED_FOREGROUND("submerged-foreground", 0, 0);
+        DRY("dry", 0, 0), SPARSE_GLASS("sparse-glass", .0015, .12);
 
         final String id;
         final double minCoverage, maxCoverage;
@@ -62,7 +60,7 @@ final class DielectricPerformanceChecks {
         static Scene selected() {
             String id = System.getProperty(SCENE_PROPERTY);
             for (var scene : values()) if (scene.id.equals(id)) return scene;
-            throw new IllegalArgumentException("Set -D" + SCENE_PROPERTY + " to dry, sparse-glass, large-water, or submerged-foreground");
+            throw new IllegalArgumentException("Set -D" + SCENE_PROPERTY + " to dry or sparse-glass");
         }
     }
 
@@ -71,8 +69,6 @@ final class DielectricPerformanceChecks {
     static void run(ClientGameTestContext context) {
         var scene = Scene.selected();
         boolean enabled = !Boolean.getBoolean(DISABLE_DIELECTRIC);
-        if (scene == Scene.SUBMERGED_FOREGROUND && !enabled)
-            throw new IllegalArgumentException("The submerged framebuffer check requires the dielectric radiance plane");
         if (enabled != (OptionalLightingSignals.DIELECTRIC_RADIANCE != null))
             throw new AssertionError("Dielectric signal availability does not match the requested mode; use a fresh client with API 8.0.0");
         if (Boolean.getBoolean("mcvulkanrt.disabled") || Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")
@@ -101,11 +97,7 @@ final class DielectricPerformanceChecks {
         });
 
         var probe = new CoverageProbe();
-        var submerged = new SubmergedProbe();
-        if (scene == Scene.SUBMERGED_FOREGROUND) {
-            LevelRenderEvents.AFTER_SOLID_FEATURES.register(ignored -> submerged.before());
-            LevelRenderEvents.AFTER_TRANSLUCENT_FEATURES.register(ignored -> submerged.after());
-        } else LevelRenderEvents.END_MAIN.register(ignored -> probe.afterWorldMainPass());
+        LevelRenderEvents.END_MAIN.register(ignored -> probe.afterWorldMainPass());
         String mode = enabled ? "on" : "off";
         var csv = new StringBuilder("scene,exact_dielectric,width,height,frames,seconds,p50_ms,p99_ms,"
                 + "traced_frames,reused_frames,covered_pixels_before,covered_pixels_after,coverage_before,coverage_after\n");
@@ -120,16 +112,8 @@ final class DielectricPerformanceChecks {
             try {
                 prepareWorld(context, world);
                 setScene(world, scene);
-                if (scene == Scene.SUBMERGED_FOREGROUND) moveCamera(context, world, SUBMERGED_CAMERA);
-                if (scene == Scene.LARGE_WATER || scene == Scene.SUBMERGED_FOREGROUND) {
-                    world.getServer().waitFor(server -> server.overworld().getFluidTicks().count() == 0, 200);
-                }
                 world.getConnection().waitForChunksRender(false, 1200);
                 warmUp(context, width, height);
-                if (scene == Scene.SUBMERGED_FOREGROUND) {
-                    submerged.verify(context);
-                    return;
-                }
                 var before = probe.read(context, scene, enabled, width, height);
                 // Let normal rendering resume after the synchronous mask readback, outside the sample.
                 context.waitTicks(20);
@@ -143,7 +127,7 @@ final class DielectricPerformanceChecks {
                 MCVulkanRTClient.LOG.info("DIELECTRIC_PERFORMANCE scene={} exact={} coverage={}..{} {}",
                         scene.id, mode, before.fraction(), after.fraction(), result.summary());
             } finally {
-                context.runOnClient(client -> { probe.pending = false; submerged.pending = false; });
+                context.runOnClient(client -> probe.pending = false);
                 // Stop before Fabric closes the world: disconnect joins the integrated server.
                 world.getServer().runOnServer(server -> server.halt(false));
             }
@@ -186,13 +170,6 @@ final class DielectricPerformanceChecks {
         switch (scene) {
             case DRY -> { }
             case SPARSE_GLASS -> world.getServer().runCommand("fill 16 -53 13 16 -51 13 minecraft:glass");
-            case LARGE_WATER -> world.getServer().runCommand("fill 2 -55 5 30 -53 38 minecraft:water");
-            case SUBMERGED_FOREGROUND -> {
-                world.getServer().runCommand("fill 2 -55 5 30 -53 38 minecraft:water");
-                // Water can occupy the cell to y=-54, but the slab's opaque top is y=-54.5.
-                // That makes the receiver strictly nearer than the water exit, not a ray/triangle tie.
-                world.getServer().runCommand("fill 12 -55 9 21 -55 12 minecraft:smooth_stone_slab[type=bottom,waterlogged=true]");
-            }
         }
     }
 
@@ -238,99 +215,6 @@ final class DielectricPerformanceChecks {
         double fraction() { return (double) covered / ((long) width * height); }
     }
 
-    private static final class SubmergedProbe {
-        private static final int SIDE = 64;
-        private boolean pending;
-        private OpaqueFrame before;
-        private float[] signal;
-        private int gridWidth, gridHeight;
-        private String result;
-
-        void verify(ClientGameTestContext context) {
-            context.runOnClient(client -> pending = true);
-            context.waitFor(client -> result != null, 200);
-            String stats = context.computeOnClient(client -> result);
-            MCVulkanRTClient.LOG.info("DIELECTRIC_SUBMERGED_FRAMEBUFFER_PASS: {}", stats);
-        }
-
-        void before() {
-            if (!pending || before != null || RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE) return;
-            var plane = LiquidMedia.dielectricRadiance();
-            if (plane == null) return;
-            if (!LiquidMedia.submerged()) throw new AssertionError("Submerged fixture camera is not in water");
-            gridWidth = plane.getWidth(0);
-            gridHeight = plane.getHeight(0);
-            signal = readTexture(plane.texture(), 0, 0, gridWidth, gridHeight, GL11.GL_RGBA, 4);
-            before = capture();
-        }
-
-        void after() {
-            if (!pending || before == null) return;
-            pending = false;
-            var after = capture();
-            if (before.width != after.width || before.height != after.height)
-                throw new AssertionError("Render target resized during the submerged comparison");
-            int negative = 0, informative = 0, matched = 0, untouchedDepthAlpha = 0;
-            for (int y = 0; y < SIDE; y++) for (int x = 0; x < SIDE; x++) {
-                int index = y * SIDE + x, rgba = index * 4;
-                int gx = (int) (((before.width - SIDE) / 2 + x + .5) * gridWidth / before.width);
-                int gy = (int) ((1 - ((before.height - SIDE) / 2 + y + .5) / before.height) * gridHeight);
-                int source = (gy * gridWidth + gx) * 4;
-                if (!(signal[source + 3] < 0) || !(before.depth[index] > 0)) continue;
-                negative++;
-                if (before.depth[index] == after.depth[index] && before.color[rgba + 3] == after.color[rgba + 3]) untouchedDepthAlpha++;
-                boolean appreciable = false, correct = true;
-                for (int c = 0; c < 3; c++) {
-                    float original = before.color[rgba + c];
-                    double expected = original * Math.pow(signal[source + c], 1.0 / 2.2);
-                    appreciable |= original - expected > 5.0 / 255;
-                    correct &= Math.abs(after.color[rgba + c] - expected) <= 1.5 / 255;
-                }
-                if (appreciable) {
-                    informative++;
-                    if (correct) matched++;
-                }
-            }
-            String stats = "crop=" + SIDE + "x" + SIDE + ", negative=" + negative + ", informative=" + informative
-                    + ", matched=" + matched + ", unchangedDepthAlpha=" + untouchedDepthAlpha;
-            before = null;
-            signal = null;
-            if (negative < SIDE * SIDE / 2 || informative < SIDE * SIDE / 4
-                    || matched * 10 < informative * 9 || untouchedDepthAlpha != negative)
-                throw new AssertionError("Submerged opaque framebuffer does not match once-applied Beer transmittance: " + stats);
-            result = stats;
-        }
-
-        private static OpaqueFrame capture() {
-            var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-            int x = (target.width - SIDE) / 2, y = (target.height - SIDE) / 2;
-            if (x < 0 || y < 0) throw new AssertionError("Opaque target is smaller than the submerged crop");
-            return new OpaqueFrame(target.width, target.height,
-                    readTexture(target.getColorTexture(), x, y, SIDE, SIDE, GL11.GL_RGBA, 4),
-                    readTexture(target.getDepthTexture(), x, y, SIDE, SIDE, GL11.GL_DEPTH_COMPONENT, 1));
-        }
-
-        private static float[] readTexture(GpuTexture source, int x, int y, int width, int height, int format, int channels) {
-            if (!(source instanceof GlTexture texture)) throw new AssertionError("Submerged framebuffer check requires OpenGL");
-            float[] result = new float[Math.multiplyExact(Math.multiplyExact(width, height), channels)];
-            var pixels = MemoryUtil.memAllocFloat(result.length);
-            int buffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
-            try (var pack = new LiquidMediaChecks.ReadbackPack()) {
-                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
-                GL45.glGetTextureSubImage(texture.glId(), 0, x, y, 0, width, height, 1, format, GL11.GL_FLOAT, pixels);
-                int error = GL11.glGetError();
-                if (error != GL11.GL_NO_ERROR) throw new AssertionError("Submerged texture readback failed: 0x" + Integer.toHexString(error));
-                pixels.get(result);
-                return result;
-            } finally {
-                GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, buffer);
-                MemoryUtil.memFree(pixels);
-            }
-        }
-
-        private record OpaqueFrame(int width, int height, float[] color, float[] depth) {}
-    }
-
     private static final class CoverageProbe {
         // Accessed on the client thread when both game threads are running.
         private boolean pending;
@@ -372,7 +256,7 @@ final class DielectricPerformanceChecks {
             int width = texture.getWidth(0), height = texture.getHeight(0), size = Math.multiplyExact(width, height);
             int buffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
             var pixels = MemoryUtil.memAlloc(size);
-            try (var pack = new LiquidMediaChecks.ReadbackPack()) {
+            try (var pack = new ReadbackPack()) {
                 GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
                 GL45.glGetTextureSubImage(texture.glId(), 0, 0, 0, 0, width, height, 1, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, pixels);
                 int error = GL11.glGetError();

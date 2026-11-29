@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','VanillaWaterSmoke')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -15,7 +15,9 @@ param(
     [switch]$EnableFrameGeneration,
     [switch]$RainShadows,
     [switch]$DebugSpecularPlane,
-    [ValidateSet('clear','dyed','water','submerged')][string]$DielectricProbeScene,
+    [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
+    [string]$DielectricStageOutput='',
+    [string]$DielectricStagePhase='sweep-14',
     [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
@@ -98,8 +100,11 @@ if($RainShadows){
     if($Suite -ne 'WindowedManual'){throw 'RainShadows requires WindowedManual'}
     $arguments+=@('-PmanualAcceptanceOnly','-PrainShadowsAcceptance')
 }
+if($Suite -eq 'VanillaWaterSmoke'){$arguments+='-PvanillaWaterSmoke'}
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
 if($DielectricProbeScene){$arguments+='-PdielectricProbeScene='+$DielectricProbeScene}
+if($DielectricStageOutput){$arguments+='-PdielectricStageOutput='+[IO.Path]::GetFullPath($DielectricStageOutput,$repo)}
+if($DielectricStagePhase){$arguments+='-PdielectricStagePhase='+$DielectricStagePhase}
 if($RtxptRuntime){
     $arguments+="-PacceptanceRtxptRuntime=$RtxptRuntime"
 }

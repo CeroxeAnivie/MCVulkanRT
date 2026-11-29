@@ -27,6 +27,8 @@ layout(std140) uniform LiquidSection { mat4 ClipFromSection; vec4 SectionOrigin;
 #endif
 out vec3 extinction;
 out vec3 relativePosition;
+out vec3 rasterPosition;
+out vec3 physicalPosition;
 out vec2 fluidUv;
 out vec4 fluidColor;
 flat out uint fluidLight;
@@ -41,6 +43,9 @@ void main(){
     vec3 position=VolumePosition;
     gl_Position=ClipFromSection*vec4(position,1.0);
 #endif
-    relativePosition=position+SectionOrigin.xyz;extinction=Extinction;
+    relativePosition=position+SectionOrigin.xyz;
+    rasterPosition=Position+SectionOrigin.xyz;
+    physicalPosition=VolumePosition+SectionOrigin.xyz;
+    extinction=Extinction;
     surfaceSlope=SurfaceSlope;fluidUv=UV0;fluidColor=Color;fluidLight=Light;fluidOptics=Optics;
 }

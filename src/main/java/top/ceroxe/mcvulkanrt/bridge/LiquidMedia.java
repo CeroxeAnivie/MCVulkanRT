@@ -25,7 +25,7 @@ import net.minecraft.client.renderer.fog.FogData;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.level.LightLayer;
+
 import org.joml.Matrix4d;
 import org.joml.Vector4f;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
@@ -63,25 +63,24 @@ public final class LiquidMedia {
     private static final RenderPipeline COMPOSITE=RenderPipeline.builder().withLocation(id("pipeline/liquid_composite"))
             .withVertexShader(id("core/screenquad")).withFragmentShader(id("core/liquid_composite"))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).withBindGroupLayout(FRAME)
-            .withBindGroupLayout(BindGroupLayout.builder().withSampler("NativeSampler").withSampler("OpticalDepthSampler").withSampler("LightSampler").build())
+            .withBindGroupLayout(BindGroupLayout.builder().withSampler("NativeSampler").withSampler("OpticalDepthSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA8_UNORM,ColorTargetState.WRITE_COLOR)).build();
-    static final RenderPipeline SURFACE = surface(false,false);
-    private static final RenderPipeline BATCH_SURFACE = surface(true,false);
-    private static final RenderPipeline COVERED_SURFACE = surface(false,true), BATCH_COVERED_SURFACE = surface(true,true);
-    private static RenderPipeline surface(boolean batched,boolean covered) {
-        var builder = RenderPipeline.builder().withLocation(id("pipeline/liquid_surface"+(batched?"_batch":"")+(covered?"_covered":"")))
+    private static final RenderPipeline[] SURFACE_PIPELINES = {surface(false), surface(true)};
+    static final RenderPipeline SURFACE = SURFACE_PIPELINES[0];
+    private static RenderPipeline surface(boolean batched) {
+        String suffix = batched ? "_batch" : "";
+        var bindings = BindGroupLayout.builder().withUniform("LiquidSection",UniformType.UNIFORM_BUFFER)
+                .withUniform("Globals",UniformType.UNIFORM_BUFFER).withUniform("Projection",UniformType.UNIFORM_BUFFER)
+                .withSampler("DepthSampler").withSampler("LiquidVisibilitySampler").withSampler("ParticleDepthSampler")
+                .withSampler("SceneSampler").withSampler("NativeSampler").withSampler("OpticalDepthSampler");
+        var builder = RenderPipeline.builder().withLocation(id("pipeline/liquid_surface" + suffix))
             .withVertexShader(id("core/liquid_boundary")).withFragmentShader(id("core/liquid_surface")).withShaderDefine("SURFACE_PASS")
             .withVertexBinding(0,FORMAT).withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
             .withDepthStencilState(DepthStencilState.DEFAULT)
             .withBindGroupLayout(FRAME)
-            .withBindGroupLayout(BindGroupLayout.builder().withUniform("LiquidSection",UniformType.UNIFORM_BUFFER)
-                .withUniform("Globals",UniformType.UNIFORM_BUFFER).withUniform("Projection",UniformType.UNIFORM_BUFFER)
-                .withSampler("DepthSampler").withSampler("LiquidVisibilitySampler").withSampler("ParticleDepthSampler").withSampler("SceneSampler")
-                .withSampler("NativeSampler").withSampler("OpticalDepthSampler").withSampler("LightSampler").build())
+            .withBindGroupLayout(bindings.build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA8_UNORM,ColorTargetState.WRITE_COLOR));
         if (batched) builder.withShaderDefine("BATCH_SECTIONS", BATCH_SECTIONS);
-        if (covered) builder.withShaderDefine("DIELECTRIC_COVERAGE").withBindGroupLayout(
-                BindGroupLayout.builder().withSampler("DielectricCoverageSampler").build());
         return builder.build();
     }
     private static final DielectricComposite DIELECTRIC=new DielectricComposite();
@@ -105,9 +104,12 @@ public final class LiquidMedia {
     private static GpuTextureView surfaceDepthView,particleDepthView;
     private static GpuTextureView opticalView,sceneView,nativeView,depthView;
     private static GpuTextureView dielectricRadiance,dielectricRefinement,dielectricCoverage;
-    private static CameraFrame dielectricCamera,immersedCamera;
+
+
+
+    private static CameraFrame dielectricCamera;
     private static DielectricProbe dielectricProbe;
-    private static boolean submergedComposited;
+
     private static CameraRenderState state;
     private static CameraFrame camera;
     private static Object level;
@@ -117,8 +119,6 @@ public final class LiquidMedia {
     private static int replacedFog;
     private static float fogEnd=96;
     private static final Vector4f sourceColor=new Vector4f();
-    // A negative index keeps native fog colors that already include lighting.
-    private static int waterHazeLightIndex = -1;
     private static LiquidOptics.Profile interior;
     private static float density=1;
     private static GpuBufferSlice uniform,sections;
@@ -136,7 +136,7 @@ public final class LiquidMedia {
     public static int selectedSections(){return selected;}
     public static String diagnostics(){return "visited="+visitedSections+" availableVertices="+availableVertices+" cached="+GPU.size();}
     public static boolean submerged(){return interior!=null;}
-    public static String profile(){return interior==null?"air":interior.emissive()?"lava":"water";}
+    public static String profile(){return interior==null?"air":interior.emissive()?"lava":"registered-fluid";}
 
     public static void replaceFog(FogData fog,Camera view,ClientLevel world,float distance){
         replacedFog=0;
@@ -153,20 +153,12 @@ public final class LiquidMedia {
         var world=Minecraft.getInstance().level;
         if(world!=level){close();level=world;}
         state=current;frame++;worldFrame=true;prepared=false;capturedFeatureDepth=false;camera=null;uniform=null;liquidFog=replacedFog!=0;replacedFog=0;
-        interior=null;density=1;waterHazeLightIndex=-1;
+        interior=null;density=1;
         if(world!=null&&enabled()){
             var pos=BlockPos.containing(current.pos);var f=world.getFluidState(pos);
-            if(!f.isEmpty()&&current.pos.y<pos.getY()+f.getHeight(world,pos))interior=LiquidOptics.at(f,world,pos);
+            if(!f.isEmpty()&&current.pos.y<pos.getY()+f.getHeight(world,pos))interior=LiquidOptics.profile(f);
             if(interior!=null&&liquidFog)density=Math.clamp((interior.emissive()?1:96)/fogEnd,.025f,4f);
             else sourceColor.set(0,0,0,1);
-            if(interior!=null&&LiquidOptics.profile(f)==LiquidOptics.WATER){
-                // Water extinction already includes turbidity. Vanilla temporarily shortens
-                // fog range on entry; multiplying by its reciprocal blackens the same water twice.
-                density=1;
-                waterHazeLightIndex = world.getBrightness(LightLayer.SKY, pos) * 16
-                        + world.getBrightness(LightLayer.BLOCK, pos);
-                setWaterHaze(interior.medium().absorption().blue());
-            }
         }
         // Reclaim on dry frames too. No retained world/mesh references after expiry.
         if((frame&63)==0){
@@ -176,17 +168,6 @@ public final class LiquidMedia {
             if(optical!=null&&frame-lastEffect>180)closeTargets();
         }
     }
-    private static void setWaterHaze(float blueExtinction){
-        // Same material transitions as the surface, with darker colors for the distant haze.
-        float inland=smoothUnit((blueExtinction-.043f)/(.079f-.043f));
-        float silt=smoothUnit((blueExtinction-.086f)/(.148f-.086f));
-        sourceColor.set(
-                lerp(lerp(.075f,.092f,inland),.28f,silt),
-                lerp(lerp(.40f,.22f,inland),.31f,silt),
-                lerp(lerp(.37f,.47f,inland),.14f,silt),1);
-    }
-    private static float smoothUnit(float x){x=Math.clamp(x,0f,1f);return x*x*(3f-2f*x);}
-    private static float lerp(float a,float b,float t){return a+(b-a)*t;}
     public static void beginSelection(){DIELECTRIC.beginSelection();for(int i=0;i<selected;i++){var d=SELECTED.get(i);d.mesh=null;d.gpu=null;}selected=0;selectedEmissive=false;visitedSections=availableVertices=0;}
     public static void select(RenderSection section,SectionMesh mesh){
         visitedSections++;
@@ -202,10 +183,6 @@ public final class LiquidMedia {
     }
     public static void prepare(CameraFrame current){camera=current;}
     public static void camera(CameraFrame current){camera=current;}
-    /** Marks immersion for this exact render-thread camera snapshot, not a previous view. */
-    public static void cameraImmersed(CameraFrame current,boolean immersed){
-        if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame())immersedCamera=immersed?current:null;
-    }
     static void publishDielectricRadiance(CameraFrame current,GpuTextureView view,GpuTextureView refinement){
         if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame()){
             dielectricRadiance=view;dielectricRefinement=refinement;dielectricCamera=current;
@@ -237,35 +214,21 @@ public final class LiquidMedia {
     }
     private static void clearFrame(){
         dielectricProbe=null;
-        dielectricRadiance=null;dielectricRefinement=null;dielectricCoverage=null;dielectricCamera=null;immersedCamera=null;submergedComposited=false;
+        dielectricRadiance=null;dielectricRefinement=null;dielectricCoverage=null;dielectricCamera=null;
     }
     /** Absorb opaque light before native translucent textures, particles and surfaces are drawn. */
     public static void beforeTranslucent(){
-        if(!worldFrame||prepared||submergedComposited||camera==null||state==null||!enabled())return;
-        boolean submerged=dielectricRadiance!=null&&camera==immersedCamera&&camera==dielectricCamera
-                &&camera==TerrainBridge.cameraFrame();
-        boolean legacy=selected!=0||interior!=null;
-        if(!legacy&&!submerged){
+        if(!worldFrame||prepared||camera==null||state==null||!enabled())return;
+        if(selected==0&&interior==null){
             if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")){dryVerified=true;MCVulkanRTClient.LOG.info("LIQUID_DRY_IDENTITY: no liquid selected, no render pass or color write");}
             return;
         }
         var target=Minecraft.getInstance().gameRenderer.mainRenderTarget();if(target.getDepthTextureView()==null)return;
         var probe=activeProbe(camera);
         if(probe!=null)probe.image("03-before-absorption",target.getColorTexture());
-        if(!legacy){
-            submergedComposited=DIELECTRIC.drawSubmerged(target,camera,dielectricRadiance,null,null,null,dielectricProbe);
-            if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
-            return;
-        }
         ensureTarget(target.width,target.height,target.getDepthTexture().getFormat());lastEffect=frame;
         var encoder=RenderSystem.getDevice().createCommandEncoder();
         encoder.copyTextureToTexture(target.getColorTexture(),sceneColor,0,0,0,0,0,target.width,target.height);
-        // Reflective mapping can minify far more than the direct view. A retained
-        // color pyramid prevents screen-space reflections from aliasing its texels.
-        if(selected>0&&!Boolean.getBoolean("mcvulkanrt.disableLiquidSurface")&&sceneColor instanceof com.mojang.blaze3d.opengl.GlTexture texture){
-            org.lwjgl.opengl.GL45.glTextureParameteri(texture.glId(),org.lwjgl.opengl.GL12.GL_TEXTURE_MAX_LEVEL,sceneColor.getMipLevels()-1);
-            org.lwjgl.opengl.GL45.glGenerateTextureMipmap(texture.glId());
-        }
         encoder.copyTextureToTexture(target.getDepthTexture(),sceneDepth,0,0,0,0,0,target.width,target.height);
         var cameraWorld=matrix(camera.cameraToWorld());
         var clipFromWorld=new Matrix4d().m22(-1).m32(1).mul(matrix(camera.projection()))
@@ -274,7 +237,7 @@ public final class LiquidMedia {
         FRAME_DATA.putFloat((float)(cameraWorld.m30()-state.pos.x)).putFloat((float)(cameraWorld.m31()-state.pos.y)).putFloat((float)(cameraWorld.m32()-state.pos.z)).putFloat(0);
         var sigma=interior==null?Rgb.ZERO:interior.medium().absorption();
         FRAME_DATA.putFloat(sigma.red()).putFloat(sigma.green()).putFloat(sigma.blue()).putFloat(interior==null?0:interior.medium().indexOfRefraction());
-        FRAME_DATA.putFloat(interior!=null?sourceColor.x:0).putFloat(interior!=null?sourceColor.y:0).putFloat(interior!=null?sourceColor.z:0).putFloat(waterHazeLightIndex);
+        FRAME_DATA.putFloat(interior!=null?sourceColor.x:0).putFloat(interior!=null?sourceColor.y:0).putFloat(interior!=null?sourceColor.z:0).putFloat(0);
         FRAME_DATA.putFloat(Math.max(32,state.depthFar)).putFloat(density*EXTINCTION_SCALE).putFloat(Boolean.getBoolean("mcvulkanrt.liquidFreezeTime")?0:(float)(((System.nanoTime()-EPOCH)*1e-9)%4096)).putFloat(Boolean.getBoolean("mcvulkanrt.liquidShowNormals")?2:liquidFog?1:0);
         var env=TerrainBridge.environment();
         FRAME_DATA.putFloat(env.skyRed()).putFloat(env.skyGreen()).putFloat(env.skyBlue()).putFloat(MinecraftLighting.skyFactor());
@@ -311,21 +274,13 @@ public final class LiquidMedia {
                 drawSections(pass);
             }
         }
-        // For cameras in a liquid, integrate straight eye-to-receiver segments at native
-        // framebuffer resolution. A coarse RT hit can miss a kelp leaf or a depth edge;
-        // that must not toggle the in-scattering term or change the attenuation formula.
-        // Traced reflected/refracted interfaces still resolve separately below.
-        if(submerged&&interior==null)submergedComposited=DIELECTRIC.drawSubmerged(target,camera,dielectricRadiance,uniform,sceneView,opticalView,dielectricProbe);
-        var lightmap=Minecraft.getInstance().gameRenderer.levelLightmap();
-        if(!submergedComposited)try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid absorption",target.getColorTextureView(),Optional.empty())){
+        // Straight liquid segments have exact raster receiver depth and include a haze source
+        // term. The coarse native signal contains transmittance only and resolves interfaces separately.
+                try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid absorption",target.getColorTextureView(),Optional.empty())){
             pass.setPipeline(COMPOSITE);pass.setUniform("LiquidFrame",uniform);pass.bindTexture("NativeSampler",sceneView,sampler);pass.bindTexture("OpticalDepthSampler",opticalView,sampler);
-            pass.bindTexture("LightSampler",lightmap,sampler);
             pass.draw(3,1,0,0);
         }
         if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
-        if(interior!=null&&dielectricProbe!=null&&dielectricProbe.matches(camera)&&DielectricProbe.TRACKS_MOTION)
-            dielectricProbe.liquidTransfer(target,sceneColor,optical,lightmap.texture(),waterHazeLightIndex,
-                    density*EXTINCTION_SCALE,sourceColor.x,sourceColor.y,sourceColor.z);
         if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")&&!dryVerified)verifyDry(target.getColorTexture(),target.width,target.height);
         prepared=true;
         if(!reported){reported=true;MCVulkanRTClient.LOG.info("LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, fresnel=true, refraction=true, boundedSSR=true, extraRtRays=0, volumeSteps=0, sections={}",selected);}
@@ -366,7 +321,7 @@ public final class LiquidMedia {
             }
         }
         // Normal translucency draws smoke straight into the main target after terrain.
-        // Do not repaint water over that alpha blend, even if the particle writes no depth.
+        // Do not repaint a liquid over that alpha blend, even if the particle writes no depth.
         if(hasSurfacePass()&&client.levelRenderer.particlesTarget()==null)composite();
     }
     public static void captureSeparateParticleDepth(){
@@ -406,25 +361,22 @@ public final class LiquidMedia {
                 surfaceDepthView=device.createTextureView(surfaceDepth);
             }
             // Keep native scene occlusion separate from exact nearest-liquid selection.
-            // Above water, translucent terrain depth must not mask the water it already drew.
+            // Translucent terrain depth must not mask the same liquid surface it already drew.
             var visibilityDepthView=immersed?target.getDepthTextureView():depthView;
-            try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid reflection and refraction",target.getColorTextureView(),Optional.empty(),surfaceDepthView,OptionalDouble.of(0))){
-                pass.setPipeline(dielectricCoverage==null?(batchSections?BATCH_SURFACE:SURFACE)
-                        :(batchSections?BATCH_COVERED_SURFACE:COVERED_SURFACE));pass.setUniform("LiquidFrame",uniform);
+            try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid interface",target.getColorTextureView(),Optional.empty(),surfaceDepthView,OptionalDouble.of(0))){
+                pass.setPipeline(SURFACE_PIPELINES[batchSections?1:0]);pass.setUniform("LiquidFrame",uniform);
                 pass.setUniform("Globals",RenderSystem.getGlobalSettingsUniform());pass.setUniform("Projection",terrainProjection);
                 var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-                if(dielectricCoverage!=null)pass.bindTexture("DielectricCoverageSampler",dielectricCoverage,sampler);
                 pass.bindTexture("DepthSampler",depthView,sampler);pass.bindTexture("SceneSampler",sceneView,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR,true));
                 pass.bindTexture("LiquidVisibilitySampler",visibilityDepthView,sampler);
                 pass.bindTexture("ParticleDepthSampler",capturedFeatureDepth?particleDepthView:depthView,sampler);
                 pass.bindTexture("NativeSampler",selectedEmissive?nativeView:sceneView,sampler);pass.bindTexture("OpticalDepthSampler",opticalView,sampler);
-                pass.bindTexture("LightSampler",Minecraft.getInstance().gameRenderer.levelLightmap(),sampler);
                 drawSections(pass);
             }
         }
         var probe=activeProbe(camera);
         if(probe!=null)probe.image("08-after-liquid-surface",target.getColorTexture());
-        compositedFrames++;prepared=false;
+                compositedFrames++;prepared=false;
     }
     private static void verifyDry(GpuTexture output,int width,int height){
         if(!(output instanceof com.mojang.blaze3d.opengl.GlTexture out)||!(sceneColor instanceof com.mojang.blaze3d.opengl.GlTexture in)||!(optical instanceof com.mojang.blaze3d.opengl.GlTexture depth))return;
@@ -489,12 +441,13 @@ public final class LiquidMedia {
         var device=RenderSystem.getDevice();
         optical=device.createTexture(()->"MCVulkanRT liquid optical depth",GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);opticalView=device.createTextureView(optical);
         int usage=GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING;
-        sceneColor=device.createTexture(()->"MCVulkanRT liquid opaque color",usage,GpuFormat.RGBA8_UNORM,width,height,1,Math.min(7,32-Integer.numberOfLeadingZeros(Math.max(width,height))));sceneView=device.createTextureView(sceneColor);
+        sceneColor=device.createTexture(()->"MCVulkanRT liquid opaque color",usage,GpuFormat.RGBA8_UNORM,width,height,1,1);sceneView=device.createTextureView(sceneColor);
         sceneDepth=device.createTexture(()->"MCVulkanRT liquid scene depth",usage,depthFormat,width,height,1,1);depthView=device.createTextureView(sceneDepth);
     }
     private static Matrix4d matrix(double[] rows){var m=new Matrix4d();for(int r=0;r<4;r++)for(int c=0;c<4;c++)m.set(c,r,rows[r*4+c]);return m;}
     private static void putMatrix(ByteBuffer data,Matrix4d m){for(int c=0;c<4;c++)for(int r=0;r<4;r++)data.putFloat((float)m.get(c,r));}
     private static void closeTargets(){
+
         if(particleDepthView!=null)particleDepthView.close();if(particleDepth!=null)particleDepth.close();particleDepthView=null;particleDepth=null;
         if(surfaceDepthView!=null)surfaceDepthView.close();if(surfaceDepth!=null)surfaceDepth.close();surfaceDepthView=null;surfaceDepth=null;
         if(opticalView!=null)opticalView.close();if(optical!=null)optical.close();if(sceneView!=null)sceneView.close();if(sceneColor!=null)sceneColor.close();

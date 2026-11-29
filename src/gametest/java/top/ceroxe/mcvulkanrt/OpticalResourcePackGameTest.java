@@ -392,7 +392,7 @@ final class OpticalResourcePackGameTest {
             float[] result = new float[CROP_PIXELS * channels];
             int buffer = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
             var pixels = MemoryUtil.memAllocFloat(result.length);
-            try (var pack = new LiquidMediaChecks.ReadbackPack()) {
+            try (var pack = new ReadbackPack()) {
                 GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0);
                 GL45.glGetTextureSubImage(texture.glId(), 0, crop.x, crop.y, 0, CROP_SIDE, CROP_SIDE, 1,
                         format, GL11.GL_FLOAT, pixels);
