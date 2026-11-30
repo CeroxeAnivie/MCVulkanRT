@@ -42,8 +42,11 @@ loom.runs.configureEach {
     if (name == 'clientGameTest') {
         vmArg '-Xmx2304m'
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','experimentalWater','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
+        for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
+        }
+        if (project.hasProperty('experimentalWater')) {
+            vmArg '-Dmcvulkanrt.experimentalWater=' + (project.property('experimentalWater').toString() != 'false')
         }
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
@@ -161,7 +164,9 @@ tasks.withType(JavaCompile).configureEach {
 def modVersion = project.version.toString()
 processResources {
     inputs.property 'version', modVersion
-    filesMatching('fabric.mod.json') { expand version: modVersion }
+    filesMatching('fabric.mod.json') {
+        expand version: modVersion
+    }
     exclude 'assets/mcvulkanrt/shaders/core/**'
     from(compileShaders)
 }

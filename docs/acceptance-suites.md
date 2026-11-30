@@ -71,7 +71,7 @@ python tools/Verify-WaterPhotonMesh.py `
 
 用 `-Suite WaterSweep -WaterSweepRoute ocean -WaterSweepSave <已关闭的1122存档目录> -Width 960 -Height 720` 准备，再用生成的 `launch.json` 启动。每条路线写入 88 帧：静止 12 帧、横移 64 帧、静止 12 帧，跨一个区块边界。RGBA8 行顺序从画面底部开始；同名前缀的 `-camera.csv` 记录逐帧相机矩阵和姿态。测试验证采样和接管状态；采到完整帧不等于画质通过。读回只在验收中运行，不作性能数据。
 
-加 `-WaterSweepTiming` 重放同一条路线。它关闭垂直同步并取消帧率限制，跳过像素读回，输出 87 个相邻世界帧结束之间的间隔。用 `-ExperimentalWater` 打开新水。对照时加 `-WaterSweepSkipOpticalDiffuse` 可关闭折射光照沉积，保留水体几何和相机折射。
+1.0.3 正常启动和 `WaterSweep` 默认启用效果水。加 `-VanillaWater` 可用同一份 JAR 跑原版水对照。验收会检查客户端实际使用的水模式，以及 RT 场景中发布的水体网格。加 `-WaterSweepTiming` 可关闭垂直同步、取消帧率限制并跳过像素读回，输出 87 个相邻世界帧的时间间隔。加 `-WaterSweepSkipOpticalDiffuse` 可关闭折射光照沉积，保留水体几何和相机折射。
 
 ### 彩色玻璃移动回归
 
