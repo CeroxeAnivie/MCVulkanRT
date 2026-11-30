@@ -26,6 +26,7 @@ final class WaterSweepCapture implements AutoCloseable {
     private int frames, crossings, previousSection;
     private long previousSequence;
     private double[] fixedProjection;
+    private final WaterSweepResidency.Scene scene = new WaterSweepResidency.Scene();
 
     WaterSweepCapture(Path output, String route, int width, int height, boolean timingOnly) throws IOException {
         this.width = width;
@@ -48,6 +49,7 @@ final class WaterSweepCapture implements AutoCloseable {
             var header = new StringBuilder("frame,sequence,sectionZ,yaw,pitch");
             for (int i = 0; i < 16; i++) header.append(",cameraToWorld").append(i);
             for (int i = 0; i < 16; i++) header.append(",projection").append(i);
+            header.append(",localReceivers,opticalSections");
             metadata.write(header.toString());
             metadata.newLine();
         } catch (IOException failure) {
@@ -102,6 +104,7 @@ final class WaterSweepCapture implements AutoCloseable {
                     .append(section).append(',').append(yaw).append(',').append(pitch);
             for (double value : view.cameraToWorld()) row.append(',').append(value);
             for (double value : projection) row.append(',').append(value);
+            row.append(',').append(scene.sample(top.ceroxe.mcvulkanrt.bridge.TerrainBridge.snapshot(), view));
             metadata.write(row.toString());
             metadata.newLine();
         } catch (IOException failure) {
@@ -109,9 +112,9 @@ final class WaterSweepCapture implements AutoCloseable {
         }
     }
 
-    void verifyComplete() throws IOException {
+    void verifyComplete(int expectedCrossings) throws IOException {
         long bytes = colors == null ? 0 : colors.size();
-        if (frames != WaterSweepGameTest.FRAME_COUNT || crossings != 1
+        if (frames != WaterSweepGameTest.FRAME_COUNT || crossings != expectedCrossings
                 || (colors != null && bytes != (long) width * height * 4 * frames)) {
             throw new AssertionError("Incomplete water sweep: frames=" + frames + ", crossings=" + crossings + ", bytes=" + bytes);
         }

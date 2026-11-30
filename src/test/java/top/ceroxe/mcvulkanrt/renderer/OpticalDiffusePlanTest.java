@@ -20,6 +20,7 @@ class OpticalDiffusePlanTest {
         assertAll(() -> assertTrue(plan.signals().contains(DIRECT_GAIN)),
                 () -> assertTrue(plan.signals().contains(INDIRECT_DIFFUSE)),
                 () -> assertTrue(plan.signals().contains(NORMAL_DISTANCE)),
+                () -> assertEquals(NativeLightingPlan.DiffuseOutput.MATERIAL_INDEPENDENT, plan.diffuseOutput()),
                 () -> assertFalse(plan.signals().contains(DIELECTRIC_RADIANCE)),
                 () -> assertEquals(0, plan.giSamples()),
                 () -> assertEquals(0f, plan.giStrength()));

@@ -19,7 +19,9 @@ public final class DielectricSweepProbe {
         if (!poolTargetSet && fixture.startsWith("pool-")) {
             // Keep the environment target for the optical comparisons. Both the
             // native trace and the host readback must follow that same point.
-            if (fixture.equals("pool-up") || fixture.equals("pool-up-night") || fixture.equals("pool-up-angle")) {
+            if (fixture.equals("pool-up") || fixture.equals("pool-up-night") || fixture.equals("pool-up-angle")
+                    || fixture.equals("pool-up-critical") || fixture.equals("pool-up-critical-night")
+                    || fixture.equals("pool-up-open") || fixture.equals("pool-up-layered")) {
                 DielectricProbe.clearMotionTarget();
             } else if (fixture.equals("pool-side") || fixture.equals("pool-reload")) {
                 DielectricProbe.motionTarget(-614.5, 72.5, 241.5);

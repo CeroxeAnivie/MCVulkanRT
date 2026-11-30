@@ -9,6 +9,7 @@
     "PrecompiledVulkanShaderMixin",
     "CompiledTerrainMixin",
     "TerrainSelectionMixin",
+    "TerrainDiffuseReceiverMixin",
     "ChunkUberGpuBufferMixin",
     "ProjectionMixin",
     "FrameTimingsMixin",

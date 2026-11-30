@@ -51,7 +51,8 @@ final class StatusHud {
                 }
                 startupLine = String.format(Locale.ROOT, "约 %.1f%% | 已用 %.1f 秒",
                         displayedStartupPercent, startupElapsed / 1e9);
-                if (!startup.activePso().isBlank()) startupLine += " | PSO: " + startup.activePso();
+                if (!startup.activePso().isBlank()) startupLine += " | PSO " + startup.activePso();
+                if (startup.resolvedComputePipelines() > 0) startupLine += " | 缓存查询 " + startup.resolvedComputePipelines() + " 次";
                 int available = graphics.guiWidth() - STARTUP_TEXT_X - 10;
                 if (client.font.width(startupLine) > available) {
                     startupLine = client.font.plainSubstrByWidth(startupLine,

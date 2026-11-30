@@ -283,7 +283,7 @@ public final class LiquidMedia {
         if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
         if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")&&!dryVerified)verifyDry(target.getColorTexture(),target.width,target.height);
         prepared=true;
-        if(!reported){reported=true;MCVulkanRTClient.LOG.info("LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, fresnel=true, refraction=true, boundedSSR=true, extraRtRays=0, volumeSteps=0, sections={}",selected);}
+        if(!reported){reported=true;MCVulkanRTClient.LOG.info("LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, screenRefractionFallback=true, tracedDielectricCoverageMerge=true, volumeSteps=0, sections={}",selected);}
     }
     private static boolean hasSurfacePass(){
         return worldFrame&&prepared&&selected>0&&!Boolean.getBoolean("mcvulkanrt.disableLiquidSurface");

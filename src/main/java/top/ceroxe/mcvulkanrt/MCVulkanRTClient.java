@@ -21,6 +21,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         StatusHud.register();
         // Requested startup default; the player can still change it in video settings.
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+            TerrainBridge.clientStarted();
             client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
             LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}",
                     DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
@@ -29,6 +30,7 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
             TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
+            TerrainBridge.startupWarmup();
         }));
         if (Boolean.getBoolean("mcvulkanrt.manualProbe")) {
             int[] ticks = {0};

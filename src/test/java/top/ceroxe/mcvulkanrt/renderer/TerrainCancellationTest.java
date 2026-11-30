@@ -11,6 +11,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Cancelling presentation must retain facts already accepted by the native submission. */
 class TerrainCancellationTest {
+    @Test void firstPresentationCanReuseOnlyIdenticalResidentRasterInputs() {
+        var projection = new org.joml.Matrix4f().setPerspective(1.0f, 1.0f, 300, 0.05f, true);
+        var rotation = new org.joml.Matrix4f();
+        var first = CameraFrame.create(1, 64, 64, projection, rotation, 4, 5, 6);
+        var sameView = CameraFrame.create(2, 64, 64, projection, rotation, 4, 5, 6);
+        var moved = CameraFrame.create(2, 64, 64, projection, rotation, 4.01, 5, 6);
+        var original = new TerrainFrame(1, true, List.of());
+        var sameTerrain = new TerrainFrame(2, true, List.of());
+        var updated = new TerrainFrame(2, true, List.of(),
+                new TerrainFrame.SceneDelta(new Object(), 2, 1, List.of(), List.of()));
+        assertTrue(TerrainRenderer.sameStartupRaster(original, first, sameTerrain, sameView));
+        assertFalse(TerrainRenderer.sameStartupRaster(original, first, sameTerrain, moved));
+        assertFalse(TerrainRenderer.sameStartupRaster(original, first, updated, sameView));
+    }
     private static Field field(Class<?> type,String name)throws Exception{var field=type.getDeclaredField(name);field.setAccessible(true);return field;}
     private static Class<?> pendingType(){return java.util.Arrays.stream(TerrainRenderer.class.getDeclaredClasses())
         .filter(nested->nested.getSimpleName().equals("Pending")).findFirst().orElseThrow();}

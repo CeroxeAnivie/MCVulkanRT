@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','VanillaWaterSmoke','WaterSweep')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -18,8 +18,10 @@ param(
     [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
     [string]$DielectricStageOutput='',
     [string]$DielectricStagePhase='sweep-14',
-    [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','pool-top','pool-top-open','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
+    [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','ocean-far-top','pool-top','pool-top-open','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-up-critical','pool-up-critical-night','pool-up-open','pool-up-layered','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
     [string]$WaterSweepSave,
+    [ValidateSet('live','camera','waves','combined')][string]$WaterSweepMotion='live',
+    [switch]$WaterSweepStaticOccluders,
     [switch]$ExperimentalWater,
     [switch]$WaterSweepTiming,
     [switch]$WaterSweepSkipOpticalDiffuse,
@@ -108,6 +110,8 @@ switch($Suite){
     'HiddenRainShadows' {$arguments+=@('-PrainShadowsAcceptance','-PnormalTerrain')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
+    'OpticalCaustics' {$arguments+='-PopticalCausticTest'}
+    'LocalCaustics' {$arguments+='-PlocalCausticTest'}
 }
 if($RainShadows){
     if($Suite -ne 'WindowedManual'){throw 'RainShadows requires WindowedManual'}
@@ -117,6 +121,11 @@ if($Suite -eq 'VanillaWaterSmoke'){$arguments+='-PvanillaWaterSmoke'}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepRoute=$WaterSweepRoute"}
 if($ExperimentalWater){$arguments+='-PexperimentalWater'}
 if($WaterSweepTiming){$arguments+='-PwaterSweepTiming'}
+if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepMotion=$WaterSweepMotion"}
+if($WaterSweepStaticOccluders){
+    if($Suite -ne 'WaterSweep' -or $visible -or $WaterSweepTiming){throw 'Static occluders require an isolated visual WaterSweep'}
+    $arguments+='-PwaterSweepStaticOccluders=true'
+}
 if($WaterSweepSkipOpticalDiffuse){$arguments+='-PwaterSweepSkipOpticalDiffuse'}
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
 if($DielectricProbeScene){$arguments+='-PdielectricProbeScene='+$DielectricProbeScene}
@@ -143,7 +152,11 @@ if(!(Test-Path -LiteralPath $descriptor -PathType Leaf)){throw 'No native launch
 if($Suite -eq 'WaterSweep'){
     $saves=Join-Path $runDirectory 'saves'
     New-Item -ItemType Directory -Path $saves -Force | Out-Null
-    Copy-Item -LiteralPath $WaterSweepSave -Destination (Join-Path $saves 'water-sweep') -Recurse
+    $fixtureWorld=Join-Path $saves 'water-sweep'
+    if($WaterSweepStaticOccluders){
+        & robocopy.exe $WaterSweepSave $fixtureWorld /E /XD entities /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null
+        if($LASTEXITCODE -ge 8){throw "Could not copy static-occluder fixture (robocopy exit $LASTEXITCODE)"}
+    }else{Copy-Item -LiteralPath $WaterSweepSave -Destination $fixtureWorld -Recurse}
     $savedLevel=Join-Path $saves 'water-sweep/level.dat'
     if(!(Test-Path -LiteralPath $savedLevel -PathType Leaf)){throw 'WaterSweep fixture copy is missing level.dat'}
     $launch=Get-Content -LiteralPath $descriptor -Raw -Encoding UTF8|ConvertFrom-Json
@@ -151,11 +164,15 @@ if($Suite -eq 'WaterSweep'){
     if($modFlag.Count -ne 1){throw 'WaterSweep requires exactly one packaged MCVulkanRT artifact'}
     $modJar=$modFlag[0].Substring('-Dfabric.addMods='.Length)
     $fixture=[ordered]@{route=$WaterSweepRoute; experimentalWater=[bool]$ExperimentalWater;
-        timingOnly=[bool]$WaterSweepTiming; skipOpticalDiffuse=[bool]$WaterSweepSkipOpticalDiffuse;
+        timingOnly=[bool]$WaterSweepTiming; motion=$WaterSweepMotion; skipOpticalDiffuse=[bool]$WaterSweepSkipOpticalDiffuse;
+        staticOccluders=[bool]$WaterSweepStaticOccluders;
         levelDatSha256=(Get-FileHash -LiteralPath $savedLevel).Hash; modJarSha256=(Get-FileHash -LiteralPath $modJar).Hash;
         jvmHostSha256=$launch.hostSha256}
     if($RtxptRuntime){
         $fixture.rtxptDllSha256=(Get-FileHash -LiteralPath (Join-Path $RtxptRuntime 'rtrenderer_rtxpt.dll')).Hash
+        foreach($stage in 'Deposit','Resolve'){
+            $fixture["flux${stage}ShaderSha256"]=(Get-FileHash -LiteralPath (Join-Path $RtxptRuntime "AdapterShaders/app/ProcessingPasses/RtrNativeFlux$stage.bin")).Hash
+        }
     }
     [IO.File]::WriteAllText((Join-Path $output 'water-fixture.json'),($fixture|ConvertTo-Json)+[Environment]::NewLine,$utf8)
 }

@@ -20,6 +20,7 @@ uniform sampler2D PenumbraSampler;
 #if OPTICAL_DIFFUSE
 uniform sampler2D IndirectSampler;
 uniform sampler2D ReceiverPlaneSampler;
+uniform sampler2D ReceiverMaterialSampler;
 #endif
 in vec2 texCoord;
 out vec4 fragColor;
@@ -102,6 +103,10 @@ vec3 linearToSrgb(vec3 color) {
         greaterThan(color,vec3(.0031308)));
 }
 vec3 composeLight(vec3 nativeColor,vec3 gain,vec3 specular,vec3 indirect) {
+#if OPTICAL_DIFFUSE
+    vec3 encodedMaterial = texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0).rgb;
+    indirect *= encodedMaterial * encodedMaterial;
+#endif
     vec3 diffuse=nativeColor*gain;
 #if DIRECTIONAL_SPECULAR
     const float MAX_LINEAR_REFLECTION=.12;

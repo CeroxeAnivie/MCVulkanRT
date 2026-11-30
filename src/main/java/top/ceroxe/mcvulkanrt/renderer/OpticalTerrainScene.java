@@ -19,6 +19,7 @@ import top.ceroxe.rt.renderer.api.*;
 
 /** Incrementally publishes closed block-volume boundaries into the resident scene. */
 final class OpticalTerrainScene {
+    private static final long WATER_CONTINUATION_MATERIAL=(1L<<59)+1;
     private static final long MESH_BASE=1L<<56,INSTANCE_BASE=1L<<57,MATERIAL_BASE=1L<<58;
     private static final int SECTION_SIZE=16;
     private static final String WATER_BOUNDARY_DUMP_DIR=System.getProperty("mcvulkanrt.waterBoundaryDumpDir");
@@ -82,8 +83,12 @@ final class OpticalTerrainScene {
         var medium=source.medium();
         var positions=source.positions();
         dumpWaterBoundaryMesh(section,source,positions);
-        var meshBuilder=MeshAsset.builder(node.mesh,positions,source.indices(),
-                materialIdsForTriangles(material,source.triangleCount()));
+        var indices=source.indices();
+        long[] faceMaterials=materialIdsForTriangles(material,source.triangleCount());
+        if(source.profileId().equals("water"))source.assignContinuationMaterial(faceMaterials,WATER_CONTINUATION_MATERIAL);
+        var meshBuilder=MeshAsset.builder(node.mesh,positions,indices,faceMaterials);
+        if(source.profileId().equals("water"))
+            WaterSurfaceNormals.attach(meshBuilder,positions,indices,source.rasterIndexCount(),section.x(),section.z());
         var mesh=meshBuilder.build();
         if(!mesh.isClosedManifold()){
             String dumpPath=System.getProperty("mcvulkanrt.invalidMediumDump");
@@ -91,7 +96,6 @@ final class OpticalTerrainScene {
                 var dump=new StringBuilder(mesh.vertexCount()*48+mesh.triangleCount()*24);
                 dump.append("o ").append(source.profileId()).append('_').append(section.x()).append('_')
                         .append(section.y()).append('_').append(section.z()).append('\n');
-                var indices=source.indices();
                 for(int vertex=0;vertex<positions.length;vertex+=3)dump.append("v ").append(positions[vertex]).append(' ')
                         .append(positions[vertex+1]).append(' ').append(positions[vertex+2]).append('\n');
                 for(int index=0;index<indices.length;index+=3)dump.append("f ").append(indices[index]+1).append(' ')
@@ -116,7 +120,9 @@ final class OpticalTerrainScene {
             profilesBySection.computeIfAbsent(section.key(),ignored->new HashMap<>()).put(source.profileId(),node);
             materialReferences.merge(source.profileId(),1,Integer::sum);
         }
-        attributes.add(new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0));
+        var lighting=new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0);
+        if(material==WaterSurfaceNormals.MATERIAL_ID)lighting=lighting.withNormalScroll(WaterSurfaceNormals.SCROLL_U,WaterSurfaceNormals.SCROLL_V);
+        attributes.add(lighting);
         generation++;
         return true;
     }
@@ -160,11 +166,20 @@ final class OpticalTerrainScene {
         if(id==null){id=MATERIAL_BASE+nextMaterial++;materialIds.put(profile,id);}
         if(!source.medium().equals(materials.get(profile))){
             var medium=source.medium();
-            transaction.upsert(MaterialAsset.builder(id).baseColorRgba8(0xffffffff).transmission(1)
-                    .indexOfRefraction(medium.indexOfRefraction()).roughness(0).doubleSided(true).build());
+            var builder=MaterialAsset.builder(id).baseColorRgba8(0xffffffff).transmission(1)
+                    .indexOfRefraction(medium.indexOfRefraction()).roughness(0).doubleSided(true);
+            transaction.upsert(builder.build());
+            if(profile.equals("water")) {
+                transaction.upsert(MaterialAsset.builder(WATER_CONTINUATION_MATERIAL).transmission(1)
+                    .indexOfRefraction(medium.indexOfRefraction()).roughness(0).doubleSided(true).mediumContinuation(true).build());
+                transaction.upsert(WaterSurfaceNormals.texture());
+                transaction.upsert(MaterialAsset.builder(WaterSurfaceNormals.MATERIAL_ID)
+                    .baseColorRgba8(0xffffffff).transmission(1).indexOfRefraction(medium.indexOfRefraction())
+                    .roughness(0).doubleSided(true).normalTextureId(WaterSurfaceNormals.TEXTURE_ID).build());
+            }
             materials.put(profile,medium);
         }
-        return id;
+        return profile.equals("water") && source.rasterIndexCount()>0 ? WaterSurfaceNormals.MATERIAL_ID : id;
     }
 
     private static long[] materialIdsForTriangles(long material,int triangles){
@@ -197,6 +212,9 @@ final class OpticalTerrainScene {
             var material=materialIds.remove(key.profile());
             materials.remove(key.profile());
             if(material!=null)transaction.removeMaterial(material);
+            if(key.profile().equals("water"))transaction.removeMaterial(WaterSurfaceNormals.MATERIAL_ID)
+                    .removeMaterial(WATER_CONTINUATION_MATERIAL)
+                    .removeTexture(WaterSurfaceNormals.TEXTURE_ID);
         }else materialReferences.put(key.profile(),references);
         generation++;
     }

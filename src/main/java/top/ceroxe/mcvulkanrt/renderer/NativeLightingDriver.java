@@ -18,15 +18,21 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 
 /** One producer task per actual trace; leases cross to GL once, with GPU fences intact. */
 final class NativeLightingDriver implements AutoCloseable {
+    @jdk.jfr.Name("mcvulkanrt.RtxptWarmup")
+    @jdk.jfr.StackTrace(false)
+    private static final class WarmupEvent extends jdk.jfr.Event {
+        boolean completed;
+    }
     private static final long STARTUP_SAMPLE_INTERVAL_NANOS = 250_000_000L;
     private static final long STARTUP_FRAME_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static final String OPENING_STAGE = "创建原生 RTXPT 会话";
     private enum StartupStage {
-        INITIAL("等待原生光照初始化", 0, 8), OPENING(OPENING_STAGE, 8, 15),
+        INITIAL("等待上一个 RTXPT 会话释放", 0, 8), OPENING(OPENING_STAGE, 8, 15),
         SHADERS("加载 RTXPT 着色器", 15, 23), DEVICE("初始化 RTXPT 图形设备", 23, 30),
         ADAPTER("选择 RTXPT 显卡", 30, 35), SESSION("初始化 RTXPT 会话", 35, 42),
-        TRACER("创建 RTXPT 路径追踪器", 42, 49), PSO("准备 RTXPT 计算管线", 49, 70),
-        CONFIGURE("配置原生光照扩展", 70, 76), UPLOAD("上传 RTXPT 首帧场景和光照数据", 76, 84),
+        TRACER("创建 RTXPT 路径追踪器", 42, 49), INITIAL_PSO("准备 RTXPT 基础管线", 49, 66),
+        CONFIGURE("配置原生光照扩展", 66, 70), PSO("预热 RTXPT 光照管线", 70, 76),
+        WORLD_READY("预热完成，等待首帧场景", 76, 77), UPLOAD("上传 RTXPT 首帧场景和光照数据", 77, 84),
         SUBMIT("提交首个 RTXPT 帧", 84, 93), ACQUIRE("等待 RTXPT 首帧光照结果", 93, 97),
         PRESENT("等待首帧光照合成", 97, 100);
 
@@ -56,6 +62,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private volatile Thread startupSampler;
     private volatile StartupStage startupStage = StartupStage.INITIAL;
     private volatile RtxptRenderers.StartupProgress nativeStartupProgress;
+    private volatile long nativeSessionGeneration;
     private final long startupStartedNanos = System.nanoTime();
     private final List<SceneTransaction> pending=new ArrayList<>();
     private final SparseLightingPublisher sources=new SparseLightingPublisher();
@@ -79,25 +86,29 @@ final class NativeLightingDriver implements AutoCloseable {
         var progress=nativeStartupProgress;
         String activePso="";
         if(!startupComplete&&progress!=null){
+            if (stage == StartupStage.OPENING) {
             stage=switch(progress.stage()){
                 case "loading-packaged-shaders" -> StartupStage.SHADERS;
                 case "initializing-device-factory" -> StartupStage.DEVICE;
                 case "selecting-hardware-adapter" -> StartupStage.ADAPTER;
                 case "initializing-rtxpt-session" -> StartupStage.SESSION;
                 case "creating-path-tracer" -> StartupStage.TRACER;
-                case "creating-compute-pso" -> StartupStage.PSO;
-                default -> StartupStage.OPENING;
+                case "creating-compute-pso" -> StartupStage.INITIAL_PSO;
+                default -> stage;
             };
-            activePso=progress.activePso();
+            }
+            if (stage.floor < StartupStage.WORLD_READY.floor) activePso=progress.activePso();
         }
-        RenderStatus.starting(stage.label,activePso,startupStartedNanos,stage.floor,stage.ceiling);
+        long resolved = progress == null ? 0 : progress.cacheHits() + progress.cacheMisses();
+        RenderStatus.starting(stage.label,activePso,startupStartedNanos,stage.floor,stage.ceiling,resolved);
     }
-    private void sampleNativeStartup(){
+    private void sampleNativeStartup(long priorSession, long expectedSession){
         try{
             while(!Thread.currentThread().isInterrupted()&&!asyncClosing){
                 var progress=RtxptRenderers.startupProgress();
-                // The tracker is process-wide; an old session's terminal snapshot is not this startup.
-                nativeStartupProgress=progress.terminalState().equals("running")?progress:null;
+                boolean currentSession = expectedSession == 0 ? progress.sessionGeneration() > priorSession
+                        : progress.sessionGeneration() == expectedSession;
+                if (currentSession) nativeStartupProgress=progress;
                 LockSupport.parkNanos(STARTUP_SAMPLE_INTERVAL_NANOS);
             }
         }catch(RuntimeException|LinkageError failure){
@@ -106,7 +117,11 @@ final class NativeLightingDriver implements AutoCloseable {
         }
     }
     private void startStartupSampling(){
-        if(startupSampler==null)startupSampler=Thread.ofVirtual().name("MCVulkanRT-RTXPT-startup-status").start(this::sampleNativeStartup);
+        if(startupSampler!=null&&startupSampler.isAlive())return;
+        long expectedSession=nativeSessionGeneration;
+        long priorSession=expectedSession == 0 ? RtxptRenderers.startupProgress().sessionGeneration() : 0;
+        startupSampler=Thread.ofVirtual().name("MCVulkanRT-RTXPT-startup-status")
+                .start(()->sampleNativeStartup(priorSession, expectedSession));
     }
     private void stopStartupSampling(){
         var sampler=startupSampler;
@@ -119,28 +134,50 @@ final class NativeLightingDriver implements AutoCloseable {
         startupStage=stage;
         top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("RTXPT_STARTUP: stage={}",stage.label);
     }
-    synchronized void warmup(NativeLightingPlan initialPlan){
+    void warmup(NativeLightingPlan initialPlan, int viewportWidth, int viewportHeight, CompletionStage<Void> predecessor){
         live();
         if(opening!=null||renderer!=null)return;
         opening=owner.submit(()->{
-            if(asyncClosing)return null;
-            startStartupSampling();
+            var recording = new WarmupEvent();
+            recording.begin();
             try{
+                await(predecessor.toCompletableFuture());
+                if(asyncClosing)return null;
+                startStartupSampling();
                 openRenderer(initialPlan);
+                nativeSessionGeneration=RtxptRenderers.startupProgress().sessionGeneration();
+                if(asyncClosing)return null;
                 startupStage(StartupStage.PSO);
-                submitWarmupFrame(initialPlan);
-                startupStage(StartupStage.UPLOAD);
+                submitWarmupFrame(initialPlan, viewportWidth, viewportHeight);
+                RtxptRenderers.prewarmDirectChannelMaximum(renderer);
+                recording.completed = true;
+                startupStage(StartupStage.WORLD_READY);
                 top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("RTXPT_STARTUP_WARMUP_COMPLETE: width={}, height={}, nativeFrameSubmitted=true, leaseReturned=true",
                         initialPlan.width(),initialPlan.height());
             }
             catch(RuntimeException|LinkageError failure){
+                if (asyncClosing && failure instanceof CancellationException) return null;
                 openingFailure=failure;
                 top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("RTXPT_STARTUP_FAILED: stage={}, action=world-frame-will-report-failure",
                         startupStage.label,failure);
                 throw failure;
-            }finally{stopStartupSampling();}
+            }finally{
+                stopStartupSampling();
+                recording.commit();
+            }
             return null;
         });
+    }
+    boolean warmupReady() {
+        if (!pollWarmup(opening)) return false;
+        opening = null;
+        return true;
+    }
+    static boolean pollWarmup(Future<?> task) {
+        if (task == null) return true;
+        if (!task.isDone()) return false;
+        await(task);
+        return true;
     }
     private void openRenderer(NativeLightingPlan requested){
         if(renderer!=null)return;
@@ -159,11 +196,11 @@ final class NativeLightingDriver implements AutoCloseable {
             throw failure;
         }
     }
-    private void submitWarmupFrame(NativeLightingPlan requested){
+    private void submitWarmupFrame(NativeLightingPlan requested, int viewportWidth, int viewportHeight){
         var neutralResponse=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);
         lighting.publishLightingAttributes(new NativeLightingPublication(1,List.of(),List.of(),null,null,neutralResponse));
-        var frame=RenderFrameRequest.builder(1,requested.width(),requested.height(),
-                CameraState.lookAt(0,0,4,0,0,0).build())
+        var projection = startupProjection(viewportWidth, viewportHeight);
+        var frame=RenderFrameRequest.builder(1,requested.width(),requested.height(),CameraState.exactProjection(projection))
                 .environment(EnvironmentState.neutral()).build();
         long deadline=System.nanoTime()+STARTUP_FRAME_TIMEOUT_NANOS;
         while(true){
@@ -185,6 +222,16 @@ final class NativeLightingDriver implements AutoCloseable {
             pause(deadline);
         }
     }
+    static ExactProjectionState startupProjection(int width, int height) {
+        var raster = new org.joml.Matrix4f().setPerspective((float)Math.toRadians(70),
+                (float)width / height, 1000f, .05f, true);
+        var camera = top.ceroxe.mcvulkanrt.bridge.CameraFrame.create(1,width,height,raster,new org.joml.Matrix4f(),0,0,0);
+        return ExactProjectionState.builder(width,height)
+                .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
+                .coordinateSystem(ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD)
+                .depthConvention(ExactProjectionState.DepthConvention.ZERO_TO_ONE)
+                .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
+    }
     void apply(SceneTransaction transaction){live();pending.add(transaction);}
     Future<Packet> prepare(RenderFrameRequest request,NativeLightingPlan requested,
             NativeLightingPublication attributes,List<SparseLightSource> blocks,List<SparseLightSource> dynamic,
@@ -195,8 +242,8 @@ final class NativeLightingDriver implements AutoCloseable {
         Thread consumer=Thread.currentThread();
         current=owner.submit(()->{
             if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
-            long started=ComponentTiming.start();
             if(!startupComplete)startStartupSampling();
+            long started=ComponentTiming.start();
             if(renderer==null)openRenderer(requested);
             else if(!requested.equals(plan)){lighting.nativeLightingPlan(requested);plan=requested;}
             if(!startupComplete)startupStage(StartupStage.UPLOAD);
@@ -429,7 +476,8 @@ final class NativeLightingDriver implements AutoCloseable {
     private void finishAsyncClose(Future<Packet> frame,CompletableFuture<Void> completion){
         Throwable failure=null;
         // The same executor ran this frame first. Observe its result or failure here.
-        if(frame!=null)try{await(frame);}catch(RuntimeException|Error e){failure=e;}
+        if(frame!=null)try{await(frame);}catch(CancellationException ignored){}
+            catch(RuntimeException|Error e){failure=e;}
         if(discardedPacket!=null)try{discardedPacket.lease().close();discardedPacket=null;}
             catch(RuntimeException|Error e){failure=append(failure,e);}
         if(published!=null)try{published.lease().close();published=null;}

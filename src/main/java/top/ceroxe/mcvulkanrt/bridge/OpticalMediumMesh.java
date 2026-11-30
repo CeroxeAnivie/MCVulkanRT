@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Arrays;
+import java.util.BitSet;
 import top.ceroxe.rt.renderer.api.Medium;
 
 /** Section-local outward triangles grouped by one stable optical profile. */
@@ -14,13 +15,14 @@ public final class OpticalMediumMesh {
     private final float[] positions;
     private final int[] indices;
     private final int rasterIndexCount;
+    private final BitSet continuationFaces;
     private final OpticalMediumContainment containment;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
-        this(profileId, medium, positions, indices, -1, false);
+        this(profileId, medium, positions, indices, -1, new BitSet(), false);
     }
 
-    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, boolean owned) {
+    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, BitSet continuationFaces, boolean owned) {
         if (profileId == null || profileId.isBlank() || medium == null || positions == null || indices == null
                 || positions.length % 3 != 0 || indices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid optical medium mesh");
@@ -30,6 +32,7 @@ public final class OpticalMediumMesh {
         this.positions = owned ? positions : positions.clone();
         this.indices = owned ? indices : indices.clone();
         this.rasterIndexCount = rasterIndexCount;
+        this.continuationFaces = continuationFaces;
         for (int index : this.indices) {
             if (index < 0 || index >= positions.length / 3) throw new IllegalArgumentException("Invalid triangle index");
         }
@@ -43,7 +46,10 @@ public final class OpticalMediumMesh {
     public FloatBuffer positionView() { return FloatBuffer.wrap(positions).asReadOnlyBuffer(); }
     public IntBuffer indexView() { return IntBuffer.wrap(indices).asReadOnlyBuffer(); }
     public int triangleCount() { return indices.length / 3; }
-    int rasterIndexCount() { return rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
+    public void assignContinuationMaterial(long[] materials, long id) {
+        for (int i = continuationFaces.nextSetBit(0); i >= 0; i = continuationFaces.nextSetBit(i + 1)) materials[i] = id;
+    }
+    public int rasterIndexCount() { return rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
     boolean hasWaterSurfaceRange() { return rasterIndexCount >= 0; }
 
     /**
@@ -62,6 +68,7 @@ public final class OpticalMediumMesh {
         private int vertices;
         private int indexCount;
         private int rasterIndexCount = -1;
+        private final BitSet continuationFaces = new BitSet();
         private int owner;
         void cell(int x, int y, int z) {
             owner = x | z << 6 | y << 12;
@@ -86,6 +93,7 @@ public final class OpticalMediumMesh {
 
         boolean isEmpty() { return indexCount == 0; }
         void endWaterSurfaceRange() { rasterIndexCount = indexCount; }
+        void markNextFaceAsContinuation() { continuationFaces.set(indexCount / 3, indexCount / 3 + 2); }
 
         private void ensure(int vertexCount, int triangleIndices) {
             int neededVertices = (vertices + vertexCount) * 3;
@@ -102,7 +110,7 @@ public final class OpticalMediumMesh {
                 break;
             }
             return new OpticalMediumMesh(id, medium, Arrays.copyOf(positions, vertices * 3),
-                    Arrays.copyOf(indices, indexCount), rasterIndexCount, true);
+                    Arrays.copyOf(indices, indexCount), rasterIndexCount, (BitSet) continuationFaces.clone(), true);
         }
 
         private void separateTangencies() {
@@ -221,6 +229,10 @@ public final class OpticalMediumMesh {
 
         private void splitTriangle(int offset, int a, int b, int c, int ab, int bc) {
             if (ab == 0 && bc == 0) return;
+            if (continuationFaces.get(offset / 3)) {
+                int first = indexCount / 3;
+                continuationFaces.set(first, first + (ab != 0 && bc != 0 ? 2 : 1));
+            }
             ensure(0, ab != 0 && bc != 0 ? 6 : 3);
             if (ab == 0) {
                 triangle(offset, a, b, bc);

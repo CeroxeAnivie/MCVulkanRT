@@ -21,8 +21,10 @@ abstract class FluidBoundaryMixin {
     private void fluid(BlockAndTintGetter level,BlockPos pos,FluidRenderer.Output output,BlockState block,FluidState fluid,CallbackInfo ci){
         var capture=LiquidBoundaryCapture.fluid();
         capture.rasterOnly=fluid.is(FluidTags.WATER);
-        if(WaterMediumGeometry.ENABLED&&capture.rasterOnly)
+        if(WaterMediumGeometry.ENABLED&&capture.rasterOnly){
             WaterMediumGeometry.waterCell(pos.getX()&15,pos.getY()&15,pos.getZ()&15,fluid.getHeight(level,pos));
+            WaterMediumGeometry.captureContinuations(level,pos);
+        }
         capture.profile=capture.rasterOnly?null:LiquidOptics.profile(fluid);
         capture.flowX=capture.flowZ=capture.topInset=0;capture.blockY=pos.getY()&15;
     }
