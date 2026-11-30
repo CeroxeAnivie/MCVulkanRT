@@ -80,6 +80,10 @@ public final class OfflineShaders {
             shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS"));
         }
         shader("optical_receiver", "fsh");
+        for (var stage : List.of("vsh", "fsh")) {
+            shader("terrain_diffuse_receiver", stage);
+            shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of());
+        }
         for (String gain : List.of("0", "1")) {
             for (String motion : List.of("0", "1")) {
                 shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
@@ -110,6 +114,8 @@ public final class OfflineShaders {
         String source;
         if (name.equals("screenquad")) {
             source = minecraftShader("core/" + file);
+        } else if (name.equals("terrain_diffuse_receiver")) {
+            source = diffuseTerrainShader(stage, minecraftShader("core/terrain." + stage));
         } else {
             source = Files.readString(sources.resolve(file), UTF_8);
             processedSources.add(file);
@@ -130,6 +136,29 @@ public final class OfflineShaders {
         }
     }
 
+    // Keep vanilla's texture filtering, discard and fog in the very same draw. The extra
+    // target exports the linear diffuse material before vanilla bakes in its light map.
+    private static String diffuseTerrainShader(String stage, String source) {
+        if (stage.equals("vsh")) {
+            source = requireReplace(source, "out vec4 vertexColor;", "out vec4 vertexColor;\nout vec3 receiverTint;");
+            return requireReplace(source, "vertexColor = Color *", "receiverTint = Color.rgb;\n    vertexColor = Color *");
+        }
+        source = requireReplace(source, "in vec4 vertexColor;", "in vec4 vertexColor;\nin vec3 receiverTint;");
+        source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\nlayout(location=1) out vec4 receiverMaterial;");
+        source = requireReplace(source, "vec4 color = (UseRgss", "vec4 material = (UseRgss");
+        source = requireReplace(source, ") * vertexColor;", ");\n    vec4 color = material * vertexColor;");
+        return requireReplace(source, "    fragColor = apply_fog", """
+                    vec3 base = mix(material.rgb / 12.92, pow((material.rgb + .055) / 1.055, vec3(2.4)), greaterThan(material.rgb, vec3(.04045)));
+                    // Encode linear tint times linear texture into UNORM without losing dark tones.
+                    receiverMaterial = vec4(sqrt(base * receiverTint), 1.0);
+                    fragColor = apply_fog""");
+    }
+
+    private static String requireReplace(String source, String original, String replacement) {
+        if (!source.contains(original)) throw new IllegalStateException("Terrain shader build input changed at " + original);
+        return source.replace(original, replacement);
+    }
+
     private String minecraftShader(String path) throws IOException {
         var entry = minecraft.getEntry("assets/minecraft/shaders/" + path);
         if (entry == null) throw new IOException("Missing Minecraft shader build input: " + path);
@@ -142,11 +171,13 @@ public final class OfflineShaders {
         if (stage.equals("comp")) return source;
         source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
         var attributes = switch (name) {
+            case "terrain_diffuse_receiver" -> List.of("Position", "Color", "UV0", "UV2");
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
             case "dielectric_composite" -> List.of("Position");
             default -> List.<String>of();
         };
         var varyings = switch (name) {
+            case "terrain_diffuse_receiver" -> List.of("sphericalVertexDistance", "cylindricalVertexDistance", "vertexColor", "texCoord0", "receiverTint");
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");
             case "dielectric_composite" -> List.of("viewPosition", "waterSurface");

@@ -39,7 +39,7 @@ public final class ShadowPresenter implements AutoCloseable {
     private static final boolean RECONSTRUCTION=!Boolean.getBoolean("mcvulkanrt.disableShadowReconstruction");
     private static final boolean DIRECTIONAL_SPECULAR=SurfaceRoughness.ENABLED;
     public static final boolean SUN_PENUMBRA=RECONSTRUCTION&&OptionalLightingSignals.SUN_SHADOW_PENUMBRA!=null;
-    private static final boolean OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
+    public static final boolean OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
     private static final RenderPipeline[] PIPELINES=compositePipelines();
     private static RenderPipeline[] compositePipelines(){
         var pipelines=new RenderPipeline[OPTICAL_DIFFUSE?8:4];
@@ -55,7 +55,7 @@ public final class ShadowPresenter implements AutoCloseable {
         if(RECONSTRUCTION&&!opticalDiffuse)bindings.withSampler("ReconstructionSampler");
         if(specular)bindings.withSampler("SpecularSampler");
         if(penumbra)bindings.withSampler("PenumbraSampler");
-        if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler");
+        if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler").withSampler("ReceiverMaterialSampler");
         return RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"+(specular?"_specular":"")
                     +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")))
@@ -253,6 +253,8 @@ public final class ShadowPresenter implements AutoCloseable {
         LiquidMedia.prepare(currentCamera);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         boolean useIndirect=indirectValid&&currentCamera.width==target.width&&currentCamera.height==target.height;
+        if(useIndirect&&TerrainDiffuseReceiver.current()==null)
+            throw new IllegalStateException("Optical irradiance frame lacks a full-resolution raster receiver");
         var probe=DielectricProbe.ENABLED?LiquidMedia.activeProbe(currentCamera):null;
         boolean stageImages=probe!=null&&probe.capturesImages();
         if(useIndirect&&!stageImages){historyCamera=null;historyNanos=0;}
@@ -358,6 +360,7 @@ public final class ShadowPresenter implements AutoCloseable {
             if(opticalDiffuse!=null){
                 pass.bindTexture("IndirectSampler",opticalDiffuse,sampler);
                 pass.bindTexture("ReceiverPlaneSampler",opticalReconstruction.planes(),sampler);
+                pass.bindTexture("ReceiverMaterialSampler",TerrainDiffuseReceiver.current(),sampler);
             }
             pass.draw(3, 1, 0, 0);
         }

@@ -30,20 +30,25 @@ public final class TerrainBridge {
     private static int missedStreak;
     private static long missedAfterTakeover;
     private static boolean resourceReloading;
-    private static boolean startupWarmupStarted;
     public static boolean worldPresented(){return worldPresented;}
     /** Number of unlit world frames after an initial take-over, excluding normal startup. */
     public static long missedAfterTakeover(){return missedAfterTakeover;}
-    public static void beginWorld(){worldPresented=false;opaqueReached=false;}
+    public static void beginWorld(){worldPresented=false;opaqueReached=false;TerrainDiffuseReceiver.beginFrame();}
+    public static boolean writesDiffuseReceiver(){return !resourceReloading&&sink!=null&&frame!=null&&frame.complete()&&sink.requiresDiffuseMaterial(frame);}
     private static boolean complete;
     private static Sink sink;
+    private static boolean clientStarted;
     private static EnvironmentState environment = EnvironmentState.neutral();
     private static float rainAmount;
     private static NativeLightingPlan.Directional moonlight;
     private static DistanceFogState fog = DistanceFogState.disabled();
 
     public interface Sink extends AutoCloseable {
+        default boolean requiresDiffuseMaterial(TerrainFrame frame) { return false; }
         default void warmup(int framebufferWidth,int framebufferHeight) {}
+        default boolean reportWarmup() { return false; }
+        default boolean startupReady() { return false; }
+        default void resetWorld() { close(); }
         default void prepare(TerrainFrame terrain,CameraFrame camera) {}
         boolean render(TerrainFrame terrain, CameraFrame camera);
         default void shutdown(){close();}
@@ -122,15 +127,20 @@ public final class TerrainBridge {
         if (client.level != world) {
             boolean replacingExistingWorld=world!=null;
             world = client.level; frame = null; tookOver=false; missedStreak=0;
-            if (replacingExistingWorld&&sink != null) sink.close();
+            if (replacingExistingWorld&&sink != null) {
+                sink.resetWorld();
+                startupWarmup();
+            }
         }
         if (sink == null) return;
         if (resourceReloading) { RenderStatus.waiting("等待资源与区块同步"); return; }
-        if (frame == null || !frame.complete() || camera == null || client.level == null) {
-            RenderStatus.waiting("等待完整场景");
-            return;
+        try {
+            if (frame == null || !frame.complete() || camera == null || client.level == null) {
+                if (!sink.reportWarmup()) RenderStatus.waiting("等待完整场景");
+                return;
+            }
+            worldPresented=sink.render(frame, camera);
         }
-        try { worldPresented=sink.render(frame, camera); }
         catch (RuntimeException | LinkageError failure) {
             stopFailedSink("presentation",failure);
             return;
@@ -160,7 +170,8 @@ public final class TerrainBridge {
     /** Atlas UVs change before vanilla retires the compiled terrain using the old layout. */
     public static void beginResourceReload() {
         resourceReloading = true;
-        reset();
+        // The menu renderer owns no world geometry or atlas-derived resources.
+        if (world != null) reset();
         MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: atlasReplacing=true, waitingForNativeGeometry=true");
     }
     /** Called only after vanilla has replaced its compiler, cleared uploads and retired the old ViewArea. */
@@ -169,23 +180,30 @@ public final class TerrainBridge {
         resourceReloading = false;
         frame = null;
         selected.clear();
+        startupWarmup();
         MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: nativeGeometryInvalidated=true, automaticResume=true");
-        var client=Minecraft.getInstance();
-        if(!startupWarmupStarted&&sink!=null){
-            startupWarmupStarted=true;
-            var window=client.getWindow();
-            sink.warmup(window.getWidth(),window.getHeight());
-        }
     }
+    public static void clientStarted() {
+        clientStarted = true;
+        startupWarmup();
+    }
+    public static void startupWarmup() {
+        if (!clientStarted || sink == null) return;
+        var window = Minecraft.getInstance().getWindow();
+        sink.warmup(window.getWidth(), window.getHeight());
+    }
+    public static boolean startupReady() { return sink != null && sink.startupReady(); }
     public static void reset() {
+        TerrainDiffuseReceiver.close();
         LiquidMedia.close();
-        if (sink != null) sink.close();
+        if (sink != null) sink.resetWorld();
         frame = null; camera = null; finalProjection = null; world = null; selected.clear();
         tookOver=false; missedStreak=0;
         RenderStatus.waiting("等待世界");
     }
-    public static void close() { LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }
+    public static void close() { TerrainDiffuseReceiver.close(); LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }
     public static void shutdown() {
+        clientStarted = false;
         Throwable failure=null;
         try{LiquidMedia.close();}catch(RuntimeException|Error e){failure=e;}
         var active=sink;sink=null;

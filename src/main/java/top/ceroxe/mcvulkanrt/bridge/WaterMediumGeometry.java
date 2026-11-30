@@ -2,6 +2,9 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.Arrays;
+import net.minecraft.core.BlockPos;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.tags.FluidTags;
 import top.ceroxe.rt.renderer.api.Medium;
 import top.ceroxe.rt.renderer.api.Rgb;
 
@@ -15,6 +18,9 @@ public final class WaterMediumGeometry {
     private static final long VISIBLE_TOP = Long.MIN_VALUE;
     private static final ThreadLocal<CompileState> SCRATCH = ThreadLocal.withInitial(CompileState::new);
     private final long[] heights = new long[16 * 16 * 16];
+    private final byte[] continuations = new byte[16 * 16 * 16];
+    private final BlockPos.MutableBlockPos neighbor = new BlockPos.MutableBlockPos();
+    static final int DOWN=1, UP=2, NORTH=4, SOUTH=8, WEST=16, EAST=32;
     private final IntArrayList cells = new IntArrayList();
 
     private static final class CompileState {
@@ -42,6 +48,24 @@ public final class WaterMediumGeometry {
         if (state.active) state.geometry.slopedTop(x, y, z, nw, sw, se, ne);
     }
 
+    /** Reads the section compiler's one-cell halo only at a partition face. */
+    public static void captureContinuations(BlockAndTintGetter level, BlockPos pos) {
+        int x=pos.getX()&15, y=pos.getY()&15, z=pos.getZ()&15;
+        if(x!=0 && x!=15 && y!=0 && y!=15 && z!=0 && z!=15)return;
+        var state=SCRATCH.get();
+        if(!state.active || state.geometry==null)return;
+        var geometry=state.geometry;
+        var p=geometry.neighbor;
+        int mask=0;
+        if(x==0 && level.getFluidState(p.setWithOffset(pos,-1,0,0)).is(FluidTags.WATER))mask|=WEST;
+        if(x==15 && level.getFluidState(p.setWithOffset(pos,1,0,0)).is(FluidTags.WATER))mask|=EAST;
+        if(y==0 && level.getFluidState(p.setWithOffset(pos,0,-1,0)).is(FluidTags.WATER))mask|=DOWN;
+        if(y==15 && level.getFluidState(p.setWithOffset(pos,0,1,0)).is(FluidTags.WATER))mask|=UP;
+        if(z==0 && level.getFluidState(p.setWithOffset(pos,0,0,-1)).is(FluidTags.WATER))mask|=NORTH;
+        if(z==15 && level.getFluidState(p.setWithOffset(pos,0,0,1)).is(FluidTags.WATER))mask|=SOUTH;
+        geometry.continuations[key(x,y,z)]=(byte)mask;
+    }
+
     public static void rasterTop(int x, int y, int z) {
         var state = SCRATCH.get();
         if (state.active) state.geometry.markRasterTop(x, y, z);
@@ -66,6 +90,7 @@ public final class WaterMediumGeometry {
             cells.add(key);
         }
         int height = quantize(fluidHeight);
+        continuations[key] = 0;
         heights[key] = pack(height, height, height, height);
     }
 
@@ -89,7 +114,7 @@ public final class WaterMediumGeometry {
         // connected to water above. Such cells reach the next cell's bottom plane.
         for (int i = 0; i < cells.size(); i++) {
             int key = cells.getInt(i), x = key & 15, z = key >> 4 & 15, y = key >> 8;
-            if (occupied(x, y + 1, z)) heights[key] = (heights[key] & VISIBLE_TOP)
+            if (occupied(x, y + 1, z) || (continuations[key]&UP)!=0) heights[key] = (heights[key] & VISIBLE_TOP)
                     | pack(HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE);
         }
         var builder = new OpticalMediumMesh.Builder();
@@ -110,11 +135,18 @@ public final class WaterMediumGeometry {
             float se = y + height(packed, 2), ne = y + height(packed, 3);
             int x1 = x + 1, z1 = z + 1;
             builder.cell(x * 3 + 1, y, z * 3 + 1);
+            int mask=continuations[key];
+            if ((mask&UP)!=0 && (packed&VISIBLE_TOP)==0) builder.markNextFaceAsContinuation();
             if (!up && (packed & VISIBLE_TOP) == 0) emitTop(builder, x, y, z, packed);
+            if ((mask&DOWN)!=0) builder.markNextFaceAsContinuation();
             if (!down) builder.face(x,y,z, x1,y,z, x1,y,z1, x,y,z1);
+            if ((mask&NORTH)!=0) builder.markNextFaceAsContinuation();
             if (!north) builder.face(x,y,z, x,nw,z, x1,ne,z, x1,y,z);
+            if ((mask&SOUTH)!=0) builder.markNextFaceAsContinuation();
             if (!south) builder.face(x,y,z1, x1,y,z1, x1,se,z1, x,sw,z1);
+            if ((mask&WEST)!=0) builder.markNextFaceAsContinuation();
             if (!west) builder.face(x,y,z, x,y,z1, x,sw,z1, x,nw,z);
+            if ((mask&EAST)!=0) builder.markNextFaceAsContinuation();
             if (!east) builder.face(x1,y,z, x1,ne,z, x1,se,z1, x1,y,z1);
         }
         return builder.build(PROFILE, WATER);

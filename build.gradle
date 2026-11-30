@@ -48,10 +48,11 @@ loom.runs.configureEach {
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
-        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute']) {
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute','waterSweepMotion']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {
+            if (project.hasProperty('waterSweepStaticOccluders')) vmArg '-Dmcvulkanrt.waterSweepStaticOccluders=true'
             vmArg '-Dmcvulkanrt.benchmarkWidth=' + (project.findProperty('benchmarkWidth') ?: '2560')
             vmArg '-Dmcvulkanrt.benchmarkHeight=' + (project.findProperty('benchmarkHeight') ?: '1600')
         }
@@ -74,6 +75,9 @@ loom.runs.configureEach {
         if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
         if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
         if (project.hasProperty('stainedGlassTorchTest')) vmArg '-Dmcvulkanrt.stainedGlassTorchTest=true'
+        for (flag in ['opticalCausticTest', 'localCausticTest']) {
+            if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
+        }
         if (project.hasProperty('opticalResourcePackTest')) vmArg '-Dmcvulkanrt.opticalResourcePackTest=true'
         if (project.hasProperty('clearGlassVisualTest')) vmArg '-Dmcvulkanrt.clearGlassVisualTest=true'
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"

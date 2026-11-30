@@ -77,6 +77,8 @@ final class OpticalCausticGameTest {
                 var presenter = context.computeOnClient(client -> PresenterTargets.find());
                 var camera = context.computeOnClient(client -> TerrainBridge.cameraFrame());
                 var radiance = context.computeOnClient(client -> readIndirect(presenter.indirect));
+                var receiverMaterial = context.computeOnClient(client -> readIndirect((GlTexture) readField(
+                        top.ceroxe.mcvulkanrt.bridge.TerrainDiffuseReceiver.class, null, "texture")));
                 if (local) context.runOnClient(client -> logLocalPath(radiance));
                 var lit = context.takeScreenshot(local ? "local-caustic-on" : "optical-caustic-on");
                 var dark = zeroIndirectScreenshot(context, presenter);
@@ -84,7 +86,7 @@ final class OpticalCausticGameTest {
                     if (!camera.sameView(TerrainBridge.cameraFrame()))
                         throw new AssertionError("Camera or framebuffer changed during the optical caustic A/B");
                 });
-                verify(lit, dark, radiance, camera.width, camera.height, local);
+                verify(lit, dark, radiance, receiverMaterial, camera.width, camera.height, local);
                 if (local) verifyRemovedTorch(context, world, fixture, presenter);
             } finally {
                 world.getServer().runOnServer(server -> server.halt(false));
@@ -309,22 +311,27 @@ final class OpticalCausticGameTest {
         }
     }
 
-    private static void verify(Path litPath, Path darkPath, Radiance radiance, int width, int height, boolean local) {
+    private static void verify(Path litPath, Path darkPath, Radiance radiance, Radiance receiverMaterial, int width, int height, boolean local) {
         var lit = readScreenshot(litPath);
         var dark = readScreenshot(darkPath);
         if (lit.getWidth() != width || dark.getWidth() != width || lit.getHeight() != height || dark.getHeight() != height)
             throw new AssertionError("Screenshot extent does not match the fixed receiver camera: " + litPath + ", " + darkPath);
         int signalPixels = 0, matched = 0, brighter = 0, controlPixels = 0, unchanged = 0;
+        if (receiverMaterial.width != width || receiverMaterial.height != height)
+            throw new AssertionError("Diffuse receiver material does not match the display extent");
         // Ignore UI margins; PNG rows and the API's signal rows both start at the top.
         for (int y = height / 8; y < height * 7 / 8; y++) for (int x = width / 8; x < width * 7 / 8; x++) {
             int bin = radiance.offset(x, y, width, height);
+            // This attachment is rasterized by OpenGL, whose first row is the bottom of the image.
+            int material = (x + (height - 1 - y) * width) * 4;
             int on = lit.getRGB(x, y), off = dark.getRGB(x, y);
             float peak = Math.max(radiance.rgba[bin], Math.max(radiance.rgba[bin + 1], radiance.rgba[bin + 2]));
             boolean additive = true, visible = false, stable = true;
             for (int channel = 0; channel < 3; channel++) {
                 int shift = 16 - 8 * channel;
                 int a = (on >>> shift) & 255, b = (off >>> shift) & 255;
-                double expected = encode(decode(b / 255.0) + radiance.rgba[bin + channel]) * 255;
+                double tint = receiverMaterial.rgba[material + channel];
+                double expected = encode(decode(b / 255.0) + radiance.rgba[bin + channel] * tint * tint) * 255;
                 additive &= Math.abs(a - expected) <= 3;
                 visible |= a - b >= (local ? 1 : 3);
                 stable &= Math.abs(a - b) <= 1;

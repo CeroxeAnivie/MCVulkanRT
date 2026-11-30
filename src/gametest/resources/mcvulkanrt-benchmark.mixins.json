@@ -11,6 +11,8 @@
     "LiquidSmokeCaptureMixin$AfterTerrain",
     "LiquidSmokeCaptureMixin$FinishWorld",
     "WaterSweepCameraMixin",
+    "WaterSweepClockMixin",
+    "WaterSweepAtlasMixin",
     "ThreadingAccessor",
     "AnisotropyOptionMixin",
     "ManualServerClockAccessor",

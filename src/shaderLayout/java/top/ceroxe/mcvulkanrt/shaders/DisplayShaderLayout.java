@@ -15,7 +15,7 @@ public final class DisplayShaderLayout {
             "ReconstructionSampler", "SpecularSampler", "PenumbraSampler", "HistorySampler", "SceneSampler",
             "OpticalDepthSampler", "LightSampler", "DielectricRefinementSampler", "ParticleDepthSampler");
     public static final List<String> BLOCKS = List.of("ShadowMotion", "LiquidFrame", "LiquidSection",
-            "Globals", "Projection", "", "DielectricFrame", "DielectricSection", "", "OpticalFrame");
+            "Globals", "Projection", "Fog", "DielectricFrame", "DielectricSection", "ChunkSection", "OpticalFrame");
 
     private DisplayShaderLayout() { }
 
@@ -26,10 +26,12 @@ public final class DisplayShaderLayout {
             case "LiquidVisibilitySampler" -> "InSampler";
             case "DielectricSampler" -> "ReconstructionSampler";
             case "DielectricHistorySampler" -> "PenumbraSampler";
-            case "DielectricCoverageSampler" -> "SpecularSampler";
             // Terrain composition never binds the reconstruction pass's history or the liquid scene snapshot.
             case "ReceiverDistanceSampler", "ReceiverPlaneSampler" -> "HistorySampler";
             case "IndirectSampler" -> "SceneSampler";
+            case "Sampler0" -> "InSampler";
+            case "Sampler2" -> "NativeSampler";
+            case "ReceiverMaterialSampler" -> "OpticalDepthSampler";
             default -> name;
         });
     }

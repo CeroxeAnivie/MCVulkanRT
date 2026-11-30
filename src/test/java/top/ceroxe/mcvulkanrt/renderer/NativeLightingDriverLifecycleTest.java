@@ -14,6 +14,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure CPU ownership checks: no provider discovery, native initialization or GL context. */
 class NativeLightingDriverLifecycleTest {
+    @Test void warmupGateReturnsImmediatelyAndSurfacesCompletedFailure() {
+        var task = new CompletableFuture<Void>();
+        assertFalse(NativeLightingDriver.pollWarmup(task));
+        task.complete(null);
+        assertTrue(NativeLightingDriver.pollWarmup(task));
+        var failure = new IllegalStateException("warmup failed");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> NativeLightingDriver.pollWarmup(CompletableFuture.failedFuture(failure))));
+    }
     @Test void steadyPresentationKeepsItsExactPacketPastTheFormer24MillisecondCutoff() {
         var completion = new CompletableFuture<Void>();
         assertFalse(TerrainRenderer.awaitPresentation(completion, 0, "cold startup"));

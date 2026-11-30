@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 import org.joml.Matrix4d;
 import org.joml.Vector4d;
@@ -31,7 +33,7 @@ final class DielectricProbe {
     private static final String ENV = "RTR_DIELECTRIC_PROBE";
     private static final int MAX_READBACKS_PER_POSE = 4;
     private static final String STAGE_OUTPUT = System.getProperty("mcvulkanrt.dielectricStageOutput");
-    private static final String STAGE_PHASE = System.getProperty("mcvulkanrt.dielectricStagePhase", "sweep-14");
+    private static final Set<String> STAGE_PHASES = stagePhases();
     private static final Motion MOTION = Motion.fromEnvironment();
     private static final Config CONFIG = Config.fromEnvironment();
     static final boolean ENABLED = MOTION != null || CONFIG != null;
@@ -43,6 +45,15 @@ final class DielectricProbe {
     private static double[] motionTarget;
     private static boolean recorded;
     private static Completion completion;
+
+    private static Set<String> stagePhases() {
+        String phases = System.getProperty("mcvulkanrt.dielectricStagePhases",
+                System.getProperty("mcvulkanrt.dielectricStagePhase", "sweep-14"));
+        return Arrays.stream(phases.split(","))
+                .map(String::trim)
+                .filter(phase -> !phase.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
+    }
 
     record Completion(long sequence, boolean readbackOk, Float coverage, float[] finalRgba, float[] trackedRgba) {}
 
@@ -166,7 +177,7 @@ final class DielectricProbe {
         this.camera = camera;
         this.phase = phase;
         this.trackedUv = uv;
-        stageOutput = STAGE_OUTPUT != null && phase.equals(STAGE_PHASE) && (MOTION != null || poseFrames == 0)
+        stageOutput = STAGE_OUTPUT != null && STAGE_PHASES.contains(phase) && (MOTION != null || poseFrames == 0)
                 ? Path.of(STAGE_OUTPUT).resolve(Long.toUnsignedString(sequence)) : null;
         nativePixel = Pixel.fromUv(uv, camera.width, camera.height);
         nativeGlY = camera.height - 1 - nativePixel.y;
@@ -195,12 +206,15 @@ final class DielectricProbe {
         if (refinement != null)
             capture("refinement", () -> refinement(refinement.texture(), width, height, (int) sx, (int) sy));
         lightingPlane("dielectric-coarse-signal", signal.texture(), false);
+        if (refinement != null) lightingPlane("dielectric-refinement-atlas", refinement.texture(), false);
     }
 
     private void refinement(GpuTexture atlas, int width, int height, int cellX, int cellY) {
         int cell = cellY * width + cellX;
         float pointer = atlasTexel(atlas, width, cell / 4)[cell % 4];
-        int strideX = Math.ceilDiv(camera.width, width), strideY = Math.ceilDiv(camera.height, height);
+        String pointerNeighborhood = refinementPointerNeighborhood(atlas, width, height, cellX, cellY);
+        int viewportStrideX = Math.ceilDiv(camera.width, width), viewportStrideY = Math.ceilDiv(camera.height, height);
+        int strideX = viewportStrideX, strideY = viewportStrideY;
         int header = Math.ceilDiv(width * height, 4), stride = strideX * strideY;
         float[] sample = null;
         if (pointer != 0) {
@@ -209,11 +223,39 @@ final class DielectricProbe {
                 throw new IllegalStateException("Invalid dielectric refinement pointer: " + pointer);
             int baseX = (2 * cellX * camera.width + width - 1) / (2 * width);
             int baseY = (2 * cellY * camera.height + height - 1) / (2 * height);
-            int sampleIndex = header + job * stride + (nativePixel.y - baseY) * strideX + nativePixel.x - baseX;
-            sample = atlasTexel(atlas, width, sampleIndex);
+            int offsetX = nativePixel.x - baseX, offsetY = nativePixel.y - baseY;
+            if (offsetX >= 0 && offsetX < strideX && offsetY >= 0 && offsetY < strideY) {
+                int sampleIndex = header + job * stride + offsetY * strideX + offsetX;
+                sample = atlasTexel(atlas, width, sampleIndex);
+            }
         }
-        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=refinement sequence={} cameraSequence={} phase={} nativePixelTopLeft={} coarseCell={},{} pointer={} linearRgbSignedHitDistance={}",
-                sequence, camera.sequence, phase, nativePixel, cellX, cellY, pointer, Arrays.toString(sample));
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=refinement sequence={} cameraSequence={} phase={} nativePixelTopLeft={} coarseCell={},{} pointer={} linearRgbSignedHitDistance={} pointerNeighborhood={} ",
+                sequence, camera.sequence, phase, nativePixel, cellX, cellY, pointer, Arrays.toString(sample), pointerNeighborhood);
+    }
+
+    private static String refinementPointerNeighborhood(GpuTexture atlas, int width, int height, int centerX, int centerY) {
+        int x0 = Math.max(0, centerX - 2), y0 = Math.max(0, centerY - 2);
+        int x1 = Math.min(width, centerX + 3), y1 = Math.min(height, centerY + 3);
+        int minMetaX = width, minMetaY = height, maxMetaX = 0, maxMetaY = 0;
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+            int metadata = (y * width + x) / 4;
+            int metaX = metadata % width, metaY = metadata / width;
+            minMetaX = Math.min(minMetaX, metaX); minMetaY = Math.min(minMetaY, metaY);
+            maxMetaX = Math.max(maxMetaX, metaX); maxMetaY = Math.max(maxMetaY, metaY);
+        }
+        int columns = maxMetaX - minMetaX + 1, rows = maxMetaY - minMetaY + 1;
+        float[] packed = read(atlas, minMetaX, minMetaY, columns, rows, GL11.GL_RGBA, 4);
+        var result = new StringBuilder();
+        for (int y = y0; y < y1; y++) {
+            if (y != y0) result.append('/');
+            for (int x = x0; x < x1; x++) {
+                if (x != x0) result.append(',');
+                int flat = y * width + x, metadata = flat / 4;
+                int offset = ((metadata / width - minMetaY) * columns + metadata % width - minMetaX) * 4 + flat % 4;
+                result.append(packed[offset]);
+            }
+        }
+        return result.toString();
     }
 
     private static float[] atlasTexel(GpuTexture atlas, int width, int index) {

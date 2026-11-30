@@ -70,7 +70,6 @@ void main() {
     uint solidDepthBits = floatBitsToUint(texelFetch(DepthSampler, pixel, 0).r);
     uint surfaceDepthBits = floatBitsToUint(gl_FragCoord.z);
     if (particleDepthBits > max(surfaceDepthBits, solidDepthBits) + nativeDepthTolerance) discard;
-
     if (fluidOptics.y > 0.5) {
         fragColor = texelFetch(NativeSampler, pixel, 0);
         return;

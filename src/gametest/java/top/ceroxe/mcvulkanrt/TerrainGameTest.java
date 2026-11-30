@@ -17,6 +17,8 @@ public final class TerrainGameTest implements FabricClientGameTest {
     public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);AcceptanceBenchmark.updateHeightMotion(client);}
 
     @Override public void runTest(ClientGameTestContext context) {
+        String startupRoute = System.getProperty("mcvulkanrt.startupRoute");
+        if (startupRoute != null) { StartupWarmupGameTest.run(context, startupRoute); return; }
         String waterRoute = System.getProperty("mcvulkanrt.waterSweepRoute");
         if (waterRoute != null) { WaterSweepGameTest.run(context, waterRoute); return; }
         var glassSave = System.getProperty("mcvulkanrt.glassSweepSave");
