@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.OpticalProfileReload;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class MCVulkanRTClient implements ClientModInitializer {
@@ -23,8 +24,9 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             TerrainBridge.clientStarted();
             client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
-            LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}",
-                    DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
+            LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}, experimentalWater={}",
+                    DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE,
+                    WaterMediumGeometry.ENABLED);
         });
         top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());

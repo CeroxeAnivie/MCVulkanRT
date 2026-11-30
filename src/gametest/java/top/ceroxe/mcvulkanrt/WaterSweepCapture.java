@@ -15,6 +15,9 @@ import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL45;
 import org.lwjgl.system.MemoryUtil;
 import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
+import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
+import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** RGBA8 rows in GL order, with frame-aligned camera matrices for offline reprojection. */
 final class WaterSweepCapture implements AutoCloseable {
@@ -23,10 +26,14 @@ final class WaterSweepCapture implements AutoCloseable {
     private final int width, height;
     private final ByteBuffer pixels;
     private final long[] finishTimes;
+    private final TimingScene[] timingScenes;
     private int frames, crossings, previousSection;
     private long previousSequence;
     private double[] fixedProjection;
     private final WaterSweepResidency.Scene scene = new WaterSweepResidency.Scene();
+
+    private record TimingScene(long cameraSequence, long sceneSequence, int terrainSections, int opticalSections,
+                               long tracedFrames, long reusedFrames) {}
 
     WaterSweepCapture(Path output, String route, int width, int height, boolean timingOnly) throws IOException {
         this.width = width;
@@ -34,6 +41,7 @@ final class WaterSweepCapture implements AutoCloseable {
         int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
         String prefix = route + "-" + width + "x" + height;
         finishTimes = timingOnly ? new long[WaterSweepGameTest.FRAME_COUNT] : null;
+        timingScenes = timingOnly && ComponentTiming.ENABLED ? new TimingScene[WaterSweepGameTest.FRAME_COUNT] : null;
         colors = timingOnly ? null : FileChannel.open(output.resolve(prefix + ".rgba"),
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         try {
@@ -61,7 +69,16 @@ final class WaterSweepCapture implements AutoCloseable {
     int frames() { return frames; }
 
     void frame(CameraFrame view, GlTexture texture, int section, float yaw, float pitch) {
-        if (finishTimes != null) finishTimes[frames] = System.nanoTime();
+        if (finishTimes != null) {
+            finishTimes[frames] = System.nanoTime();
+            if (timingScenes != null) {
+                long interval = frames == 0 ? 0 : finishTimes[frames] - finishTimes[frames - 1];
+                var terrain = TerrainBridge.snapshot();
+                timingScenes[frames] = new TimingScene(view.sequence, terrain.sequence(), terrain.sections().size(),
+                        terrain.optics().resident().size(), TerrainRenderer.tracedFrames(), TerrainRenderer.reusedFrames());
+                ComponentTiming.traceFrame(interval, yaw, pitch);
+            }
+        }
         if (view.width != width || view.height != height) {
             throw new AssertionError("Water sweep expected " + width + "x" + height + ", got " + view.width + "x" + view.height);
         }
@@ -119,9 +136,19 @@ final class WaterSweepCapture implements AutoCloseable {
             throw new AssertionError("Incomplete water sweep: frames=" + frames + ", crossings=" + crossings + ", bytes=" + bytes);
         }
         if (finishTimes != null) {
-            metadata.write("frame,intervalNs\n");
+            metadata.write("frame,intervalNs");
+            if (timingScenes != null)
+                metadata.write(",cameraSequence,sceneSequence,terrainSections,opticalSections,tracedFrames,reusedFrames");
+            metadata.newLine();
             for (int frame = 1; frame < frames; frame++) {
-                metadata.write(frame + "," + (finishTimes[frame] - finishTimes[frame - 1]) + "\n");
+                metadata.write(frame + "," + (finishTimes[frame] - finishTimes[frame - 1]));
+                if (timingScenes != null) {
+                    var sample = timingScenes[frame];
+                    metadata.write("," + sample.cameraSequence() + "," + sample.sceneSequence() + ","
+                            + sample.terrainSections() + "," + sample.opticalSections() + ","
+                            + sample.tracedFrames() + "," + sample.reusedFrames());
+                }
+                metadata.newLine();
             }
         }
     }

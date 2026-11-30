@@ -30,6 +30,8 @@ import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.bridge.DielectricSweepProbe;
 import top.ceroxe.mcvulkanrt.bridge.MinecraftLighting;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 
 /** Fixed viewpoints in a copy of the 1122 fixture save. */
 public final class WaterSweepGameTest {
@@ -89,6 +91,19 @@ public final class WaterSweepGameTest {
                 throw new AssertionError("Set RTR_DIELECTRIC_PROBE_MOTION to verify the water boundary photon path");
             }
             context.waitTicks(30);
+            context.waitFor(client -> {
+                requireNoFallback();
+                var terrain = TerrainBridge.snapshot();
+                if (terrain == null || !terrain.complete()) return false;
+                int waterMeshes = 0;
+                for (var section : terrain.optics().resident()) {
+                    for (var mesh : section.media()) if (mesh.profileId().equals("water")) waterMeshes++;
+                }
+                if (WaterMediumGeometry.ENABLED && waterMeshes == 0) return false;
+                if (!WaterMediumGeometry.ENABLED && waterMeshes != 0) throw new AssertionError("Vanilla control published RT water meshes");
+                MCVulkanRTClient.LOG.info("WATER_SWEEP_MODE enabled={} residentWaterMeshes={}", WaterMediumGeometry.ENABLED, waterMeshes);
+                return true;
+            }, 2400);
             if (!TIMING_ONLY && (route.equals("ocean-floor") || Boolean.getBoolean("mcvulkanrt.waterSweepStaticOccluders"))) {
                 // A quiet compiler on one tick is not a fully published RT scene. Wait at the
                 // starting pose, then keep recording the actual residency throughout motion.
@@ -123,7 +138,13 @@ public final class WaterSweepGameTest {
             int width = Integer.getInteger("mcvulkanrt.benchmarkWidth", 960);
             int height = Integer.getInteger("mcvulkanrt.benchmarkHeight", 540);
             try (var capture = new WaterSweepCapture(output, route, width, height, TIMING_ONLY)) {
-                context.runOnClient(client -> active = capture);
+                context.runOnClient(client -> {
+                    if (TIMING_ONLY) {
+                        ComponentTiming.beginWindow(true, true);
+                        ComponentTiming.nameWindow(route);
+                    }
+                    active = capture;
+                });
                 try {
                     context.waitFor(client -> { requireNoFallback(); return capture.frames() == FRAME_COUNT; }, 2400);
                 } finally {
@@ -132,7 +153,7 @@ public final class WaterSweepGameTest {
                         DielectricSweepProbe.clear();
                     });
                 }
-                capture.verifyComplete(MOTION.equals("waves") ? 0 : 1);
+                capture.verifyComplete(fixedPose() ? 0 : 1);
             }
             MCVulkanRTClient.LOG.info("WATER_SWEEP_CAPTURE: route={}, frames={}, timingOnly={}, output={}",
                     route, FRAME_COUNT, TIMING_ONLY, output);
@@ -153,10 +174,14 @@ public final class WaterSweepGameTest {
                     Set.of(), start.yaw, start.pitch, true);
             var commands = server.getCommands();
             var source = server.createCommandSourceStack();
-            commands.performPrefixedCommand(source, isNightRoute(route) ? "time set midnight" : "time set noon");
+            String daylight = System.getProperty("mcvulkanrt.waterSweepDaylight", "noon");
+            if (!daylight.equals("day") && !daylight.equals("noon")) {
+                throw new IllegalArgumentException("Unsupported water sweep daylight: " + daylight);
+            }
+            commands.performPrefixedCommand(source, "time set " + (isNightRoute(route) ? "midnight" : daylight));
             commands.performPrefixedCommand(source, "weather clear");
             commands.performPrefixedCommand(source, "gamemode spectator @a");
-            server.getGameRules().set(GameRules.ADVANCE_TIME, false, server);
+            server.getGameRules().set(GameRules.ADVANCE_TIME, MOTION.equals("fixed-live"), server);
             server.getGameRules().set(GameRules.ADVANCE_WEATHER, false, server);
             if (Boolean.getBoolean("mcvulkanrt.waterSweepStaticOccluders")) {
                 server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
@@ -310,8 +335,12 @@ public final class WaterSweepGameTest {
 
     /** Test frames share a 60 Hz timeline regardless of the cost of capture and native readback. */
     public static top.ceroxe.rt.renderer.api.FrameClock waveClock() {
-        if (MOTION.equals("live")) return top.ceroxe.rt.renderer.api.FrameClock.system();
-        if (active != null && !MOTION.equals("camera")) sampledWaveTime = active.frames() * 1_000_000_000L / 60;
+        if (MOTION.equals("live") || MOTION.equals("fixed-live")) {
+            return top.ceroxe.rt.renderer.api.FrameClock.system();
+        }
+        if (active != null && !MOTION.equals("camera") && !MOTION.equals("still")) {
+            sampledWaveTime = active.frames() * 1_000_000_000L / 60;
+        }
         return top.ceroxe.rt.renderer.api.FrameClock.of(sampledWaveTime, 0);
     }
 
@@ -325,9 +354,16 @@ public final class WaterSweepGameTest {
         DielectricSweepProbe.frame(activeRoute, capture.frames());
     }
 
+    private static boolean fixedPose() {
+        return MOTION.equals("waves") || MOTION.equals("still") || MOTION.equals("fixed-live");
+    }
+
     private static Pose pose(String route, int frame) {
-        if (MOTION.equals("waves")) frame = FIXED_POSE_FRAME;
+        if (fixedPose()) frame = FIXED_POSE_FRAME;
         double t = Math.clamp((frame - STILL_FRAMES) / (MOVE_FRAMES - 1.0), 0.0, 1.0);
+        if (route.equals("ocean-shallows")) {
+            return new Pose(new Vec3(-623.25, 61.8, Math.fma(1.6, t, 207.0)), -23, 54);
+        }
         if (route.equals("ocean-far-top")) {
             return new Pose(new Vec3(-584.0, 66.0, Math.fma(8.0, t, 27.5)), -108, 17);
         }
@@ -439,6 +475,7 @@ public final class WaterSweepGameTest {
         int crossedSection = SectionPos.posToSectionCoord(sweepsAlongX ? position.x : position.z);
         capture.frame(view, TIMING_ONLY ? null : (GlTexture) target.getColorTexture(), crossedSection,
                 expected.yaw, expected.pitch);
+        if (TIMING_ONLY && capture.frames() == FRAME_COUNT) ComponentTiming.endWindow(FRAME_COUNT);
     }
 
     private static boolean requiresBoundaryPhoton(String route) {

@@ -23,6 +23,7 @@ param(
     [ValidateSet('live','camera','waves','combined')][string]$WaterSweepMotion='live',
     [switch]$WaterSweepStaticOccluders,
     [switch]$ExperimentalWater,
+    [switch]$VanillaWater,
     [switch]$WaterSweepTiming,
     [switch]$WaterSweepSkipOpticalDiffuse,
     [switch]$LegacyCombinedStress,
@@ -34,6 +35,7 @@ $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
 if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
 if($ExperimentalWater -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'ExperimentalWater requires WaterSweep or VanillaWaterSmoke'}
+if($VanillaWater -and ($ExperimentalWater -or $Suite -ne 'WaterSweep')){throw 'VanillaWater requires WaterSweep without ExperimentalWater'}
 if($WaterSweepTiming -and $Suite -ne 'WaterSweep'){throw 'WaterSweepTiming requires the hidden WaterSweep suite'}
 if($WaterSweepSkipOpticalDiffuse -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'WaterSweepSkipOpticalDiffuse requires WaterSweep or VanillaWaterSmoke'}
 if($Suite -eq 'WindowedManual'){
@@ -119,7 +121,7 @@ if($RainShadows){
 }
 if($Suite -eq 'VanillaWaterSmoke'){$arguments+='-PvanillaWaterSmoke'}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepRoute=$WaterSweepRoute"}
-if($ExperimentalWater){$arguments+='-PexperimentalWater'}
+if($VanillaWater -or ($Suite -eq 'VanillaWaterSmoke' -and !$ExperimentalWater)){$arguments+='-PexperimentalWater=false'}
 if($WaterSweepTiming){$arguments+='-PwaterSweepTiming'}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepMotion=$WaterSweepMotion"}
 if($WaterSweepStaticOccluders){
@@ -163,7 +165,7 @@ if($Suite -eq 'WaterSweep'){
     $modFlag=@($launch.vm | Where-Object {$_.StartsWith('-Dfabric.addMods=',[StringComparison]::Ordinal)})
     if($modFlag.Count -ne 1){throw 'WaterSweep requires exactly one packaged MCVulkanRT artifact'}
     $modJar=$modFlag[0].Substring('-Dfabric.addMods='.Length)
-    $fixture=[ordered]@{route=$WaterSweepRoute; experimentalWater=[bool]$ExperimentalWater;
+    $fixture=[ordered]@{route=$WaterSweepRoute; experimentalWater=!$VanillaWater;
         timingOnly=[bool]$WaterSweepTiming; motion=$WaterSweepMotion; skipOpticalDiffuse=[bool]$WaterSweepSkipOpticalDiffuse;
         staticOccluders=[bool]$WaterSweepStaticOccluders;
         levelDatSha256=(Get-FileHash -LiteralPath $savedLevel).Hash; modJarSha256=(Get-FileHash -LiteralPath $modJar).Hash;

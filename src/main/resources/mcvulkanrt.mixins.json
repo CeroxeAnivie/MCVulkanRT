@@ -74,6 +74,7 @@
     "TerrainCompileResultsMixin",
     "FluidBoundaryMixin",
     "LiquidFogMixin",
+    "WaterFogMixin",
     "LiquidPassMixin",
     "StagedBufferReuseMixin"
   ],

@@ -135,4 +135,12 @@ try{
         $gpuSampler.Dispose()
     }
 }
+if($clientExit -eq 0 -and $manifest.suite -eq 'WaterSweep'){
+    $fixture=Get-Content -LiteralPath (Join-Path $directory 'water-fixture.json') -Raw -Encoding UTF8|ConvertFrom-Json
+    if($fixture.experimentalWater -isnot [bool]){throw 'WaterSweep fixture is missing its expected water mode'}
+    $expected=if($fixture.experimentalWater){'enabled=true residentWaterMeshes=[1-9][0-9]*'}else{'enabled=false residentWaterMeshes=0'}
+    if(!(Select-String -LiteralPath $log -Pattern ("WATER_SWEEP_MODE $expected\b") -Quiet)){
+        throw "WaterSweep did not observe the requested water mode and geometry in the running client: $expected"
+    }
+}
 exit $clientExit
