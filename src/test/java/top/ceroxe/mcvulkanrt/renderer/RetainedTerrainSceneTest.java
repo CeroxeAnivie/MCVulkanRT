@@ -120,7 +120,11 @@ class RetainedTerrainSceneTest {
         assertFalse(edit.removals().hasChanges(),"One owner's edit must preserve the other owner's shared BLAS");
         var retired=SceneTransaction.builder(4);scene.synchronize(new TerrainFrame(4,true,List.of()),null,retired);
         var removal=retired.build();assertEquals(2,removal.removals().instanceIds().remaining());
-        assertEquals(2,removal.removals().meshIds().remaining());assertEquals(0,scene.size());assertNull(scene.lightRange());
+        assertEquals(0,removal.removals().meshIds().remaining());assertEquals(0,scene.size());assertNull(scene.lightRange());
+        var reentry=SceneTransaction.builder(5);
+        assertTrue(scene.synchronize(new TerrainFrame(5,true,List.of(b.section(16,0,0,1))),null,reentry));
+        var resumed=reentry.build();assertTrue(resumed.upserts().meshes().isEmpty());
+        assertEquals(two.meshAssetId(),resumed.upserts().instances().getFirst().meshAssetId());
     }
     @Test void atlasResetRebuildsGeometryAndAttributesWithoutStaleRemovals()throws Exception{
         var scene=new RetainedTerrainScene();var mesh=TerrainAttributePublicationTest.mesh(0);

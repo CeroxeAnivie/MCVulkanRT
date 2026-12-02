@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "mcvulkanrt_manual_profile",
+  "version": "1.1.0",
+  "name": "MCVulkanRT manual recording",
+  "environment": "client",
+  "entrypoints": {"preLaunch": ["top.ceroxe.mcvulkanrt.manualprofile.ManualRecording"]},
+  "mixins": ["mcvulkanrt-manual-frame.json", "mcvulkanrt-manual-interop.json"],
+  "depends": {"mcvulkanrt": "1.0.3", "minecraft": "26.2"}
+}

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.mixin;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Share;
@@ -23,7 +24,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials;
@@ -36,6 +36,7 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
+import top.ceroxe.mcvulkanrt.bridge.TerrainSectionSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
 
 /** Vanilla and Fabric both obtain terrain writers here, before emitting vertices. */
@@ -53,10 +54,21 @@ abstract class TerrainSectionCompilerMixin {
                 && !Boolean.getBoolean("mcvulkanrt.disableLiquidSurface") && !Boolean.getBoolean("mcvulkanrt.liquidShowNormals");
     }
 
-    @ModifyVariable(method = "compile", at = @At("HEAD"), argsOnly = true)
-    private RenderSectionRegion compileRasterView(RenderSectionRegion region) {
-        return mcvulkanrt$packCubeRasterOverride && !(region instanceof OpticalRasterRegion)
-                ? new OpticalRasterRegion(region, mcvulkanrt$optics) : region;
+    @WrapMethod(method = "compile")
+    private SectionCompiler.Results compileWithSnapshot(SectionPos section, RenderSectionRegion region,
+            VertexSorting sorting, SectionBufferBuilderPack builders, Operation<SectionCompiler.Results> compile) {
+        if (region instanceof OpticalRasterRegion) return compile.call(section, region, sorting, builders);
+        if (region.getClass() != RenderSectionRegion.class) {
+            return compile.call(section, rasterView(region), sorting, builders);
+        }
+        try (var snapshot = new TerrainSectionSnapshot(region, section)) {
+            return compile.call(section, rasterView(snapshot), sorting, builders);
+        }
+    }
+
+    @Unique
+    private RenderSectionRegion rasterView(RenderSectionRegion region) {
+        return mcvulkanrt$packCubeRasterOverride ? new OpticalRasterRegion(region, mcvulkanrt$optics) : region;
     }
 
     @WrapOperation(method={"lambda$compile$0","lambda$compile$1"},at=@At(value="INVOKE",

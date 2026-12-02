@@ -7,6 +7,7 @@ import java.nio.IntBuffer;
 import java.util.Arrays;
 import java.util.BitSet;
 import top.ceroxe.rt.renderer.api.Medium;
+import top.ceroxe.rt.renderer.api.MeshAsset;
 
 /** Section-local outward triangles grouped by one stable optical profile. */
 public final class OpticalMediumMesh {
@@ -17,6 +18,7 @@ public final class OpticalMediumMesh {
     private final int rasterIndexCount;
     private final BitSet continuationFaces;
     private final OpticalMediumContainment containment;
+    private final MeshAsset.Topology topology;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
         this(profileId, medium, positions, indices, -1, new BitSet(), false);
@@ -33,9 +35,10 @@ public final class OpticalMediumMesh {
         this.indices = owned ? indices : indices.clone();
         this.rasterIndexCount = rasterIndexCount;
         this.continuationFaces = continuationFaces;
-        for (int index : this.indices) {
-            if (index < 0 || index >= positions.length / 3) throw new IllegalArgumentException("Invalid triangle index");
-        }
+        topology = indices.length == 0 ? null : MeshAsset.Topology.adoptImmutableArrays(this.positions, this.indices);
+        // Builder-owned boundaries are finalized by the section compiler. Resolve the
+        // heavy closure check there and reuse it during render-thread admission.
+        if (owned && topology != null) topology.isClosedManifold();
         containment = new OpticalMediumContainment(this.positions, this.indices);
     }
 
@@ -45,7 +48,23 @@ public final class OpticalMediumMesh {
     public int[] indices() { return indices.clone(); }
     public FloatBuffer positionView() { return FloatBuffer.wrap(positions).asReadOnlyBuffer(); }
     public IntBuffer indexView() { return IntBuffer.wrap(indices).asReadOnlyBuffer(); }
+    public MeshAsset.Topology topology() {
+        if (topology == null) throw new IllegalStateException("Empty optical boundary cannot be published");
+        return topology;
+    }
     public int triangleCount() { return indices.length / 3; }
+    public boolean sameBoundary(OpticalMediumMesh other) {
+        return this == other || (profileId.equals(other.profileId) && medium.equals(other.medium)
+                && rasterIndexCount == other.rasterIndexCount && continuationFaces.equals(other.continuationFaces)
+                && Arrays.equals(indices, other.indices) && Arrays.equals(positions, other.positions));
+    }
+    /** Source, containment index and exported mesh channels charged to a hidden boundary. */
+    public long parkedPayloadBytes() {
+        long source = (long) positions.length * Float.BYTES + (long) indices.length * Integer.BYTES;
+        long waterFrames = profileId.equals("water") && rasterIndexCount() > 0 ? (long) positions.length * 3 * Float.BYTES : 0;
+        return 2 * source + containment.indexBytes() + continuationFaces.size() / 8L
+                + (long) triangleCount() * Long.BYTES + waterFrames;
+    }
     public void assignContinuationMaterial(long[] materials, long id) {
         for (int i = continuationFaces.nextSetBit(0); i >= 0; i = continuationFaces.nextSetBit(i + 1)) materials[i] = id;
     }

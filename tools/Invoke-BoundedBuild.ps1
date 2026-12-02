@@ -13,7 +13,7 @@ param(
     [Parameter(Mandatory = $true)][string]$FilePath,
     [string[]]$ArgumentList = @(),
     [string]$WorkingDirectory = '',
-    [ValidateRange(1, 1024)][double]$MemoryLimitGB = 10,
+    [ValidateRange(0, 1024)][double]$MemoryLimitGB = 0,
     [string]$MemoryLogPath = '',
     [string]$ResultLogPath = '',
     [switch]$BackgroundDesktop,
@@ -22,6 +22,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+if($MemoryLimitGB -gt 0 -and $MemoryLimitGB -lt 1){throw 'MemoryLimitGB must be 0 (unlimited) or at least 1 GB'}
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $buildDirectory=if($WorkingDirectory){[IO.Path]::GetFullPath($(if([IO.Path]::IsPathRooted($WorkingDirectory)){$WorkingDirectory}else{Join-Path $repo $WorkingDirectory}))}else{$repo}
 if(!(Test-Path -LiteralPath $buildDirectory -PathType Container)){throw 'The build working directory does not exist'}
@@ -204,8 +205,11 @@ public static class RendererBoundedBuild {
         IntPtr port = IntPtr.Zero;
         StreamWriter memoryLog = null;
         var limits = new ExtendedLimits();
-        limits.Basic.Flags = 0x200 | 0x2000; // JOB_MEMORY | KILL_ON_JOB_CLOSE
-        limits.JobMemory = new UIntPtr((ulong)((memoryLimitGB - 0.5) * 1e9));
+        limits.Basic.Flags = 0x2000; // KILL_ON_JOB_CLOSE
+        if (memoryLimitGB > 0) {
+            limits.Basic.Flags |= 0x200; // JOB_MEMORY
+            limits.JobMemory = new UIntPtr((ulong)((memoryLimitGB - 0.5) * 1e9));
+        }
         uint size = (uint)Marshal.SizeOf(typeof(ExtendedLimits));
         try {
             port = CreateIoCompletionPort(new IntPtr(-1), IntPtr.Zero, IntPtr.Zero, 1);
@@ -237,7 +241,10 @@ public static class RendererBoundedBuild {
                 TerminateProcess(process.Process, 1);
                 throw new Win32Exception(error);
             }
-            Console.WriteLine("Bounded build: process-tree native/heap commit cap={0:F1} GB; host reserve=0.5 GB", memoryLimitGB - 0.5);
+            if (memoryLimitGB > 0)
+                Console.WriteLine("Bounded build: process-tree native/heap commit cap={0:F1} GB; host reserve=0.5 GB", memoryLimitGB - 0.5);
+            else
+                Console.WriteLine("Process-tree memory cap=none; memory sampling remains active when a log path is supplied.");
             Console.WriteLine("Bounded build root PID={0}", process.ProcessId);
             var timer = Stopwatch.StartNew();
             if (ResumeThread(process.Thread) == uint.MaxValue) throw new Win32Exception();

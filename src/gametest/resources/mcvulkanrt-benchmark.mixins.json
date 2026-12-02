@@ -6,6 +6,7 @@
     "BenchmarkFrameMixin",
     "CombinedStressFrameMixin",
     "BenchmarkShadowPassTimingMixin",
+    "GlInteropTimingMixin",
     "ReflectionTransferMixin",
     "ReflectionCompositeMixin",
     "LiquidSmokeCaptureMixin$AfterTerrain",

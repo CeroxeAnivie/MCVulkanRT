@@ -12,7 +12,8 @@ final class NativeLightSources {
     private List<SparseLightSource> blocks=List.of(),dynamic=List.of();
     private record Section(int x,int y,int z) { }
     private record SectionSources(int[] packed,int[] rgb,SparseLightSource[] sources,
-            it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap<SparseLightSource> byVertex) {
+            it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap<SparseLightSource> byVertex,
+            long minId,long maxId) {
         boolean matches(ByteBuffer bytes,int offset,int count){
             if(count!=packed.length)return false;
             for(int i=0;i<count;i++)if(bytes.getInt(offset+i*8)!=packed[i]||bytes.getInt(offset+i*8+4)!=rgb[i])return false;
@@ -23,7 +24,11 @@ final class NativeLightSources {
     private long nextBlockId;
     List<SparseLightSource> blocks(ResourceData data){
         if(data==previousBlocks)return blocks;
-        var b=bytes(data);var result=new ArrayList<SparseLightSource>(b.getInt(8));
+        var b=bytes(data);
+        var bucketOrder=new ArrayList<SectionSources>(b.getInt(12));
+        long minId=Long.MAX_VALUE,maxId=-1;
+        int live=0;
+        boolean changed=false;
         blockSectionScratch.clear();
         int buckets=b.getInt(4)+1;
         for(int bucket=0;bucket<buckets;bucket++){
@@ -45,16 +50,49 @@ final class NativeLightSources {
                             sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false);
                     byVertex.put(vertex,sources[i]);
                 }
-                section=new SectionSources(packed,rgb,patches(packed,rgb,sources),byVertex);
+                var emitted=patches(packed,rgb,sources);
+                long first=Long.MAX_VALUE,last=-1;
+                for(var light:emitted){first=Math.min(first,light.id());last=Math.max(last,light.id());}
+                section=new SectionSources(packed,rgb,emitted,byVertex,first,last);
+                changed=true;
             }
-            blockSectionScratch.put(key,section);Collections.addAll(result,section.sources());
+            blockSectionScratch.put(key,section);
+            bucketOrder.add(section);
+            live+=section.sources.length;
+            minId=Math.min(minId,section.minId);maxId=Math.max(maxId,section.maxId);
         }
-        result.sort(Comparator.comparingLong(SparseLightSource::id));
+        if(changed||blockSectionScratch.size()!=blockSections.size())
+            blocks=orderedBlocks(bucketOrder,live,minId,maxId);
         var retired=blockSections;blockSections=blockSectionScratch;blockSectionScratch=retired;blockSectionScratch.clear();
-        boolean same=result.size()==blocks.size();
-        for(int i=0;same&&i<result.size();i++)same=result.get(i)==blocks.get(i);
-        if(!same)blocks=List.copyOf(result);
         previousBlocks=data;return blocks;
+    }
+
+    private List<SparseLightSource> orderedBlocks(List<SectionSources> sections,int live,long minId,long maxId){
+        if(live==0)return List.of();
+        // IDs are unique across live block positions. A merged lava box keeps just its anchor ID.
+        // Limit scatter storage to two slots per emitted light even after a long flight or a large merge.
+        long span=maxId-minId+1;
+        SparseLightSource[] ordered;
+        if(span>0 && span<=2L*live && span<=Integer.MAX_VALUE){
+            ordered=new SparseLightSource[(int)span];
+            for(var section:sections)for(var light:section.sources)ordered[(int)(light.id()-minId)]=light;
+            if(span!=live){
+                int out=0;
+                for(var light:ordered)if(light!=null)ordered[out++]=light;
+            }
+        }else{
+            ordered=new SparseLightSource[live];
+            int out=0;
+            for(var section:sections){
+                System.arraycopy(section.sources,0,ordered,out,section.sources.length);
+                out+=section.sources.length;
+            }
+            Arrays.sort(ordered,Comparator.comparingLong(SparseLightSource::id));
+        }
+        boolean same=live==blocks.size();
+        for(int i=0;same&&i<live;i++)same=ordered[i]==blocks.get(i);
+        if(same)return blocks;
+        return List.of(ordered.length==live?ordered:Arrays.copyOf(ordered,live));
     }
     // Merge only filled, same-height rectangles of lava blocks. L1 attenuation to the union
     // of touching boxes equals their maximum unoccluded field. Limit the shadow footprint

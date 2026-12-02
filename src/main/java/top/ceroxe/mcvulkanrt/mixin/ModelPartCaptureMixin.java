@@ -10,11 +10,17 @@ import org.spongepowered.asm.mixin.*;
 import top.ceroxe.mcvulkanrt.bridge.*;
 
 @Mixin(ModelPart.class)
-abstract class ModelPartCaptureMixin {
+abstract class ModelPartCaptureMixin implements ModelPartGeometry.BakedPart {
     @Shadow @Final private List<ModelPart.Cube> cubes;
+    @Unique private ModelPartGeometry.BakedVariants mcvulkanrt$variants;
+
+    @Override public ModelPartGeometry.BakedVariants mcvulkanrt$bakedVariants(){
+        if(mcvulkanrt$variants==null)mcvulkanrt$variants=new ModelPartGeometry.BakedVariants();
+        return mcvulkanrt$variants;
+    }
     @WrapMethod(method="compile")
     private void capture(PoseStack.Pose pose,VertexConsumer consumer,int light,int overlay,int color,Operation<Void> original){
-        boolean rigid=ModelPartGeometry.capture((ModelPart)(Object)this,cubes,pose,color);
+        boolean rigid=ModelPartGeometry.capture(this,cubes,pose,color);
         if(rigid&&ModelPartGeometry.shadowOutput(consumer))return;
         if(rigid)RigidFeatureCapture.beginRigid();
         try{original.call(pose,consumer,light,overlay,color);}

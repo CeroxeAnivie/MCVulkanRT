@@ -14,7 +14,12 @@ public final class AtlasFeature {
     AtlasFeature(FeatureVertices source,FeatureGeometry.Material material,TileLookup lookup){
         int[] nativeIndices=source.indices();int max=nativeIndices.length;
         int[] indices=new int[max],sourceVertices=new int[max];AtlasReader.Tile[] vertexTiles=new AtlasReader.Tile[max];
-        materials=new long[max/3];var remap=new HashMap<VertexKey,Integer>();var used=new LinkedHashSet<AtlasReader.Tile>();
+        materials=new long[max/3];var used=new LinkedHashSet<AtlasReader.Tile>();
+        // Most baked faces share a sprite at each vertex. Map those directly;
+        // keep the pair lookup for actual sprite seams or sparse indexed input.
+        int vertexCount=source.positions().length/3;
+        int[] primary=vertexCount<=max?new int[vertexCount]:null;
+        HashMap<VertexKey,Integer> splits=null;
         int count=0;
         for(int triangle=0;triangle<materials.length;triangle++){
             int i=triangle*3,a=nativeIndices[i],b=nativeIndices[i+1],c=nativeIndices[i+2];
@@ -22,21 +27,29 @@ public final class AtlasFeature {
                     (source.uv()[a*2+1]+source.uv()[b*2+1]+source.uv()[c*2+1])/3);
             materials[triangle]=tile.materialId(material.doubleSided());used.add(tile);
             for(int k=0;k<3;k++){
-                int nativeVertex=nativeIndices[i+k];var key=new VertexKey(tile,nativeVertex);
-                Integer mapped=remap.get(key);
-                if(mapped==null){mapped=count++;remap.put(key,mapped);sourceVertices[mapped]=nativeVertex;vertexTiles[mapped]=tile;}
+                int nativeVertex=nativeIndices[i+k];
+                int mapped=primary==null?-1:primary[nativeVertex]-1;
+                if(primary!=null&&mapped<0){
+                    mapped=count++;primary[nativeVertex]=mapped+1;
+                    sourceVertices[mapped]=nativeVertex;vertexTiles[mapped]=tile;
+                }else if(mapped<0||vertexTiles[mapped]!=tile){
+                    if(splits==null)splits=new HashMap<>();
+                    var key=new VertexKey(tile,nativeVertex);var existing=splits.get(key);
+                    if(existing==null){mapped=count++;splits.put(key,mapped);sourceVertices[mapped]=nativeVertex;vertexTiles[mapped]=tile;}
+                    else mapped=existing;
+                }
                 indices[i+k]=mapped;
             }
         }
         // Rigid model geometry can omit the lightmap channel; remapping must preserve that absence.
-        float[] sourceLight=source.light(),light=sourceLight.length==0?sourceLight:new float[count*2];
-        float[] p=new float[count*3],uv=new float[count*2],normals=new float[source.normals().length==0?0:count*3];
+        float[] light=new float[source.lightLength()==0?0:count*2];
+        float[] p=new float[count*3],uv=new float[count*2],normals=new float[source.normalLength()==0?0:count*3];
         int[] colors=new int[count];
         for(int vertex=0;vertex<count;vertex++){
             int from=sourceVertices[vertex];var tile=vertexTiles[vertex];
             System.arraycopy(source.positions(),from*3,p,vertex*3,3);
-            if(light.length!=0)System.arraycopy(sourceLight,from*2,light,vertex*2,2);
-            if(normals.length!=0)System.arraycopy(source.normals(),from*3,normals,vertex*3,3);
+            if(light.length!=0)source.copyLight(from,light,vertex*2);
+            if(normals.length!=0)source.copyNormal(from,normals,vertex*3);
             colors[vertex]=source.colors()[from];
             uv[vertex*2]=(source.uv()[from*2]-tile.u0)/(tile.u1-tile.u0);
             uv[vertex*2+1]=(source.uv()[from*2+1]-tile.v0)/(tile.v1-tile.v0);

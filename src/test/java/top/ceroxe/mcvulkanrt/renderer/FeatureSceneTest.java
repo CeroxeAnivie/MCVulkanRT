@@ -16,8 +16,59 @@ class FeatureSceneTest {
         assertTrue(scene.poll(new FeatureGeometry.Frame(0,0,0,List.of(parts),true)));
         var builder=SceneTransaction.builder(revision);scene.synchronize(builder);return builder.build();
     }
+    private static FeatureScene immediateSlotRetirement(){
+        return new FeatureScene(new ResidentFeatureGeometry.Limits(4096,64L<<20,300),0);
+    }
+    @Test void temporaryOmissionOnlyChangesTheRayMaskAndClearsAcceptedMotionHistory(){
+        var scene=new FeatureScene();var mesh=geometry();Object a=new Object(),b=new Object();
+        update(scene,1,part(mesh,a,1),part(mesh,b,2));var first=scene.primitives();scene.submitted(first);
+        assertFalse(update(scene,2,part(mesh,b,2)).hasChanges());
+        var hidden=scene.primitives();assertEquals(2,hidden.size());
+        var parked=hidden.primitives().getFirst();
+        assertEquals(0,parked.visibilityMask());assertFalse(parked.castsShadow());
+        assertEquals(first.primitives().getFirst().meshAssetId(),parked.meshAssetId());
+        assertSame(first.primitives().getLast(),hidden.primitives().getLast());
+        scene.submitted(hidden);
+        assertFalse(update(scene,3,part(mesh,a,3),part(mesh,b,2)).hasChanges());
+        var restored=scene.primitives().primitives().getFirst();
+        assertEquals(2,restored.visibilityMask());assertTrue(restored.castsShadow());
+        assertEquals(restored.transform(),restored.previousTransform());
+        assertSame(first.primitives().getLast(),scene.primitives().primitives().getLast());
+        scene.close();
+    }
+    @Test void parkedSlotsExpireInBoundedOrderWithoutDeletingLiveCasters(){
+        var scene=new FeatureScene(new ResidentFeatureGeometry.Limits(4,4096,300),1);
+        var mesh=geometry();Object a=new Object(),b=new Object(),c=new Object();
+        update(scene,1,part(mesh,a,1),part(mesh,b,2),part(mesh,c,3));scene.submitted(scene.primitives());
+        assertFalse(update(scene,2,part(mesh,c,3)).hasChanges());
+        var parked=scene.primitives();assertEquals(2,parked.size());
+        assertEquals(List.of(2,0),parked.primitives().stream().map(PrimitiveInstance::visibilityMask).toList());
+        assertEquals(2f,parked.primitives().getLast().transform().element(3));
+        for(int frame=3;frame<=13;frame++)update(scene,frame,part(mesh,c,3));
+        assertEquals(1,scene.primitives().size());assertEquals(3f,scene.primitives().primitives().getFirst().transform().element(3));
+        scene.close();
+    }
+    @Test void assetReloadKeepsExactCurrentSelectionsAndWorldPoses(){
+        var scene=new FeatureScene();var mesh=geometry();Object key=new Object();
+        var rigid=part(mesh,key,123);
+        var fallback=new FeatureGeometry.Part(MATERIAL,geometry(),2);
+        assertTrue(scene.poll(new FeatureGeometry.Frame(16,-32,48,List.of(rigid,fallback),true)));
+        scene.resetAssets();
+        var transaction=SceneTransaction.builder(1);
+        assertTrue(scene.synchronize(transaction));
+        assertEquals(2,scene.primitives().size());
+        var poses=scene.primitives().primitives();
+        assertEquals(123,poses.get(0).transform().element(3));
+        assertEquals(16,poses.get(1).transform().element(3));
+        assertEquals(-32,poses.get(1).transform().element(7));
+        assertEquals(48,poses.get(1).transform().element(11));
+        scene.reset();
+        assertFalse(scene.synchronize(SceneTransaction.builder(2)));
+        assertTrue(scene.primitives().isEmpty());
+        scene.close();
+    }
     @Test void sharedMeshChangesOnlyTheActualPoseAndOrderDoesNotCauseUploads(){
-        var scene=new FeatureScene();var vertices=geometry();Object a=new Object(),b=new Object();
+        var scene=immediateSlotRetirement();var vertices=geometry();Object a=new Object(),b=new Object();
         var first=update(scene,1,part(vertices,a,0),part(vertices,b,3));
         assertEquals(1,first.upserts().meshes().size());assertTrue(first.upserts().instances().isEmpty());
         assertEquals(2,scene.primitives().size());
@@ -28,7 +79,7 @@ class FeatureSceneTest {
         var reordered=update(scene,3,part(vertices,b,4),part(vertices,a,0));assertFalse(reordered.hasChanges());
         assertSame(batch,scene.primitives());
         var removed=update(scene,4);assertEquals(0,removed.removals().instanceIds().remaining());assertTrue(scene.primitives().isEmpty());
-        assertEquals(1,removed.removals().meshIds().remaining());assertEquals(1,removed.removals().materialIds().remaining());
+        assertFalse(removed.hasChanges());assertEquals(1,scene.residentMeshCount());
         assertFalse(update(scene,5).hasChanges());scene.close();
     }
     @Test void fallbackUsesExactGeometryContentInsteadOfArrayIdentity(){
@@ -37,7 +88,7 @@ class FeatureSceneTest {
         assertFalse(update(scene,2,part(geometry(),null,0)).hasChanges());scene.close();
     }
     @Test void removingAnEarlyCasterDoesNotRebindTheUnchangedSuffix(){
-        var scene=new FeatureScene();var mesh=geometry();
+        var scene=immediateSlotRetirement();var mesh=geometry();
         var all=new FeatureGeometry.Part[1024];
         for(int i=0;i<all.length;i++)all[i]=part(mesh,new Object(),i);
         update(scene,1,all);var first=scene.primitives();scene.submitted(first);
@@ -59,7 +110,7 @@ class FeatureSceneTest {
         scene.close();
     }
     @Test void multipleHolesAndNewCastersRemainDenseWithoutDroppingLiveParts(){
-        var scene=new FeatureScene();var mesh=geometry();
+        var scene=immediateSlotRetirement();var mesh=geometry();
         var a=part(mesh,new Object(),1);var b=part(mesh,new Object(),2);
         var c=part(mesh,new Object(),3);var d=part(mesh,new Object(),4);
         var e=part(mesh,new Object(),5);var f=part(mesh,new Object(),6);
@@ -70,7 +121,7 @@ class FeatureSceneTest {
         assertEquals(List.of(7f,5f,3f),next.primitives().stream().map(p->p.transform().element(3)).toList());
         assertSame(first.primitives().get(2),next.primitives().get(2));
         assertFalse(update(scene,3,c,g,e).hasChanges());assertSame(next,scene.primitives());
-        assertEquals(1,update(scene,4).removals().meshIds().remaining());
+        assertFalse(update(scene,4).hasChanges());
         assertTrue(scene.primitives().isEmpty());scene.close();
     }
     @Test void incompleteCaptureDoesNotRepublishStaleCastersAndNextFrameRecovers(){
@@ -78,10 +129,10 @@ class FeatureSceneTest {
         update(scene,1,caster);
         assertFalse(scene.poll(new FeatureGeometry.Frame(0,0,0,List.of(caster),false)));
         var removal=SceneTransaction.builder(2);
-        assertTrue(scene.synchronize(removal));
-        assertEquals(1,removal.build().removals().meshIds().remaining());
-        assertTrue(scene.primitives().isEmpty());
-        assertEquals(1,update(scene,3,caster).upserts().meshes().size());
+        assertFalse(scene.synchronize(removal));
+        assertFalse(removal.build().hasChanges());
+        assertEquals(0,scene.primitives().primitives().getFirst().visibilityMask());
+        assertFalse(update(scene,3,caster).hasChanges());
         assertEquals(1,scene.primitives().size());
         scene.close();
     }
@@ -97,8 +148,8 @@ class FeatureSceneTest {
         assertEquals(.125f,changed.upserts().meshes().getFirst().positions().get(0));
         assertTrue(changed.upserts().instances().isEmpty());assertFalse(changed.removals().hasChanges());
         assertFalse(update(scene,3,part(deformed(),key,2)).hasChanges());
-        var removed=update(scene,4);assertEquals(1,removed.removals().meshIds().remaining());
-        assertEquals(mesh,removed.removals().meshIds().get(0));scene.close();
+        assertFalse(update(scene,4).hasChanges());
+        assertEquals(1,scene.residentMeshCount());scene.close();
     }
     @Test void changedSharedGeometrySplitsWithoutOverwritingItsOtherUser(){
         var scene=new FeatureScene();Object a=new Object(),b=new Object();var shared=geometry();
@@ -130,7 +181,7 @@ class FeatureSceneTest {
         assertFalse(changed.removals().hasChanges());scene.close();
     }
     @Test void removingTheOtherUserAllowsTheRemainingOwnerToRetainItsMesh(){
-        var scene=new FeatureScene();Object a=new Object(),b=new Object();var shared=geometry();
+        var scene=immediateSlotRetirement();Object a=new Object(),b=new Object();var shared=geometry();
         var first=update(scene,1,part(shared,a,0),part(shared,b,3));long original=first.upserts().meshes().getFirst().id();
         var removed=update(scene,2,part(shared,a,0));
         assertFalse(removed.hasChanges());assertEquals(1,scene.primitives().size());
@@ -149,6 +200,21 @@ class FeatureSceneTest {
         assertEquals(changed.upserts().meshes().getFirst().id(),scene.primitives().primitives().getFirst().meshAssetId());
         assertEquals(mesh,changed.removals().meshIds().get(0));assertEquals(1,changed.removals().materialIds().remaining());
         scene.close();
+    }
+    @Test void materialSwitchCanReleaseAndReacquireTheSameMeshInOneFrame(){
+        var scene=new FeatureScene();
+        var mesh=geometry();Object first=new Object(),second=new Object();
+        long firstMesh=update(scene,1,part(mesh,first,0)).upserts().meshes().getFirst().id();
+        var otherMaterial=new FeatureGeometry.Material(null,false,false);
+        var otherPart=new FeatureGeometry.Part(otherMaterial,mesh,2,AffineTransform.identity(),first);
+        var transfer=update(scene,2,otherPart,part(mesh,second,3));
+        assertEquals(1,transfer.upserts().meshes().size());
+        assertFalse(transfer.removals().hasChanges());
+        assertEquals(firstMesh,scene.primitives().primitives().getLast().meshAssetId());
+        var removed=update(scene,3,otherPart);
+        assertFalse(removed.hasChanges());
+        assertEquals(2,scene.residentMeshCount());
+        assertFalse(update(scene,4,otherPart).hasChanges());scene.close();
     }
     @Test void oneUlpPoseChangesTheExactBatchWithoutMutatingPersistentScene(){
         var scene=new FeatureScene();Object key=new Object();var vertices=geometry();
@@ -197,6 +263,18 @@ class FeatureSceneTest {
         var primitive=scene.primitives().primitives().getFirst();
         assertEquals(5f,primitive.transform().element(3));assertEquals(5f,primitive.previousTransform().element(3));
         scene.reset();assertTrue(scene.primitives().isEmpty());scene.close();
+    }
+    @Test void rejectedOmissionRetainsTheAcceptedPoseAcrossDenseSlotRelocation(){
+        var scene=immediateSlotRetirement();var vertices=geometry();Object first=new Object(),second=new Object();
+        update(scene,1,part(vertices,first,1),part(vertices,second,10));scene.submitted(scene.primitives());
+        update(scene,2,part(vertices,second,11));
+        update(scene,3,part(vertices,first,3),part(vertices,second,12));
+        var rows=scene.primitives().primitives();
+        assertEquals(12f,rows.getFirst().transform().element(3));
+        assertEquals(10f,rows.getFirst().previousTransform().element(3));
+        assertEquals(3f,rows.getLast().transform().element(3));
+        assertEquals(1f,rows.getLast().previousTransform().element(3));
+        scene.close();
     }
     @Test void affineBoundsContainEveryTransformedCornerWithShearAndNegativeScale(){
         double[] box={-2,-3,-4,5,6,7};var transform=new AffineTransform(new float[]{-2,.5f,1,11,1,3,-.5f,-7,0,2,-1,4});

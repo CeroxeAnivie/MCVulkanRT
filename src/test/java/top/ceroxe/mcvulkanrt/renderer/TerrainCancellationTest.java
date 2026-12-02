@@ -75,7 +75,7 @@ class TerrainCancellationTest {
         var future=CompletableFuture.completedFuture((NativeLightingDriver.Packet)null);
         var pendingType=pendingType();
         var constructor=pendingType.getDeclaredConstructors()[0];constructor.setAccessible(true);
-        var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f);
+        var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f,null);
         field(TerrainRenderer.class,"driver").set(terrain,driver);
         field(TerrainRenderer.class,"pending").set(terrain,pending);
         try {

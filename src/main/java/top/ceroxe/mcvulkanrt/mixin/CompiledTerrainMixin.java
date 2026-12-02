@@ -11,7 +11,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.*;
 
 @Mixin(CompiledSectionMesh.class)
-abstract class CompiledTerrainMixin implements CompiledTerrain, LiquidMesh.Owner, OpticalFallbackMesh.Owner {
+abstract class CompiledTerrainMixin implements CompiledTerrain, LiquidMesh.Owner, OpticalFallbackMesh.Owner,
+        SectionDrawBindings.Owner {
+    @Unique private SectionDrawBindings mcvulkanrt$drawBindings;
+    @Override public SectionDrawBindings mcvulkanrt$drawBindings() { return mcvulkanrt$drawBindings; }
+    @Override public void mcvulkanrt$drawBindings(SectionDrawBindings bindings) { mcvulkanrt$drawBindings = bindings; }
     @Unique private OpticalFallbackMesh mcvulkanrt$opticalFallback = OpticalFallbackMesh.EMPTY;
     @Override public OpticalFallbackMesh mcvulkanrt$opticalFallback() { return mcvulkanrt$opticalFallback; }
     @Unique private LiquidMesh mcvulkanrt$liquid=LiquidMesh.EMPTY;

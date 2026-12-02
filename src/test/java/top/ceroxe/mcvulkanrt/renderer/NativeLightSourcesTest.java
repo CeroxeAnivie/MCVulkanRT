@@ -38,6 +38,31 @@ class NativeLightSourcesTest {
         index.set(1,0,0,14);
         assertNotEquals(b.id(),at(translator.blocks(packed(index)),1.5).id(),"A retired position gets a fresh source lifetime");
     }
+    @Test void orderingSurvivesHolesSparseLifetimesAndLavaSplits() {
+        var translator=new NativeLightSources();
+        var index=new BlockLightIndex();
+        for(int x=-16;x<32;x++)index.set(x,0,0,15);
+        var initial=translator.blocks(packed(index));
+        for(int i=0;i<initial.size();i++)assertEquals(i,initial.get(i).id());
+        var first=initial.getFirst();var last=initial.getLast();
+        index.set((int)Math.floor(initial.get(7).x()),0,0,0);
+        var dense=translator.blocks(packed(index));
+        assertEquals(initial.stream().filter(s->s!=initial.get(7)).toList(),dense);
+        for(var light:initial)if(light!=first&&light!=last)index.set((int)Math.floor(light.x()),0,0,0);
+        var sparse=translator.blocks(packed(index));
+        assertEquals(List.of(first,last),sparse);assertSame(first,sparse.getFirst());
+        for(int x=80;x<84;x++)index.set(x,0,0,15,BlockLightIndex.LAVA_PATCH|0xff8010);
+        var merged=translator.blocks(packed(index));
+        assertEquals(3,merged.size());assertEquals(2f,merged.getLast().halfX());
+        index.set(81,0,0,0);
+        var split=translator.blocks(packed(index));
+        assertEquals(4,split.size());
+        assertEquals(split.stream().map(SparseLightSource::id).sorted().distinct().toList(),
+                split.stream().map(SparseLightSource::id).toList());
+        assertEquals(2f,merged.getLast().halfX());
+        assertSame(split,translator.blocks(packed(index)));
+        index.clear();assertTrue(translator.blocks(packed(index)).isEmpty());
+    }
     @Test void aLongFlightRetainsOnlyCurrentPositionsAndReturningSourcesGetFreshIds() throws Exception {
         var translator=new NativeLightSources();var index=new BlockLightIndex();
         var ids=NativeLightSources.class.getDeclaredField("blockSections");ids.setAccessible(true);

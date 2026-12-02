@@ -224,7 +224,7 @@ class NativeLightingDriverLifecycleTest {
         field(driver,"renderer",renderer);field(driver,"lighting",lighting);field(driver,"sparse",sparse);field(driver,"plan",plan);
         var consumer=Executors.newSingleThreadExecutor();
         try {
-            var frame=consumer.submit(()->driver.prepare(request,plan,null,List.of(),List.of(),null,Duration.ofSeconds(2))).get(2,TimeUnit.SECONDS);
+            var frame=consumer.submit(()->driver.prepare(request,plan,null,List.of(),List.of(),null,Duration.ofSeconds(2),null)).get(2,TimeUnit.SECONDS);
             assertTrue(enteredSubmit.await(2,TimeUnit.SECONDS));
             if(publishBeforeClose){releaseSubmit.countDown();frame.get(2,TimeUnit.SECONDS);}
             var shutdown=consumer.submit(driver::closeAsync).get(2,TimeUnit.SECONDS).toCompletableFuture();

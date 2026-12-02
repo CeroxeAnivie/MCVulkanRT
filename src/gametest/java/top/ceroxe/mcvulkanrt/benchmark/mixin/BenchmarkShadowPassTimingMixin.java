@@ -46,10 +46,12 @@ abstract class BenchmarkShadowPassTimingMixin {
     }
     @Inject(method="drawLighting",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V",shift=At.Shift.AFTER))
     private void mcvulkanrt$afterComposite(CallbackInfo ci){
+        top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.mark(top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.Point.AFTER_DRAW);
         if(ENABLED)mcvulkanrt$compositeTimer[ShadowPathComparison.variant()].end();
     }
     @Inject(method="close",at=@At("HEAD"))
     private void mcvulkanrt$closeTimers(CallbackInfo ci){
+        top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.close();
         for(int i=0;i<2;i++)if(mcvulkanrt$reconstructionTimer[i]!=null){mcvulkanrt$reconstructionTimer[i].close();mcvulkanrt$reconstructionTimer[i]=null;}
         for(int i=0;i<2;i++)if(mcvulkanrt$compositeTimer[i]!=null){mcvulkanrt$compositeTimer[i].close();mcvulkanrt$compositeTimer[i]=null;}
     }

@@ -17,12 +17,14 @@ public final class RigidFeatureCapture {
     private static VertexConsumer current;
     private static List<Span> flushing=List.of();
     private RigidFeatureCapture() {}
-    public static void clear() {batches.clear();pending.clear();current=null;flushing=List.of();}
+    public static void clear() {batches.clear();pending.clear();current=null;flushing=List.of();FeatureCaptureSources.clear();}
     public static void track(VertexConsumer builder,RenderType type) {
         current=builder;
         if(FeatureGeometry.worldFrame() && type!=null) batches.computeIfAbsent(builder,k->new ArrayList<>());
+        FeatureCaptureSources.track(builder);
     }
     public static void trackReceiverOnly(VertexConsumer builder) {
+        FeatureCaptureSources.track(builder instanceof BufferBuilderAccess?builder:current);
     }
     public static boolean canCapture(){return current instanceof BufferBuilderAccess&&batches.containsKey(current);}
     public static void beginRigid(){pending.push(new Pending(current,((BufferBuilderAccess)current).mcvulkanrt$vertices()));}
@@ -34,8 +36,8 @@ public final class RigidFeatureCapture {
         else batch.add(new Span(span.first,end,true));
     }
     public static void finishReceiverOnly() {}
-    public static void flushing(VertexConsumer builder) {flushing=batches.get(builder);if(flushing==null)flushing=List.of();}
-    public static void flushed(VertexConsumer builder) {batches.remove(builder);flushing=List.of();if(current==builder)current=null;}
+    public static void flushing(VertexConsumer builder) {FeatureCaptureSources.flushing(builder);flushing=batches.get(builder);if(flushing==null)flushing=List.of();}
+    public static void flushed(VertexConsumer builder) {FeatureCaptureSources.flushed(builder);batches.remove(builder);flushing=List.of();if(current==builder)current=null;}
     static List<Span> spans(int count) {
         int previous=0;
         for(var span:flushing) {

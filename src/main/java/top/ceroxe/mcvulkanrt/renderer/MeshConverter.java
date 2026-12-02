@@ -18,10 +18,52 @@ public final class MeshConverter {
     private MeshConverter() {}
     // Rendering-thread cache of immutable canonical arrays only. No terrain,
     // scene or chunk owner is retained; total array storage stays below 4 MiB.
-    private record QuadChannels(int[] indices,long[] materials) {}
+    private static final class QuadChannels {
+        final int[] indices;
+        final long[] materials;
+        long packedLight;
+        float[] uniformLightmap;
+
+        QuadChannels(int[] indices, long[] materials) {
+            this.indices = indices;
+            this.materials = materials;
+        }
+
+        long bytes() {
+            return indices.length * 4L + materials.length * 8L + (uniformLightmap == null ? 0 : uniformLightmap.length * 4L);
+        }
+
+        float[] uniformLightmap(int vertices, long packed) {
+            if (packed < 0) return null;
+            if (uniformLightmap != null && packedLight == packed) return uniformLightmap;
+            long addedBytes = uniformLightmap == null ? vertices * 2L * Float.BYTES : 0;
+            if (bytes() + addedBytes > QUAD_BYTES_LIMIT) return null;
+            float block = Math.min((packed & 0xffff) / 240f, 1f);
+            float sky = Math.min((packed >>> 16) / 240f, 1f);
+            // Published assets can outlive this cache entry, so never refill an existing array.
+            float[] lightmap = new float[vertices * 2];
+            for (int i = 0; i < lightmap.length; i += 2) {
+                lightmap[i] = block;
+                lightmap[i + 1] = sky;
+            }
+            makeQuadRoom(addedBytes);
+            quadBytes += addedBytes;
+            packedLight = packed;
+            uniformLightmap = lightmap;
+            return lightmap;
+        }
+    }
     private static final java.util.LinkedHashMap<Integer,QuadChannels> QUADS=new java.util.LinkedHashMap<>(64,.75f,true);
     private static final long QUAD_BYTES_LIMIT=4L*1024*1024;
     private static long quadBytes;
+    private static void makeQuadRoom(long bytes) {
+        if (quadBytes + bytes <= QUAD_BYTES_LIMIT) return;
+        var oldest = QUADS.entrySet().iterator();
+        while (quadBytes + bytes > QUAD_BYTES_LIMIT && oldest.hasNext()) {
+            quadBytes -= oldest.next().getValue().bytes();
+            oldest.remove();
+        }
+    }
     private static QuadChannels quads(int vertices){
         var existing=QUADS.get(vertices);if(existing!=null)return existing;
         int[] indices=new int[vertices/4*6];long[] materials=new long[indices.length/3];
@@ -33,10 +75,7 @@ public final class MeshConverter {
         Arrays.fill(materials,1L);var result=new QuadChannels(indices,materials);
         long bytes=indices.length*4L+materials.length*8L;
         if(bytes<=QUAD_BYTES_LIMIT){
-            var oldest=QUADS.entrySet().iterator();
-            while(quadBytes+bytes>QUAD_BYTES_LIMIT&&oldest.hasNext()){
-                var old=oldest.next().getValue();quadBytes-=old.indices.length*4L+old.materials.length*8L;oldest.remove();
-            }
+            makeQuadRoom(bytes);
             QUADS.put(vertices,result);quadBytes+=bytes;
         }
         return result;
@@ -137,23 +176,40 @@ public final class MeshConverter {
     static final class Residency {
         static final class Lease {
             private final Residency owner;private final long generation;
-            private final MeshKey key;private int users=1;private boolean dirty=true,published;
+            private final MeshKey key;private int users=1;private boolean dirty=true,published,departed;
             private Lease(Residency owner,MeshKey key,boolean published){
                 this.owner=owner;this.generation=owner.generation;this.key=key;this.published=published;
             }
             MeshAsset asset(){return key.asset;}
+            long payloadBytes(){return key.payloadBytes();}
             int users(){return users;}
         }
         record Changes(int uploads,int removals){boolean changed(){return uploads!=0||removals!=0;}}
         private final Map<MeshKey,Lease> contents=new HashMap<>();
         private final Map<Long,Lease> identities=new HashMap<>();
         private final LinkedHashSet<Long> pending=new LinkedHashSet<>();
+        // Scene instances are removed immediately. Only unreferenced definitions can survive re-entry.
+        private final LinkedHashSet<Lease> dormant=new LinkedHashSet<>();
+        private final int maxDormantMeshes;
+        private final long maxDormantBytes;
+        private long dormantBytes;
         private long generation;
+        Residency(){this(128,12L*1024*1024);}
+        Residency(int maxDormantMeshes,long maxDormantBytes){
+            this.maxDormantMeshes=maxDormantMeshes;this.maxDormantBytes=maxDormantBytes;
+        }
         Lease replace(Lease previous,MeshAsset candidate){
             if(previous!=null)require(previous);
             var key=new MeshKey(candidate);var existing=contents.get(key);
             if(existing==previous&&previous!=null)return previous;
             if(existing!=null){
+                if(existing.departed){
+                    if(dormant.remove(existing)){
+                        dormantBytes-=existing.key.payloadBytes();
+                        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainDormantReuses",1);
+                    }
+                    existing.departed=false;
+                }
                 existing.users++;release(previous);
                 top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.terrainSharedAcquires",1);
                 return existing;
@@ -169,6 +225,10 @@ public final class MeshConverter {
         void release(Lease lease){
             if(lease==null)return;require(lease);lease.users--;pending.add(lease.asset().id());
         }
+        void releaseDeparted(Lease lease){
+            release(lease);
+            if(lease.users==0)lease.departed=true;
+        }
         private void require(Lease lease){
             if(lease.owner!=this||lease.generation!=generation||lease.users<=0)
                 throw new IllegalStateException("Terrain mesh lease is not live");
@@ -179,15 +239,26 @@ public final class MeshConverter {
                 var lease=identities.get(id);
                 if(lease==null)throw new IllegalStateException("Missing terrain mesh identity "+id);
                 if(lease.users==0){
-                    identities.remove(id);contents.remove(lease.key,lease);
-                    if(lease.published){transaction.removeMesh(id);removals++;}
+                    if(lease.departed&&lease.published&&!lease.dirty&&maxDormantMeshes>0&&lease.key.payloadBytes()<=maxDormantBytes){
+                        dormant.add(lease);dormantBytes+=lease.key.payloadBytes();
+                    }else removals+=retire(lease,transaction);
                 }else if(lease.dirty){
                     transaction.upsert(lease.asset());lease.dirty=false;lease.published=true;uploads++;
                 }
             }
-            pending.clear();return new Changes(uploads,removals);
+            pending.clear();
+            while(dormant.size()>maxDormantMeshes||dormantBytes>maxDormantBytes){
+                var evicted=dormant.removeFirst();dormantBytes-=evicted.key.payloadBytes();
+                removals+=retire(evicted,transaction);
+            }
+            return new Changes(uploads,removals);
         }
-        void reset(){contents.clear();identities.clear();pending.clear();generation++;}
+        private int retire(Lease lease,top.ceroxe.rt.renderer.api.SceneTransaction.Builder transaction){
+            identities.remove(lease.asset().id());contents.remove(lease.key,lease);
+            if(!lease.published)return 0;
+            transaction.removeMesh(lease.asset().id());return 1;
+        }
+        void reset(){contents.clear();identities.clear();pending.clear();dormant.clear();dormantBytes=0;generation++;}
     }
     /** Hashes select a bucket only; every exported channel is compared exactly before reuse. */
     private static final class MeshKey {
@@ -204,6 +275,12 @@ public final class MeshConverter {
             int n=materials.remaining();h=31*h+n;for(int i=0;i<Math.min(n,16);i++)h=31*h+Long.hashCode(materials.get(materials.position()+sample(i,n)));hash=h;
         }
         private static int sample(int i,int length){return length<=16?i:(int)((long)i*(length-1)/15);}
+        long payloadBytes(){
+            long bytes=(long)materials.remaining()*Long.BYTES;
+            for(var channel:floats)bytes+=(long)channel.remaining()*Float.BYTES;
+            for(var channel:ints)bytes+=(long)channel.remaining()*Integer.BYTES;
+            return bytes;
+        }
         @Override public int hashCode(){return hash;}
         @Override public boolean equals(Object other){
             if(this==other)return true;if(!(other instanceof MeshKey key)||hash!=key.hash)return false;
@@ -238,17 +315,17 @@ public final class MeshConverter {
                             :roughness==null?1:roughness.materialId(vertex,atlas);
                 }
             }
+            float[] uv;
             if(tiles!=null&&mesh.hasOpaqueAppearance()){
-                float[] uv=new float[mesh.vertexCount*2];
+                uv=new float[mesh.vertexCount*2];
                 for(int vertex=0;vertex<mesh.vertexCount;vertex++){
                     var tile=tiles[vertex/4];
                     uv[vertex*2]=opaqueTileUv(mesh,tile,vertex,0);
                     uv[vertex*2+1]=opaqueTileUv(mesh,tile,vertex,1);
                 }
-                return mesh.shadowAsset(residentId,indices,materials,uv);
-            }
-            return roughness==null?mesh.shadowAsset(residentId,indices,materials)
-                :mesh.shadowAsset(residentId,indices,materials,roughness.textureCoordinates(mesh.vertexCount,atlas));
+            }else uv=roughness==null?new float[0]:roughness.textureCoordinates(mesh.vertexCount,atlas);
+            float[] uniformLight=shared==null?null:shared.uniformLightmap(mesh.vertexCount,mesh.uniformPackedLight());
+            return mesh.shadowAsset(residentId,indices,materials,uv,uniformLight);
         }
         var tiles=mesh.textured()?atlas.mapping(mesh):null;
         return decode(residentId,mesh.vertices(),mesh.vertexCount,mesh.indexCount(),mesh::index,1,
@@ -283,7 +360,9 @@ public final class MeshConverter {
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
             TerrainVertexFrames frames, int stride,QuadChannels shared,TerrainMesh terrain) {
         // Cutouts only need alpha; transmissive geometry also consumes RGB tint.
-        float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0], light = new float[count * 2];
+        float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0];
+        float[] uniformLight = shared == null || terrain == null ? null : shared.uniformLightmap(count, terrain.uniformPackedLight());
+        float[] light = uniformLight == null ? new float[count * 2] : uniformLight;
         int[] colors = new int[fullAttributes || tiles!=null&&hasShadowAlpha(v,count) ? count : 0];
         int[] indices=shared==null?new int[indexCount]:shared.indices;
         boolean sharedMaterials=shared!=null&&tiles==null&&material==1&&(terrain==null||!terrain.hasEmissiveVertices());
@@ -300,8 +379,10 @@ public final class MeshConverter {
                 uv[i * 2] = (uv[i * 2] - tile.u0) / (tile.u1 - tile.u0);
                 uv[i * 2 + 1] = (uv[i * 2 + 1] - tile.v0) / (tile.v1 - tile.v0);
             }
-            light[i * 2] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 4)) / 240f, 0f, 1f);
-            light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 2)) / 240f, 0f, 1f);
+            if (uniformLight == null) {
+                light[i * 2] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 4)) / 240f, 0f, 1f);
+                light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 2)) / 240f, 0f, 1f);
+            }
         }
         if(shared==null)for (int i = 0; i < indexCount; i++) indices[i] = index.applyAsInt(i);
         if (tiles != null) for (int t = 0; t < materials.length; t++) {

@@ -1,0 +1,10 @@
+{
+  "required": true,
+  "package": "top.ceroxe.mcvulkanrt.manualprofile.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "ManualFrameMixin", "ManualGapMixin", "ManualGlfwPollMixin", "ManualImeMixin",
+    "ManualMouseCallbackMixin", "ManualKeyboardCallbackMixin", "ManualWindowCallbackMixin", "ManualMonitorCallbackMixin"
+  ],
+  "injectors": {"defaultRequire": 1}
+}

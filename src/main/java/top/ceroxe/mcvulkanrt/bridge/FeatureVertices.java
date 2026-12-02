@@ -15,13 +15,23 @@ public final class FeatureVertices {
     private final float[] uv;
     private final float[] light;
     private final float[] normals;
+    private final PackedFeatureAttribute packedLight, packedNormals;
     private final int[] colors;
     private final int[] indices;
     private final int generatedIndexCount;
     private final boolean generatedQuadWinding;
     private volatile int[] materializedIndices;
     private volatile double[] localBounds;
+    private int captureHash;
+    private boolean captureHashed;
     private static final int[] QUAD_WINDING={0,1,2,2,3,0};
+    private static final int MAX_CACHED_QUADS=128;
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<int[]> QUAD_INDICES=
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(MAX_CACHED_QUADS+1);
+    // Immutable mesh export only. Hash collisions replace an entry, never an array in use by the native owner.
+    private static final int MAX_SHARED_TRIANGLES=4096;
+    private static final java.util.concurrent.atomic.AtomicReferenceArray<long[]> UNIFORM_MATERIALS=
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(128);
     private record Layout(int position,int texture,int color,int light,int normal) {
         static Layout resolve(VertexFormat f){return new Layout(offset(f,"Position",GpuFormat.RGB32_FLOAT),
                 offset(f,"UV0",GpuFormat.RG32_FLOAT),offset(f,"Color",GpuFormat.RGBA8_UNORM),
@@ -38,17 +48,27 @@ public final class FeatureVertices {
     }
     public FeatureVertices(float[] positions,float[] uv,float[] light,float[] normals,int[] colors,int[] indices) {
         this.positions=positions;this.uv=uv;this.light=light;this.normals=normals;this.colors=colors;this.indices=indices;
+        packedLight=null;packedNormals=null;
         generatedIndexCount=-1;generatedQuadWinding=false;
     }
-    private FeatureVertices(float[] positions,float[] uv,float[] light,float[] normals,int[] colors,
+    private FeatureVertices(float[] positions,float[] uv,PackedFeatureAttribute packedLight,PackedFeatureAttribute packedNormals,int[] colors,
             int generatedIndexCount,boolean generatedQuadWinding) {
-        this.positions=positions;this.uv=uv;this.light=light;this.normals=normals;this.colors=colors;indices=null;
+        this.positions=positions;this.uv=uv;this.packedLight=packedLight;this.packedNormals=packedNormals;
+        light=null;normals=null;this.colors=colors;indices=null;
         this.generatedIndexCount=generatedIndexCount;this.generatedQuadWinding=generatedQuadWinding;
     }
     public float[] positions(){return positions;}
     public float[] uv(){return uv;}
-    public float[] light(){return light;}
-    public float[] normals(){return normals;}
+    public float[] light(){return packedLight==null?light:packedLight.expanded();}
+    public float[] normals(){return packedNormals==null?normals:packedNormals.expanded();}
+    int lightLength(){return packedLight==null?light.length:packedLight.length();}
+    int normalLength(){return packedNormals==null?normals.length:packedNormals.length();}
+    void copyLight(int from,float[] target,int at){
+        if(packedLight==null)System.arraycopy(light,from*2,target,at,2);else packedLight.copy(from,target,at);
+    }
+    void copyNormal(int from,float[] target,int at){
+        if(packedNormals==null)System.arraycopy(normals,from*3,target,at,3);else packedNormals.copy(from,target,at);
+    }
     public int[] colors(){return colors;}
     public void copyLocalBounds(double[] destination){
         if(destination.length<6)throw new IllegalArgumentException("Feature bounds destination needs six values");
@@ -56,17 +76,22 @@ public final class FeatureVertices {
         if(bounds==null)synchronized(this){
             bounds=localBounds;
             if(bounds==null){
-                bounds=new double[]{Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,
-                        Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
-                for(int i=0;i<positions.length;i+=3){
-                    double x=positions[i],y=positions[i+1],z=positions[i+2];
-                    bounds[0]=Math.min(bounds[0],x);bounds[1]=Math.min(bounds[1],y);bounds[2]=Math.min(bounds[2],z);
-                    bounds[3]=Math.max(bounds[3],x);bounds[4]=Math.max(bounds[4],y);bounds[5]=Math.max(bounds[5],z);
-                }
+                bounds=measureLocalBounds();
                 localBounds=bounds;
             }
         }
         System.arraycopy(bounds,0,destination,0,6);
+    }
+    private double[] measureLocalBounds(){
+        if(generatedQuadWinding && positions.length!=0)return FeatureQuadBounds.measure(positions);
+        double[] bounds={Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,Double.POSITIVE_INFINITY,
+                Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY,Double.NEGATIVE_INFINITY};
+        for(int i=0;i<positions.length;i+=3){
+            double x=positions[i],y=positions[i+1],z=positions[i+2];
+            bounds[0]=Math.min(bounds[0],x);bounds[1]=Math.min(bounds[1],y);bounds[2]=Math.min(bounds[2],z);
+            bounds[3]=Math.max(bounds[3],x);bounds[4]=Math.max(bounds[4],y);bounds[5]=Math.max(bounds[5],z);
+        }
+        return bounds;
     }
     public int[] indices(){
         if(generatedIndexCount<0)return indices;
@@ -99,6 +124,20 @@ public final class FeatureVertices {
     }
     static FeatureVertices decodeRange(ByteBuffer source,VertexFormat format,PrimitiveTopology topology,int firstVertex,int count,
             double dx,double dy,double dz) {
+        return decodeRange(source,format,topology,firstVertex,count,dx,dy,dz,null);
+    }
+    static FeatureVertices decodeRange(ByteBuffer source,VertexFormat format,PrimitiveTopology topology,int firstVertex,int count,
+            double dx,double dy,double dz,FeatureVertices previous) {
+        return decodeRange(source,format,topology,firstVertex,count,dx,dy,dz,previous,null);
+    }
+    /** Render-thread scratch only; published meshes and transforms never borrow this state. */
+    static final class Translation {
+        float x,y,z;
+        final float originX,originY,originZ;
+        Translation(int x,int y,int z){originX=x;originY=y;originZ=z;}
+    }
+    static FeatureVertices decodeRange(ByteBuffer source,VertexFormat format,PrimitiveTopology topology,int firstVertex,int count,
+            double dx,double dy,double dz,FeatureVertices previous,Translation translation) {
         boolean quads = topology == PrimitiveTopology.QUADS;
         if ((!quads && topology != PrimitiveTopology.TRIANGLES) || firstVertex<0 || count < 0 || count % (quads ? 4 : 3) != 0)
             throw new IllegalArgumentException("Unsupported feature primitive count");
@@ -110,66 +149,91 @@ public final class FeatureVertices {
         var layout=layout(format);
         int pos=layout.position,tex=layout.texture,col=layout.color,lm=layout.light,norm=layout.normal;
         if (pos < 0) throw new IllegalArgumentException("Missing feature position");
-        float[] p = new float[count*3], uv = tex < 0 ? new float[0] : new float[count*2];
-        float[] light = new float[count*2], normals = norm < 0 ? new float[0] : new float[count*3];
-        int[] colors = new int[count];
+        int indexCount=quads?count/4*6:count;
+        boolean compatible=previous!=null&&previous.generatedIndexCount==indexCount&&previous.generatedQuadWinding==quads
+                &&previous.positions.length==count*3&&previous.uv.length==(tex<0?0:count*2)
+                &&previous.colors.length==count&&(col>=0||allEqual(previous.colors,-1));
+        float[] p = compatible?previous.positions:new float[count*3];
+        float[] uv = compatible?previous.uv:(tex < 0 ? new float[0] : new float[count*2]);
+        int[] colors = compatible?previous.colors:new int[count];
+        float tx=0,ty=0,tz=0;
+        boolean normalize=!compatible&&translation!=null;
+        if(translation!=null){translation.x=0;translation.y=0;translation.z=0;}
         int base=start;
         for (int i=0; i<count; i++) {
-            p[i*3] = (float)(data.getFloat(base+pos)+dx);
-            p[i*3+1] = (float)(data.getFloat(base+pos+4)+dy);
-            p[i*3+2] = (float)(data.getFloat(base+pos+8)+dz);
-            for (int a=0;a<3;a++) if (!Float.isFinite(p[i*3+a])) throw new IllegalArgumentException("Non-finite feature vertex");
-            colors[i] = col < 0 ? -1 : data.getInt(base+col);
-            if (tex>=0) {
-                uv[i*2]=data.getFloat(base+tex); uv[i*2+1]=data.getFloat(base+tex+4);
-                if (!Float.isFinite(uv[i*2]) || !Float.isFinite(uv[i*2+1]))
-                    throw new IllegalArgumentException("Non-finite feature UV");
-            }
-            if (lm>=0) for(int a=0;a<2;a++) light[i*2+a]=Math.clamp(Short.toUnsignedInt(data.getShort(base+lm+a*2))/240f,0f,1f);
-            if (norm>=0) for(int a=0;a<3;a++) normals[i*3+a]=Math.max(-1f,data.get(base+norm+a)/127f);
-            base+=stride;
-        }
-        int indexCount=quads?count/4*6:count;
-        return new FeatureVertices(p,uv,light,normals,colors,indexCount,quads);
-    }
-    boolean matchesRange(ByteBuffer source,VertexFormat format,PrimitiveTopology topology,int firstVertex,int count,
-            double dx,double dy,double dz) {
-        boolean quads=topology==PrimitiveTopology.QUADS;
-        if((!quads&&topology!=PrimitiveTopology.TRIANGLES)||firstVertex<0||count<0||count%(quads?4:3)!=0)
-            throw new IllegalArgumentException("Unsupported feature primitive count");
-        if(generatedIndexCount<0||generatedIndexCount!=(quads?count/4*6:count)||generatedQuadWinding!=quads
-                ||positions.length!=count*3||colors.length!=count)return false;
-        int stride=format.getVertexSize();
-        int start=Math.addExact(source.position(),Math.multiplyExact(firstVertex,stride));
-        int end=Math.addExact(start,Math.multiplyExact(count,stride));
-        if(end>source.limit())throw new IllegalArgumentException("Feature byte count");
-        var data=source.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-        var layout=layout(format);
-        int pos=layout.position,tex=layout.texture,col=layout.color,lm=layout.light,norm=layout.normal;
-        if(pos<0)throw new IllegalArgumentException("Missing feature position");
-        if(uv.length!=(tex<0?0:count*2)||light.length!=count*2||normals.length!=(norm<0?0:count*3))return false;
-        int base=start;
-        for(int i=0;i<count;i++){
-            int p=i*3,u=i*2;
+            int position=i*3;
             float x=(float)(data.getFloat(base+pos)+dx),y=(float)(data.getFloat(base+pos+4)+dy),z=(float)(data.getFloat(base+pos+8)+dz);
             if(!Float.isFinite(x)||!Float.isFinite(y)||!Float.isFinite(z))throw new IllegalArgumentException("Non-finite feature vertex");
-            if(Float.floatToIntBits(x)!=Float.floatToIntBits(positions[p])||Float.floatToIntBits(y)!=Float.floatToIntBits(positions[p+1])
-                    ||Float.floatToIntBits(z)!=Float.floatToIntBits(positions[p+2]))return false;
-            if(colors[i]!=(col<0?-1:data.getInt(base+col)))return false;
-            if(tex>=0){float u0=data.getFloat(base+tex),v0=data.getFloat(base+tex+4);
-                if(!Float.isFinite(u0)||!Float.isFinite(v0))throw new IllegalArgumentException("Non-finite feature UV");
-                if(Float.floatToIntBits(u0)!=Float.floatToIntBits(uv[u])||Float.floatToIntBits(v0)!=Float.floatToIntBits(uv[u+1]))return false;
+            if(translation!=null&&i==0){
+                tx=compatible?x-p[0]:x;ty=compatible?y-p[1]:y;tz=compatible?z-p[2]:z;
+                if(!Float.isFinite(tx)||!Float.isFinite(ty)||!Float.isFinite(tz))tx=ty=tz=0;
             }
-            if(lm>=0)for(int a=0;a<2;a++){
-                float value=Math.clamp(Short.toUnsignedInt(data.getShort(base+lm+a*2))/240f,0f,1f);
-                if(Float.floatToIntBits(value)!=Float.floatToIntBits(light[u+a]))return false;
+            if(normalize){
+                float px=x-tx,py=y-ty,pz=z-tz;
+                if(translatedPosition(px,x,tx,translation.originX)&&translatedPosition(py,y,ty,translation.originY)
+                        &&translatedPosition(pz,z,tz,translation.originZ)){
+                    p[position]=px;p[position+1]=py;p[position+2]=pz;
+                }else {
+                    // Normalize only if the final vertex positions remain bit-for-bit unchanged.
+                    for(int at=0;at<position;at+=3){
+                        p[at]=translate(p[at],tx);p[at+1]=translate(p[at+1],ty);p[at+2]=translate(p[at+2],tz);
+                    }
+                    p[position]=x;p[position+1]=y;p[position+2]=z;
+                    normalize=false;tx=ty=tz=0;
+                }
+            }else if(!compatible||p!=previous.positions){
+                p[position]=x;p[position+1]=y;p[position+2]=z;
+            }else if(!translatedPosition(p[position],x,tx,translation==null?0:translation.originX)
+                    ||!translatedPosition(p[position+1],y,ty,translation==null?0:translation.originY)
+                    ||!translatedPosition(p[position+2],z,tz,translation==null?0:translation.originZ)){
+                // Only exact translations survive. Bake the already checked prefix if a later vertex deforms.
+                p=new float[p.length];
+                for(int at=0;at<position;at+=3){
+                    p[at]=translate(previous.positions[at],tx);p[at+1]=translate(previous.positions[at+1],ty);
+                    p[at+2]=translate(previous.positions[at+2],tz);
+                }
+                p[position]=x;p[position+1]=y;p[position+2]=z;
+                tx=ty=tz=0;
             }
-            if(norm>=0)for(int a=0;a<3;a++){
-                float value=Math.max(-1f,data.get(base+norm+a)/127f);
-                if(Float.floatToIntBits(value)!=Float.floatToIntBits(normals[p+a]))return false;
+            int color=col < 0 ? -1 : data.getInt(base+col);
+            if(!compatible||colors[i]!=color){
+                if(compatible&&colors==previous.colors)colors=Arrays.copyOf(colors,colors.length);
+                colors[i]=color;
+            }
+            if (tex>=0) {
+                float u=data.getFloat(base+tex),v=data.getFloat(base+tex+4);
+                if (!Float.isFinite(u) || !Float.isFinite(v))
+                    throw new IllegalArgumentException("Non-finite feature UV");
+                int at=i*2;
+                if(!compatible||Float.floatToIntBits(uv[at])!=Float.floatToIntBits(u)
+                        ||Float.floatToIntBits(uv[at+1])!=Float.floatToIntBits(v)){
+                    if(compatible&&uv==previous.uv)uv=Arrays.copyOf(uv,uv.length);
+                    uv[at]=u;uv[at+1]=v;
+                }
             }
             base+=stride;
         }
+        int corners=quads?4:3;
+        var light=PackedFeatureAttribute.decode(PackedFeatureAttribute.Kind.LIGHT,data,start,stride,lm,count,corners,compatible?previous.packedLight:null);
+        var normals=PackedFeatureAttribute.decode(PackedFeatureAttribute.Kind.NORMAL,data,start,stride,norm,count,corners,compatible?previous.packedNormals:null);
+        if(translation!=null){translation.x=tx;translation.y=ty;translation.z=tz;}
+        if(compatible&&p==previous.positions&&uv==previous.uv&&light==previous.packedLight
+                &&normals==previous.packedNormals&&colors==previous.colors)return previous;
+        var decoded=new FeatureVertices(p,uv,light,normals,colors,indexCount,quads);
+        if(compatible){
+            decoded.materializedIndices=previous.materializedIndices;
+            if(p==previous.positions)decoded.localBounds=previous.localBounds;
+        }
+        return decoded;
+    }
+    private static boolean translatedPosition(float previous,float current,float delta,float origin){
+        return Float.floatToRawIntBits(translate(previous,delta))==Float.floatToRawIntBits(current)
+                // Combining a section origin and translation must preserve the old world-position rounding too.
+                &&Float.floatToRawIntBits(previous+(origin+delta))==Float.floatToRawIntBits(current+origin);
+    }
+    private static float translate(float value,float delta){return delta==0?value:value+delta;}
+    private static boolean allEqual(int[] values,int expected){
+        for(int value:values)if(value!=expected)return false;
         return true;
     }
     private static int offset(VertexFormat format, String name, GpuFormat expected) {
@@ -178,24 +242,90 @@ public final class FeatureVertices {
         if (e.format()!=expected) throw new IllegalArgumentException("Unsupported feature attribute " + e);
         return e.offset();
     }
-    public long bytes() { return 4L*(positions.length+uv.length+light.length+normals.length+colors.length+indexCount()); }
+    public long bytes() {
+        // Charge lazy arrays up front as well as the packed payload retained after export.
+        return 4L*((long)positions.length+uv.length+lightLength()+normalLength()+colors.length+indexCount())
+                +(packedLight==null?0:packedLight.packedBytes()+packedNormals.packedBytes());
+    }
+    /** Payload charged to native residency, including source arrays and exported mesh attributes. */
+    public long residentBytes(boolean atlas){
+        long indexCount=indexCount();
+        long sourceBytes=bytes()+(packedLight==null?0:4L*(lightLength()+normalLength()));
+        if(atlas){
+            // Remapping atlas UVs can split a shared vertex at a sprite seam. At most one per index.
+            int valuesPerCorner=3+2+1+1+(lightLength()==0?0:2)+(normalLength()==0?0:3);
+            sourceBytes+=4L*valuesPerCorner*indexCount;
+        }else if(generatedQuadWinding&&indexCount/6<=MAX_CACHED_QUADS){
+            // The native export may share quad indices while the public view owns a separate array.
+            sourceBytes+=4L*indexCount;
+        }
+        return sourceBytes+8L*(indexCount/3);
+    }
     public MeshAsset asset(long id, long material) {
-        long[] materials = new long[indexCount()/3]; Arrays.fill(materials, material);
-        return asset(id,materials);
+        return asset(id,uniformMaterials(indexCount()/3,material));
+    }
+    static long[] uniformMaterials(int triangles,long material){
+        int hash=31*Long.hashCode(material)+triangles;
+        int slot=(hash^(hash>>>16))&(UNIFORM_MATERIALS.length()-1);
+        boolean share=triangles>0&&triangles<=MAX_SHARED_TRIANGLES;
+        if(share){
+            var cached=UNIFORM_MATERIALS.get(slot);
+            if(cached!=null&&cached.length==triangles&&cached[0]==material)return cached;
+        }
+        long[] values=new long[triangles];
+        Arrays.fill(values,material);
+        if(share)UNIFORM_MATERIALS.set(slot,values);
+        return values;
     }
     // Internal geometry producers own these arrays; all accessors are read-only by convention.
     MeshAsset asset(long id,long[] materials) {
-        return MeshAsset.adoptImmutableArrays(id,positions,normals,uv,light,colors,indices(),materials);
+        return MeshAsset.adoptImmutableArrays(id,positions,packedNormals==null?normals:packedNormals.immutableMeshValues(),
+                uv,packedLight==null?light:packedLight.immutableMeshValues(),colors,immutableMeshIndices(),materials);
+    }
+    private int[] immutableMeshIndices(){
+        if(!generatedQuadWinding || generatedIndexCount/6>MAX_CACHED_QUADS)return indices();
+        int quads=generatedIndexCount/6;
+        var shared=QUAD_INDICES.get(quads);
+        if(shared!=null)return shared;
+        shared=new int[generatedIndexCount];
+        for(int q=0;q<quads;q++)for(int c=0;c<6;c++)shared[q*6+c]=q*4+QUAD_WINDING[c];
+        QUAD_INDICES.set(quads,shared);
+        return shared;
     }
     public int indexCount(){return generatedIndexCount<0?indices.length:generatedIndexCount;}
+    /** Exact-content lookup hash for immutable data, without expanding packed channels or implicit indices. */
+    public int captureHash(){
+        if(!captureHashed){
+            int hash=Arrays.hashCode(positions);
+            hash=31*hash+Arrays.hashCode(uv);hash=31*hash+Arrays.hashCode(colors);
+            hash=31*hash+(packedLight==null?Arrays.hashCode(light):packedLight.valueHash());
+            hash=31*hash+(packedNormals==null?Arrays.hashCode(normals):packedNormals.valueHash());
+            hash=31*hash+indexContentHash();
+            captureHash=hash;captureHashed=true;
+        }
+        return captureHash;
+    }
+    private int indexContentHash(){
+        if(generatedIndexCount<0)return Arrays.hashCode(indices);
+        int hash=1;
+        if(generatedQuadWinding){
+            for(int quad=0;quad<generatedIndexCount/6;quad++)
+                for(int corner:QUAD_WINDING)hash=31*hash+quad*4+corner;
+        }else for(int index=0;index<generatedIndexCount;index++)hash=31*hash+index;
+        return hash;
+    }
     public boolean same(FeatureVertices other) {
-        return sameRtxptContent(other) && Arrays.equals(light,other.light);
+        if (!sameRtxptContent(other)) return false;
+        if (packedLight != null && other.packedLight != null) return packedLight.same(other.packedLight);
+        return Arrays.equals(light(), other.light());
     }
     /** Geometry/color comparison; native-lighting baseline coordinates are compared separately by same(). */
     public boolean sameRtxptContent(FeatureVertices other) {
         if(this==other)return true;
         if(other==null||!Arrays.equals(positions,other.positions)||!Arrays.equals(uv,other.uv)
-                ||!Arrays.equals(normals,other.normals)||!Arrays.equals(colors,other.colors))return false;
+                ||!Arrays.equals(colors,other.colors))return false;
+        if(packedNormals!=null&&other.packedNormals!=null){if(!packedNormals.same(other.packedNormals))return false;}
+        else if(!Arrays.equals(normals(),other.normals()))return false;
         if(generatedIndexCount>=0&&other.generatedIndexCount>=0)
             return generatedIndexCount==other.generatedIndexCount&&generatedQuadWinding==other.generatedQuadWinding;
         return Arrays.equals(indices(),other.indices());
@@ -204,16 +334,16 @@ public final class FeatureVertices {
         if(this==value)return true;
         if(!(value instanceof FeatureVertices other))return false;
         return positions==other.positions&&uv==other.uv&&light==other.light&&normals==other.normals
-                &&colors==other.colors&&indices==other.indices;
+                &&packedLight==other.packedLight&&packedNormals==other.packedNormals&&colors==other.colors&&indices==other.indices;
     }
     @Override public int hashCode(){
         int result=java.util.Objects.hashCode(positions);
-        result=31*result+java.util.Objects.hashCode(uv);result=31*result+java.util.Objects.hashCode(light);
-        result=31*result+java.util.Objects.hashCode(normals);result=31*result+java.util.Objects.hashCode(colors);
+        result=31*result+java.util.Objects.hashCode(uv);result=31*result+java.util.Objects.hashCode(packedLight==null?light:packedLight);
+        result=31*result+java.util.Objects.hashCode(packedNormals==null?normals:packedNormals);result=31*result+java.util.Objects.hashCode(colors);
         return 31*result+java.util.Objects.hashCode(indices);
     }
     @Override public String toString(){
-        return "FeatureVertices[positions="+positions+", uv="+uv+", light="+light+", normals="+normals
-                +", colors="+colors+", indices="+indices()+"]";
+        return "FeatureVertices[vertices="+colors.length+", lightFloats="+lightLength()+", normalFloats="+normalLength()
+                +", indices="+indexCount()+"]";
     }
 }
