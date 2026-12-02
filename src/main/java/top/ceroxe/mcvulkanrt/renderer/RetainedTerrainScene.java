@@ -58,11 +58,13 @@ final class RetainedTerrainScene {
             meshes.flush(transaction);return true;
         }
         long started=ComponentTiming.start();
-        try(var phase=new RenderPhaseEvent("scene-sync")){
+        try(var phase=RenderPhaseEvent.start("scene-sync")){
             boolean incremental=delta!=null&&delta.owner()==publicationOwner&&delta.previousRevision()==publicationRevision;
-            phase.incrementalScene=incremental;
-            phase.inputSections=incremental?delta.upserts().size():frame.sections().size();
-            phase.removedSections=incremental?delta.removals().size():0;
+            if(phase!=null){
+                phase.incrementalScene=incremental;
+                phase.inputSections=incremental?delta.upserts().size():frame.sections().size();
+                phase.removedSections=incremental?delta.removals().size():0;
+            }
             boolean changed=false;epoch++;
             if(incremental){
                 for(var key:delta.removals()){
@@ -108,7 +110,7 @@ final class RetainedTerrainScene {
             }
             changed|=retireParked(!incremental,transaction);
             var meshChanges=meshes.flush(transaction);changed|=meshChanges.changed();
-            phase.meshUploads=meshChanges.uploads();phase.meshRemovals=meshChanges.removals();phase.sceneApplied=changed;
+            if(phase!=null){phase.meshUploads=meshChanges.uploads();phase.meshRemovals=meshChanges.removals();phase.sceneApplied=changed;}
             range=bounds.range();previous=frame.sections();publicationOwner=delta==null?null:delta.owner();publicationRevision=delta==null?0:delta.revision();
             return changed;
         }finally{ComponentTiming.end("scene.residentDelta",started);}
@@ -164,7 +166,9 @@ final class RetainedTerrainScene {
             if(!same){
                 long meshId=node.geometry!=null&&node.geometry.users()==1?node.geometry.asset().id():nextMesh++;
                 node.geometry=meshes.replace(node.geometry,MeshConverter.convert(source,atlas,meshId));
-                ComponentTiming.count("scene.residentGeometryChanges",1);if(fresh)phase.newInstances++;else phase.meshReplacements++;changed=true;
+                ComponentTiming.count("scene.residentGeometryChanges",1);
+                if(phase!=null){if(fresh)phase.newInstances++;else phase.meshReplacements++;}
+                changed=true;
             }
             if(changed||moved){
                 int rayMask=source.layer.translucent()?2:3;

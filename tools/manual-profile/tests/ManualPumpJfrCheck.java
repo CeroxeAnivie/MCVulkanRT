@@ -1,6 +1,7 @@
 import java.nio.file.Path;
 import jdk.jfr.Configuration;
 import jdk.jfr.Recording;
+import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryJfrFixture;
 import top.ceroxe.mcvulkanrt.manualprofile.ManualFrameEvent;
 import top.ceroxe.mcvulkanrt.manualprofile.ManualPumpTiming;
 import static top.ceroxe.mcvulkanrt.manualprofile.ManualPumpTiming.Family.*;
@@ -19,9 +20,11 @@ class ManualPumpJfrCheck {
     }
 
     public static void main(String[] args) throws Exception {
+        FrameDeliveryJfrFixture.enable();
         try (var recording = new Recording(Configuration.getConfiguration("profile"))) {
             recording.start();
             render(4543);
+            FrameDeliveryJfrFixture.record();
             var gap = ManualPumpTiming.gap();
             gap.tickReturn = System.nanoTime();
             ManualPumpTiming.beginPoll(gap);

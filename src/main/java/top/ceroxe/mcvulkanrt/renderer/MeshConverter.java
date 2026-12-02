@@ -16,70 +16,7 @@ import top.ceroxe.rt.renderer.api.MeshAsset;
 
 public final class MeshConverter {
     private MeshConverter() {}
-    // Rendering-thread cache of immutable canonical arrays only. No terrain,
-    // scene or chunk owner is retained; total array storage stays below 4 MiB.
-    private static final class QuadChannels {
-        final int[] indices;
-        final long[] materials;
-        long packedLight;
-        float[] uniformLightmap;
-
-        QuadChannels(int[] indices, long[] materials) {
-            this.indices = indices;
-            this.materials = materials;
-        }
-
-        long bytes() {
-            return indices.length * 4L + materials.length * 8L + (uniformLightmap == null ? 0 : uniformLightmap.length * 4L);
-        }
-
-        float[] uniformLightmap(int vertices, long packed) {
-            if (packed < 0) return null;
-            if (uniformLightmap != null && packedLight == packed) return uniformLightmap;
-            long addedBytes = uniformLightmap == null ? vertices * 2L * Float.BYTES : 0;
-            if (bytes() + addedBytes > QUAD_BYTES_LIMIT) return null;
-            float block = Math.min((packed & 0xffff) / 240f, 1f);
-            float sky = Math.min((packed >>> 16) / 240f, 1f);
-            // Published assets can outlive this cache entry, so never refill an existing array.
-            float[] lightmap = new float[vertices * 2];
-            for (int i = 0; i < lightmap.length; i += 2) {
-                lightmap[i] = block;
-                lightmap[i + 1] = sky;
-            }
-            makeQuadRoom(addedBytes);
-            quadBytes += addedBytes;
-            packedLight = packed;
-            uniformLightmap = lightmap;
-            return lightmap;
-        }
-    }
-    private static final java.util.LinkedHashMap<Integer,QuadChannels> QUADS=new java.util.LinkedHashMap<>(64,.75f,true);
-    private static final long QUAD_BYTES_LIMIT=4L*1024*1024;
-    private static long quadBytes;
-    private static void makeQuadRoom(long bytes) {
-        if (quadBytes + bytes <= QUAD_BYTES_LIMIT) return;
-        var oldest = QUADS.entrySet().iterator();
-        while (quadBytes + bytes > QUAD_BYTES_LIMIT && oldest.hasNext()) {
-            quadBytes -= oldest.next().getValue().bytes();
-            oldest.remove();
-        }
-    }
-    private static QuadChannels quads(int vertices){
-        var existing=QUADS.get(vertices);if(existing!=null)return existing;
-        int[] indices=new int[vertices/4*6];long[] materials=new long[indices.length/3];
-        for(int quad=0;quad<vertices/4;quad++){
-            int first=quad*4,offset=quad*6;
-            indices[offset]=first;indices[offset+1]=first+1;indices[offset+2]=first+2;
-            indices[offset+3]=first+2;indices[offset+4]=first+3;indices[offset+5]=first;
-        }
-        Arrays.fill(materials,1L);var result=new QuadChannels(indices,materials);
-        long bytes=indices.length*4L+materials.length*8L;
-        if(bytes<=QUAD_BYTES_LIMIT){
-            makeQuadRoom(bytes);
-            QUADS.put(vertices,result);quadBytes+=bytes;
-        }
-        return result;
-    }
+    private static final TerrainQuadChannels QUADS = new TerrainQuadChannels();
     /** Compare only channels consumed by this shadow conversion, with no rounding. */
     static boolean sameShadowInputs(TerrainMesh previous, TerrainMesh next) {
         if (previous == next) return true;
@@ -300,21 +237,23 @@ public final class MeshConverter {
         return convert(mesh, atlas, mesh.id);
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas, long residentId) {
-        var shared=mesh.sequentialQuads()?quads(mesh.vertexCount):null;
+        var shared=mesh.sequentialQuads()?QUADS:null;
         if(mesh.sharesOpaquePositions()){
-            int[] indices=shared==null?new int[mesh.indexCount()]:shared.indices;
-            long[] materials=shared==null?new long[mesh.indexCount()/3]:shared.materials;
-            if(shared==null){for(int i=0;i<indices.length;i++)indices[i]=mesh.index(i);Arrays.fill(materials,1L);}
+            IntBuffer indices=shared==null?IntBuffer.allocate(mesh.indexCount()):shared.indices(mesh.indexCount());
+            if(shared==null)for(int i=0;i<indices.limit();i++)indices.put(i,mesh.index(i));
             var tiles=atlas!=null&&mesh.hasAtlasCenters()?atlas.mapping(mesh):null;
             var roughness=tiles==null&&atlas!=null?mesh.roughness():null;
+            int triangleCount=mesh.indexCount()/3;
+            LongBuffer materials;
             if(tiles!=null||roughness!=null||mesh.hasEmissiveVertices()){
-                if(shared!=null)materials=materials.clone();
-                for(int triangle=0;triangle<materials.length;triangle++){
-                    int vertex=indices[triangle*3];
-                    materials[triangle]=mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
-                            :roughness==null?1:roughness.materialId(vertex,atlas);
+                materials=LongBuffer.allocate(triangleCount);
+                for(int triangle=0;triangle<triangleCount;triangle++){
+                    int vertex=indices.get(triangle*3);
+                    materials.put(triangle,mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
+                            :roughness==null?1:roughness.materialId(vertex,atlas));
                 }
-            }
+                materials=materials.asReadOnlyBuffer();
+            }else materials=QUADS.materials(triangleCount);
             float[] uv;
             if(tiles!=null&&mesh.hasOpaqueAppearance()){
                 uv=new float[mesh.vertexCount*2];
@@ -325,7 +264,7 @@ public final class MeshConverter {
                 }
             }else uv=roughness==null?new float[0]:roughness.textureCoordinates(mesh.vertexCount,atlas);
             float[] uniformLight=shared==null?null:shared.uniformLightmap(mesh.vertexCount,mesh.uniformPackedLight());
-            return mesh.shadowAsset(residentId,indices,materials,uv,uniformLight);
+            return mesh.shadowAsset(residentId,shared==null?indices.asReadOnlyBuffer():indices,materials,uv,uniformLight);
         }
         var tiles=mesh.textured()?atlas.mapping(mesh):null;
         return decode(residentId,mesh.vertices(),mesh.vertexCount,mesh.indexCount(),mesh::index,1,
@@ -358,16 +297,16 @@ public final class MeshConverter {
     }
     private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
-            TerrainVertexFrames frames, int stride,QuadChannels shared,TerrainMesh terrain) {
+            TerrainVertexFrames frames, int stride,TerrainQuadChannels shared,TerrainMesh terrain) {
         // Cutouts only need alpha; transmissive geometry also consumes RGB tint.
         float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0];
         float[] uniformLight = shared == null || terrain == null ? null : shared.uniformLightmap(count, terrain.uniformPackedLight());
         float[] light = uniformLight == null ? new float[count * 2] : uniformLight;
         int[] colors = new int[fullAttributes || tiles!=null&&hasShadowAlpha(v,count) ? count : 0];
-        int[] indices=shared==null?new int[indexCount]:shared.indices;
+        IntBuffer indices=shared==null?IntBuffer.allocate(indexCount):shared.indices(indexCount);
         boolean sharedMaterials=shared!=null&&tiles==null&&material==1&&(terrain==null||!terrain.hasEmissiveVertices());
-        long[] materials=sharedMaterials?shared.materials:new long[indexCount/3];
-        if(!sharedMaterials)Arrays.fill(materials, material);
+        long[] materials=sharedMaterials?null:new long[indexCount/3];
+        if(materials!=null)Arrays.fill(materials, material);
         for (int i = 0; i < count; i++) {
             int p = i * stride;
             for (int axis = 0; axis < 3; axis++) positions[i * 3 + axis] = v.getFloat(p + axis * 4);
@@ -384,17 +323,18 @@ public final class MeshConverter {
                 light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 2)) / 240f, 0f, 1f);
             }
         }
-        if(shared==null)for (int i = 0; i < indexCount; i++) indices[i] = index.applyAsInt(i);
+        if(shared==null)for (int i = 0; i < indexCount; i++) indices.put(i,index.applyAsInt(i));
         if (tiles != null) for (int t = 0; t < materials.length; t++) {
-            int quad = indices[t * 3] / 4;
-            if (indices[t * 3 + 1] / 4 != quad || indices[t * 3 + 2] / 4 != quad) {
+            int quad = indices.get(t * 3) / 4;
+            if (indices.get(t * 3 + 1) / 4 != quad || indices.get(t * 3 + 2) / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
             materials[t]=terrain==null?tiles[quad].id:terrainMaterial(terrain,tiles[quad]);
         }
         if(terrain!=null&&terrain.hasEmissiveVertices())for(int t=0;t<materials.length;t++)
-            if(terrain.emissiveVertex(indices[t*3]))materials[t]=0;
+            if(terrain.emissiveVertex(indices.get(t*3)))materials[t]=0;
         // All decoded channels were created here; the shared normal snapshot is immutable.
-        return frames.adoptMesh(id,positions,uv,light,colors,indices,materials);
+        return frames.adoptMesh(id,positions,uv,light,colors,shared==null?indices.asReadOnlyBuffer():indices,
+                sharedMaterials?shared.materials(indexCount/3):LongBuffer.wrap(materials).asReadOnlyBuffer());
     }
 }

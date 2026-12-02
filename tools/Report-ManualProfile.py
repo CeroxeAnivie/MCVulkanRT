@@ -186,6 +186,9 @@ def report(folder, detail_threshold):
                 for index, (_, _, row) in enumerate(events[prefix + "GlFrameTimeline"]))
     gl_times = [item[0] for item in gl]
     lighting = {int(row["sequence"]): row for _, _, row in events[prefix + "LightingFrameTiming"]}
+    deliveries = sorted((int(row["cpuStart"]), index, duration, row)
+                        for index, (_, duration, row) in enumerate(events[prefix + "FrameDeliveryTiming"]))
+    delivery_times = [entry[0] for entry in deliveries]
     snapshots = {int(row["sequence"]): row for row in read_csv(folder / "native" / "slow-frames.csv")}
     native = defaultdict(dict)
     for row in read_csv(folder / "native" / "native-events.csv"):
@@ -247,6 +250,14 @@ def report(folder, detail_threshold):
         gl_rows = [entry for _, _, entry in gl[first_gl:next_gl]]
         delivered = [entry for entry in gl_rows if int(entry["sequence"]) > 0]
         sequence = int(delivered[0]["sequence"]) if len(delivered) == 1 else None
+        first_present, next_present = bisect_left(delivery_times, lo), bisect_left(delivery_times, hi)
+        frame_deliveries = []
+        for _, _, delivery_duration, delivery in deliveries[first_present:next_present]:
+            stages = ("drain", "options", "constants", "slot", "inputFence", "glCopy", "d3dSubmit", "present", "state")
+            frame_deliveries.append(dict(delivery_frame=int(delivery["deliveryFrame"]),
+                                         mode_change=int(delivery["modeChange"]), history_reset=delivery["historyReset"] == "true",
+                                         total_ms=milliseconds(delivery_duration),
+                                         stages_ms={name: milliseconds(int(delivery[name + "Ns"])) for name in stages}))
         rt = lighting.get(sequence, {})
         if not current_state[0] or current.get("cameraWorld") != previous_world:
             world_presented = False
@@ -268,6 +279,7 @@ def report(folder, detail_threshold):
                    lighting_wait_ms=difference_ms(rt, "waitStart", "waitEnd"),
                    lighting_submit_ms=difference_ms(rt, "submitStart", "submitEnd"),
                    lighting_queue_ms=difference_ms(rt, "enqueued", "workerStart"))
+        row["frame_delivery"] = frame_deliveries
         row["event_pump_gap"] = event_pump_gap(current, following)
         if row["interval_ms"] >= detail_threshold:
             leaf_counts = Counter(stack.split(";", 1)[0] for _, stack in

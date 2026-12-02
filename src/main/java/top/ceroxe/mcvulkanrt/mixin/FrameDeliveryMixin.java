@@ -37,7 +37,7 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "blitFromTexture", at = @At("HEAD"), cancellable = true)
     private void stageFinalColor(CommandEncoderBackend encoder, GpuTextureView color, CallbackInfo ci) {
-        if (!FrameDeliveryProbe.FG_REQUESTED) return;
+        if (!FrameDeliveryProbe.available()) return;
         mcvulkanrt$sizeMismatch = swapchainWidth != color.getWidth(0) || swapchainHeight != color.getHeight(0);
         if (mcvulkanrt$delivery == null) return;
         if (mcvulkanrt$delivery.canPresent(swapchainWidth, swapchainHeight)
@@ -52,7 +52,7 @@ abstract class FrameDeliveryMixin {
     @Inject(method = "present", at = @At("HEAD"), cancellable = true)
     private void deliverFinalColor(CallbackInfo ci) {
         if(!top.ceroxe.mcvulkanrt.bridge.TerrainBridge.allowDisplay()){ci.cancel();return;}
-        if (!FrameDeliveryProbe.FG_REQUESTED) return;
+        if (!FrameDeliveryProbe.available()) return;
         GlTextureView color = mcvulkanrt$color;
         if (color == null) return;
         CommandEncoderBackend encoder = mcvulkanrt$encoder;
@@ -65,7 +65,7 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "present", at = @At("RETURN"))
     private void afterVanillaSwap(CallbackInfo ci) {
-        if (!FrameDeliveryProbe.FG_REQUESTED || swapchainWidth <= 0 || swapchainHeight <= 0) return;
+        if (!FrameDeliveryProbe.available() || swapchainWidth <= 0 || swapchainHeight <= 0) return;
         if (mcvulkanrt$delivery == null) mcvulkanrt$delivery = new FrameDeliveryProbe();
         boolean sizeMismatch = mcvulkanrt$sizeMismatch;
         mcvulkanrt$sizeMismatch = false;

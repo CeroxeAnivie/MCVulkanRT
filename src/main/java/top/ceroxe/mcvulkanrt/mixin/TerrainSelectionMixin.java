@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.chunk.*;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -33,6 +35,7 @@ import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.systems.RenderPass;
 import java.util.function.BiConsumer;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.bridge.WorldFeatureUpload;
 import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
@@ -51,8 +54,11 @@ abstract class TerrainSelectionMixin {
     @Unique private float mcvulkanrt$sectionVisibility;
     @Unique private final SectionUniformBatch mcvulkanrt$sectionInputs = new SectionUniformBatch();
     @Unique private EnumMap<ChunkSectionLayer, Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>> mcvulkanrt$previousGroups;
+    @Unique private ChunkSectionsToRender mcvulkanrt$preparedChunks;
+    @Unique private final Runnable mcvulkanrt$onWorldVerticesReady = this::mcvulkanrt$prepareChunksBeforeFrameGraph;
     @Shadow @Final private LevelRenderState levelRenderState;
     @Shadow private SectionRenderDispatcher sectionRenderDispatcher;
+    @Shadow public abstract ChunkSectionsToRender prepareChunkRenders(Matrix4fc view);
 
     @Inject(method = "invalidateCompiledGeometry", at = @At("RETURN"))
     private void resourcesReady(CallbackInfo ci) { TerrainBridge.endResourceReload(); }
@@ -60,10 +66,36 @@ abstract class TerrainSelectionMixin {
     @Inject(method = "render", at = @At("HEAD"))
     private void camera(GraphicsResourceAllocator allocator, DeltaTracker delta, boolean outline, CameraRenderState camera,
             Matrix4fc view, GpuBufferSlice fog, Vector4f color, boolean sky, CallbackInfo ci) {
+        mcvulkanrt$preparedChunks = null;
         TerrainBridge.beginWorld(); TerrainBridge.camera(camera); TerrainBridge.lighting(levelRenderState);
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.begin(camera);
         top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta);
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.begin(camera);
+    }
+
+    @WrapOperation(method = "render", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;prepareFrame(Lnet/minecraft/client/renderer/SubmitNodeStorage;)Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;"))
+    private FeatureRenderDispatcher.PreparedFrame scheduleWorldChunks(FeatureRenderDispatcher features, SubmitNodeStorage nodes,
+            Operation<FeatureRenderDispatcher.PreparedFrame> prepare) {
+        var upload = (WorldFeatureUpload) features;
+        upload.mcvulkanrt$beforeUpload(nodes, mcvulkanrt$onWorldVerticesReady);
+        try {
+            return prepare.call(features, nodes);
+        } finally {
+            upload.mcvulkanrt$beforeUpload(null, null);
+        }
+    }
+
+    @Unique private void mcvulkanrt$prepareChunksBeforeFrameGraph() {
+        mcvulkanrt$preparedChunks = prepareChunkRenders(levelRenderState.cameraRenderState.viewRotationMatrix);
+    }
+
+    @Redirect(method = "render", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/LevelRenderer;prepareChunkRenders(Lorg/joml/Matrix4fc;)Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;"))
+    private ChunkSectionsToRender takePreparedChunks(LevelRenderer renderer, Matrix4fc view) {
+        var chunks = mcvulkanrt$preparedChunks;
+        mcvulkanrt$preparedChunks = null;
+        return chunks != null ? chunks : renderer.prepareChunkRenders(view);
     }
 
     @Inject(method="render",at=@At("RETURN"))

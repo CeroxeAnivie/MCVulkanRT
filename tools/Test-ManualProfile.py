@@ -12,6 +12,25 @@ def pose(ordinal, x=0, y=0, z=0, world=1):
 
 
 class ManualTiming(unittest.TestCase):
+    def test_dxgi_stage_timings_attach_to_the_presenting_base_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            lines = [f'mcvulkanrt.ManualFrame\t{start}\t1\tordinal={ordinal}\tcpuStart={start}'
+                     for ordinal, start in enumerate((100, 20_000_100, 40_000_100), 1)]
+            fields = ('deliveryFrame=41\tmodeChange=1\thistoryReset=true\tdrainNs=0\toptionsNs=1000'
+                      '\tconstantsNs=2000\tslotNs=3000\tinputFenceNs=0\tglCopyNs=4000'
+                      '\td3dSubmitNs=5000\tpresentNs=8000000\tstateNs=6000')
+            lines.append('mcvulkanrt.FrameDeliveryTiming\t20000100\t9000000\tcpuStart=20000100\t' + fields)
+            (folder / 'events.tsv').write_text('\n'.join(lines), encoding='utf-8')
+            _, frames = report['report'](folder, 16.67)
+            self.assertEqual(frames[0]['frame_delivery'], [])
+            delivery, = frames[1]['frame_delivery']
+            self.assertEqual(delivery['delivery_frame'], 41)
+            self.assertEqual(delivery['mode_change'], 1)
+            self.assertTrue(delivery['history_reset'])
+            self.assertEqual(delivery['total_ms'], 9)
+            self.assertEqual(delivery['stages_ms']['present'], 8)
+
     def test_rt_acceptance_on_fast_foreground(self):
         defaults = 'MCVULKANRT_DEFAULTS: renderDistance=12, shadowScale=3, experimentalWater=true'
         first = 'RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections=4, extent=854x498'

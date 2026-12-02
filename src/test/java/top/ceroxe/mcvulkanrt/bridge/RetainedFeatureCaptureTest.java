@@ -124,6 +124,26 @@ class RetainedFeatureCaptureTest {
         }
     }
 
+    @Test void newOwnerSharesUnchangedChannelsAndKeepsAnIndependentPose(){
+        var cache=new RetainedFeatureCapture(1<<20);
+        var firstSource=quad(1,2,3);
+        var otherSource=quad(4,5,6);
+        int lastUv=3*FORMAT.getVertexSize()+FORMAT.getElement("UV0").offset();
+        otherSource.putFloat(lastUv,.375f);
+        cache.begin();
+        var first=capture(cache,new Object(),firstSource,0,0,0);
+        var other=capture(cache,new Object(),otherSource,16,32,48);
+        cache.end();
+
+        assertNotSame(first.identity(),other.identity());
+        assertNotSame(first.transform(),other.transform());
+        assertSame(first.vertices().positions(),other.vertices().positions());
+        assertSame(first.vertices().colors(),other.vertices().colors());
+        assertNotSame(first.vertices().uv(),other.vertices().uv());
+        assertWorldMatches(first,firstSource,0,0,0);
+        assertWorldMatches(other,otherSource,16,32,48);
+    }
+
     @Test void countAndByteLimitsEvictUnusedOwnersWithoutReusingAnOverflowIdentity(){
         for(var cache:List.of(new RetainedFeatureCapture(1<<20,1),new RetainedFeatureCapture(0,8))){
             Object owner=new Object();cache.begin();

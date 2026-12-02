@@ -6,6 +6,19 @@ Minecraft 26.2 客户端 Fabric 模组。通过 RTRendererAPI 8.0.0 的 RTXPT �
 
 安装见[构建与安装](#构建与安装)。下文的旧版本功能和性能数据仅用于查阅历史。
 
+## 日常启动与 DLSS 帧生成
+
+Windows x64 上的 OpenGL 客户端默认请求 2× DLSS 帧生成。将 x64 交付桥和配套的 NVIDIA Streamline x64 运行库放在当前游戏实例目录，再启动游戏。目录布局如下。
+
+```text
+mcvulkanrt/frame-generation/FrameDeliveryProbe.dll
+mcvulkanrt/frame-generation/streamline/           ← Streamline bin/x64 的内容
+```
+
+已在其他位置安装时，可以分别指定 `-Dmcvulkanrt.frameDeliveryProbe=<交付桥 DLL 绝对路径>` 和 `-Dmcvulkanrt.frameGenerationSdk=<Streamline DLL 目录绝对路径>`。每个参数只覆盖对应路径。使用 Gradle 时，`runClient` 同样默认开启 FG，路径参数为 `-PframeDeliveryProbe=...` 和 `-PframeGenerationSdk=...`。
+
+进入世界后，普通 HUD 显示渲染 FPS 和实际呈现 FPS，出现“2× 插帧中”表示 SDK 已报告生成帧。缺少运行库或硬件初始化失败时，游戏继续使用原版呈现，HUD 显示原因。要关闭 FG，启动器添加 `-Dmcvulkanrt.frameGeneration=false`，Gradle 使用 `-PframeGeneration=false`。
+
 ## 1.0.0 正式版范围
 
 保留本轮验收的非介质光追改动：原版发光来源采集、地形/玩家/实体投影、屏外遮挡候选与原生编译调度、动画纹理及法线一致性、原生 lightmap 响应，以及减少重复资产上传的缓存和交付优化。原版继续负责纹理、几何绘制、相机、输入和玩法；本模组增加光追直接光与遮挡，不加入介质、反射、折射、GI 或路径追踪。光源颜色从原生资源和渲染状态提取，其中颜色与强度转换仍有近似，不能称为物理完整光输运。

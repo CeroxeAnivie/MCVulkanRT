@@ -3,6 +3,8 @@ package top.ceroxe.mcvulkanrt.bridge;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -136,6 +138,11 @@ public final class TerrainMesh {
         return shadowAsset(residentId,exportedIndices,materials,uv,null);
     }
     public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials,float[] uv,float[] uniformLight){
+        return shadowAsset(residentId,IntBuffer.wrap(exportedIndices).asReadOnlyBuffer(),
+                LongBuffer.wrap(materials).asReadOnlyBuffer(),uv,uniformLight);
+    }
+
+    public MeshAsset shadowAsset(long residentId,IntBuffer exportedIndices,LongBuffer materials,float[] uv,float[] uniformLight){
         if(sharedPositions==null)throw new IllegalStateException("Terrain positions are not canonical opaque storage");
         float[] light=uniformLight==null?new float[vertexCount*2]:uniformLight;
         if(uniformLight==null)for(int vertex=0;vertex<vertexCount;vertex++){

@@ -71,6 +71,33 @@ class OpticalTerrainSceneTest {
         }
     }
 
+    @Test void unchangedWaterRecompilesAndFullSnapshotsReusePublishedMesh() {
+        var scene = new OpticalTerrainScene();
+        var owner = new Object();
+        var initial = SceneTransaction.builder(1);
+        assertTrue(scene.synchronize(snapshot(owner, 1, List.of(section(0, waterBox(0)))), initial, false));
+        var published = initial.build().upserts().meshes().iterator().next();
+        long generation = scene.generation();
+
+        var rebuilt = section(0, waterBox(0));
+        var delta = new TerrainFrame.OpticalSections(owner, 2, 1, List.of(rebuilt), List.of(rebuilt), List.of());
+        var deltaTransaction = SceneTransaction.builder(2);
+        assertFalse(scene.synchronize(delta, deltaTransaction, false));
+        assertTrue(deltaTransaction.build().upserts().meshes().isEmpty());
+        assertTrue(scene.attributes().isEmpty());
+
+        var fullTransaction = SceneTransaction.builder(3);
+        assertFalse(scene.synchronize(snapshot(new Object(), 1, List.of(section(0, waterBox(0)))), fullTransaction, false));
+        assertTrue(fullTransaction.build().upserts().instances().isEmpty());
+        assertEquals(generation, scene.generation());
+
+        var changed = SceneTransaction.builder(4);
+        assertTrue(scene.synchronize(snapshot(new Object(), 1, List.of(section(0, waterBox(2)))), changed, false));
+        var replacement = changed.build().upserts().meshes().iterator().next();
+        assertEquals(published.id(), replacement.id());
+        assertNotEquals(published.positions(), replacement.positions());
+    }
+
     @Test void fullSnapshotFallbackRemovesStaleNodesOnceAndKeepsSharedMaterials() {
         var scene = new OpticalTerrainScene();
         var glassAtOrigin = section(0, mesh("glass", GLASS));

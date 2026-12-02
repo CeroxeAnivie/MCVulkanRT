@@ -14,6 +14,7 @@ param(
     [string]$FrameDeliveryProbe='',
     [string]$FrameGenerationSdk='',
     [switch]$EnableFrameGeneration,
+    [switch]$DisableFrameGeneration,
     [switch]$RainShadows,
     [switch]$DebugSpecularPlane,
     [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
@@ -106,12 +107,10 @@ if($LegacyCombinedStress){
     if($Suite -notin @('HiddenCombinedStress','WindowedCombinedStress')){throw 'Legacy route requires a combined stress suite'}
     $arguments+='-PlegacyCombinedStress'
 }
-if($EnableFrameGeneration){
-    if($Suite -notin @('WindowedCombinedStress','WindowedManual') -or !$FrameDeliveryProbe -or !$FrameGenerationSdk){
-        throw 'Frame generation requires a visible suite, a FrameDeliveryProbe DLL and a Streamline SDK'
-    }
-    $arguments+='-PframeGeneration'
-}
+if($EnableFrameGeneration -and $DisableFrameGeneration){throw 'Choose either EnableFrameGeneration or DisableFrameGeneration'}
+if($EnableFrameGeneration -and !$visible){throw 'Frame generation requires a visible suite'}
+if($DisableFrameGeneration){$arguments+='-PframeGeneration=false'}
+elseif($EnableFrameGeneration){$arguments+='-PframeGeneration=true'}
 if($FrameDeliveryProbe){$arguments+='-PframeDeliveryProbe='+[IO.Path]::GetFullPath($FrameDeliveryProbe,$repo)}
 if($FrameGenerationSdk){$arguments+='-PframeGenerationSdk='+[IO.Path]::GetFullPath($FrameGenerationSdk,$repo)}
 switch($Suite){

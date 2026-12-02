@@ -129,7 +129,12 @@ public final class ShadowPresenter implements AutoCloseable {
         if (gpu == null) gpu = new LightingFrameCopy();
     }
     public void retire() { }
-    public void prepareFrame(int width, int height) { enableGpu(); }
+    public void prepareFrame(int width, int height) {
+        enableGpu();
+        // On creation and resize, allocate the GL targets while the native worker prepares
+        // the same frame. Present still validates the actual lease and raster target.
+        if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height) prepareMask(width, height);
+    }
     public boolean present(LightingFrameLease lease) {
         LiquidMedia.clearDielectricRadiance(dielectricView);
         try(lease) {

@@ -167,7 +167,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
         long started=System.nanoTime();
         int width=ShadowSampling.extent(camera.width),height=ShadowSampling.extent(camera.height);
-        shadowWidth=width;shadowHeight=height;presenter.prepareFrame(width,height);
+        shadowWidth=width;shadowHeight=height;
         var transaction=SceneTransaction.builder(revision+1);
         boolean reset=atlasRevision!=atlas.generation();
         if(reset){transaction.resetScene();scene.reset();features.resetAssets();response=null;
@@ -207,6 +207,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var future=driver.prepare(request,requested,publication,sources.blocks(blocks),sources.dynamic(dynamic),range,timeout,timing);
         previousClock=clock;pending=new Pending(terrain,camera,future,started,environment,dynamic,
             ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,moon,rain,timing);
+        presenter.prepareFrame(width,height);
     }
     private static boolean hasOpticalCandidate(TerrainFrame.OpticalSections optics,CameraFrame camera){
         var sections=optics.resident();
@@ -229,11 +230,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var index=ClientBlockLights.index();
         boolean disabled=Boolean.getBoolean("mcvulkanrt.localLightsDisabled");
         if(lightRevision!=index.revision()||lightData.isEmpty()||lightsDisabled!=disabled){
-            try(var phase=new RenderPhaseEvent("block-lights")){
+            try(var phase=RenderPhaseEvent.start("block-lights")){
                 var packed=(disabled?new BlockLightIndex():index).pack();
                 lightData=List.of(new ResourceData(java.nio.ByteBuffer.wrap(packed.bytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN)));
                 lightRevision=index.revision();lightsDisabled=disabled;
-                phase.payloadBytes=packed.bytes().length;phase.selectedLights=packed.sources();phase.indexedLights=index.sourceCount();
+                if(phase!=null){
+                    phase.payloadBytes=packed.bytes().length;phase.selectedLights=packed.sources();phase.indexedLights=index.sourceCount();
+                }
             }
         }
         return lightData.getFirst();
