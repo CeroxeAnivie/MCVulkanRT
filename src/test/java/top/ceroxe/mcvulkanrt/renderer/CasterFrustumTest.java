@@ -23,6 +23,14 @@ class CasterFrustumTest {
         assertFalse(f.mayCast(box(500,0,-5),new ShadowCasterVolume.Direction(0,1,0,true),OFF));
         assertTrue(f.mayCast(new double[]{Double.NaN,0,0,1,1,1},OFF,OFF));
     }
+    @Test void cameraTurnChangesOnlyCasterEligibilityForTheSameWorldBounds(){
+        var projection=new Matrix4f().setPerspective((float)Math.toRadians(65),1,1000,.05f,true);
+        var front=new CasterFrustum(CameraFrame.create(1,1000,1000,projection,new Matrix4f(),0,0,0));
+        var back=new CasterFrustum(CameraFrame.create(2,1000,1000,projection,new Matrix4f().rotationY((float)Math.PI),0,0,0));
+        var bounds=box(0,0,-50);var unchanged=bounds.clone();
+        assertTrue(front.mayCast(bounds,OFF,OFF));assertFalse(back.mayCast(bounds,OFF,OFF));
+        assertTrue(front.mayCast(bounds,OFF,OFF));assertArrayEquals(unchanged,bounds);
+    }
     @Test void everyRandomCasterOnAVisibleReceiversLightRaySurvives(){
         var f=frustum();var random=new Random(20261108);
         for(int i=0;i<20000;i++){double z=-1-random.nextDouble()*500,x=(random.nextDouble()-.5)*-z*.5,y=(random.nextDouble()-.5)*-z*.5;

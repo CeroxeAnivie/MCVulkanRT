@@ -51,10 +51,16 @@ public final class TerrainBridge {
         default void resetWorld() { close(); }
         default void prepare(TerrainFrame terrain,CameraFrame camera) {}
         boolean render(TerrainFrame terrain, CameraFrame camera);
+        default void commitDisplay() {}
         default void shutdown(){close();}
         @Override void close();
     }
     private TerrainBridge() {}
+    public static boolean allowDisplay(){
+        if(sink==null)return true;
+        try{sink.commitDisplay();return true;}
+        catch(RuntimeException|LinkageError failure){stopFailedSink("display-commit",failure);return false;}
+    }
     public static void install(Sink value) { close(); sink = value; }
     public static void projection(Matrix4fc value) { finalProjection = new Matrix4f(value); projectionSequence++; }
     public static void lighting(LevelRenderState state) {

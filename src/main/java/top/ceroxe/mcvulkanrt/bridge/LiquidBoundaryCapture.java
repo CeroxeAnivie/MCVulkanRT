@@ -15,7 +15,7 @@ public final class LiquidBoundaryCapture {
     public static FluidCapture fluid(){return FLUID.get();}
     private float[] data=new float[LiquidMesh.STRIDE_FLOATS*24];
     private int size;
-    private boolean hasEmissive;
+    private boolean hasEmissive,hasRefractive;
     private LiquidBoundaryCapture(){}
     public static void begin(){
         var c=CURRENT.get();
@@ -24,12 +24,12 @@ public final class LiquidBoundaryCapture {
     public static LiquidMesh finish(){
         var c=CURRENT.get();
         if(c==null||c.size==0)return LiquidMesh.EMPTY;
-        var mesh=new LiquidMesh(Arrays.copyOf(c.data,c.size),c.hasEmissive);
+        var mesh=new LiquidMesh(Arrays.copyOf(c.data,c.size),c.hasEmissive,c.hasRefractive);
         c.reset();
         return mesh;
     }
     private void reset(){
-        size=0;hasEmissive=false;
+        size=0;hasEmissive=false;hasRefractive=false;
         if(data.length>MAX_RETAINED_FLOATS)CURRENT.remove();
     }
     public static void face(LiquidOptics.Profile p,float flowX,float flowZ,float blockY,float topInset,
@@ -38,6 +38,7 @@ public final class LiquidBoundaryCapture {
         if(p==null)return;
         var c=CURRENT.get();if(c==null){c=new LiquidBoundaryCapture();CURRENT.set(c);}
         c.hasEmissive|=p.emissive();
+        c.hasRefractive|=!p.emissive();
         int required=c.size+6*LiquidMesh.STRIDE_FLOATS;
         if(required>c.data.length)c.data=Arrays.copyOf(c.data,Math.max(required,c.data.length*2));
         float nx=(y1-y0)*(z2-z0)-(z1-z0)*(y2-y0),ny=(z1-z0)*(x2-x0)-(x1-x0)*(z2-z0),nz=(x1-x0)*(y2-y0)-(y1-y0)*(x2-x0);

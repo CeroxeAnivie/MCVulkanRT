@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ResidentTerrainPublicationTest {
     private static Field field(Class<?> type,String name)throws Exception{var f=type.getDeclaredField(name);f.setAccessible(true);return f;}
-    private static TerrainMesh mesh()throws Exception{
+    static TerrainMesh mesh()throws Exception{
         var c=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);c.setAccessible(true);
         var b=ByteBuffer.allocate(4*28).order(ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<4;i++)b.putFloat(i==1||i==2?1:0).putFloat(i>=2?1:0).putFloat(0).putInt(-1).putFloat(0).putFloat(0).putInt(0);

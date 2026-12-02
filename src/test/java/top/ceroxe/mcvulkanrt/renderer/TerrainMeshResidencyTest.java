@@ -90,4 +90,26 @@ class TerrainMeshResidencyTest {
         var next=pool.replace(null,channels().asset(11));assertNotSame(old,next);
         var fresh=flush(pool,2);assertEquals(1,fresh.upserts().meshes().size());assertFalse(fresh.removals().hasChanges());
     }
+    @Test void onlyAnExactPublishedDefinitionCanReturnWithoutUpload(){
+        var pool=new MeshConverter.Residency();var shape=channels();
+        var first=pool.replace(null,shape.asset(11));flush(pool,1);
+        pool.releaseDeparted(first);assertFalse(flush(pool,2).hasChanges());
+        var edited=shape.copy();edited.positions[0]=Math.nextUp(edited.positions[0]);
+        var different=pool.replace(null,edited.asset(12));assertNotSame(first,different);
+        assertEquals(1,flush(pool,3).upserts().meshes().size());
+        assertSame(first,pool.replace(null,shape.asset(13)));assertFalse(flush(pool,4).hasChanges());
+        pool.release(first);assertEquals(11,flush(pool,5).removals().meshIds().get(0));
+    }
+    @Test void departedDefinitionsRespectCountAndByteBudgets(){
+        // Each fixture consists of 188 bytes of authored channels and indices.
+        for(var pool:new MeshConverter.Residency[]{new MeshConverter.Residency(1,4096),new MeshConverter.Residency(8,220)}){
+            var first=pool.replace(null,channels().asset(11));var edited=channels();edited.colors[0]=0;
+            var second=pool.replace(null,edited.asset(12));flush(pool,1);
+            pool.releaseDeparted(first);pool.releaseDeparted(second);
+            var retired=flush(pool,2).removals().meshIds();assertEquals(1,retired.remaining());assertEquals(11,retired.get(0));
+            assertSame(second,pool.replace(null,edited.asset(13)));assertFalse(flush(pool,3).hasChanges());
+        }
+        var small=new MeshConverter.Residency(8,1);var tooLarge=small.replace(null,channels().asset(14));flush(small,1);
+        small.releaseDeparted(tooLarge);assertEquals(14,flush(small,2).removals().meshIds().get(0));
+    }
 }

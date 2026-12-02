@@ -215,9 +215,9 @@ class TerrainSceneReuseTest {
     @Test void sharedOpaqueLegacyMeshWithoutAtlasCentersReusesExportedMaterialOne() throws Exception {
         var positions=new float[]{0,0,0,1,0,0,1,1,0,0,1,0};
         var light=new int[]{128|(240<<16),128|(240<<16),128|(240<<16),128|(240<<16)};
-        var constructor=TerrainMesh.class.getDeclaredConstructor(float[].class,int[].class,int[].class,int.class,TerrainVertexFrames.Capture.class);
+        var constructor=TerrainMesh.class.getDeclaredConstructor(float[].class,int.class,int[].class,int[].class,int.class,TerrainVertexFrames.Capture.class);
         constructor.setAccessible(true);
-        var next=constructor.newInstance(positions,light,null,4,null);
+        var next=constructor.newInstance(positions,light[0],null,null,4,null);
         assertFalse(next.hasAtlasCenters());
         var asset=MeshAsset.adoptImmutableArrays(7,positions,new float[0],new float[0],
                 new float[]{128/240f,1,128/240f,1,128/240f,1,128/240f,1},new int[0],

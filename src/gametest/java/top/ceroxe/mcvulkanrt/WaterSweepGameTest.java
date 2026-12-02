@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Set;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.CameraType;
@@ -36,7 +37,9 @@ import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 /** Fixed viewpoints in a copy of the 1122 fixture save. */
 public final class WaterSweepGameTest {
     private static final int STILL_FRAMES = 12, MOVE_FRAMES = 64;
-    static final int FRAME_COUNT = 2 * STILL_FRAMES + MOVE_FRAMES;
+    private static final int SWEEP_FRAMES = 2 * STILL_FRAMES + MOVE_FRAMES;
+    private static final int STEADY_CYCLES = Integer.getInteger("mcvulkanrt.waterSweepSteadyTimingCycles", 0);
+    static final int FRAME_COUNT = Math.multiplyExact(SWEEP_FRAMES, Math.max(1, STEADY_CYCLES));
     private static final double X = -633.290256, Y = 56.22, START_Z = 235.5, END_Z = 243.5;
     private static final double POSE_TOLERANCE = .002;
     private static final boolean TIMING_ONLY = Boolean.getBoolean("mcvulkanrt.waterSweepTiming");
@@ -45,14 +48,18 @@ public final class WaterSweepGameTest {
     private static long sampledWaveTime;
     private static String activeRoute;
     private static WaterSweepCapture active;
+    private static WaterSweepResidency.StartBarrier visualStart;
 
     public record Pose(Vec3 position, float yaw, float pitch) {}
 
     private WaterSweepGameTest() {}
 
     static void run(ClientGameTestContext context, String route) {
+        if (STEADY_CYCLES < 0 || STEADY_CYCLES > 32 || (STEADY_CYCLES > 0 && !TIMING_ONLY)) {
+            throw new IllegalArgumentException("Steady timing requires timing-only capture and 1 to 32 sweeps");
+        }
         var start = pose(route, 0);
-        var end = pose(route, FRAME_COUNT - 1);
+        var end = pose(route, SWEEP_FRAMES - 1);
         try {
             context.runOnClient(client -> {
                 client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
@@ -87,6 +94,10 @@ public final class WaterSweepGameTest {
                         && hasLoadedChunk(client.level, BlockPos.containing(start.position))
                         && hasLoadedChunk(client.level, BlockPos.containing(end.position));
             }, Integer.getInteger("mcvulkanrt.waterSweepStartupTicks", 3600));
+            if (Boolean.getBoolean("mcvulkanrt.verifyTerrainSectionSnapshot")) {
+                context.runOnClient(client -> TerrainSectionSnapshotCheck.verify(client.level,
+                        SectionPos.of(BlockPos.containing(start.position)), SectionPos.of(BlockPos.containing(end.position))));
+            }
             if (!TIMING_ONLY && requiresBoundaryPhoton(route) && !DielectricSweepProbe.enabled()) {
                 throw new AssertionError("Set RTR_DIELECTRIC_PROBE_MOTION to verify the water boundary photon path");
             }
@@ -104,7 +115,21 @@ public final class WaterSweepGameTest {
                 MCVulkanRTClient.LOG.info("WATER_SWEEP_MODE enabled={} residentWaterMeshes={}", WaterMediumGeometry.ENABLED, waterMeshes);
                 return true;
             }, 2400);
-            if (!TIMING_ONLY && (route.equals("ocean-floor") || Boolean.getBoolean("mcvulkanrt.waterSweepStaticOccluders"))) {
+            if (!TIMING_ONLY && (route.equals("ocean-top") || route.equals("ocean-up"))) {
+                // Both routes cross the same two ocean columns. The top camera is above
+                // the water, so use the submerged path height, not its air section.
+                var barrier = new WaterSweepResidency.StartBarrier(
+                        SectionPos.asLong(BlockPos.containing(start.position.x, Y, start.position.z)),
+                        SectionPos.asLong(BlockPos.containing(end.position.x, Y, end.position.z)),
+                        WaterMediumGeometry.ENABLED, Integer.getInteger("mcvulkanrt.waterSweepMinimumOpticalSections", 0),
+                        System.getenv("MCVULKANRT_WATER_SWEEP_START_SHA256"));
+                context.runOnClient(client -> visualStart = barrier);
+                try {
+                    context.waitFor(client -> { requireNoFallback(); return barrier.ready(); }, 2400);
+                } finally {
+                    if (!barrier.ready()) MCVulkanRTClient.LOG.warn("WATER_SWEEP_START_WAIT route={} {}", route, barrier.status());
+                }
+            } else if (STEADY_CYCLES > 0 || (!TIMING_ONLY && (route.equals("ocean-floor") || Boolean.getBoolean("mcvulkanrt.waterSweepStaticOccluders")))) {
                 // A quiet compiler on one tick is not a fully published RT scene. Wait at the
                 // starting pose, then keep recording the actual residency throughout motion.
                 var scene = new WaterSweepResidency.Scene();
@@ -138,6 +163,7 @@ public final class WaterSweepGameTest {
             int width = Integer.getInteger("mcvulkanrt.benchmarkWidth", 960);
             int height = Integer.getInteger("mcvulkanrt.benchmarkHeight", 540);
             try (var capture = new WaterSweepCapture(output, route, width, height, TIMING_ONLY)) {
+                MCVulkanRTClient.LOG.info("WATER_SWEEP_TIMING_WINDOW_BEGIN utc={}", Instant.now());
                 context.runOnClient(client -> {
                     if (TIMING_ONLY) {
                         ComponentTiming.beginWindow(true, true);
@@ -148,19 +174,20 @@ public final class WaterSweepGameTest {
                 try {
                     context.waitFor(client -> { requireNoFallback(); return capture.frames() == FRAME_COUNT; }, 2400);
                 } finally {
+                    MCVulkanRTClient.LOG.info("WATER_SWEEP_TIMING_WINDOW_END utc={}", Instant.now());
                     context.runOnClient(client -> {
                         active = null;
                         DielectricSweepProbe.clear();
                     });
                 }
-                capture.verifyComplete(fixedPose() ? 0 : 1);
+                capture.verifyComplete(fixedPose() ? 0 : Math.max(1, STEADY_CYCLES));
             }
             MCVulkanRTClient.LOG.info("WATER_SWEEP_CAPTURE: route={}, frames={}, timingOnly={}, output={}",
                     route, FRAME_COUNT, TIMING_ONLY, output);
         } catch (IOException failure) {
             throw new UncheckedIOException(failure);
         } finally {
-            context.runOnClient(client -> activeRoute = null);
+            context.runOnClient(client -> { activeRoute = null; visualStart = null; });
             AcceptanceBenchmark.disconnectAcceptanceWorld(context);
         }
     }
@@ -360,6 +387,11 @@ public final class WaterSweepGameTest {
 
     private static Pose pose(String route, int frame) {
         if (fixedPose()) frame = FIXED_POSE_FRAME;
+        else if (STEADY_CYCLES > 0) {
+            // Reverse at the endpoint without teleporting or changing the per-frame camera speed.
+            int step = Math.min(frame, FRAME_COUNT - 1);
+            frame = (step / SWEEP_FRAMES & 1) == 0 ? step % SWEEP_FRAMES : SWEEP_FRAMES - 1 - step % SWEEP_FRAMES;
+        }
         double t = Math.clamp((frame - STILL_FRAMES) / (MOVE_FRAMES - 1.0), 0.0, 1.0);
         if (route.equals("ocean-shallows")) {
             return new Pose(new Vec3(-623.25, 61.8, Math.fma(1.6, t, 207.0)), -23, 54);
@@ -419,6 +451,22 @@ public final class WaterSweepGameTest {
 
     public static void captureWorld() {
         var capture = active;
+        if (visualStart != null) {
+            var client = Minecraft.getInstance();
+            var view = TerrainBridge.cameraFrame();
+            var start = cameraPose();
+            var camera = client.gameRenderer.mainCamera();
+            boolean atStart = view != null && TerrainBridge.worldPresented()
+                    && start.position.distanceToSqr(view.x(), view.y(), view.z()) <= POSE_TOLERANCE * POSE_TOLERANCE
+                    && Math.abs(camera.yRot() - start.yaw) < 1e-4 && Math.abs(camera.xRot() - start.pitch) < 1e-4;
+            visualStart.observe(TerrainBridge.snapshot(), view, atStart, client.levelRenderer.hasRenderedAllSections(),
+                    AcceptanceBenchmark.missingViewChunks(client));
+            if (capture == null) return;
+            if (!visualStart.ready()) throw new AssertionError("Water sweep lost start residency before frame 0 on "
+                    + activeRoute + ": " + visualStart.status());
+            MCVulkanRTClient.LOG.info("WATER_SWEEP_START_READY route={} cameraSequence={} {}", activeRoute, view.sequence, visualStart.status());
+            visualStart = null;
+        }
         if (capture == null || capture.frames() == FRAME_COUNT) return;
         requireNoFallback();
         var client = Minecraft.getInstance();

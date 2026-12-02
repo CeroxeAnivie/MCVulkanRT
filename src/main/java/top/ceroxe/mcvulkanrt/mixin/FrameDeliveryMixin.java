@@ -51,6 +51,7 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "present", at = @At("HEAD"), cancellable = true)
     private void deliverFinalColor(CallbackInfo ci) {
+        if(!top.ceroxe.mcvulkanrt.bridge.TerrainBridge.allowDisplay()){ci.cancel();return;}
         if (!FrameDeliveryProbe.FG_REQUESTED) return;
         GlTextureView color = mcvulkanrt$color;
         if (color == null) return;

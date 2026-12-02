@@ -24,6 +24,7 @@ public final class TerrainMesh {
     private int[] opaqueColors;
     private final int[] indices;
     private final int vertexStride;
+    private final long uniformPackedLight;
     private final TerrainVertexFrames frames;
     /** Negative filter only: matching values always require an exact comparison. */
     public final int shadowFingerprint;
@@ -53,6 +54,8 @@ public final class TerrainMesh {
         var data = ByteBuffer.wrap(vertices).order(ByteOrder.LITTLE_ENDIAN);
         frames = normals == null ? TerrainVertexFrames.EMPTY : normals.finishTerrain(data, vertexCount, indices == null, vertexStride);
         int fingerprint=vertexCount;
+        int firstLight = vertexCount == 0 ? 0 : data.getInt(vertexStride - 4);
+        int lightDifferences = 0;
         float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0;
         float x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
         for (int i = 0; i < vertexCount; i++) {
@@ -64,17 +67,20 @@ public final class TerrainMesh {
             // Hash the exported value: custom lightmap inputs above 240 clamp
             // identically and must still reach the exact comparison.
             int light=data.getInt(p+vertexStride-4);
+            lightDifferences |= light ^ firstLight;
             fingerprint=31*fingerprint+Float.floatToRawIntBits(Math.clamp((light&65535)/240f,0f,1f));
             fingerprint=31*fingerprint+Float.floatToRawIntBits(Math.clamp((light>>>16)/240f,0f,1f));
             x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z);
             x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
         }
         shadowFingerprint=fingerprint;
+        uniformPackedLight = vertexCount != 0 && lightDifferences == 0 ? Integer.toUnsignedLong(firstLight) : -1L;
         minX = x0; minY = y0; minZ = z0; maxX = x1; maxY = y1; maxZ = z1;
     }
 
-    private TerrainMesh(float[] positions,int[] light,int[] indices,int count,TerrainVertexFrames.Capture normals){
+    private TerrainMesh(float[] positions,int firstLight,int[] light,int[] indices,int count,TerrainVertexFrames.Capture normals){
         this.vertices=null;this.sharedPositions=positions;this.packedLight=light;this.indices=indices;
+        uniformPackedLight = light==null && count!=0 ? Integer.toUnsignedLong(firstLight) : -1L;
         vertexStride=16;vertexCount=count;layer=net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID;cutout=false;
         frames=normals==null?TerrainVertexFrames.EMPTY:normals.finishTerrain(positions,count,indices==null);
         int fingerprint=count;
@@ -84,7 +90,7 @@ public final class TerrainMesh {
             fingerprint=31*fingerprint+Float.floatToRawIntBits(x);
             fingerprint=31*fingerprint+Float.floatToRawIntBits(y);
             fingerprint=31*fingerprint+Float.floatToRawIntBits(z);
-            int value=light[vertex];
+            int value=light==null?firstLight:light[vertex];
             fingerprint=31*fingerprint+Float.floatToRawIntBits(Math.clamp((value&65535)/240f,0f,1f));
             fingerprint=31*fingerprint+Float.floatToRawIntBits(Math.clamp((value>>>16)/240f,0f,1f));
             x0=Math.min(x0,x);y0=Math.min(y0,y);z0=Math.min(z0,z);
@@ -102,20 +108,37 @@ public final class TerrainMesh {
     public boolean hasOpaqueColors(){return opaqueColors!=null;}
     public int opaqueColor(int vertex){return opaqueColors[vertex];}
     public FloatBuffer shadowPositions(){return FloatBuffer.wrap(sharedPositions).asReadOnlyBuffer();}
-    public float shadowLight(int vertex,int axis){return Math.clamp(((packedLight[vertex]>>>(axis*16))&65535)/240f,0f,1f);}
+    private int opaqueLight(int vertex){return packedLight==null?(int)uniformPackedLight:packedLight[vertex];}
+    public float shadowLight(int vertex,int axis){return Math.clamp(((opaqueLight(vertex)>>>(axis*16))&65535)/240f,0f,1f);}
     public boolean sameOpaqueVertices(TerrainMesh other){
-        return sharedPositions!=null&&other.sharedPositions!=null&&Arrays.equals(packedLight,other.packedLight)
+        return sharedPositions!=null&&other.sharedPositions!=null&&uniformPackedLight==other.uniformPackedLight&&Arrays.equals(packedLight,other.packedLight)
                 &&MemorySegment.ofArray(sharedPositions).mismatch(MemorySegment.ofArray(other.sharedPositions))==-1
                 &&Arrays.equals(atlasCenters,other.atlasCenters)
                 &&Arrays.equals(opaqueAtlasUv,other.opaqueAtlasUv)&&Arrays.equals(opaqueColors,other.opaqueColors);
+    }
+    /** Equal immutable compiler inputs imply equal exported channels within one atlas generation. */
+    public boolean sameCapturedInputs(TerrainMesh other){
+        return other!=null&&layer==other.layer&&vertexCount==other.vertexCount&&vertexStride==other.vertexStride
+                &&shadowFingerprint==other.shadowFingerprint&&sameSurfaceFlags(other)
+                &&(roughness==null?other.roughness==null:roughness.same(other.roughness))
+                &&Arrays.equals(indices,other.indices)&&Arrays.equals(vertices,other.vertices)
+                &&uniformPackedLight==other.uniformPackedLight&&Arrays.equals(packedLight,other.packedLight)&&Arrays.equals(opaqueColors,other.opaqueColors)
+                &&sameFloats(sharedPositions,other.sharedPositions)&&sameFloats(atlasCenters,other.atlasCenters)
+                &&sameFloats(opaqueAtlasUv,other.opaqueAtlasUv)&&frames.sameEncoding(other.frames);
+    }
+    static boolean sameFloats(float[] a,float[] b){
+        return a==b||(a!=null&&b!=null&&a.length==b.length&&MemorySegment.ofArray(a).mismatch(MemorySegment.ofArray(b))==-1);
     }
     public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials){
         return shadowAsset(residentId,exportedIndices,materials,new float[0]);
     }
     public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials,float[] uv){
+        return shadowAsset(residentId,exportedIndices,materials,uv,null);
+    }
+    public MeshAsset shadowAsset(long residentId,int[] exportedIndices,long[] materials,float[] uv,float[] uniformLight){
         if(sharedPositions==null)throw new IllegalStateException("Terrain positions are not canonical opaque storage");
-        float[] light=new float[vertexCount*2];
-        for(int vertex=0;vertex<vertexCount;vertex++){
+        float[] light=uniformLight==null?new float[vertexCount*2]:uniformLight;
+        if(uniformLight==null)for(int vertex=0;vertex<vertexCount;vertex++){
             light[vertex*2]=shadowLight(vertex,0);light[vertex*2+1]=shadowLight(vertex,1);
         }
         return frames.adoptMesh(residentId,sharedPositions,uv,light,opaqueColors==null?new int[0]:opaqueColors,
@@ -150,7 +173,8 @@ public final class TerrainMesh {
         int[] opaqueColors=null;
         byte[] vertices=stride==28?new byte[Math.multiplyExact(count,stride)]:null;
         float[] positions=stride==16?new float[Math.multiplyExact(count,3)]:null;
-        int[] light=stride==16?new int[count]:null;
+        int firstLight=positions!=null&&count>0?source.getInt(sourcePosition+24):0;
+        int[] light=null;
         if(atlasCenters!=null)for(int quad=0;quad<count/4;quad++){
             float u=0,v=0;
             for(int corner=0;corner<4;corner++){
@@ -158,6 +182,13 @@ public final class TerrainMesh {
                 float s=source.getFloat(offset),t=source.getFloat(offset+4);
                 u+=s;v+=t;
                 int vertex=quad*4+corner;
+                int position=vertex*3;
+                positions[position]=source.getFloat(offset-16);positions[position+1]=source.getFloat(offset-12);positions[position+2]=source.getFloat(offset-8);
+                int packed=source.getInt(offset+8);
+                if(light==null&&packed!=firstLight){
+                    light=new int[count];Arrays.fill(light,0,vertex,firstLight);
+                }
+                if(light!=null)light[vertex]=packed;
                 opaqueUv[vertex*2]=s;opaqueUv[vertex*2+1]=t;
                 int color=source.getInt(offset-4)|0xff000000;
                 if(opaqueColors==null&&color!=0xffffffff){
@@ -171,14 +202,6 @@ public final class TerrainMesh {
         var roughness=mesh instanceof TerrainRoughness.Mesh tagged?tagged.mcvulkanrt$takeRoughness():null;
         var opaqueRoughness=roughness!=null&&positions!=null?roughness.finish(source,count):null;
         if(vertices!=null)source.get(vertices);
-        else {
-            int base=source.position();
-            for(int vertex=0;vertex<count;vertex++){
-                int from=base+vertex*28,to=vertex*3;
-                positions[to]=source.getFloat(from);positions[to+1]=source.getFloat(from+4);positions[to+2]=source.getFloat(from+8);
-                light[vertex]=source.getInt(from+24);
-            }
-        }
         int[] indices = null;
         if (mesh.indexBuffer() != null) {
             boolean canonicalQuads = true;
@@ -196,7 +219,7 @@ public final class TerrainMesh {
             }
         }
         var normals=mesh instanceof TerrainVertexFrames.Mesh normal?normal.mcvulkanrt$takeNormals():null;
-        var captured=positions!=null?new TerrainMesh(positions,light,indices,count,normals)
+        var captured=positions!=null?new TerrainMesh(positions,firstLight,light,indices,count,normals)
                 :new TerrainMesh(vertices,indices,count,layer,normals,stride);
         captured.atlasCenters=atlasCenters;
         captured.opaqueAtlasUv=opaqueUv;
@@ -236,13 +259,15 @@ public final class TerrainMesh {
     public boolean sequentialQuads() { return indices == null; }
     public int vertexStride() { return vertexStride; }
     public int lightOffset() { return vertexStride - 4; }
+    /** Identical native block/sky light pair in the interleaved snapshot, or -1 if unavailable. */
+    public long uniformPackedLight() { return uniformPackedLight; }
     public ByteBuffer vertices() {
         if(vertices!=null)return ByteBuffer.wrap(vertices).asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
         // Compatibility view only. Production conversion/comparison consumes the
         // canonical channels above without rebuilding this interleaved copy.
         var copy=ByteBuffer.allocate(vertexCount*16).order(ByteOrder.LITTLE_ENDIAN);
         for(int vertex=0;vertex<vertexCount;vertex++)copy.putFloat(sharedPositions[vertex*3])
-                .putFloat(sharedPositions[vertex*3+1]).putFloat(sharedPositions[vertex*3+2]).putInt(packedLight[vertex]);
+                .putFloat(sharedPositions[vertex*3+1]).putFloat(sharedPositions[vertex*3+2]).putInt(opaqueLight(vertex));
         return copy.flip().asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
     }
     public TerrainFrame.Section section(int x, int y, int z, float visibility) {
@@ -261,5 +286,5 @@ public final class TerrainMesh {
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+packedLight.length)*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.length*4L) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
+    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+(packedLight==null?0L:packedLight.length))*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.length*4L) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
 }

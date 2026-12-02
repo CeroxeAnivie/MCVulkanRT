@@ -38,12 +38,17 @@ public final class PlayerShadowPolicy {
         boolean previous = submittingPlayer; submittingPlayer = suppressed(entity); return previous;
     }
     public static void restoreSubmit(boolean previous) { submittingPlayer = previous; }
-    public static void mark(Object node) { if (submittingPlayer) receiverOnly.add(node); }
+    public static void mark(Object node) {
+        if(submittingPlayer)receiverOnly.add(node);
+        FeatureCaptureSources.mark(node,top.ceroxe.mcvulkanrt.lighting.HeldItemLights.submittingOwner());
+    }
     public static boolean receiverOnly() { return capturingReceiver; }
     public static boolean capture(Object node) {
+        FeatureCaptureSources.begin(node);
         boolean previous = capturingReceiver; capturingReceiver = receiverOnly.contains(node); return previous;
     }
     public static void restoreCapture(boolean previous) {
+        FeatureCaptureSources.end();
         RigidFeatureCapture.finishReceiverOnly(); capturingReceiver = previous;
     }
 }

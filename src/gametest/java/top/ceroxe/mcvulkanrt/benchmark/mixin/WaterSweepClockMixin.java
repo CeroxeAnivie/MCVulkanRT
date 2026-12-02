@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.benchmark.mixin;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import top.ceroxe.mcvulkanrt.GlassSweepGameTest;
 import top.ceroxe.mcvulkanrt.WaterSweepGameTest;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 import top.ceroxe.rt.renderer.api.FrameClock;
@@ -12,5 +13,8 @@ import top.ceroxe.rt.renderer.api.FrameClock;
 abstract class WaterSweepClockMixin {
     @Redirect(method = "prepareFrame", at = @At(value = "INVOKE",
             target = "Ltop/ceroxe/rt/renderer/api/FrameClock;system()Ltop/ceroxe/rt/renderer/api/FrameClock;"))
-    private FrameClock sampleFixtureClock() { return WaterSweepGameTest.waveClock(); }
+    private FrameClock sampleFixtureClock() {
+        var glass = GlassSweepGameTest.forensicClock();
+        return glass == null ? WaterSweepGameTest.waveClock() : glass;
+    }
 }

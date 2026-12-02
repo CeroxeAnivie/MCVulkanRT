@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Descriptor,
     [Parameter(Mandatory=$true)][string]$LogPath,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$UnprofiledManual
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -26,6 +27,11 @@ if($launch.main -eq 'net.fabricmc.devlaunchinjector.Main'){
         throw "The prepared Fabric dev-launch config is missing or empty: $configPath"
     }
 }
+if($UnprofiledManual){
+    if($launch.vm -notcontains '-Dmcvulkanrt.visibleAcceptance=true'){throw 'Manual mode requires a visible acceptance descriptor'}
+    $diagnosticOption='^(-XX:StartFlightRecording(?:=|$)|-agent(?:path|lib):.*(?:profiler|jprofilerti|vtune)|-Dmcvulkanrt\.(?:manualAcceptanceOnly|nativeSlowFrame\w*|nativeSampleStride|componentTiming\w*|frameTrace\w*|cacheAudit)(?:=|$))'
+    $launch.vm=@($launch.vm | Where-Object {$_ -notmatch $diagnosticOption}) + '-Dmcvulkanrt.manualAcceptanceOnly=true'
+}
 if($CheckOnly){return}
 # Inherit the calling shell, applying only explicitly configured task overrides.
 foreach($key in @(Get-ChildItem Env: | Where-Object Name -like 'RTR_JVM_*' | Select-Object -ExpandProperty Name)){
@@ -33,6 +39,17 @@ foreach($key in @(Get-ChildItem Env: | Where-Object Name -like 'RTR_JVM_*' | Sel
 }
 foreach($item in $launch.environmentOverrides.PSObject.Properties){
     [Environment]::SetEnvironmentVariable($item.Name,[string]$item.Value,'Process')
+}
+if($UnprofiledManual){
+    # Clear research-only hooks in this child process, including inherited overrides.
+    foreach($name in @('RTR_DIELECTRIC_PROBE','RTR_RTXPT_GPU_TIMING','RTR_RTXPT_GPU_PROFILE')){
+        [Environment]::SetEnvironmentVariable($name,$null,'Process')
+    }
+    foreach($name in @('JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS')){
+        if([Environment]::GetEnvironmentVariable($name) -match '(?:^|\s|\x22)(-XX:StartFlightRecording|-agent(?:lib|path):\S*(?:profiler|jprofilerti|vtune)|-Dmcvulkanrt\.(?:componentTiming|frameTrace|nativeSlowFrames|cacheAudit)=true)'){
+            throw "Manual acceptance cannot start with a profiler enabled by $name. Remove the profiling option and retry."
+        }
+    }
 }
 $env:RTR_JVM_DLL=$launch.jvm
 $env:RTR_JVM_CLASSPATH=$launch.classpath -join [IO.Path]::PathSeparator

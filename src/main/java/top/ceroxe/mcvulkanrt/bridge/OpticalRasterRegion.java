@@ -6,6 +6,7 @@ import java.util.NoSuchElementException;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import top.ceroxe.mcvulkanrt.mixin.RenderSectionRegionAccess;
 
 /** Raster-only view over the same immutable chunk copies used by optical compilation. */
@@ -60,6 +61,12 @@ public final class OpticalRasterRegion extends RenderSectionRegion {
     @Override public BlockState getBlockState(BlockPos pos) {
         var state = original.getBlockState(pos);
         return fallback ? state : optics.rasterState(state);
+    }
+
+    @Override public FluidState getFluidState(BlockPos pos) {
+        // Waterlogging belongs to the unfiltered block state, including on the optical fallback pass.
+        if (original instanceof TerrainSectionSnapshot snapshot) return snapshot.getFluidState(pos);
+        return super.getFluidState(pos);
     }
 
     public BlockState compileState(BlockPos pos, BlockState state) {

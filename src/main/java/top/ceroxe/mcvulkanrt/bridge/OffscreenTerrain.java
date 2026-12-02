@@ -62,6 +62,7 @@ public final class OffscreenTerrain {
     private static TerrainFrame.SceneDelta residentDelta;
     private static final IdentityHashMap<Entry,Boolean> residentDirty=new IdentityHashMap<>();
     private static final ResidentSections residentNodes=new ResidentSections();
+    private static final ViewAreaDepartures departures=new ViewAreaDepartures();
     private static final Long2ObjectOpenHashMap<TerrainFrame.OpticalSection> opticalNodes=new Long2ObjectOpenHashMap<>();
     private static TerrainFrame.OpticalSections residentOptics=TerrainFrame.OpticalSections.EMPTY;
     private static java.util.Map<TerrainFrame.Location,TerrainFrame.Section> previousFades=java.util.Map.of();
@@ -79,8 +80,11 @@ public final class OffscreenTerrain {
     private OffscreenTerrain() {}
 
     public static void own(RotatingSectionStorage<RenderSection> sections) {
+        own(sections,Minecraft.getInstance().level);
+    }
+    static void own(RotatingSectionStorage<RenderSection> sections,ClientLevel level) {
         owner=null;clear();
-        ownerLevel=Minecraft.getInstance().level;
+        ownerLevel=level;
         // One initial enumeration per native ViewArea, not once per frame.
         sections.forEach(section->{var entry=new Entry(section);slots.put(section,entry);refresh(entry);});
         owner=sections;revision++;
@@ -93,6 +97,21 @@ public final class OffscreenTerrain {
     }
     /** Can be called by native upload workers; all indexing still happens on the render thread. */
     public static void changed(RenderSection section) { if(owner!=null)dirty.add(section); }
+    // ViewArea repositions on the render thread. Inspect the old mesh BEFORE vanilla resets it.
+    public static void moving(RenderSection section,long next){
+        if(owner==null)return;
+        var entry=slots.get(section);
+        if(entry==null||entry.publishedChunk==null||residentDirty.containsKey(entry)||entry.node==next
+                ||entry.node!=section.getSectionNode()||entry.mesh!=section.getSectionMesh())return;
+        departures.moving(entry.node,entry.publishedChunk.get(),loadedChunk(entry.node));
+    }
+    private static ChunkAccess loadedChunk(long node){
+        return ownerLevel==null?null:ownerLevel.getChunk(SectionPos.x(node),SectionPos.z(node),ChunkStatus.FULL,false);
+    }
+    private static ViewAreaDepartures.Slot slotState(long node){
+        var entry=nodes.get(node);
+        return entry==null?ViewAreaDepartures.Slot.ABSENT:entry.incomplete?ViewAreaDepartures.Slot.INCOMPLETE:ViewAreaDepartures.Slot.COMPLETE;
+    }
     /** ViewArea slot rotation is spatial motion, not a change of camera yaw/pitch. */
     public static void moved(RenderSection section) {
         if(owner!=null)lastStorageMoveNanos=System.nanoTime();
@@ -103,7 +122,7 @@ public final class OffscreenTerrain {
     }
     /** Native dirty events wake only their slot; no separate compile task or dirty-state ownership. */
     public static void sourceChanged(SectionUpdateTracker tracker,int x,int y,int z) {
-        if(owner!=null)sourceChanges.add(tracker,SectionPos.asLong(x,y,z));
+        if(owner!=null){long node=SectionPos.asLong(x,y,z);departures.invalidate(node);sourceChanges.add(tracker,node);}
     }
     public static void lighting(double sunX,double sunY,double sunZ,boolean daylight,
             double moonX,double moonY,double moonZ,boolean moonlight) {
@@ -113,6 +132,7 @@ public final class OffscreenTerrain {
     }
     private static void clear() {
         lastStorageMoveNanos=System.nanoTime();
+        departures.clear();
         residentOwner=new Object();residentRevision=0;residentDelta=null;residentDirty.clear();residentNodes.clear();
         opticalNodes.clear();residentOptics=TerrainFrame.OpticalSections.EMPTY;
         residentVisibleSections=List.of();previousFades=java.util.Map.of();
@@ -360,7 +380,8 @@ public final class OffscreenTerrain {
         long started=ComponentTiming.start();
         try{
             drain();
-            publishOpticalSections();
+            var rotations=departures.advance(OffscreenTerrain::loadedChunk,OffscreenTerrain::slotState);
+            publishOpticalSections(rotations);
             var changed=new java.util.LinkedHashMap<TerrainFrame.Location,TerrainFrame.Section>();
             var removed=new java.util.LinkedHashSet<TerrainFrame.Location>();
             for(var entry:residentDirty.keySet())for(var old:entry.residentPublished){
@@ -373,6 +394,8 @@ public final class OffscreenTerrain {
                     current.add(key);residentNodes.put(key,section);changed.put(key,section);removed.remove(key);
                 }
                 entry.residentPublished=List.copyOf(current);
+                var chunk=current.isEmpty()&&entry.optics.isEmpty()?null:loadedChunk(entry.node);
+                entry.publishedChunk=chunk==null?null:new java.lang.ref.WeakReference<>(chunk);
             }
             residentDirty.clear();
             java.util.Map<TerrainFrame.Location,TerrainFrame.Section> fades=null;
@@ -393,7 +416,7 @@ public final class OffscreenTerrain {
             previousFades=fades;
             if(!changed.isEmpty()||!removed.isEmpty()||residentDelta==null){
                 long before=residentRevision++;
-                residentDelta=new TerrainFrame.SceneDelta(residentOwner,residentRevision,before,List.copyOf(changed.values()),List.copyOf(removed));
+                residentDelta=new TerrainFrame.SceneDelta(residentOwner,residentRevision,before,List.copyOf(changed.values()),List.copyOf(removed),rotations);
                 residentVisibleSections=residentNodes.snapshot();
             }
             selectionReady=false;receiverVolume=null;
@@ -402,7 +425,7 @@ public final class OffscreenTerrain {
             return residentVisibleSections;
         }finally{ComponentTiming.end("offscreen.residentPublication",started);}
     }
-    private static void publishOpticalSections(){
+    private static void publishOpticalSections(java.util.Map<Long,ViewAreaDepartures.Ticket> rotations){
         LongOpenHashSet removals=null;
         ArrayList<TerrainFrame.OpticalSection> upserts=null;
         for(var entry:residentDirty.keySet()){
@@ -424,7 +447,7 @@ public final class OffscreenTerrain {
         if(removals==null&&upserts==null)return;
         long previous=residentOptics.revision();
         residentOptics=new TerrainFrame.OpticalSections(residentOwner,previous+1,previous,List.copyOf(opticalNodes.values()),
-            upserts==null?List.of():upserts,removals==null?List.of():List.copyOf(removals));
+            upserts==null?List.of():upserts,removals==null?List.of():List.copyOf(removals),rotations);
     }
     public static void append(List<TerrainFrame.Section> target) {
         long start=ComponentTiming.start();
@@ -683,6 +706,7 @@ public final class OffscreenTerrain {
         final java.util.EnumMap<net.minecraft.client.renderer.chunk.ChunkSectionLayer,LayerLifetime> layerLifetimes=
                 new java.util.EnumMap<>(net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
         SectionMesh mesh;
+        java.lang.ref.WeakReference<ChunkAccess> publishedChunk;
         TerrainMesh[] meshes=NO_MESHES;
         List<OpticalMediumMesh> optics=List.of();
         TerrainFrame.OpticalSection publishedOptics;

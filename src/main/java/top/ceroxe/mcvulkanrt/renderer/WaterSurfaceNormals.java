@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
-import top.ceroxe.rt.renderer.api.MeshAsset;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
 /** Tangent-space slopes shared by the exposed faces of every water section. */
@@ -11,6 +12,8 @@ final class WaterSurfaceNormals {
     private static final int TEXELS = 64;
     // One repeat spans 16 blocks. The surface phase travels at 0.375 and 0.1875 blocks/s.
     static final float SCROLL_U = 3f / 128f, SCROLL_V = -3f / 256f;
+    record Channels(float[] normals, float[] tangents, float[] uv) {}
+    static final Channels EMPTY = new Channels(new float[0], new float[0], new float[0]);
 
     private WaterSurfaceNormals() {}
 
@@ -39,24 +42,25 @@ final class WaterSurfaceNormals {
 
     private static byte encode(double normal) { return (byte) Math.round((normal + 1) * 127.5); }
 
-    static void attach(MeshAsset.Builder mesh, float[] positions, int[] indices, int surfaceIndices,
+    static Channels channels(FloatBuffer positions, IntBuffer indices, int surfaceIndices,
                        int originX, int originZ) {
-        if (surfaceIndices == 0) return;
-        int count = positions.length / 3;
+        if (surfaceIndices == 0) return EMPTY;
+        int count = positions.limit() / 3;
         float[] normals = new float[count * 3], tangents = new float[count * 4], uv = new float[count * 2];
         int phaseX = Math.floorMod(originX, PERIOD_BLOCKS), phaseZ = Math.floorMod(originZ, PERIOD_BLOCKS);
         for (int i = 0; i < surfaceIndices; i += 3) {
-            int a = indices[i] * 3, b = indices[i + 1] * 3, c = indices[i + 2] * 3;
-            float bx = positions[b] - positions[a], by = positions[b + 1] - positions[a + 1], bz = positions[b + 2] - positions[a + 2];
-            float cx = positions[c] - positions[a], cy = positions[c + 1] - positions[a + 1], cz = positions[c + 2] - positions[a + 2];
+            int a = indices.get(i) * 3, b = indices.get(i + 1) * 3, c = indices.get(i + 2) * 3;
+            float ax = positions.get(a), ay = positions.get(a + 1), az = positions.get(a + 2);
+            float bx = positions.get(b) - ax, by = positions.get(b + 1) - ay, bz = positions.get(b + 2) - az;
+            float cx = positions.get(c) - ax, cy = positions.get(c + 1) - ay, cz = positions.get(c + 2) - az;
             float nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
             for (int j = i; j < i + 3; j++) {
-                int vertex = indices[j], p = vertex * 3;
+                int vertex = indices.get(j), p = vertex * 3;
                 normals[p] += nx; normals[p + 1] += ny; normals[p + 2] += nz;
                 tangents[vertex * 4] = 1;
                 tangents[vertex * 4 + 3] = -1;
-                uv[vertex * 2] = (phaseX + positions[p]) / PERIOD_BLOCKS;
-                uv[vertex * 2 + 1] = (phaseZ + positions[p + 2]) / PERIOD_BLOCKS;
+                uv[vertex * 2] = (phaseX + positions.get(p)) / PERIOD_BLOCKS;
+                uv[vertex * 2 + 1] = (phaseZ + positions.get(p + 2)) / PERIOD_BLOCKS;
             }
         }
         for (int v = 0; v < count; v++) {
@@ -66,6 +70,6 @@ final class WaterSurfaceNormals {
             float inverse = (float) (1 / Math.sqrt(x * x + y * y + z * z));
             normals[p] *= inverse; normals[p + 1] *= inverse; normals[p + 2] *= inverse;
         }
-        mesh.normals(normals).tangents(tangents).textureCoordinates(uv);
+        return new Channels(normals, tangents, uv);
     }
 }

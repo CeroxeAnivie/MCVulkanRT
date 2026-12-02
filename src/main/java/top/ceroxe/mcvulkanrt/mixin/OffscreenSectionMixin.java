@@ -14,6 +14,8 @@ import top.ceroxe.mcvulkanrt.bridge.OffscreenTerrain;
 abstract class OffscreenSectionMixin {
     @Inject(method="setSectionMesh",at=@At("RETURN"))
     private void uploaded(SectionMesh mesh,CallbackInfoReturnable<SectionMesh> cir){OffscreenTerrain.changed((RenderSection)(Object)this);}
+    @Inject(method="setSectionNode",at=@At("HEAD"))
+    private void moving(long section,CallbackInfo ci){OffscreenTerrain.moving((RenderSection)(Object)this,section);}
     @Inject(method="setSectionNode",at=@At("RETURN"))
     private void moved(long section,CallbackInfo ci){OffscreenTerrain.moved((RenderSection)(Object)this);}
     @Inject(method="reset",at=@At("RETURN"))

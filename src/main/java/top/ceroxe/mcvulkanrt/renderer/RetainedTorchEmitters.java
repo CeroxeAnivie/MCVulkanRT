@@ -33,8 +33,10 @@ final class RetainedTorchEmitters {
         }
     }
 
-    void remove(TerrainFrame.Location location) {
-        if (batches.remove(location) != null) dirty = true;
+    boolean remove(TerrainFrame.Location location) {
+        if (batches.remove(location) == null) return false;
+        dirty = true;
+        return true;
     }
 
     List<OpticalTriangleEmitter> snapshot(AtlasReader atlas) {

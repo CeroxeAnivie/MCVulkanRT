@@ -6,6 +6,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.benchmark.FrameProbe;
+import top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline;
 import top.ceroxe.mcvulkanrt.StartupWarmupGameTest;
 import top.ceroxe.mcvulkanrt.StartupWarmupGameTest.StartupLoop;
 
@@ -40,6 +41,13 @@ abstract class BenchmarkFrameMixin {
 
     @Inject(method = "renderFrame", at = @At("HEAD"))
     private void isolateGlassFromAmbientParticles(CallbackInfo ci) {
+        GlFrameTimeline.begin();
         top.ceroxe.mcvulkanrt.GlassSweepGameTest.clearParticlesBeforeRender();
     }
+    @Inject(method="renderFrame",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/CommandEncoder;submit()V"))
+    private void beforeSubmit(CallbackInfo ci){GlFrameTimeline.mark(GlFrameTimeline.Point.BEFORE_SUBMIT);}
+    @Inject(method="renderFrame",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/CommandEncoder;submit()V",shift=At.Shift.AFTER))
+    private void afterSubmit(CallbackInfo ci){GlFrameTimeline.mark(GlFrameTimeline.Point.AFTER_SUBMIT);}
+    @Inject(method="renderFrame",at=@At("RETURN"))
+    private void endTimeline(CallbackInfo ci){GlFrameTimeline.end();}
 }

@@ -7,48 +7,67 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 import top.ceroxe.mcvulkanrt.bridge.*;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.rt.renderer.api.*;
 
-/** Stable native caster identities. Share baked meshes; update only exact changed poses. */
+/** Current caster selection and motion provenance; mesh residency has its own bounded lifetime. */
 final class FeatureScene {
-    private static final long MESH_BASE=1L<<48,MATERIAL_BASE=1L<<44;
+    private static final long MATERIAL_BASE=1L<<44;
+    private static final int SHADOW_MASK=2;
+    private static final int MAX_PARKED_SLOTS=256;
+    private static final int PARKED_SLOT_FRAMES=12;
     private static final boolean AUDIT_REUSE=Boolean.getBoolean("mcvulkanrt.cacheAudit");
     private record FallbackKey(FeatureGeometry.Material material,int index){}
-    private record Selected(FeatureGeometry.Part part,AffineTransform transform){}
     private static final class Image {
         final Object texture,gpu;final long revision;int width=1,height=1;byte[] rgba;boolean ready;
         Image previousReady;
         Image(Object texture,Object gpu,long revision){this.texture=texture;this.gpu=gpu;this.revision=revision;}
         Image usable(){return ready?this:previousReady;}
     }
-    private record Material(long id,Image image){}
-    private static final class Geometry {
-        final long id,material;final FeatureVertices vertices;long used;int users;
-        Geometry(long id,long material,FeatureVertices vertices){this.id=id;this.material=material;this.vertices=vertices;}
+    private static final class Material {
+        final long id;
+        Image image;
+        long resolvedEpoch,imageBytes;
+        boolean usesAtlas;
+        Material(long id){this.id=id;}
     }
     private static final class Entry {
         final Object key;
-        Geometry mesh;AffineTransform transform;PrimitiveInstance primitive;long seen;
-        Entry(Object key,Geometry mesh){this.key=key;this.mesh=mesh;mesh.users++;}
+        ResidentFeatureGeometry.Mesh mesh;
+        AffineTransform transform, submittedTransform;
+        PrimitiveInstance primitive;
+        long seen;
+        Entry(Object key){this.key=key;}
     }
     private final Map<Object,Entry> entries=new HashMap<>();
     private final List<Entry> primitiveSlots=new ArrayList<>();
-    private final Map<Object,AffineTransform> submittedTransforms=new HashMap<>();
+    private final LinkedHashSet<Entry> parkedSlots=new LinkedHashSet<>();
+    private final List<Entry> submittedSlots=new ArrayList<>();
+    private final ArrayList<PrimitiveInstance> batchRows=new ArrayList<>();
     private FramePrimitiveBatch framePrimitives=FramePrimitiveBatch.empty();
-    private final IdentityHashMap<FeatureVertices,Map<Long,Geometry>> geometries=new IdentityHashMap<>();
+    private final ResidentFeatureGeometry residents;
+    private final int parkedSlotLimit;
     private final double[] localBounds=new double[6];
     private final double[] transformedBounds=new double[6];
     private final Map<Identifier,Image> images=new HashMap<>();
     private final Map<FeatureGeometry.Material,Material> materials=new HashMap<>();
-    private final List<Selected> selected=new ArrayList<>();
+    private final List<FeatureGeometry.Part> selected=new ArrayList<>();
+    private final List<AffineTransform> selectedPoses=new ArrayList<>();
     private final List<FeatureGeometry.Part> atlasParts=new ArrayList<>();
     Iterable<FeatureGeometry.Part> atlasParts(){return atlasParts;}
     private AtlasReader atlas;
-    private long nextMaterial,nextMesh,epoch,meshesUploaded,transformsUploaded,culled;
+    private long nextMaterial,epoch,transformsUploaded,culled;
     private CameraFrame auditCamera;
     private boolean auditSameCamera;
     private int auditPoseSamples;
     private static volatile int lastParts,lastCasters;
+    FeatureScene(){this(ResidentFeatureGeometry.Limits.configured(),MAX_PARKED_SLOTS);}
+    FeatureScene(ResidentFeatureGeometry.Limits limits,int parkedSlotLimit){
+        residents=new ResidentFeatureGeometry(limits);
+        this.parkedSlotLimit=parkedSlotLimit;
+    }
+    int residentMeshCount(){return residents.size();}
+    long residentBytes(){return residents.bytes();}
     public static int partCount(){return lastParts;}
     public static int shadowParts(){return lastCasters;}
     boolean poll(FeatureGeometry.Frame frame){return poll(frame,null);}
@@ -62,13 +81,22 @@ final class FeatureScene {
         var light=TerrainBridge.environment();
         var sun=new ShadowCasterVolume.Direction(-light.sunDirectionX(),-light.sunDirectionY(),-light.sunDirectionZ(),light.sunIntensity()>0);
         var moon=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.shadowMoon();
-        selected.clear();atlasParts.clear();
+        selected.clear();selectedPoses.clear();atlasParts.clear();
         if(!frame.complete())return false;
         Set<Identifier> seen=new HashSet<>();
+        AffineTransform sectionOrigin=null;
         for(var part:frame.parts()){
-            if((part.visibilityMask()&2)==0)continue;
+            if((part.visibilityMask()&SHADOW_MASK)==0)continue;
             var transform=part.transform();
-            if(part.identity()==null){float[] a=new float[12];transform.elements().get(a);a[3]+=frame.x();a[7]+=frame.y();a[11]+=frame.z();transform=new AffineTransform(a);}
+            if(part.identity()==null&&transform==AffineTransform.identity()){
+                if(sectionOrigin==null)sectionOrigin=new AffineTransform(1,0,0,frame.x(),0,1,0,frame.y(),0,0,1,frame.z());
+                transform=sectionOrigin;
+            }else if(part.identity()==null){
+                transform=new AffineTransform(
+                        transform.element(0),transform.element(1),transform.element(2),(float)(transform.element(3)+frame.x()),
+                        transform.element(4),transform.element(5),transform.element(6),(float)(transform.element(7)+frame.y()),
+                        transform.element(8),transform.element(9),transform.element(10),(float)(transform.element(11)+frame.z()));
+            }
             var box=transformedBounds;
             part.vertices().copyLocalBounds(localBounds);
             FeatureBounds.transform(localBounds,transform,box);
@@ -76,7 +104,7 @@ final class FeatureScene {
             if(!OffscreenTerrain.mayCast(box[0],box[1],box[2],box[3],box[4],box[5])){culled++;continue;}
             var key=part.material().texture();
             if(atlas!=null&&atlas.contains(key)){
-                atlasParts.add(part);selected.add(new Selected(part,transform));continue;
+                atlasParts.add(part);select(part,transform);continue;
             }
             var image=images.get(key);
             if(seen.add(key)){
@@ -92,13 +120,18 @@ final class FeatureScene {
                 }
             }
             // A fresh GPU-only texture can miss one or more frames. Defer just its casters.
-            if(image.usable()!=null)selected.add(new Selected(part,transform));
+            if(image.usable()!=null)select(part,transform);
             else top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.castersAwaitingAlpha",1);
         }
         // Keep outstanding reads even if the caster leaves the frustum before its fence signals.
+        for(var entry:materials.entrySet())if(residents.hasMaterial(entry.getValue().id))seen.add(entry.getKey().texture());
         images.entrySet().removeIf(entry->entry.getValue().ready&&!seen.contains(entry.getKey()));
         return true;
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.selectTextures",started);}
+    }
+    private void select(FeatureGeometry.Part part,AffineTransform pose){
+        selected.add(part);
+        selectedPoses.add(pose);
     }
     private void read(Identifier key,Image image){
         if(key==null){image.ready=true;return;}
@@ -121,73 +154,74 @@ final class FeatureScene {
         for(int y=0;y<height;y++)for(int x=0;x<width;x++){int c=image.getPixel(x,y),p=(y*width+x)*4;bytes[p]=(byte)(c>>>16);bytes[p+1]=(byte)(c>>>8);bytes[p+2]=(byte)c;bytes[p+3]=(byte)(c>>>24);}return bytes;
     }
     boolean synchronize(SceneTransaction.Builder transaction){
-        long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
+        long started=ComponentTiming.start();
         try {
-        boolean changed=false,batchChanged=false;int index=0;epoch++;Set<FeatureGeometry.Material> usedMaterials=new HashSet<>();
-        for(var selectedPart:selected){
-            var part=selectedPart.part;var source=part.material();usedMaterials.add(source);var cached=images.get(source.texture());
-            var image=cached==null?null:cached.usable();
-            boolean atlasTexture=atlas!=null&&atlas.contains(source.texture());
-            if(!atlasTexture&&(image==null||!image.ready))throw new IllegalStateException("Incomplete caster image");
-            var material=materials.get(source);
-            if(atlasTexture){
-                if(material==null){material=new Material(MATERIAL_BASE+nextMaterial++,null);materials.put(source,material);}
-            }else if(material==null||material.image!=image){
-                long id=material==null?MATERIAL_BASE+nextMaterial++:material.id;
-                var builder=MaterialAsset.builder(id).doubleSided(source.doubleSided()).blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f)
-                    .roughness(SurfaceRoughness.fallback(source.texture()));
-                if(image.rgba!=null){transaction.upsert(TextureAsset.builder(id,image.width,image.height).pixelsRgba8(image.rgba).colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).build());builder.baseColorTextureId(id);}
-                transaction.upsert(builder.build());material=new Material(id,image);materials.put(source,material);changed=true;
+        boolean changed=false,batchChanged=false;int index=0;epoch++;residents.begin(epoch);
+        FeatureGeometry.Material lastSource=null;
+        Material material=null;
+        int materialResolutions=0;
+        long stage=ComponentTiming.start();
+        for(int selectedIndex=0;selectedIndex<selected.size();selectedIndex++){
+            var part=selected.get(selectedIndex);var source=part.material();
+            if(source!=lastSource){
+                material=materials.get(source);
+                if(material==null){material=new Material(MATERIAL_BASE+nextMaterial++);materials.put(source,material);}
+                lastSource=source;
+            }
+            if(material.resolvedEpoch!=epoch){
+                material.usesAtlas=atlas!=null&&atlas.contains(source.texture());
+                var cached=images.get(source.texture());
+                var image=cached==null?null:cached.usable();
+                material.imageBytes=material.usesAtlas||image==null||image.rgba==null?0:2L*image.rgba.length;
+                material.resolvedEpoch=epoch;
+                materialResolutions++;
             }
             Object key=part.identity()==null?new FallbackKey(source,index++):part.identity();
-            var previous=entries.get(key);var vertices=part.vertices();
-            Geometry geometry=previous!=null&&previous.mesh.material==material.id&&previous.mesh.vertices==vertices?previous.mesh:null;
-            Map<Long,Geometry> variants=null;
-            if(geometry==null){variants=geometries.get(vertices);geometry=variants==null?null:variants.get(material.id);}
-            if(geometry==null&&previous!=null&&previous.mesh.material==material.id&&vertices.same(previous.mesh.vertices))geometry=previous.mesh;
-            if(geometry==null){
-                long id=MESH_BASE+nextMesh++;
-                if(previous!=null&&previous.mesh.material==material.id
-                        &&previous.mesh.users==1&&previous.mesh.used!=epoch){
-                    // A real deformation changes this one owner's mesh, not its
-                    // identity. Never overwrite a mesh already shared or selected.
-                    var oldVariants=geometries.get(previous.mesh.vertices);
-                    if(oldVariants!=null)oldVariants.remove(material.id,previous.mesh);
-                    id=previous.mesh.id;
-                    top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.featureMeshIdentitiesRetained",1);
-                }
-                geometry=new Geometry(id,material.id,vertices);
-                if(variants==null){variants=new HashMap<>();geometries.put(vertices,variants);}
-                variants.put(material.id,geometry);
-                transaction.upsert(atlasTexture?atlas.feature(vertices,source).asset(geometry.id):vertices.asset(geometry.id,material.id));meshesUploaded++;changed=true;
-            }
-            geometry.used=epoch;
-            var entry=previous;
-            if(entry==null){entry=new Entry(key,geometry);entries.put(key,entry);primitiveSlots.add(entry);batchChanged=true;}
-            else if(entry.mesh!=geometry){entry.mesh.users--;geometry.users++;entry.mesh=geometry;}
-            entry.transform=selectedPart.transform;entry.seen=epoch;
+            var entry=entries.get(key);
+            var active=entry==null?null:entry.mesh;
+            var previous=active!=null?active:residents.idleMesh(part.identity());
+            var vertices=part.vertices();
+            var geometry=residents.resolve(material.id,source,vertices,previous,material.usesAtlas);
+            residents.imageBytes(material.id,material.imageBytes);
+            if(entry==null){entry=new Entry(key);entries.put(key,entry);}
+            if(active==null){primitiveSlots.add(entry);batchChanged=true;}
+            else if(entry.seen!=epoch-1)parkedSlots.remove(entry);
+            if(active!=geometry){
+                if(active!=null)residents.release(active,null);
+                residents.retain(geometry);
+                entry.mesh=geometry;
+            }else residents.touch(geometry);
+            if(previous!=null&&previous!=geometry)residents.supersede(previous);
+            entry.transform=selectedPoses.get(selectedIndex);entry.seen=epoch;
         }
-        // The backend keys transient instances by dense slot. Fill holes from
-        // the tail so a disappearing caster does not renumber the live suffix.
-        int limit=primitiveSlots.size();int relocated=0;
-        for(int slot=0;slot<limit;){
-            var entry=primitiveSlots.get(slot);
-            if(entry.seen==epoch){slot++;continue;}
-            entries.remove(entry.key);entry.mesh.users--;batchChanged=true;
-            while(--limit>slot){
-                var tail=primitiveSlots.get(limit);
-                if(tail.seen==epoch){primitiveSlots.set(slot++,tail);relocated++;break;}
-                entries.remove(tail.key);tail.mesh.users--;
+        ComponentTiming.end("entity.sceneIdentityAndAssets",stage);
+        ComponentTiming.count("entity.materialResolutions",materialResolutions);
+        stage=ComponentTiming.start();
+        batchChanged|=retireMissingCasters();
+        if(residents.overBudget())ComponentTiming.count("entity.activeGeometryExceedsResidentBudget",1);
+        ComponentTiming.count("entity.residentMeshes",residents.size());
+        ComponentTiming.count("entity.residentBytes",residents.bytes());
+        for(var it=materials.entrySet().iterator();it.hasNext();){
+            var item=it.next();var retired=item.getValue();
+            if(residents.hasMaterial(retired.id)){
+                if(retired.resolvedEpoch==epoch)changed|=resolveMaterial(transaction,item.getKey(),retired);
+                continue;
             }
+            if(retired.image!=null){transaction.removeMaterial(retired.id);if(retired.image.rgba!=null)transaction.removeTexture(retired.id);}
+            if(retired.image!=null)changed=true;
+            it.remove();
         }
-        if(batchChanged)primitiveSlots.subList(limit,primitiveSlots.size()).clear();
-        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.casterSlotRelocations",relocated);
-        for(var outer=geometries.entrySet().iterator();outer.hasNext();){var entry=outer.next();for(var iterator=entry.getValue().values().iterator();iterator.hasNext();){var mesh=iterator.next();if(mesh.used==epoch)continue;transaction.removeMesh(mesh.id);iterator.remove();changed=true;}if(entry.getValue().isEmpty())outer.remove();}
-        for(var iterator=materials.entrySet().iterator();iterator.hasNext();){var entry=iterator.next();if(usedMaterials.contains(entry.getKey()))continue;if(entry.getValue().image!=null){transaction.removeMaterial(entry.getValue().id);if(entry.getValue().image.rgba!=null)transaction.removeTexture(entry.getValue().id);}iterator.remove();changed=true;}
+        changed|=residents.publish(transaction,atlas);
+        ComponentTiming.end("entity.sceneRetire",stage);
+        stage=ComponentTiming.start();
         for(var entry:primitiveSlots){
-            var previous=submittedTransforms.getOrDefault(entry.key,entry.transform);
             var primitive=entry.primitive;
+            boolean active=entry.seen==epoch;
+            int mask=active?SHADOW_MASK:0;
+            if(!active&&primitive!=null&&primitive.visibilityMask()==0)continue;
+            var previous=!active||entry.submittedTransform==null?entry.transform:entry.submittedTransform;
             if(primitive==null||primitive.meshAssetId()!=entry.mesh.id
+                    ||primitive.visibilityMask()!=mask
                     ||!primitive.transform().equals(entry.transform)||!primitive.previousTransform().equals(previous)){
                 if(AUDIT_REUSE&&top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED){
                     boolean meshChanged=primitive!=null&&primitive.meshAssetId()!=entry.mesh.id;
@@ -202,30 +236,105 @@ final class FeatureScene {
                         top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("FEATURE_PRIMITIVE_CHANGE: identity={}, meshChanged={}, currentTransformChanged={}, previousTransformChanged={}",
                                 entry.key,meshChanged,currentChanged,previousChanged);
                 }
-                primitive=PrimitiveInstance.builder(entry.mesh.id).visibilityMask(2)
+                primitive=PrimitiveInstance.builder(entry.mesh.id).visibilityMask(mask).castsShadow(active)
                         .transform(entry.transform).previousTransform(previous).build();
                 entry.primitive=primitive;transformsUploaded++;batchChanged=true;
             }
         }
+        ComponentTiming.end("entity.scenePoseRows",stage);
         if(AUDIT_REUSE&&top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED)
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.batch."+(batchChanged?"changed":"stable"),1);
         if(batchChanged){
-            var batch=FramePrimitiveBatch.builder();
-            for(var entry:primitiveSlots)batch.add(entry.primitive);
-            framePrimitives=batch.build();
+            stage=ComponentTiming.start();
+            batchRows.ensureCapacity(primitiveSlots.size());
+            try {
+                for(var entry:primitiveSlots)batchRows.add(entry.primitive);
+                framePrimitives=FramePrimitiveBatch.of(batchRows);
+            } finally {
+                batchRows.clear();
+                ComponentTiming.end("entity.sceneSnapshot",stage);
+            }
         }
         top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("scene.featureFramePrimitives",framePrimitives.size());
-        lastParts=entries.size();lastCasters=lastParts;return changed;
-        } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.sceneBuild",started);}
+        ComponentTiming.count("entity.parkedCasterSlots",parkedSlots.size());
+        lastParts=primitiveSlots.size()-parkedSlots.size();lastCasters=lastParts;return changed;
+        } finally {ComponentTiming.end("entity.sceneBuild",started);}
+    }
+    private boolean resolveMaterial(SceneTransaction.Builder transaction,FeatureGeometry.Material source,Material material){
+        material.usesAtlas=atlas!=null&&atlas.contains(source.texture());
+        if(material.usesAtlas)return false;
+        var cached=images.get(source.texture());
+        var image=cached==null?null:cached.usable();
+        if(image==null||!image.ready)throw new IllegalStateException("Incomplete caster image");
+        if(material.image==image)return false;
+        var builder=MaterialAsset.builder(material.id).doubleSided(source.doubleSided())
+                .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).roughness(SurfaceRoughness.fallback(source.texture()));
+        if(image.rgba!=null){
+            transaction.upsert(TextureAsset.builder(material.id,image.width,image.height).pixelsRgba8(image.rgba)
+                    .colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).build());
+            builder.baseColorTextureId(material.id);
+        }
+        transaction.upsert(builder.build());material.image=image;return true;
+    }
+    private boolean retireMissingCasters(){
+        boolean retired=false;
+        for(var entry:primitiveSlots){
+            if(entry.seen!=epoch-1)continue;
+            if(parkedSlotLimit!=0&&!(entry.key instanceof FallbackKey))parkedSlots.add(entry);
+            else{retireSlot(entry);retired=true;}
+        }
+        residents.trim();
+        // Masked slots still pin a mesh and cost a TLAS row. Expire them in
+        // omission order, including under pressure from mandatory live meshes.
+        while(!parkedSlots.isEmpty()){
+            var oldest=parkedSlots.getFirst();
+            boolean overBudget=residents.overBudget();
+            if(!overBudget&&parkedSlots.size()<=parkedSlotLimit&&epoch-oldest.seen<PARKED_SLOT_FRAMES)break;
+            parkedSlots.removeFirst();
+            retireSlot(oldest);retired=true;
+            if(overBudget)residents.trim();
+        }
+        residents.trim();
+        if(!retired)return false;
+        // Compact only actual evictions. Changing visibility leaves every ordinal intact.
+        int limit=primitiveSlots.size(),relocated=0;
+        for(int slot=0;slot<limit;){
+            if(primitiveSlots.get(slot).mesh!=null){slot++;continue;}
+            while(--limit>slot){
+                var tail=primitiveSlots.get(limit);
+                if(tail.mesh!=null){primitiveSlots.set(slot++,tail);relocated++;break;}
+            }
+        }
+        primitiveSlots.subList(limit,primitiveSlots.size()).clear();
+        ComponentTiming.count("entity.casterSlotRelocations",relocated);
+        return true;
+    }
+    private void retireSlot(Entry entry){
+        residents.release(entry.mesh,entry.key instanceof FallbackKey?null:entry.key);
+        entry.mesh=null;
+        entry.transform=null;
+        entry.primitive=null;
+        // A rejected omission must preserve the last rendered pose for re-entry.
+        if(entry.submittedTransform==null)entries.remove(entry.key);
     }
     FramePrimitiveBatch primitives(){return framePrimitives;}
     /** Advance motion provenance only for the exact batch that actually rendered. */
     void submitted(FramePrimitiveBatch batch){
         if(batch!=framePrimitives)throw new IllegalStateException("Submitted feature batch no longer current");
-        submittedTransforms.clear();
-        for(var entry:primitiveSlots)submittedTransforms.put(entry.key,entry.transform);
+        long stage=ComponentTiming.start();
+        for(var entry:submittedSlots){
+            if(entry.mesh==null)entries.remove(entry.key);
+            else if(entry.seen!=epoch)entry.submittedTransform=null;
+        }
+        submittedSlots.clear();
+        for(var entry:primitiveSlots){
+            if(entry.seen!=epoch)continue;
+            entry.submittedTransform=entry.transform;
+            submittedSlots.add(entry);
+        }
+        ComponentTiming.end("entity.sceneCommitPoses",stage);
     }
-    void resetAssets(){var current=List.copyOf(selected);var currentAtlas=List.copyOf(atlasParts);reset();selected.addAll(current);atlasParts.addAll(currentAtlas);}
-    void reset(){entries.clear();primitiveSlots.clear();submittedTransforms.clear();framePrimitives=FramePrimitiveBatch.empty();geometries.clear();materials.clear();selected.clear();atlasParts.clear();nextMesh=nextMaterial=epoch=0;lastParts=lastCasters=0;auditCamera=null;auditSameCamera=false;auditPoseSamples=0;}
-    void close(){top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("ENTITY_GEOMETRY_WORK: meshesUploaded={}, framePrimitiveRecordsBuilt={}, culled={}",meshesUploaded,transformsUploaded,culled);reset();images.clear();meshesUploaded=transformsUploaded=culled=0;}
+    void resetAssets(){entries.clear();primitiveSlots.clear();parkedSlots.clear();submittedSlots.clear();framePrimitives=FramePrimitiveBatch.empty();residents.clear();materials.clear();nextMaterial=epoch=0;lastParts=lastCasters=0;auditCamera=null;auditSameCamera=false;auditPoseSamples=0;}
+    void reset(){resetAssets();selected.clear();selectedPoses.clear();atlasParts.clear();images.clear();atlas=null;}
+    void close(){top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("ENTITY_GEOMETRY_WORK: meshesUploaded={}, framePrimitiveRecordsBuilt={}, culled={}",residents.takeUploadCount(),transformsUploaded,culled);reset();transformsUploaded=culled=0;}
 }

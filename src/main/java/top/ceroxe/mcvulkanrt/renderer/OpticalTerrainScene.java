@@ -15,6 +15,7 @@ import java.util.Set;
 import net.minecraft.core.SectionPos;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
+import top.ceroxe.mcvulkanrt.bridge.ViewAreaDepartures.Ticket;
 import top.ceroxe.rt.renderer.api.*;
 
 /** Incrementally publishes closed block-volume boundaries into the resident scene. */
@@ -22,6 +23,8 @@ final class OpticalTerrainScene {
     private static final long WATER_CONTINUATION_MATERIAL=(1L<<59)+1;
     private static final long MESH_BASE=1L<<56,INSTANCE_BASE=1L<<57,MATERIAL_BASE=1L<<58;
     private static final int SECTION_SIZE=16;
+    private static final float[] NO_LIGHTMAP = new float[0];
+    private static final int[] NO_VERTEX_COLORS = new int[0];
     private static final String WATER_BOUNDARY_DUMP_DIR=System.getProperty("mcvulkanrt.waterBoundaryDumpDir");
     private static final Set<Long> WATER_BOUNDARY_DUMP_SECTIONS=parseDumpSections(
             System.getProperty("mcvulkanrt.waterBoundaryDumpSections"));
@@ -32,10 +35,12 @@ final class OpticalTerrainScene {
         Node(long mesh,long instance){this.mesh=mesh;this.instance=instance;}
     }
     private final Map<Key,Node> nodes=new HashMap<>();
+    private final ParkedLeaves<Key,Node> parked=new ParkedLeaves<>(96,12L*1024*1024);
     private final Long2ObjectOpenHashMap<Map<String,Node>> profilesBySection=new Long2ObjectOpenHashMap<>();
     private final Map<String,Long> materialIds=new HashMap<>();
     private final Map<String,Medium> materials=new HashMap<>();
     private final Map<String,Integer> materialReferences=new HashMap<>();
+    private final Set<String> unusedMaterials=new HashSet<>();
     private final ArrayList<NativeLightingPublication.Instance> attributes=new ArrayList<>();
     private long nextMesh,nextInstance,nextMaterial,generation;
     private TerrainFrame.OpticalSections publication;
@@ -43,31 +48,35 @@ final class OpticalTerrainScene {
     boolean synchronize(TerrainFrame.OpticalSections update,SceneTransaction.Builder transaction,boolean reset){
         attributes.clear();
         if(reset)resetState();
-        if(update==publication)return false;
+        if(update==publication){
+            boolean changed=retireParked(false,transaction);
+            flushMaterials(transaction);return changed;
+        }
         boolean incremental=!reset&&publication!=null&&update.owner()==publication.owner()
                 &&update.previousRevision()==publication.revision();
         boolean changed=false;
         if(incremental){
-            for(long section:update.removals())changed|=removeSection(section,transaction);
-            for(var section:update.upserts())changed|=replaceSection(section,transaction);
+            for(long section:update.removals())changed|=removeSection(section,update.rotations().get(section),transaction);
+            for(var section:update.upserts())changed|=replaceSection(section,update.rotations().get(section.key()),transaction);
         }else{
             var keep=new HashSet<Key>();
             for(var section:update.resident())for(var mesh:section.media()){
-                var key=new Key(section.key(),mesh.profileId());keep.add(key);changed|=put(section,mesh,transaction);
+                var key=new Key(section.key(),mesh.profileId());keep.add(key);changed|=put(section,mesh,null,transaction);
             }
             for(var iterator=nodes.entrySet().iterator();iterator.hasNext();){
                 var entry=iterator.next();if(keep.contains(entry.getKey()))continue;
-                iterator.remove();release(entry.getKey(),entry.getValue(),transaction);changed=true;
+                iterator.remove();unindex(entry.getKey());release(entry.getKey(),entry.getValue(),transaction);changed=true;
             }
         }
-        publication=update;
+        changed|=retireParked(!incremental,transaction);
+        flushMaterials(transaction);publication=update;
         return changed;
     }
 
-    private boolean replaceSection(TerrainFrame.OpticalSection section,SceneTransaction.Builder transaction){
+    private boolean replaceSection(TerrainFrame.OpticalSection section,Ticket ticket,SceneTransaction.Builder transaction){
         var keep=new HashSet<String>();boolean changed=false;
         for(var mesh:section.media()){
-            keep.add(mesh.profileId());changed|=put(section,mesh,transaction);
+            keep.add(mesh.profileId());changed|=put(section,mesh,ticket,transaction);
         }
         var existing=profilesBySection.get(section.key());
         if(existing!=null)for(var profile:List.copyOf(existing.keySet()))if(!keep.contains(profile))
@@ -75,24 +84,39 @@ final class OpticalTerrainScene {
         return changed;
     }
 
-    private boolean put(TerrainFrame.OpticalSection section,OpticalMediumMesh source,SceneTransaction.Builder transaction){
+    private void index(Key key,Node node){
+        nodes.put(key,node);
+        profilesBySection.computeIfAbsent(key.section(),ignored->new HashMap<>()).put(key.profile(),node);
+    }
+
+    private boolean put(TerrainFrame.OpticalSection section,OpticalMediumMesh source,Ticket ticket,SceneTransaction.Builder transaction){
         var key=new Key(section.key(),source.profileId());var node=nodes.get(key);
+        boolean waking=false;
+        if(node==null&&(node=parked.wake(key,ticket))!=null){index(key,node);waking=true;}
+        boolean materialChanged=!source.medium().equals(materials.get(key.profile()));
         long material=material(source,transaction);boolean fresh=node==null;
         if(fresh)node=new Node(MESH_BASE+nextMesh++,INSTANCE_BASE+nextInstance++);
+        var lighting=new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0);
+        if(material==WaterSurfaceNormals.MATERIAL_ID)lighting=lighting.withNormalScroll(WaterSurfaceNormals.SCROLL_U,WaterSurfaceNormals.SCROLL_V);
+        if(waking&&source.sameBoundary(node.source)){
+            node.source=source;attributes.add(lighting);generation++;return materialChanged;
+        }
         node.source=source;
         var medium=source.medium();
-        var positions=source.positions();
-        dumpWaterBoundaryMesh(section,source,positions);
-        var indices=source.indices();
+        if(WATER_BOUNDARY_DUMP_DIR!=null)dumpWaterBoundaryMesh(section,source);
         long[] faceMaterials=materialIdsForTriangles(material,source.triangleCount());
-        if(source.profileId().equals("water"))source.assignContinuationMaterial(faceMaterials,WATER_CONTINUATION_MATERIAL);
-        var meshBuilder=MeshAsset.builder(node.mesh,positions,indices,faceMaterials);
-        if(source.profileId().equals("water"))
-            WaterSurfaceNormals.attach(meshBuilder,positions,indices,source.rasterIndexCount(),section.x(),section.z());
-        var mesh=meshBuilder.build();
+        var frames=WaterSurfaceNormals.EMPTY;
+        if(source.profileId().equals("water")){
+            source.assignContinuationMaterial(faceMaterials,WATER_CONTINUATION_MATERIAL);
+            frames=WaterSurfaceNormals.channels(source.positionView(),source.indexView(),source.rasterIndexCount(),section.x(),section.z());
+        }
+        var mesh=MeshAsset.adoptImmutableArrays(node.mesh,source.topology(),frames.normals(),frames.tangents(),
+                frames.uv(),NO_LIGHTMAP,NO_VERTEX_COLORS,faceMaterials);
         if(!mesh.isClosedManifold()){
             String dumpPath=System.getProperty("mcvulkanrt.invalidMediumDump");
             if(dumpPath!=null&&!dumpPath.isBlank())try{
+                var positions=source.positions();
+                var indices=source.indices();
                 var dump=new StringBuilder(mesh.vertexCount()*48+mesh.triangleCount()*24);
                 dump.append("o ").append(source.profileId()).append('_').append(section.x()).append('_')
                         .append(section.y()).append('_').append(section.z()).append('\n');
@@ -116,20 +140,19 @@ final class OpticalTerrainScene {
                 .visibilityMask(DIELECTRIC_BOUNDARY).castsShadow(false)
                 .mediumBoundary(MediumBoundary.surface(medium)).build());
         if(fresh){
-            nodes.put(key,node);
-            profilesBySection.computeIfAbsent(section.key(),ignored->new HashMap<>()).put(source.profileId(),node);
+            index(key,node);
             materialReferences.merge(source.profileId(),1,Integer::sum);
+            unusedMaterials.remove(source.profileId());
         }
-        var lighting=new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0);
-        if(material==WaterSurfaceNormals.MATERIAL_ID)lighting=lighting.withNormalScroll(WaterSurfaceNormals.SCROLL_U,WaterSurfaceNormals.SCROLL_V);
         attributes.add(lighting);
         generation++;
         return true;
     }
 
-    private static void dumpWaterBoundaryMesh(TerrainFrame.OpticalSection section,OpticalMediumMesh source,float[] positions){
-        if(WATER_BOUNDARY_DUMP_DIR==null||!source.profileId().equals("water"))return;
+    private static void dumpWaterBoundaryMesh(TerrainFrame.OpticalSection section,OpticalMediumMesh source){
+        if(!source.profileId().equals("water"))return;
         if(!WATER_BOUNDARY_DUMP_SECTIONS.isEmpty()&&!WATER_BOUNDARY_DUMP_SECTIONS.contains(section.key()))return;
+        var positions=source.positions();
         var output=new StringBuilder(positions.length*24+source.triangleCount()*32);
         output.append("# section-local water mesh, exported in world coordinates\n");
         output.append("# section ").append(section.x()).append(' ').append(section.y()).append(' ').append(section.z()).append('\n');
@@ -186,41 +209,63 @@ final class OpticalTerrainScene {
         var result=new long[triangles];java.util.Arrays.fill(result,material);return result;
     }
 
-    private boolean removeSection(long section,SceneTransaction.Builder transaction){
+    private boolean removeSection(long section,Ticket ticket,SceneTransaction.Builder transaction){
         var profiles=profilesBySection.get(section);
         if(profiles==null)return false;
         boolean changed=false;
-        for(var profile:List.copyOf(profiles.keySet()))changed|=remove(new Key(section,profile),transaction);
+        for(var profile:List.copyOf(profiles.keySet())){
+            var key=new Key(section,profile);var node=profiles.get(profile);
+            if(ticket!=null&&parked.park(key,node,ticket,node.source.parkedPayloadBytes())){
+                nodes.remove(key);unindex(key);generation++;
+                attributes.add(new NativeLightingPublication.Instance(node.instance,0,0,0,0,0,0,0));
+            }else changed|=remove(key,transaction);
+        }
         return changed;
     }
 
     private boolean remove(Key key,SceneTransaction.Builder transaction){
         var node=nodes.remove(key);if(node==null)return false;
-        release(key,node,transaction);return true;
+        unindex(key);release(key,node,transaction);return true;
     }
 
-    private void release(Key key,Node node,SceneTransaction.Builder transaction){
-        transaction.removeInstance(node.instance).removeMesh(node.mesh);
+    private void unindex(Key key){
         var sectionProfiles=profilesBySection.get(key.section());
         if(sectionProfiles!=null){
             sectionProfiles.remove(key.profile());
             if(sectionProfiles.isEmpty())profilesBySection.remove(key.section());
         }
-        int references=materialReferences.getOrDefault(key.profile(),0)-1;
-        if(references<=0){
-            materialReferences.remove(key.profile());
-            var material=materialIds.remove(key.profile());
-            materials.remove(key.profile());
-            if(material!=null)transaction.removeMaterial(material);
-            if(key.profile().equals("water"))transaction.removeMaterial(WaterSurfaceNormals.MATERIAL_ID)
+    }
+
+    private boolean retireParked(boolean all,SceneTransaction.Builder transaction){
+        return parked.retire(all,(key,node)->{
+            attributes.removeIf(attribute->attribute.id()==node.instance);
+            release(key,node,transaction);
+        });
+    }
+
+    private void release(Key key,Node node,SceneTransaction.Builder transaction){
+        transaction.removeInstance(node.instance).removeMesh(node.mesh);
+        if(materialReferences.merge(key.profile(),-1,Integer::sum)==0)unusedMaterials.add(key.profile());
+        generation++;
+    }
+
+    // A replacement may acquire the last water material again in the very same transaction.
+    private void flushMaterials(SceneTransaction.Builder transaction){
+        for(var profile:unusedMaterials){
+            materialReferences.remove(profile);materials.remove(profile);
+            transaction.removeMaterial(materialIds.remove(profile));
+            if(profile.equals("water"))transaction.removeMaterial(WaterSurfaceNormals.MATERIAL_ID)
                     .removeMaterial(WATER_CONTINUATION_MATERIAL)
                     .removeTexture(WaterSurfaceNormals.TEXTURE_ID);
-        }else materialReferences.put(key.profile(),references);
-        generation++;
+        }
+        unusedMaterials.clear();
     }
 
     List<NativeLightingPublication.Instance> attributes(){return List.copyOf(attributes);}
     long generation(){return generation;}
+    int parkedCount(){return parked.size();}
+    long parkedBytes(){return parked.bytes();}
+    boolean hasLeaves(){return !nodes.isEmpty()||parked.size()!=0;}
 
     List<Long> containingInstances(double x,double y,double z){
         int sx=(int)Math.floor(x/SECTION_SIZE),sy=(int)Math.floor(y/SECTION_SIZE),sz=(int)Math.floor(z/SECTION_SIZE);
@@ -243,7 +288,7 @@ final class OpticalTerrainScene {
     void reset(){resetState();generation=0;}
 
     private void resetState(){
-        nodes.clear();profilesBySection.clear();materialIds.clear();materials.clear();materialReferences.clear();
+        nodes.clear();parked.clear();profilesBySection.clear();materialIds.clear();materials.clear();materialReferences.clear();unusedMaterials.clear();
         attributes.clear();nextMesh=nextInstance=nextMaterial=0;publication=null;
     }
 }

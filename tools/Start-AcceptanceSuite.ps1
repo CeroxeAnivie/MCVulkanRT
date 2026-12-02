@@ -5,7 +5,7 @@ param(
     [Parameter(ParameterSetName='Descriptor')][switch]$ShowWindow,
     [Parameter(ParameterSetName='Descriptor')][switch]$CheckOnly,
     [Parameter(ParameterSetName='Descriptor')][ValidateRange(0,43200)][int]$TimeoutSeconds=600,
-    [Parameter(ParameterSetName='Descriptor')][ValidateRange(1,1024)][double]$MemoryLimitGB=10,
+    [Parameter(ParameterSetName='Descriptor')][ValidateRange(0,1024)][double]$MemoryLimitGB=0,
     [Parameter(Mandatory,ParameterSetName='Host')][string]$JvmHost,
     [Parameter(Mandatory,ParameterSetName='Host')][string]$RunDirectory,
     [Parameter(ParameterSetName='Host')][string]$RtxptRuntime
@@ -80,6 +80,17 @@ if(!$visible -and $manifest.suite -ne 'NativeTests'){
     $runtimeFlags=@($flags | Where-Object {$_.StartsWith($runtimePrefix,[StringComparison]::Ordinal)})
     $runtimeBin=if($runtimeFlags.Count){$runtimeFlags[-1].Substring($runtimePrefix.Length)}
     Assert-HiddenAcceptanceHost $launcher.host $runDirectory $runtimeBin
+}
+if($manifest.suite -eq 'WindowedManual'){
+    if(!$CheckOnly -and (Test-Path -LiteralPath $log)){throw 'This suite already ran; prepare a fresh suite to preserve its log'}
+    $manualArgs=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1'),'-Descriptor',$path,'-LogPath',$log,'-UnprofiledManual')
+    if($CheckOnly){
+        & (Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1') -Descriptor $path -LogPath $log -UnprofiledManual -CheckOnly
+        return
+    }
+    $pwsh=(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
+    & (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $manualArgs -WorkingDirectory $repo -MemoryLimitGB $MemoryLimitGB -ResultLogPath (Join-Path $directory 'process-result.json') -TimeoutSeconds $TimeoutSeconds
+    exit $LASTEXITCODE
 }
 if($CheckOnly){
     & (Join-Path $PSScriptRoot 'Invoke-PreparedRtxptClient.ps1') -Descriptor $path -LogPath $log -CheckOnly

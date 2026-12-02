@@ -175,7 +175,7 @@ class OpticalTerrainSceneTest {
                 new int[]{0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3});
     }
 
-    private static OpticalMediumMesh waterBox(int x) {
+    static OpticalMediumMesh waterBox(int x) {
         return new OpticalMediumMesh("water", WATER,
                 new float[]{x,0,0, x+1,0,0, x,0,1, x+1,0,1, x,1,0, x+1,1,0, x,1,1, x+1,1,1},
                 new int[]{0,4,5, 0,5,1, 2,3,7, 2,7,6, 0,2,6, 0,6,4,

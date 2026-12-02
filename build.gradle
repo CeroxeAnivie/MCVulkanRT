@@ -40,9 +40,9 @@ loom.runs.configureEach {
     if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
     if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
-        vmArg '-Xmx2304m'
+        vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
+        for (flag in ['combinedStress','combinedStress1122','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
         }
         if (project.hasProperty('experimentalWater')) {
@@ -51,7 +51,7 @@ loom.runs.configureEach {
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
-        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute','waterSweepMotion']) {
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {

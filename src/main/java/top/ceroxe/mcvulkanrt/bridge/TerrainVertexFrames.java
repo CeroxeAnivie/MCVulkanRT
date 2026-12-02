@@ -90,6 +90,10 @@ public final class TerrainVertexFrames {
         return Double.isFinite(area) && area != 0;
     }
     public boolean hasAuthoredNormals() { return normals != null || codes != null; }
+    boolean sameEncoding(TerrainVertexFrames other){
+        return this==other||(vertexCount==other.vertexCount&&Arrays.equals(codes,other.codes)
+                &&Arrays.equals(palette,other.palette)&&TerrainMesh.sameFloats(normals,other.normals));
+    }
     public long bytes() { return normals != null ? normals.length * 4L
             : codes == null ? 0 : codes.length + (long)palette.length * 4; }
     public float normal(int vertex, int axis) {

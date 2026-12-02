@@ -8,6 +8,7 @@ out/
 logs/
 hs_err_pid*.log
 replay_pid*.log
+/PresentMon-*.csv
 
 # Minecraft development runtime data; never part of the project or release.
 /data/

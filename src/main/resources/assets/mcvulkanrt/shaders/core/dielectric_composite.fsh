@@ -44,9 +44,8 @@ bool refinementSample(uvec2 pixel, uvec2 size, uvec2 viewport, out vec4 exactSam
     uint texelCount = size.x * size.y;
     if (!(pointer >= 1.0 && pointer <= float(texelCount))) return false;
 
-    uvec2 viewportStride = (viewport + size - 1u) / size;
-    uvec2 stride = viewportStride;
-    if (any(greaterThan(viewportStride, uvec2(4u)))) return false;
+    uvec2 stride = (viewport + size - 1u) / size;
+    if (any(greaterThan(stride, uvec2(4u)))) return false;
     uint metadataTexels = (texelCount + 3u) / 4u;
     uint jobStride = stride.x * stride.y;
     uint job = uint(pointer) - 1u;
@@ -76,6 +75,13 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
     ivec2 viewport = ivec2(Viewport.xy);
     if (all(equal(size, viewport)))
         return resolveRay(ivec2(pixelCenter), size, normal, plane, radiance);
+    // An admitted ray was traced at this fragment's own pixel center. Its
+    // terminal surface can differ from a neighbor even on the same entry plane.
+    vec4 exactSample;
+    if (Viewport.z > 0.0 && refinementSample(uvec2(pixelCenter), uvec2(size), uvec2(viewport), exactSample)) {
+        if (matchRay(exactSample, ivec2(pixelCenter), viewport, normal, plane, radiance)) return true;
+        if (waterSurface != 0 && exactSample.a < 0.0) return false;
+    }
     // Use the same four samples as bilinear filtering.
     // Match the raster plane first, then use the closest surviving ray to select
     // which side of a radiance discontinuity this fragment reconstructs.
@@ -90,16 +96,8 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
                        nearWeight.x * delta.y, delta.x * delta.y);
     ivec2 corner = base + nearCorner;
     vec3 center = vec3(0.0), horizontal = vec3(0.0), vertical = vec3(0.0), diagonal = vec3(0.0);
-    vec4 exactSample;
-    bool hasExact = Viewport.z > 0.0 && refinementSample(uvec2(pixelCenter), uvec2(size), uvec2(viewport), exactSample);
-    bool centerValid = hasExact && matchRay(exactSample, ivec2(pixelCenter), viewport, normal, plane, center);
-    // A validated full-resolution ray already represents this water fragment.
-    if (waterSurface != 0 && centerValid) {
-        radiance = center;
-        return true;
-    }
-    if (waterSurface != 0 && hasExact && exactSample.a < 0.0) return false;
-    if (!centerValid && all(greaterThanEqual(corner, ivec2(0))) && all(lessThan(corner, size))) {
+    bool centerValid = false;
+    if (all(greaterThanEqual(corner, ivec2(0))) && all(lessThan(corner, size))) {
         vec4 coarseSample = texelFetch(DielectricSampler, corner, 0);
         // A negative distance describes a straight receiver. A neighboring ray's
         // interface depth can match this plane even across the receiver silhouette.

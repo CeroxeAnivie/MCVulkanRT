@@ -162,6 +162,20 @@ class TorchEmitterPublicationTest {
         return RenderFrameRequest.builder(1, 16, 16, CameraState.lookAt(0, 0, 0, 0, 0, -1).build()).opticalTriangleEmitters(emitters).build();
     }
 
+    @Test void confirmedRotationRetiresTheEmittingMaterialAndItsExplicitFaces()throws Exception{
+        try(var atlas=new AtlasReader()){
+            stage(atlas,16,sprite(16,-1));var section=model(-1,true,false).section(0,0,0,1);
+            var owner=new Object();var scene=new RetainedTerrainScene();var initial=delta(1,owner,List.of(section),List.of(section),List.of());
+            AtlasTestAccess.selectTerrain(atlas,initial);scene.synchronize(initial,atlas,SceneTransaction.builder(1));
+            assertFalse(scene.opticalTriangleEmitters(atlas).isEmpty());
+            var rotation=new top.ceroxe.mcvulkanrt.bridge.ViewAreaRotationFixture().leave(0);
+            var leave=new TerrainFrame(2,true,List.of(),new TerrainFrame.SceneDelta(owner,2,1,List.of(),List.of(section.location()),rotation));
+            var mutation=SceneTransaction.builder(2);scene.synchronize(leave,atlas,mutation);
+            assertEquals(1,mutation.build().removals().instanceIds().remaining());assertTrue(scene.opticalTriangleEmitters(atlas).isEmpty());
+            assertEquals(0,scene.parkedCount());assertNull(scene.lightRange());
+        }
+    }
+
     private static TerrainFrame delta(long revision, Object owner, List<TerrainFrame.Section> all,
             List<TerrainFrame.Section> upserts, List<TerrainFrame.Location> removals) {
         return new TerrainFrame(revision, true, all, new TerrainFrame.SceneDelta(owner, revision, revision - 1, upserts, removals));
@@ -201,9 +215,9 @@ class TorchEmitterPublicationTest {
             int[] alpha = new int[count]; Arrays.fill(alpha, 255);
             return mesh(xyz, uv, alpha, translucent ? ChunkSectionLayer.TRANSLUCENT : ChunkSectionLayer.CUTOUT);
         }
-        var constructor = TerrainMesh.class.getDeclaredConstructor(float[].class, int[].class, int[].class, int.class, TerrainVertexFrames.Capture.class);
+        var constructor = TerrainMesh.class.getDeclaredConstructor(float[].class, int.class, int[].class, int[].class, int.class, TerrainVertexFrames.Capture.class);
         constructor.setAccessible(true);
-        var mesh = constructor.newInstance(xyz, new int[count], null, count, null);
+        var mesh = constructor.newInstance(xyz, 0, null, null, count, null);
         for (var name : List.of("atlasCenters", "opaqueAtlasUv")) {
             var field = TerrainMesh.class.getDeclaredField(name);
             field.setAccessible(true);

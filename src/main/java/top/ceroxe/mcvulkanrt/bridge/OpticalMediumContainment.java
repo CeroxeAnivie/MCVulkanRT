@@ -40,6 +40,10 @@ final class OpticalMediumContainment {
         }
     }
 
+    long indexBytes() {
+        return offsets == null ? 0 : ((long) offsets.length + candidates.length) * Integer.BYTES;
+    }
+
     boolean contains(float x, float y, float z) {
         if (!(x >= minX && x < maxX && y >= minY && y < maxY && z >= minZ && z < maxZ)) return false;
         int winding = 0;
