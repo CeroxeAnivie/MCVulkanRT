@@ -86,9 +86,10 @@ struct Streamline {
         sl::ReflexOptions reflex{};
         reflex.mode = sl::ReflexMode::eLowLatency;
         reflex.frameLimitUs = 0;
+        reflex.useMarkersToOptimize = false;
         check(feature<PFun_slReflexSetOptions>(sl::kFeatureReflex, "slReflexSetOptions")(reflex),
             "Configure the DLSS-G Reflex dependency");
-        std::fprintf(stderr, "Frame generation: DLSS-G initialized; Reflex compatibility enabled, DXGI frame pacing\n");
+        std::fprintf(stderr, "Frame generation: DLSS-G initialized with Reflex markers, application pacing disabled\n");
     }
     void setActive(bool enable) {
         if (active != enable) {
@@ -118,9 +119,7 @@ struct Streamline {
         token = nullptr;
         submitting = false;
     }
-    void prepare(bool enable, const float* values, UINT width, UINT height) {
-        const bool reset = !active;
-        setActive(enable);
+    void prepare(bool reset, const float* values, UINT width, UINT height) {
         if (!token) {
             // Loading screens can render outside Minecraft's input loop.
             ++frame;
@@ -128,7 +127,7 @@ struct Streamline {
             marker(sl::PCLMarker::eSimulationStart);
         }
         beginRender();
-        if (enable) {
+        if (active) {
             sl::Constants constants{};
             auto matrix = [&](sl::float4x4& output, unsigned offset) {
                 // JOML column-vector storage is Streamline's row-vector matrix in row-major order.

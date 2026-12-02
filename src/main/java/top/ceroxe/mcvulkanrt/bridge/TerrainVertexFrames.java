@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.nio.LongBuffer;
 import java.util.Arrays;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.rt.renderer.api.MeshAsset;
@@ -101,6 +103,12 @@ public final class TerrainVertexFrames {
                 : Capture.component(vertex < codes.length ? Byte.toUnsignedInt(codes[vertex]) : 0, palette, axis);
     }
     public MeshAsset adoptMesh(long id,float[] positions,float[] uv,float[] light,int[] colors,int[] indices,long[] materials) {
+        return adoptMesh(id,positions,uv,light,colors,IntBuffer.wrap(indices).asReadOnlyBuffer(),
+                LongBuffer.wrap(materials).asReadOnlyBuffer());
+    }
+
+    public MeshAsset adoptMesh(long id,float[] positions,float[] uv,float[] light,int[] colors,
+            IntBuffer indices,LongBuffer materials) {
         float[] exported = normals;
         // Compilation keeps the exact dictionary representation. Only a mesh
         // actually selected for RT needs its API-owned float channel once.
@@ -108,7 +116,7 @@ public final class TerrainVertexFrames {
             exported = new float[Math.multiplyExact(vertexCount,3)];
             for (int vertex=0;vertex<codes.length;vertex++) Capture.unpack(Byte.toUnsignedInt(codes[vertex]),palette,exported,vertex);
         }
-        return MeshAsset.adoptImmutableArrays(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,indices,materials);
+        return MeshAsset.adoptImmutableViews(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,indices,materials);
     }
     private static final float[] EMPTY_NORMALS = new float[0];
 

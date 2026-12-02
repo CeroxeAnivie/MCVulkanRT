@@ -2,32 +2,48 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.SplittableRandom;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
 /** Tangent-space slopes shared by the exposed faces of every water section. */
 final class WaterSurfaceNormals {
     static final long TEXTURE_ID = 1L << 59;
     static final long MATERIAL_ID = 1L << 59;
-    private static final int PERIOD_BLOCKS = 16;
-    private static final int TEXELS = 64;
-    // One repeat spans 16 blocks. The surface phase travels at 0.375 and 0.1875 blocks/s.
-    static final float SCROLL_U = 3f / 128f, SCROLL_V = -3f / 256f;
+    static final int PERIOD_BLOCKS = 128;
+    private static final int TEXELS = 256;
+    // Express motion in blocks/s so changing the tile size does not change the drift.
+    static final float SCROLL_U = .375f / PERIOD_BLOCKS, SCROLL_V = -.1875f / PERIOD_BLOCKS;
     record Channels(float[] normals, float[] tangents, float[] uv) {}
     static final Channels EMPTY = new Channels(new float[0], new float[0], new float[0]);
 
     private WaterSurfaceNormals() {}
 
     static TextureAsset texture() {
+        return NormalTile.TEXTURE;
+    }
+
+    private static final class NormalTile {
+        private static final TextureAsset TEXTURE = buildTexture();
+    }
+
+    private static TextureAsset buildTexture() {
+        var seed = new SplittableRandom(0x5741544552L);
+        // Independent gradient fields spread the slopes across directions. The finest
+        // cells still span almost seven texels, allowing smooth bilinear sampling.
+        GradientLayer[] layers = {
+                new GradientLayer(11, .105, seed),
+                new GradientLayer(23, .068, seed),
+                new GradientLayer(37, .036, seed)
+        };
+        double[] slope = new double[2];
         byte[] pixels = new byte[TEXELS * TEXELS * 4];
         for (int z = 0; z < TEXELS; z++) {
             for (int x = 0; x < TEXELS; x++) {
-                double u = (x + .5) * (2 * Math.PI / TEXELS);
-                double v = (z + .5) * (2 * Math.PI / TEXELS);
-                // Integer wave vectors tile exactly, including their derivatives at the seam.
-                double a = .048 * Math.cos(u + 2 * v);
-                double b = .022 * Math.cos(3 * u - v + .8);
-                double c = .009 * Math.cos(2 * u + 5 * v + 1.7);
-                double nx = -(a + 3 * b + 2 * c), nz = -(2 * a - b + 5 * c);
+                double u = (x + .5) / TEXELS, v = (z + .5) / TEXELS;
+                slope[0] = 0;
+                slope[1] = 0;
+                for (GradientLayer layer : layers) layer.addSlope(u, v, slope);
+                double nx = -slope[0], nz = -slope[1];
                 double inverse = 1 / Math.sqrt(1 + nx * nx + nz * nz);
                 int at = 4 * (z * TEXELS + x);
                 pixels[at] = encode(nx * inverse);
@@ -41,6 +57,55 @@ final class WaterSurfaceNormals {
     }
 
     private static byte encode(double normal) { return (byte) Math.round((normal + 1) * 127.5); }
+
+    private static final class GradientLayer {
+        private final int cells;
+        private final double strength;
+        private final double[] dx, dz;
+
+        private GradientLayer(int cells, double strength, SplittableRandom seed) {
+            this.cells = cells;
+            this.strength = strength;
+            dx = new double[cells * cells];
+            dz = new double[dx.length];
+            for (int i = 0; i < dx.length; i++) {
+                double angle = seed.nextDouble(2 * Math.PI);
+                dx[i] = Math.cos(angle);
+                dz[i] = Math.sin(angle);
+            }
+        }
+
+        // Differentiate a continuous height field instead of interpolating independent
+        // normals. Wrapping the gradient lattice also keeps the slope continuous at the tile edge.
+        private void addSlope(double u, double v, double[] slope) {
+            double x = u * cells, z = v * cells;
+            int ix = (int) x, iz = (int) z;
+            x -= ix;
+            z -= iz;
+            int nextX = (ix + 1) % cells, nextZ = (iz + 1) % cells;
+            int a = iz * cells + ix, b = iz * cells + nextX;
+            int c = nextZ * cells + ix, d = nextZ * cells + nextX;
+            double fa = dx[a] * x + dz[a] * z;
+            double fb = dx[b] * (x - 1) + dz[b] * z;
+            double fc = dx[c] * x + dz[c] * (z - 1);
+            double fd = dx[d] * (x - 1) + dz[d] * (z - 1);
+            double wx = fade(x), wz = fade(z);
+            double dwx = fadeDerivative(x), dwz = fadeDerivative(z);
+            slope[0] += strength * mix(mix(dx[a], dx[b], wx) + dwx * (fb - fa),
+                    mix(dx[c], dx[d], wx) + dwx * (fd - fc), wz);
+            slope[1] += strength * (mix(mix(dz[a], dz[b], wx), mix(dz[c], dz[d], wx), wz)
+                    + dwz * (mix(fc, fd, wx) - mix(fa, fb, wx)));
+        }
+
+        private static double mix(double a, double b, double weight) { return a + (b - a) * weight; }
+
+        private static double fade(double t) { return t * t * t * (t * (6 * t - 15) + 10); }
+
+        private static double fadeDerivative(double t) {
+            double edge = t * (t - 1);
+            return 30 * edge * edge;
+        }
+    }
 
     static Channels channels(FloatBuffer positions, IntBuffer indices, int surfaceIndices,
                        int originX, int originZ) {

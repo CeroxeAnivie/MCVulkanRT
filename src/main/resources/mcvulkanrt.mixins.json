@@ -10,6 +10,8 @@
     "PrecompiledVulkanShaderMixin",
     "CompiledTerrainMixin",
     "TerrainSelectionMixin",
+    "StagedVerticesAccess",
+    "WorldFeatureUploadMixin",
     "SectionDrawCommandMixin",
     "SectionUniformStorageMixin",
     "SectionUniformAccess",

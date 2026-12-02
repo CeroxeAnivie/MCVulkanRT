@@ -81,6 +81,36 @@ public final class OpticalMediumMesh {
     }
 
     static final class Builder {
+        // The compiler reuses a worker across sections. Keep scratch for ordinary
+        // boundaries and leave unusually large boundaries to a one-shot allocation.
+        private static final int MAX_RETAINED_CORNERS = 8192;
+        private static final ThreadLocal<TangencyScratch> TANGENCY_SCRATCH =
+                ThreadLocal.withInitial(() -> new TangencyScratch(256));
+
+        private static final class TangencyScratch {
+            final Long2IntOpenHashMap positionIds;
+            final int[] ids, fans, nextEdge, firstFan;
+
+            TangencyScratch(int capacity) {
+                positionIds = new Long2IntOpenHashMap(capacity);
+                positionIds.defaultReturnValue(-1);
+                ids = new int[capacity];
+                fans = new int[capacity];
+                nextEdge = new int[capacity];
+                firstFan = new int[capacity];
+            }
+        }
+
+        private static TangencyScratch tangencyScratch(int corners) {
+            if (corners > MAX_RETAINED_CORNERS) return new TangencyScratch(corners);
+            var scratch = TANGENCY_SCRATCH.get();
+            if (scratch.ids.length < corners) {
+                scratch = new TangencyScratch(Integer.highestOneBit(corners - 1) << 1);
+                TANGENCY_SCRATCH.set(scratch);
+            }
+            return scratch;
+        }
+
         private float[] positions = new float[96];
         private int[] indices = new int[48];
         private int[] owners = new int[8];
@@ -137,9 +167,10 @@ public final class OpticalMediumMesh {
             // edges, not through zero-area contacts, then nudge only separate vertex fans.
             int count = vertices;
             float[] points = positions;
-            var positionIds = new Long2IntOpenHashMap(count);
-            positionIds.defaultReturnValue(-1);
-            int[] ids = new int[count], fans = new int[count], nextEdge = new int[count];
+            var scratch = tangencyScratch(count);
+            var positionIds = scratch.positionIds;
+            positionIds.clear();
+            int[] ids = scratch.ids, fans = scratch.fans, nextEdge = scratch.nextEdge;
             for (int i = 0; i < count; i++) {
                 int p = i * 3;
                 long key = positionKey(points[p], points[p + 1], points[p + 2]);
@@ -182,8 +213,8 @@ public final class OpticalMediumMesh {
                     }
                 }
             }
-            int[] firstFan = new int[count];
-            Arrays.fill(firstFan, -1);
+            int[] firstFan = scratch.firstFan;
+            Arrays.fill(firstFan, 0, count, -1);
             for (int i = 0; i < count; i++) {
                 int root = root(fans, i), at = ids[i];
                 if (firstFan[at] == -1) firstFan[at] = root;

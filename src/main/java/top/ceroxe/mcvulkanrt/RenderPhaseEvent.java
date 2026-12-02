@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt;
 
 import jdk.jfr.Category;
 import jdk.jfr.Event;
+import jdk.jfr.EventType;
 import jdk.jfr.Label;
 import jdk.jfr.Name;
 import jdk.jfr.StackTrace;
@@ -14,6 +15,7 @@ import jdk.jfr.Threshold;
 @Threshold("1 ms")
 @StackTrace(false)
 public final class RenderPhaseEvent extends Event implements AutoCloseable {
+    private static final EventType TYPE = EventType.getEventType(RenderPhaseEvent.class);
     public String operation;
     public long payloadBytes;
     public int selectedLights, indexedLights;
@@ -21,6 +23,9 @@ public final class RenderPhaseEvent extends Event implements AutoCloseable {
     public boolean incrementalScene;
     public int inputSections, removedSections;
     public boolean sceneApplied;
-    public RenderPhaseEvent(String operation) { this.operation = operation; begin(); }
+    private RenderPhaseEvent(String operation) { this.operation = operation; begin(); }
+    public static RenderPhaseEvent start(String operation) {
+        return TYPE.isEnabled() ? new RenderPhaseEvent(operation) : null;
+    }
     @Override public void close() { end(); commit(); }
 }

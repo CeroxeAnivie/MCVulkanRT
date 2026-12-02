@@ -119,7 +119,7 @@ public final class ClientBlockLights {
             for (var chunk : chunks.values()) pending.addLast(new Scan(chunk));
         }
         if (pending.isEmpty()) return;
-        try (var phase = new RenderPhaseEvent("light-capture")) {
+        try (var phase = RenderPhaseEvent.start("light-capture")) {
             long deadline = System.nanoTime() + 2_000_000L;
             int scanned = 0;
             var position=new BlockPos.MutableBlockPos();

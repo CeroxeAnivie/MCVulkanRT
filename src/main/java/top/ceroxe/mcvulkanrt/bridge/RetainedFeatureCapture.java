@@ -74,10 +74,11 @@ final class RetainedFeatureCapture {
         FeatureGeometry.Part part;
 
         FeatureGeometry.Part decode(FeatureGeometry.Material material,ByteBuffer source,VertexFormat format,
-                PrimitiveTopology topology,int first,int count,double dx,double dy,double dz,int x,int y,int z,int mask){
+                PrimitiveTopology topology,int first,int count,double dx,double dy,double dz,int x,int y,int z,int mask,
+                FeatureVertices streamExample){
             var translation=new FeatureVertices.Translation(x,y,z);
             var vertices=FeatureVertices.decodeRange(source,format,topology,first,count,dx,dy,dz,
-                    part==null?null:part.vertices(),translation);
+                    part==null?streamExample:part.vertices(),translation);
             float tx=x+translation.x,ty=y+translation.y,tz=z+translation.z;
             var transform=part==null?null:part.transform();
             boolean rebased=part!=null&&vertices.positions()!=part.vertices().positions()
@@ -107,6 +108,9 @@ final class RetainedFeatureCapture {
     private final IdentityHashMap<Object,Owner> owners=new IdentityHashMap<>();
     // Rebuilt from the admitted ranges each frame: no independent lifetime or uncharged geometry cache.
     private final HashMap<GeometryKey,FeatureVertices> geometries=new HashMap<>();
+    // Let new owners compare against an already admitted mesh before allocating
+    // any channels. The decoder verifies every element and copies on change.
+    private final IdentityHashMap<Object,FeatureVertices> streamExamples=new IdentityHashMap<>();
     private final long budget;
     private final int maxRanges;
     private long epoch,bytes;
@@ -117,7 +121,7 @@ final class RetainedFeatureCapture {
         if(budget<0||maxRanges<0)throw new IllegalArgumentException("Negative feature retention limit");
         this.budget=budget;this.maxRanges=maxRanges;
     }
-    void begin(){epoch++;bytes=0;ranges=0;geometries.clear();}
+    void begin(){epoch++;bytes=0;ranges=0;geometries.clear();streamExamples.clear();}
 
     FeatureGeometry.Part capture(Object ownerKey,Object streamKey,FeatureGeometry.Material material,ByteBuffer source,
             VertexFormat format,PrimitiveTopology topology,int first,int count,double dx,double dy,double dz,
@@ -128,7 +132,8 @@ final class RetainedFeatureCapture {
         int index=stream==null?0:stream.next;
         boolean saturated=stream!=null&&stream.saturated==epoch;
         var range=stream!=null&&!saturated&&index<stream.ranges.size()?stream.ranges.get(index):new Range();
-        var part=range.decode(material,source,format,topology,first,count,dx,dy,dz,x,y,z,mask);
+        var part=range.decode(material,source,format,topology,first,count,dx,dy,dz,x,y,z,mask,
+                range.part==null?streamExamples.get(streamKey):null);
         var vertices=part.vertices();
         // Also reserve room for a private public-accessor view of each packed channel.
         long charge=vertices.bytes()+4L*(vertices.lightLength()+vertices.normalLength());
@@ -142,6 +147,7 @@ final class RetainedFeatureCapture {
             part=new FeatureGeometry.Part(material,shared,mask,part.transform(),part.identity());
             range.part=part;
         }
+        streamExamples.put(streamKey,part.vertices());
         if(owner==null){owner=new Owner();owners.put(ownerKey,owner);}
         if(stream==null){stream=new Stream();stream.epoch=epoch;owner.streams.put(streamKey,stream);}
         if(index==stream.ranges.size())stream.ranges.add(range);
@@ -151,6 +157,7 @@ final class RetainedFeatureCapture {
 
     void end(){
         geometries.clear();
+        streamExamples.clear();
         for(var iterator=owners.values().iterator();iterator.hasNext();){
             var owner=iterator.next();
             for(var streams=owner.streams.values().iterator();streams.hasNext();){

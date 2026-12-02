@@ -35,6 +35,7 @@ if(Test-Path -LiteralPath $started){Move-Item -LiteralPath $started -Destination
 
 $runner=$null
 $collector=$null
+$logReader=$null
 [int]$clientProcId=0
 $result=[ordered]@{clientPid=$null; clientExitCode=$null; vtunePid=$null; vtuneExitCode=$null; vtuneReportExitCode=$null; error=$null}
 try {
@@ -62,20 +63,51 @@ try {
     # The JFR snapshot also survives a native host that stalls after saving its world.
     $stopMarker=Join-Path $sessionDirectory 'stop.request'
     $window=$null
+    # Match the client's default and the JVM's last explicit property override.
+    $requiresFg=$true
+    foreach($arg in $launch.vm){
+        if($arg -cmatch '^-Dmcvulkanrt\.frameGeneration(?:=(.*))?$'){$requiresFg=$Matches[1] -ieq 'true'}
+    }
+    $fgError=$null
+    $sceneTime=$null
+    $generated=$false
+    $windowCompleted=$false
+    $partial=''
     while(!$runner.WaitForExit(400)){
-        if($SecondsAfterTakeover -and !$window -and (Test-Path -LiteralPath $clientLog)){
-            $hit=Select-String -LiteralPath $clientLog -Pattern '^\[(\d\d:\d\d:\d\d)\].*\bRESIDENT_RTXPT_SCENE:' | Select-Object -First 1
-            if($hit){
+        if(!$logReader -and (Test-Path -LiteralPath $clientLog)){
+            $stream=[IO.File]::Open($clientLog,'Open','Read','ReadWrite, Delete')
+            $logReader=[IO.StreamReader]::new($stream)
+        }
+        if($logReader -and ($requiresFg -or !$window)){
+            $lines=($partial+$logReader.ReadToEnd()) -split "`n"
+            $partial=$lines[-1]
+            for($i=0;$i -lt $lines.Count-1;$i++){
+                $line=$lines[$i]
+                if(!$sceneTime -and $line -match '^\[(\d\d:\d\d:\d\d)\].*\bRESIDENT_RTXPT_SCENE:'){$sceneTime=$Matches[1]}
+                if($requiresFg){
+                    if(!$generated -and $line -match 'SDK_presents=(?:[2-9]|[1-9]\d+) generated_total=[1-9]\d* status=0x0\b'){$generated=$true}
+                    if($line.Contains('DXGI frame delivery stopped')){$fgError='DXGI frame delivery failed. See client.log for the native error.'}
+                }
+            }
+        }
+        if($requiresFg -and !$fgError -and !$window -and $SecondsAfterTakeover -and $startup.Elapsed.TotalMinutes -ge 4){
+            $fgError='Timed out waiting for both RT takeover and confirmed generated frames.'
+        }
+        if($fgError){[IO.File]::WriteAllText($stopMarker,$fgError)}
+        if($SecondsAfterTakeover -and !$window -and !$fgError){
+            if($sceneTime -and (!$requiresFg -or $generated)){
                 $now=[DateTimeOffset]::Now
-                $time=[TimeSpan]::ParseExact($hit.Matches[0].Groups[1].Value,'hh\:mm\:ss',[cultureinfo]::InvariantCulture)
+                $time=[TimeSpan]::ParseExact($sceneTime,'hh\:mm\:ss',[cultureinfo]::InvariantCulture)
                 $takeover=[DateTimeOffset]::new($now.Date.Add($time),$now.Offset)
                 if($takeover -gt $now){$takeover=$takeover.AddDays(-1)}
+                if($requiresFg){$takeover=$now}
                 $window=$takeover.AddSeconds($SecondsAfterTakeover)
                 @{takeover=$takeover.ToString('o');end=$window.ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $sessionDirectory 'manual-window.json') -Encoding utf8
                 Write-Output "MANUAL_TAKEOVER end=$($window.ToString('o'))"
             }
         }
         if($window -and [DateTimeOffset]::Now -ge $window -and !(Test-Path -LiteralPath $stopMarker)){
+            $windowCompleted=$true
             [IO.File]::WriteAllText($stopMarker,[DateTimeOffset]::Now.ToString('o'))
         }
         if(!(Test-Path -LiteralPath $stopMarker)){continue}
@@ -116,11 +148,17 @@ try {
     if($LASTEXITCODE -ne 0){throw 'VTune report export failed. Inspect vtune-report.log.'}
     if($runner.ExitCode -ne 0){throw "Minecraft exited with code $($runner.ExitCode)."}
     if(!(Test-Path -LiteralPath (Join-Path $capture 'manual.jfr') -PathType Leaf)){throw 'JFR did not save the manual recording.'}
+    $java=Join-Path (Split-Path -Parent (Split-Path -Parent $launch.jvm)) 'java.exe'
+    & $java -Xmx256m (Join-Path $PSScriptRoot 'Export-ManualProfile.java') (Join-Path $capture 'manual.jfr') (Join-Path $capture 'events.tsv')
+    if($LASTEXITCODE -ne 0){throw 'Manual JFR event export failed.'}
+    if($fgError){throw $fgError}
+    if($requiresFg -and $SecondsAfterTakeover -and !$windowCompleted){throw 'FG acceptance window was interrupted.'}
     Write-Output "MANUAL_CAPTURE_SAVED directory=$capture"
 } catch {
     $result.error=$_.Exception.Message
     throw
 } finally {
+    if($logReader){$logReader.Dispose()}
     if($collector){$collector.Dispose()}
     if($runner){$runner.Dispose()}
     if(Test-Path -LiteralPath $request){

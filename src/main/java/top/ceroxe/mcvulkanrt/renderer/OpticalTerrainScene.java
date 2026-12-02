@@ -96,10 +96,14 @@ final class OpticalTerrainScene {
         boolean materialChanged=!source.medium().equals(materials.get(key.profile()));
         long material=material(source,transaction);boolean fresh=node==null;
         if(fresh)node=new Node(MESH_BASE+nextMesh++,INSTANCE_BASE+nextInstance++);
+        // Section recompiles and full snapshots can republish the same boundary.
+        // Preserve the published topology and its generated water channels.
+        boolean sameBoundary=!fresh&&source.sameBoundary(node.source);
+        if(sameBoundary&&!waking)return materialChanged;
         var lighting=new NativeLightingPublication.Instance(node.instance,DIELECTRIC_BOUNDARY,1,0,0,0,0,0);
         if(material==WaterSurfaceNormals.MATERIAL_ID)lighting=lighting.withNormalScroll(WaterSurfaceNormals.SCROLL_U,WaterSurfaceNormals.SCROLL_V);
-        if(waking&&source.sameBoundary(node.source)){
-            node.source=source;attributes.add(lighting);generation++;return materialChanged;
+        if(sameBoundary){
+            attributes.add(lighting);generation++;return materialChanged;
         }
         node.source=source;
         var medium=source.medium();

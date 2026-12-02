@@ -6,6 +6,24 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MeshConverterTest {
+    @Test void immutableQuadPrefixesSurviveCacheGrowth() {
+        var channels = new TerrainQuadChannels();
+        var first = channels.indices(6);
+        var threeTriangles = channels.materials(3);
+        var extended = channels.indices(30);
+        channels.materials(12);
+        assertEquals(6, first.remaining());
+        assertEquals(3, threeTriangles.remaining());
+        int[] pattern = {0, 1, 2, 2, 3, 0};
+        for (int i = 0; i < extended.remaining(); i++) {
+            assertEquals(i / 6 * 4 + pattern[i % 6], extended.get(i));
+            if (i < 6) assertEquals(extended.get(i), first.get(i));
+        }
+        for (int i = 0; i < threeTriangles.remaining(); i++) assertEquals(1, threeTriangles.get(i));
+        assertTrue(first.isReadOnly());
+        assertTrue(threeTriangles.isReadOnly());
+    }
+
     @Test void blockVertexAbiAndPackedColorArePreserved() {
         ByteBuffer bytes = ByteBuffer.allocate(3 * 28).order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < 3; i++) {

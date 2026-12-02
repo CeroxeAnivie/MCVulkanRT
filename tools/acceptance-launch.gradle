@@ -126,7 +126,7 @@ tasks.register('prepareNativeTests') {
         directory.mkdirs(); target.parentFile.mkdirs()
         def program = [reports.absolutePath]
         program.addAll(sourceSets.test.output.classesDirs.files.collect { it.absolutePath })
-        def vm = ['-Xmx2g','-Dfile.encoding=UTF-8','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED']
+        def vm = ['-Xmx2g','-Dfile.encoding=UTF-8','-Djava.awt.headless=true','-Dmcvulkanrt.frameGeneration=false','--enable-native-access=ALL-UNNAMED']
         if (selected) vm.add('-Dmcvulkanrt.nativeTestClasses=' + selected)
         def sha = MessageDigest.getInstance('SHA-256').digest(host.bytes).encodeHex().toString()
         def descriptor = [schema:1, sourceTask:'prepareNativeTests', host:host.absolutePath, hostSha256:sha,

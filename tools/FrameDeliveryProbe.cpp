@@ -8,6 +8,7 @@
 #include <jni.h>
 #include <wrl/client.h>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -19,6 +20,19 @@ using Microsoft::WRL::ComPtr;
 constexpr GLenum colorAttachment = 0x8CE0, framebuffer = 0x8D40;
 constexpr GLenum fenceValue = 0x9595, generalLayout = 0x958D;
 constexpr UINT slotCount = 3;
+
+struct DeliveryTiming {
+    enum Field { Frame, Mode, Reset, Drain, Options, Constants, Slot, InputFence,
+        GlCopy, D3dSubmit, Present, State, FieldCount };
+    std::array<jlong, FieldCount> values{};
+    std::chrono::steady_clock::time_point previous = std::chrono::steady_clock::now();
+
+    void end(Field field) {
+        auto now = std::chrono::steady_clock::now();
+        values[field] = std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous).count();
+        previous = now;
+    }
+};
 
 void check(bool ok, const char* step) {
     if (!ok) throw std::runtime_error(step);
@@ -109,10 +123,11 @@ struct Bridge {
     ComPtr<ID3D12Fence> ready, done;
     std::array<Slot, slotCount> slots;
     std::array<ComPtr<ID3D12Resource>, slotCount> backbuffers;
-    Handle event, frameLatency;
+    Handle event;
     std::array<GLuint, 4> sourceFbos{}, sourceTextures{};
     GLuint semaphore{};
     UINT width{}, height{};
+    UINT swapChainFlags{};
     UINT64 issued{}, completed{}, fenceCursor{}, cpuWaits{};
     UINT64 generated{};
     bool childVisible{};
@@ -141,6 +156,14 @@ struct Bridge {
         }
         ComPtr<IDXGIFactory6> factory;
         check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "Create DXGI factory");
+        if (streamline) {
+            // Streamline can add DXGI_PRESENT_ALLOW_TEARING to a windowed Present(0).
+            BOOL allowTearing = FALSE;
+            if (SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                    &allowTearing, sizeof(allowTearing))) && allowTearing) {
+                swapChainFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            }
+        }
         ComPtr<IDXGIAdapter> adapter;
         check(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)), "Match D3D12 adapter to OpenGL");
         const char* isolated = std::getenv("MCVULKANRT_FG_ISOLATE_DEVICE");
@@ -169,17 +192,11 @@ struct Bridge {
         desc.Width = width; desc.Height = height; desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.SampleDesc.Count = 1; desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = slotCount; desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        // Request this at creation so Streamline leaves ownership of the waitable event to this bridge.
-        if (streamline) desc.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        desc.Flags = swapChainFlags;
         ComPtr<IDXGISwapChain1> swap1;
         window.open(parent, width, height);
         check(factory->CreateSwapChainForHwnd(queue.Get(), window.hwnd, &desc, nullptr, nullptr, &swap1), "Create child HWND swap chain");
         check(swap1.As(&swap), "Get DXGI swap chain 3");
-        if (streamline) {
-            check(swap->SetMaximumFrameLatency(slotCount), "Set DXGI frame latency");
-            frameLatency.value = swap->GetFrameLatencyWaitableObject();
-            check(frameLatency.value != nullptr, "Get DXGI frame latency event");
-        }
         check(factory->MakeWindowAssociation(parent, DXGI_MWA_NO_ALT_ENTER), "Leave fullscreen input to GLFW");
         createSlots();
         if (streamline) {
@@ -225,22 +242,13 @@ struct Bridge {
         drainFrameGenerationInputs();
         clearSlots();
         check(!childVisible, "Resize requires visible OpenGL fallback");
-        const UINT flags = streamline ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0;
-        check(swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, flags), "Resize DXGI buffers");
+        check(swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, swapChainFlags), "Resize DXGI buffers");
         width = w; height = h;
         check(SetWindowPos(window.hwnd, nullptr, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOZORDER) != FALSE,
             "Resize presentation child");
         createSlots();
         std::fprintf(stderr, "Frame delivery: resized in place to %ux%u in %llu ms\n", w, h,
             (unsigned long long)(GetTickCount64() - start));
-    }
-
-    void beginInput() {
-        if (streamline->active && GetAncestor(window.hwnd, GA_ROOT) == GetForegroundWindow()) {
-            // Resume the render loop if a resize or a focus change interrupts the next display signal.
-            check(WaitForSingleObject(frameLatency.value, 50) != WAIT_FAILED, "Wait for DXGI frame latency");
-        }
-        streamline->beginInput();
     }
 
     void drainFrameGenerationInputs() const {
@@ -308,27 +316,39 @@ struct Bridge {
             GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
 
-    jint present(const std::array<GLuint, 4>& textures, bool vsync, const float* constants) {
+    jint present(const std::array<GLuint, 4>& textures, bool vsync, const float* constants, DeliveryTiming* timing = nullptr) {
         const bool focused = GetAncestor(window.hwnd, GA_ROOT) == GetForegroundWindow();
         // Background presents must not build up interpolation history.
         const bool fg = streamline && focused && constants && width >= 100 && height >= 100;
+        const bool changed = streamline && streamline->active != fg;
+        if (timing) {
+            timing->values[DeliveryTiming::Frame] = jlong(issued + 1);
+            timing->values[DeliveryTiming::Mode] = changed ? (fg ? 1 : -1) : 0;
+            timing->values[DeliveryTiming::Reset] = fg && (changed || constants[79] != 0);
+        }
+        if (changed && !fg) drainFrameGenerationInputs();
+        if (timing) timing->end(DeliveryTiming::Drain);
         if (streamline) {
-            if (streamline->active != fg) {
-                if (!fg) drainFrameGenerationInputs();
+            streamline->setActive(fg);
+            if (timing) timing->end(DeliveryTiming::Options);
+            if (changed) {
                 std::fprintf(stderr, "Frame generation: %s at delivery frame=%llu (focused=%d)\n",
                     fg ? "starting with reset history" : "paused", (unsigned long long)(issued + 1), focused);
             }
-            streamline->prepare(fg, constants, width, height);
+            streamline->prepare(changed, constants, width, height);
         }
+        if (timing) timing->end(DeliveryTiming::Constants);
         Slot& slot = slots[issued % slotCount];
         if (done->GetCompletedValue() < slot.availableAfter) {
             ++cpuWaits;
             check(waitFor(done.Get(), slot.availableAfter), "Timed out waiting for a presentation slot");
         }
+        if (timing) timing->end(DeliveryTiming::Slot);
         if (slot.fgFence && slot.fgFence->GetCompletedValue() < slot.fgValue) {
             ++cpuWaits;
             check(waitFor(slot.fgFence.Get(), slot.fgValue), "Timed out waiting for FG inputs to retire");
         }
+        if (timing) timing->end(DeliveryTiming::InputFence);
         slot.fgFence.Reset();
         slot.fgValue = 0;
         const UINT64 frame = ++issued;
@@ -344,6 +364,7 @@ struct Bridge {
         gl.glSignalSemaphoreEXT(semaphore, 0, nullptr, count, sharedTextures.data(), layouts);
         glFlush();
         check(glGetError() == GL_NO_ERROR, "Copy Minecraft final color");
+        if (timing) timing->end(DeliveryTiming::GlCopy);
 
         auto index = swap->GetCurrentBackBufferIndex();
         if (streamline) {
@@ -374,13 +395,16 @@ struct Bridge {
             streamline->marker(sl::PCLMarker::eRenderSubmitEnd);
             streamline->marker(sl::PCLMarker::ePresentStart);
         }
+        if (timing) timing->end(DeliveryTiming::D3dSubmit);
         check(swap->Present(vsync ? 1 : 0, 0), "DXGI present");
+        if (timing) timing->end(DeliveryTiming::Present);
         if (!childVisible) {
             ShowWindow(window.hwnd, SW_SHOWNOACTIVATE);
             childVisible = true;
         }
         if (!streamline) return 1;
         streamline->afterPresent();
+        if (timing) timing->end(DeliveryTiming::State);
         auto& stats = streamline->state;
         if (fg && stats.inputsProcessingCompletionFence && stats.lastPresentInputsProcessingCompletionFenceValue) {
             slot.fgFence = static_cast<ID3D12Fence*>(stats.inputsProcessingCompletionFence);
@@ -438,7 +462,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_top_ceroxe_mcvulkanrt_bridge_FrameDelive
 extern "C" JNIEXPORT void JNICALL Java_top_ceroxe_mcvulkanrt_bridge_FrameDeliveryProbe_beginInput(
         JNIEnv* env, jclass, jlong handle) {
     try {
-        reinterpret_cast<Bridge*>(handle)->beginInput();
+        reinterpret_cast<Bridge*>(handle)->streamline->beginInput();
     } catch (const std::exception& error) { raise(env, error); }
 }
 extern "C" JNIEXPORT void JNICALL Java_top_ceroxe_mcvulkanrt_bridge_FrameDeliveryProbe_beginRender(
@@ -462,6 +486,23 @@ extern "C" JNIEXPORT jint JNICALL Java_top_ceroxe_mcvulkanrt_bridge_FrameDeliver
         if (values) env->GetFloatArrayRegion(values, 0, _countof(constants), constants);
         return reinterpret_cast<Bridge*>(handle)->present({GLuint(color), GLuint(depth), GLuint(motion), GLuint(hudless)},
             vsync, values ? constants : nullptr);
+    } catch (const std::exception& error) {
+        raise(env, error);
+        return 0;
+    }
+}
+extern "C" JNIEXPORT jint JNICALL Java_top_ceroxe_mcvulkanrt_bridge_FrameDeliveryProbe_deliverMeasured(
+        JNIEnv* env, jclass, jlong handle, jint color, jboolean vsync, jint depth, jint motion, jint hudless,
+        jfloatArray values, jlongArray stages) {
+    try {
+        float constants[80];
+        if (values) env->GetFloatArrayRegion(values, 0, _countof(constants), constants);
+        if (env->ExceptionCheck()) return 0;
+        DeliveryTiming timing;
+        const auto result = reinterpret_cast<Bridge*>(handle)->present({GLuint(color), GLuint(depth), GLuint(motion), GLuint(hudless)},
+            vsync, values ? constants : nullptr, &timing);
+        env->SetLongArrayRegion(stages, 0, DeliveryTiming::FieldCount, timing.values.data());
+        return result;
     } catch (const std::exception& error) {
         raise(env, error);
         return 0;

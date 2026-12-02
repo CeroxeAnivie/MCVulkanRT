@@ -1,6 +1,6 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
-import java.nio.file.Path;
+import net.fabricmc.loader.api.FabricLoader;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,19 +9,21 @@ import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 /** Delivers the composited frame through DXGI for optional frame generation. */
 public final class FrameDeliveryProbe {
     private static final Logger LOGGER = LoggerFactory.getLogger(FrameDeliveryProbe.class);
-    private static final boolean HAS_BRIDGE = System.getProperty("mcvulkanrt.frameDeliveryProbe") != null;
-    public static final boolean FG_REQUESTED = HAS_BRIDGE && Boolean.getBoolean("mcvulkanrt.frameGeneration")
-            && System.getProperty("mcvulkanrt.frameGenerationSdk") != null;
+    private static final FrameGenerationRuntime RUNTIME = FrameGenerationRuntime.resolve(System.getProperties(),
+            () -> FabricLoader.getInstance().getGameDir());
+    public static final boolean FG_REQUESTED = RUNTIME.requested();
+    private static boolean available = RUNTIME.available();
+    public static boolean available() { return available; }
     private static final long RESIZE_SETTLE_NS = 180_000_000L;
     private static FrameDeliveryProbe current;
-    private static volatile Snapshot stats = openGlSnapshot("等待交付");
-    private static long focusedPresents, generatedFrames;
+    private static final FramePresentationStats presentation = new FramePresentationStats(RUNTIME.status());
 
-    public record Snapshot(double renderFps, double presentFps, double generatedFps, String fg, String backend) {}
-    public static Snapshot stats() { return stats; }
-    public static boolean isGenerating() { return stats.generatedFps() > 0 && stats.fg().equals("2× 生效"); }
+    public record Snapshot(double renderFps, double presentFps, double generatedFps, boolean sampled,
+                           boolean generating, String fg, String backend) {}
+    public static Snapshot stats() { return presentation.snapshot(); }
+    public static boolean isGenerating() { return stats().generating(); }
     public record Totals(long focusedPresents, long generatedFrames) {}
-    public static Totals totals() { return new Totals(focusedPresents, generatedFrames); }
+    public static Totals totals() { return presentation.totals(); }
 
     private long bridge;
     private boolean failed;
@@ -31,8 +33,8 @@ public final class FrameDeliveryProbe {
     private long lastResize;
     private boolean openGlVisible;
     private long delivered;
-    private long sampleStart;
-    private int sampleRendered, sampleGenerated;
+    private long[] deliveryStages;
+    private boolean measuredDeliveryUnavailable;
 
     public boolean canPresent(int width, int height) {
         return !failed && bridge != 0 && this.width == width && this.height == height
@@ -48,12 +50,12 @@ public final class FrameDeliveryProbe {
         try {
             boolean fg = FrameGenerationInputs.ready(width, height);
             long started = ComponentTiming.start();
-            int result = deliver(bridge, texture, vsync, fg ? FrameGenerationInputs.depth() : 0,
+            int result = deliverFrame(texture, vsync, fg ? FrameGenerationInputs.depth() : 0,
                     fg ? FrameGenerationInputs.motion() : 0, fg ? FrameGenerationInputs.hudless() : 0,
                     fg ? FrameGenerationInputs.constants() : null);
             ComponentTiming.end("frameDelivery.present", started);
             openGlVisible = false;
-            record(result);
+            presentation.record(result, System.nanoTime());
             if (++delivered == 1 || delivered % 600 == 0) {
                 LOGGER.info("DXGI frame delivery: {} frames, {}x{}", delivered, width, height);
             }
@@ -64,19 +66,34 @@ public final class FrameDeliveryProbe {
         }
     }
 
+    private int deliverFrame(int texture, boolean vsync, int depth, int motion, int hudless, float[] constants) {
+        if (!measuredDeliveryUnavailable && FrameDeliveryTiming.isRecording()) {
+            if (deliveryStages == null) deliveryStages = new long[FrameDeliveryTiming.FIELD_COUNT];
+            var timing = new FrameDeliveryTiming();
+            try {
+                int result = deliverMeasured(bridge, texture, vsync, depth, motion, hudless, constants, deliveryStages);
+                timing.finish(deliveryStages);
+                return result;
+            } catch (UnsatisfiedLinkError missing) {
+                measuredDeliveryUnavailable = true;
+                LOGGER.warn("Frame delivery stage timing is unavailable in the installed native bridge");
+            }
+        }
+        return deliver(bridge, texture, vsync, depth, motion, hudless, constants);
+    }
+
     /** Called after the original swap, so the parent already has a frame before hiding the DXGI child. */
     public void afterOpenGlPresent(long hwnd, int width, int height, boolean sizeMismatch) {
-        if (failed) return;
+        if (!available) return;
         try {
             if (bridge == 0) {
                 Library.load();
-                String sdk = Path.of(System.getProperty("mcvulkanrt.frameGenerationSdk")).toAbsolutePath().toString();
-                bridge = open(hwnd, width, height, sdk);
+                bridge = open(hwnd, width, height, RUNTIME.sdk().toString());
                 current = this;
                 this.width = requestedWidth = width;
                 this.height = requestedHeight = height;
                 openGlVisible = true;
-                showOpenGl(sizeMismatch ? "尺寸不匹配" : "等待交付");
+                presentation.openGl(sizeMismatch ? "尺寸不匹配" : "等待交付");
                 return;
             }
             long now = System.nanoTime();
@@ -90,7 +107,7 @@ public final class FrameDeliveryProbe {
                 openGlVisible = true;
             }
             boolean resizing = this.width != width || this.height != height;
-            showOpenGl(resizing ? "窗口尺寸调整" : sizeMismatch ? "尺寸不匹配" : "等待交付");
+            presentation.openGl(resizing ? "窗口尺寸调整" : sizeMismatch ? "尺寸不匹配" : "等待交付");
             if (resizing && now - lastResize >= RESIZE_SETTLE_NS) {
                 useOpenGl(bridge, width, height);
                 this.width = width;
@@ -101,10 +118,10 @@ public final class FrameDeliveryProbe {
         }
     }
 
-    public static void beforeInput() { pacing(true); }
-    public static void beforeRender() { pacing(false); }
+    public static void beforeInput() { markFrameStage(true); }
+    public static void beforeRender() { markFrameStage(false); }
 
-    private static void pacing(boolean input) {
+    private static void markFrameStage(boolean input) {
         FrameDeliveryProbe probe = current;
         if (!FG_REQUESTED || probe == null || probe.openGlVisible) return;
         try {
@@ -118,8 +135,9 @@ public final class FrameDeliveryProbe {
 
     private void fail(Throwable failure) {
         failed = true;
+        available = false;
         close();
-        showOpenGl("交付失败，已回退");
+        presentation.openGl("交付失败，已回退");
         LOGGER.warn("DXGI frame delivery stopped; restoring OpenGL presentation", failure);
     }
 
@@ -130,48 +148,12 @@ public final class FrameDeliveryProbe {
             bridge = 0;
         }
         openGlVisible = false;
-        if (!failed) showOpenGl("等待交付");
-    }
-
-    private static Snapshot openGlSnapshot(String fg) {
-        return new Snapshot(0, 0, 0, FG_REQUESTED ? fg : "关", "OpenGL");
-    }
-
-    private void showOpenGl(String fg) {
-        sampleStart = 0;
-        sampleRendered = sampleGenerated = 0;
-        if (!stats.backend().equals("OpenGL") || !stats.fg().equals(FG_REQUESTED ? fg : "关")) {
-            stats = openGlSnapshot(fg);
-        }
-    }
-
-    private void record(int result) {
-        long now = System.nanoTime();
-        if (sampleStart == 0) sampleStart = now;
-        int actual = result & 0xff;
-        int status = result >>> 16;
-        boolean focused = (result & 0x400) != 0;
-        boolean fgEnabled = FG_REQUESTED && (result & 0x100) != 0;
-        boolean fgValid = focused && fgEnabled && status == 0;
-        if (focused) focusedPresents++;
-        int generated = fgValid ? Math.max(0, actual - 1) : 0;
-        generatedFrames += generated;
-        sampleRendered++;
-        sampleGenerated += generated;
-        long elapsed = now - sampleStart;
-        if (elapsed < 500_000_000L) return;
-        String fg = !FG_REQUESTED ? "关" : !focused ? "失焦暂停"
-                : status != 0 ? "SDK 状态 0x" + Integer.toHexString(status) : !fgEnabled ? "未启用"
-                : sampleGenerated > 0 ? "2× 生效" : "2× 未出帧";
-        stats = new Snapshot(sampleRendered * 1e9 / elapsed, (sampleRendered + sampleGenerated) * 1e9 / elapsed,
-                sampleGenerated * 1e9 / elapsed, fg, "GL → DXGI");
-        sampleStart = now;
-        sampleRendered = sampleGenerated = 0;
+        if (available) presentation.openGl("等待交付");
     }
 
     private static final class Library {
         static {
-            System.load(Path.of(System.getProperty("mcvulkanrt.frameDeliveryProbe")).toAbsolutePath().toString());
+            System.load(RUNTIME.bridge().toString());
         }
 
         static void load() {}
@@ -179,6 +161,8 @@ public final class FrameDeliveryProbe {
 
     private static native long open(long hwnd, int width, int height, String sdkPath);
     private static native int deliver(long bridge, int texture, boolean vsync, int depth, int motion, int hudless, float[] constants);
+    private static native int deliverMeasured(long bridge, int texture, boolean vsync, int depth, int motion, int hudless,
+                                              float[] constants, long[] stages);
     private static native void beginInput(long bridge);
     private static native void beginRender(long bridge);
     private static native void useOpenGl(long bridge, int resizeWidth, int resizeHeight);

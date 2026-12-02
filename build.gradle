@@ -36,19 +36,30 @@ fabricApi.configureTests {
     clearRunDirectory = false
 }
 loom.runs.configureEach {
+    if (name in ['client', 'clientGameTest']) {
+        def defaultFg = name == 'client' || project.hasProperty('visibleAcceptance')
+        def configuredFg = project.findProperty('frameGeneration')?.toString()
+        if (configuredFg != null && !(configuredFg.toLowerCase(Locale.ROOT) in ['', 'true', 'false']))
+            throw new GradleException('frameGeneration must be true or false')
+        def fg = configuredFg == null ? defaultFg : !configuredFg.equalsIgnoreCase('false')
+        vmArg '-Dmcvulkanrt.frameGeneration=' + fg
+        for (pathName in ['frameDeliveryProbe', 'frameGenerationSdk']) {
+            if (project.hasProperty(pathName)) vmArg '-Dmcvulkanrt.' + pathName + '=' + project.file(project.property(pathName)).absolutePath
+        }
+    }
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
     if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
     if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress','combinedStress1122','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','frameGeneration','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
+        for (flag in ['combinedStress','combinedStress1122','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
             if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
         }
         if (project.hasProperty('experimentalWater')) {
             vmArg '-Dmcvulkanrt.experimentalWater=' + (project.property('experimentalWater').toString() != 'false')
         }
-        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','frameDeliveryProbe','frameGenerationSdk']) {
+        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles']) {
@@ -182,6 +193,7 @@ tasks.named('processTestResources') {
 }
 test {
     maxHeapSize = '512m'
+    systemProperty 'mcvulkanrt.frameGeneration', 'false'
     useJUnitPlatform { excludeTags 'native' }
 }
 tasks.register('nativeSmoke') {

@@ -3,13 +3,15 @@
 先用 tools/Prepare-AcceptanceSuite.ps1 准备，构建退出后再用 tools/Start-AcceptanceSuite.ps1 启动。每轮使用新输出目录保存日志和验收证据，不覆盖历史证据。隐藏客户端使用本轮输出目录下的 `game`，不会读写 HMCL 的设置和存档。只有可见套件从用户级环境变量 `MCVULKANRT_ACCEPTANCE_DIRECTORY` 读取并校验 HMCL 26.2-RT-TEST 实例。默认总内存预算为 10 GB，其中进程树提交量上限为 9.5 GB，另预留 0.5 GB 给启动脚本。
 
 - HiddenCombinedStress：隐藏窗口混合压测。默认在种子 20261025、视距 12、模拟 5、RT 除数 3 下持续飞行 600 tick，每 tick 水平前进 6 格。相机独立快速转动，路线用已加载区块的高度提前避障。报告累计位移、净位移、穿越区块和实际速度。`-LegacyCombinedStress` 可复测旧路线。
-- WindowedCombinedStress：同一混合路线在前台运行，用于 FG 开关对照。启动时传 `-ShowWindow`，保持前台直到采样结束。FG 和 Reflex 默认关闭。做 FG 对照时，两组使用相同的 `-FrameDeliveryProbe`，开 FG 的组额外传 `-EnableFrameGeneration` 和 `-FrameGenerationSdk`。
+- WindowedCombinedStress：同一混合路线在前台运行，用于 FG 开关对照。启动时传 `-ShowWindow`，保持前台直到采样结束。此套件和 WindowedManual 的启动描述默认写入 `-Dmcvulkanrt.frameGeneration=true`。关 FG 的对照组在准备阶段加 `-DisableFrameGeneration`，启动描述会写入 `false`。隐藏套件默认写入 `false`。
 - HiddenFastFlight：隐藏窗口；NORMAL 种子 20261025，原生创造飞行，视距 12、模拟 5、时间 9000、晴天冻结。默认 2560×1600，1.0.1 起 RT 除数 3，可用 `-ShadowScale 2` 显式复测历史精度。
 - HiddenRainShadows：在隐藏窗口生成雨天、晴天和夜间截图。需要单看反射信号时，准备阶段加 `-DebugSpecularPlane`。
 - WindowedManual：人工验收用，默认 1600×900。采样后停止自动移动并交还键鼠。H 显隐 HUD。创建本轮 `inspection-finished` 文件可结束验收。
 - LightingCorrectness：隐藏窗口光照检查。
 - VanillaWaterSmoke：隐藏窗口验证原版水面和近处烟雾的遮挡关系，分别覆盖普通和改进透明度两种设置。
 - WaterSweep：复制指定的 1122 存档后隐藏运行，原存档不参与游戏启动。`-WaterSweepRoute` 可选 `ocean`、`ocean-up`、`ocean-floor`、`ocean-top`（真实海景），或 `pool-top`、`pool-top-open`、`pool-flow`、`pool-up`、`pool-up-night`、`pool-floor`、`pool-reload`、`pool-waterlogged`、`pool-side`（在副本内创建固定标记池；`pool-top-open` 在池顶标记板中心开天窗，用于区分遮光与有天光的池底照明；`pool-flow` 打开池壁让水流出，再冻结流体形状做重复采样；`pool-reload` 将相机传送离开以卸载池区块，再返回重载后采样；`pool-waterlogged` 在池内加入水浸木台阶，并沿 Z 轴穿过 z=240 的 section 边界采样；`pool-side` 从池内水平看向池外标记，并横穿水体所在的 section 边界，逐帧验证射线没有被内部封口挡住）。
+
+可见套件使用游戏实例下的 `mcvulkanrt/frame-generation/FrameDeliveryProbe.dll` 和 `mcvulkanrt/frame-generation/streamline/`。也可以用 `-FrameDeliveryProbe` 和 `-FrameGenerationSdk` 分别覆盖。已有脚本的 `-EnableFrameGeneration` 仍有效。Gradle 直接准备可见验收时使用 `-PvisibleAcceptance`，`-PframeGeneration=false` 可关闭。
 
 `pool-side` 采样完成后，用 RTXPT 信号纹素中心和同帧相机矩阵核对首命中是否落在池外水界面。该验证将光子距离与 Minecraft 碰撞射线到实体方块面的距离分开：
 

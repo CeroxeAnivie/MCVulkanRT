@@ -18,6 +18,7 @@ final class StatusHud {
     private static double displayedStartupPercent;
     private static RenderStatus.Mode mode;
     private static RenderStatus.Startup shownStartup;
+    private static FrameDeliveryProbe.Snapshot shownDelivery;
     private static String first = "", hint = "", second = "", fg = "", frameTime = "", output = "", gpu = "";
     private static String startupLine = "";
     private static int contentWidth;
@@ -60,19 +61,19 @@ final class StatusHud {
                 }
                 startupRefreshed = now;
             }
-            if (now - refreshed >= TEXT_REFRESH_NANOS || mode != state.mode() || shownStartup != startup) {
+            var delivery = FrameDeliveryProbe.stats();
+            if (now - refreshed >= TEXT_REFRESH_NANOS || mode != state.mode() || shownStartup != startup
+                    || shownDelivery != delivery) {
+                shownDelivery = delivery;
                 first = "RT: " + state.detail();
                 hint = "按 H 隐藏 HUD";
-                var delivery = FrameDeliveryProbe.stats();
                 second = String.format(Locale.ROOT, "渲染 %d FPS", client.getFps());
                 if (FrameDeliveryProbe.FG_REQUESTED) {
-                    if (delivery.presentFps() > 0) {
+                    if (delivery.sampled()) {
                         second = String.format(Locale.ROOT, "渲染 %.0f FPS | 呈现 %.0f FPS",
                                 delivery.renderFps(), delivery.presentFps());
                     }
-                    fg = delivery.presentFps() > 0
-                            ? String.format(Locale.ROOT, "DLSS FG: %s | 生成 %.0f FPS", delivery.fg(), delivery.generatedFps())
-                            : "DLSS FG: " + delivery.fg();
+                    fg = "DLSS FG: " + delivery.fg();
                 }
                 var timings = FrameTimings.current();
                 frameTime = timings.fps() > 0
