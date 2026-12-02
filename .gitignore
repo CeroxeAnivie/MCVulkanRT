@@ -10,6 +10,10 @@ hs_err_pid*.log
 replay_pid*.log
 /PresentMon-*.csv
 
+# Private experiment and validation records stay on the developer machine.
+/.local-experiments/
+/validation/
+
 # Minecraft development runtime data; never part of the project or release.
 /data/
 /downloads/
