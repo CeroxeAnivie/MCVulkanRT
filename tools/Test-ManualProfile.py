@@ -32,7 +32,7 @@ class ManualTiming(unittest.TestCase):
             self.assertEqual(delivery['stages_ms']['present'], 8)
 
     def test_rt_acceptance_on_fast_foreground(self):
-        defaults = 'MCVULKANRT_DEFAULTS: renderDistance=12, shadowScale=3, experimentalWater=true'
+        defaults = 'Applied client defaults: renderDistance=12, liquidMediaEnabled=true'
         first = 'RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections=4, extent=854x498'
         water = 'LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, sections=4'
         ready = [defaults, first, water]
@@ -63,7 +63,7 @@ class ManualTiming(unittest.TestCase):
                     self.assertEqual(gate['log_first_lines'][marker], 4)
                     self.assertIn(marker, gate['failures'])
             check([defaults, 'RTXPT_STARTUP_FAILED: stage=start'], 'fail', seq=0)
-            check([defaults.replace('Water=true','Water=false'), first, water], 'fail')
+            check([defaults.replace('liquidMediaEnabled=true', 'liquidMediaEnabled=false'), first, water], 'fail')
             for incomplete in (None, [], [defaults, first], [defaults, water, 'RTXPT_STARTUP_WARMUP_COMPLETE: nativeFrameSubmitted=true'], [first, water]):
                 with self.subTest(incomplete=incomplete):
                     self.assertTrue(check(incomplete, 'unknown')['missing'])

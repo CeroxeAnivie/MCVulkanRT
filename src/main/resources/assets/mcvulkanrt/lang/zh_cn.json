@@ -1,3 +1,4 @@
 {
-  "key.mcvulkanrt.hud": "显示/隐藏光追状态 HUD"
+  "key.mcvulkanrt.hud": "显示/隐藏光追状态 HUD",
+  "mcvulkanrt.settings.save_failed": "无法保存 %s，设置未更改。"
 }

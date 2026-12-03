@@ -7,12 +7,14 @@ use the staged candidate. Supply a probe build compatible with that candidate's 
 
 import argparse
 import hashlib
-from importlib import import_module
 from pathlib import Path
 import shutil
 from zipfile import ZipFile
 
-replay = import_module('Prepare-WaterSweepReplay')
+from capture_artifacts import read_json
+from replay_preparation import STAGED_MOD_PREFIX, prepare_replay, sha256, staged_mod_argument, write_json
+
+
 FRAGMENTS = tuple(f'assets/mcvulkanrt/shaders/precompiled/{api}/dielectric_composite.fsh.spv' for api in ('gl', 'vk'))
 NATIVE = ('rtrenderer_rtxpt.dll', 'AdapterShaders/app/ProcessingPasses/RtrNativeDielectric.bin')
 POINT = '-686,66.921875,254.546875'
@@ -42,9 +44,9 @@ def stage_jar(source, output, shaders):
 
 def prepare(args):
     output = args.output.resolve()
-    descriptor = replay.prepare(args.source.resolve(), args.save.resolve(), output, 'glass')
-    launch = replay.read_json(descriptor)
-    flag, = (v for v in launch['vm'] if v.startswith('-Dfabric.addMods='))
+    descriptor = prepare_replay(args.source.resolve(), args.save.resolve(), output, 'glass')
+    launch = read_json(descriptor)
+    flag = staged_mod_argument(launch)
     original = Path(flag.partition('=')[2])
     original_shaders = fragments(original)
     selected = fragments(args.composite) if args.composite else original_shaders
@@ -52,7 +54,7 @@ def prepare(args):
     if selected != original_shaders:
         staged = output / original.name
         stage_jar(original, staged, selected)
-        launch['vm'][launch['vm'].index(flag)] = f'-Dfabric.addMods={staged}'
+        launch['vm'][launch['vm'].index(flag)] = f'{STAGED_MOD_PREFIX}{staged}'
     native = output / 'runtime/bin'
     if args.probe_bin:
         for name in NATIVE:
@@ -62,12 +64,12 @@ def prepare(args):
                RTR_DIELECTRIC_PROBE_FIRST_TIME_NS=str(FIRST*1_000_000_000//60),
                RTR_DIELECTRIC_PROBE_VIEWPORT='1')
     launch['vm'].append('-Dmcvulkanrt.glassForensics=true')
-    replay.write_json(output / 'glass-trace-inputs.json', {
-        'sourceModSha256': replay.sha256(original), 'loadedModSha256': replay.sha256(staged),
+    write_json(output / 'glass-trace-inputs.json', {
+        'sourceModSha256': sha256(original), 'loadedModSha256': sha256(staged),
         'fragmentSha256': {k: hashlib.sha256(v).hexdigest() for k, v in selected.items()},
-        'nativeSha256': {k: replay.sha256(native / k) for k in NATIVE},
+        'nativeSha256': {k: sha256(native / k) for k in NATIVE},
         'worldPoint': POINT, 'frames': [FIRST, LAST]})
-    replay.write_json(descriptor, launch)
+    write_json(descriptor, launch)
     return descriptor
 
 

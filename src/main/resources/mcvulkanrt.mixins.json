@@ -68,6 +68,7 @@
     "SubmittedItemLightMixin",
     "ModelPartCaptureMixin",
     "ViewAreaCaptureMixin",
+    "ClientChunkCacheVisibilityMixin",
     "OffscreenSectionMixin",
     "OffscreenCompileCandidatesMixin",
     "OffscreenDirtyTrackerMixin",
@@ -82,6 +83,8 @@
     "FluidBoundaryMixin",
     "LiquidFogMixin",
     "WaterFogMixin",
+    "AtmosphericFogMixin",
+    "FogRendererAccess",
     "LiquidPassMixin",
     "StagedBufferReuseMixin"
   ],

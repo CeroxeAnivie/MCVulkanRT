@@ -1,4 +1,5 @@
 #version 330
+#moj_import <minecraft:fog.glsl>
 uniform sampler2D DielectricSampler;
 uniform sampler2D DielectricRefinementSampler;
 layout(std140) uniform DielectricFrame {
@@ -139,6 +140,13 @@ void main() {
     vec2 pixelCenter = vec2(gl_FragCoord.x, Viewport.y - gl_FragCoord.y);
     vec3 radiance;
     if (!resolveRadiance(pixelCenter, size, normal, plane, radiance)) discard;
-    fragColor = vec4(pow(clamp(radiance, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    // Native RGB already includes the air and dielectric segments. Only the raster edge or
+    // a vanilla visibility effect belongs on the resolved interface, in display space.
+    vec3 relative = transpose(mat3(ViewRotation)) * viewPosition;
+    float fade = linear_fog_value(fog_cylindrical_distance(relative), FogRenderDistanceStart, FogRenderDistanceEnd);
+    if (FogAirExtinction == 0.0) {
+        fade = max(fade, linear_fog_value(length(relative), FogEnvironmentalStart, FogEnvironmentalEnd));
+    }
+    fragColor = vec4(mix(linear_to_srgb(clamp(radiance, 0.0, 1.0)), FogColor.rgb, fade * FogColor.a), 1.0);
     resolved = 1.0;
 }

@@ -1,7 +1,6 @@
 """Small deterministic tests for the visual replay comparator."""
 
 from copy import deepcopy
-from importlib import import_module
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,9 +8,9 @@ import unittest
 import numpy as np
 
 
+import visual_metrics as compare
 import visual_replay as replay
-
-compare = import_module('Compare-VisualReplay')
+from replay_capture import Capture
 
 
 class VisualReplayTests(unittest.TestCase):
@@ -57,7 +56,7 @@ class VisualReplayTests(unittest.TestCase):
 
     def test_glass_crop_origin_converts_from_bottom_left(self):
         pose = np.eye(4)[None]
-        capture = replay.floor.Capture(np.zeros((1, 40, 50, 3)), pose, pose, [7], {})
+        capture = Capture(np.zeros((1, 40, 50, 3)), pose, pose, [7], {})
         sample = replay.Replay(capture, (100, 100, 25, 20), {})
         # Full target centre (49.5,49.5), top-left crop starts at (25,40).
         xy, valid = replay.glass_pixels('red', np.array([[0., 0., -1.]]), np.array([[0, 0, 1]]), sample, 0)
@@ -67,10 +66,10 @@ class VisualReplayTests(unittest.TestCase):
     def test_pairing_rejects_one_mismatched_projection_and_reports_scene_changes(self):
         pose = np.repeat(np.eye(4)[None], 3, axis=0)
         pose[2, 0, 3] = 1
-        fixture = {'route': 'ocean-floor', 'motion': 'combined', 'experimentalWater': True,
+        fixture = {'route': 'ocean-floor', 'motion': 'combined', 'vanillaWater': False,
                    'skipOpticalDiffuse': False, 'staticOccluders': False, 'levelDatSha256': 'x'}
-        capture = replay.floor.Capture(np.zeros((3, 2, 2, 3)), pose, pose.copy(), [7, 8, 9], fixture,
-                                       [('r', 'a:1;b:2')] * 3)
+        capture = Capture(np.zeros((3, 2, 2, 3)), pose, pose.copy(), [7, 8, 9], fixture,
+                          [('r', 'a:1;b:2')] * 3)
         a = replay.Replay(capture, (2, 2, 0, 0), {'suite': 'water', 'renderDistance': 12, 'shadowScale': 3})
         b = deepcopy(a)
         b.capture.sequences = [90, 91, 92]

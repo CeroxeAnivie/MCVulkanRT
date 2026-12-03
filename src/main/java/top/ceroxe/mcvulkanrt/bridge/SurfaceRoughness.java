@@ -9,7 +9,6 @@ import top.ceroxe.rt.renderer.api.TextureAsset;
 
 /** Solid-surface roughness. The independent liquid renderer does not use this data. */
 public final class SurfaceRoughness {
-    public static final boolean ENABLED=OptionalLightingSignals.DIRECTIONAL_SPECULAR!=null;
     public static final float UNSPECIFIED = .72f;
 
     private SurfaceRoughness() {}
@@ -75,7 +74,7 @@ public final class SurfaceRoughness {
 
     public static Sample read(ResourceManager resources, Identifier baseTexture, int width, int height, long textureId, SpriteAnimation clock) {
         float fallback = fallback(baseTexture);
-        if(!ENABLED||baseTexture==null)return new Sample(fallback,null);
+        if(baseTexture==null)return new Sample(fallback,null);
         var specularTexture=specularTexture(baseTexture);
         if(specularTexture==null)return new Sample(fallback,null);
         var resource = resources.getResource(specularTexture);

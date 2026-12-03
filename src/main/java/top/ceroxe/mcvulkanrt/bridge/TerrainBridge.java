@@ -15,6 +15,7 @@ import top.ceroxe.rt.renderer.api.DistanceFogState;
 import top.ceroxe.rt.renderer.api.NativeLightingPlan;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 import top.ceroxe.mcvulkanrt.RenderStatus;
+import top.ceroxe.mcvulkanrt.mixin.FogRendererAccess;
 
 /** The render thread owns selection, camera pairing, lifecycle and delivery. */
 public final class TerrainBridge {
@@ -42,6 +43,7 @@ public final class TerrainBridge {
     private static float rainAmount;
     private static NativeLightingPlan.Directional moonlight;
     private static DistanceFogState fog = DistanceFogState.disabled();
+    private static boolean underwaterExterior;
 
     public interface Sink extends AutoCloseable {
         default boolean requiresDiffuseMaterial(TerrainFrame frame) { return false; }
@@ -88,9 +90,10 @@ public final class TerrainBridge {
         top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.moon(moonX,moonY,0,lunarWeight);
         OffscreenTerrain.lighting(sunX,sunY,0,daylight>0,moonX,moonY,0,lunarWeight>0);
         var f = state.cameraRenderState.fogData;
-        fog = DistanceFogState.builder().color(clamp(f.color.x), clamp(f.color.y), clamp(f.color.z))
-                .opacity(clamp(f.color.w)).sphericalRange(f.environmentalStart, f.environmentalEnd)
-                .cylindricalRange(f.renderDistanceStart, f.renderDistanceEnd).build();
+        var air = f.getData(AtmosphericMedium.KEY);
+        boolean fogEnabled = FogRendererAccess.mcvulkanrt$fogEnabled();
+        fog = fogEnabled ? AtmosphericMedium.frameFog(f, air) : DistanceFogState.disabled();
+        underwaterExterior = fogEnabled && air != null && air.underwater();
     }
     private static float clamp(float value) { return Math.clamp(value, 0f, 1f); }
     private static float linear(int value) { float s = value / 255f; return s <= .04045f ? s / 12.92f : (float)Math.pow((s + .055f) / 1.055f, 2.4); }
@@ -98,6 +101,7 @@ public final class TerrainBridge {
     public static NativeLightingPlan.Directional moonlight() { return moonlight; }
     public static float rainAmount() { return rainAmount; }
     public static DistanceFogState fog() { return fog; }
+    public static boolean requiresCameraWaterMedium() { return underwaterExterior; }
     /** Render-thread snapshot for diagnostics; the frame and mesh data are immutable. */
     public static TerrainFrame snapshot() { return frame; }
     public static CameraFrame cameraFrame() { return camera; }
@@ -107,7 +111,6 @@ public final class TerrainBridge {
             if (finalProjection == null) { camera = null; return; }
             camera = CameraFrame.create(projectionSequence, target.width, target.height, finalProjection,
                     state.viewRotationMatrix, state.pos.x, state.pos.y, state.pos.z);
-            LiquidMedia.camera(camera);
         } catch (RuntimeException failure) { camera = null; }
     }
     public static void beginSelection() { LiquidMedia.beginSelection(); selected.clear(); complete = true; frame = null; }
@@ -200,6 +203,8 @@ public final class TerrainBridge {
     }
     public static boolean startupReady() { return sink != null && sink.startupReady(); }
     public static void reset() {
+        fog = DistanceFogState.disabled();
+        underwaterExterior = false;
         TerrainDiffuseReceiver.close();
         LiquidMedia.close();
         if (sink != null) sink.resetWorld();

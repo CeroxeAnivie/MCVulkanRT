@@ -31,10 +31,8 @@ import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackMesh;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumGeometry;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
 import top.ceroxe.mcvulkanrt.bridge.OpticalRasterRegion;
-import top.ceroxe.mcvulkanrt.bridge.OptionalLightingSignals;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
-import top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainSectionSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
@@ -48,10 +46,9 @@ abstract class TerrainSectionCompilerMixin {
     @Inject(method="<init>",at=@At("TAIL"))
     private void pinOpticalProfiles(CallbackInfo ci){
         mcvulkanrt$optics=OpticalBlockMaterials.snapshot();
-        mcvulkanrt$packCubeRasterOverride = mcvulkanrt$optics.hasPackCubes()
-                && OptionalLightingSignals.DIELECTRIC_RADIANCE != null
-                && !Boolean.getBoolean("mcvulkanrt.disabled") && !Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")
-                && !Boolean.getBoolean("mcvulkanrt.disableLiquidSurface") && !Boolean.getBoolean("mcvulkanrt.liquidShowNormals");
+        // Keep both paths available after compilation so a render setting can switch
+        // between the optical surface and the captured original model.
+        mcvulkanrt$packCubeRasterOverride = mcvulkanrt$optics.hasPackCubes();
     }
 
     @WrapMethod(method = "compile")
@@ -74,7 +71,7 @@ abstract class TerrainSectionCompilerMixin {
     @WrapOperation(method={"lambda$compile$0","lambda$compile$1"},at=@At(value="INVOKE",
         target="Lcom/mojang/blaze3d/vertex/BufferBuilder;putBlockBakedQuad(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;Lcom/mojang/blaze3d/vertex/QuadInstance;)V"))
     private void captureMaterial(BufferBuilder writer,float x,float y,float z,BakedQuad quad,QuadInstance instance,Operation<Void> put){
-        if(SurfaceRoughness.ENABLED)((TerrainRoughness.Writer)writer).mcvulkanrt$roughnessQuad(quad.materialInfo().sprite());
+        ((TerrainRoughness.Writer)writer).mcvulkanrt$roughnessQuad(quad.materialInfo().sprite());
         put.call(writer,x,y,z,quad,instance);
     }
     @Inject(method="compile",at=@At("HEAD"))

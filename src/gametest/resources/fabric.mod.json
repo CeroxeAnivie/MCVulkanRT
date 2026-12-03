@@ -3,7 +3,7 @@
   "id": "mcvulkanrt-tests",
   "version": "1.0.0",
   "environment": "client",
-  "mixins": ["mcvulkanrt-benchmark.mixins.json", "mcvulkanrt-timing.mixins.json"],
+  "mixins": ["mcvulkanrt-benchmark.mixins.json"],
   "entrypoints": {
     "fabric-client-gametest": ["top.ceroxe.mcvulkanrt.TerrainGameTest"]
   },

@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 import java.nio.ByteBuffer;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.BindGroupLayout;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
@@ -35,34 +36,32 @@ public final class ShadowPresenter implements AutoCloseable {
     public static final NativeLightingPlan.Encoding LIGHTING_ENCODING=Boolean.getBoolean("mcvulkanrt.compactLightingGain")
             ?NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8:NativeLightingPlan.Encoding.HDR_FLOAT16;
     private static final boolean FLOAT_GAIN=LIGHTING_ENCODING==NativeLightingPlan.Encoding.HDR_FLOAT16;
-    private static final boolean MOTION=!Boolean.getBoolean("mcvulkanrt.disableShadowMotion");
-    private static final boolean RECONSTRUCTION=!Boolean.getBoolean("mcvulkanrt.disableShadowReconstruction");
-    private static final boolean DIRECTIONAL_SPECULAR=SurfaceRoughness.ENABLED;
-    public static final boolean SUN_PENUMBRA=RECONSTRUCTION&&OptionalLightingSignals.SUN_SHADOW_PENUMBRA!=null;
-    public static final boolean OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
+    public static final boolean SUPPORTS_OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
     private static final RenderPipeline[] PIPELINES=compositePipelines();
     private static RenderPipeline[] compositePipelines(){
-        var pipelines=new RenderPipeline[OPTICAL_DIFFUSE?8:4];
+        var pipelines=new RenderPipeline[16];
         for(int key=0;key<pipelines.length;key++){
             boolean specular=(key&1)!=0,penumbra=(key&2)!=0,opticalDiffuse=(key&4)!=0;
-            if((!specular||DIRECTIONAL_SPECULAR)&&(!penumbra||SUN_PENUMBRA))
-                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse);
+            boolean reconstruction=(key&8)!=0;
+            if(!opticalDiffuse||(SUPPORTS_OPTICAL_DIFFUSE&&!reconstruction))
+                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse,reconstruction);
         }
         return pipelines;
     }
-    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse){
-        var bindings=BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler");
-        if(RECONSTRUCTION&&!opticalDiffuse)bindings.withSampler("ReconstructionSampler");
+    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction){
+        var bindings=BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler")
+                .withUniform("Fog", UniformType.UNIFORM_BUFFER).withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER);
+        if(reconstruction)bindings.withSampler("ReconstructionSampler");
         if(specular)bindings.withSampler("SpecularSampler");
         if(penumbra)bindings.withSampler("PenumbraSampler");
         if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler").withSampler("ReceiverMaterialSampler");
         return RenderPipeline.builder()
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"+(specular?"_specular":"")
-                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")))
+                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")+(reconstruction?"_reconstructed":"")))
             .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
             .withShaderDefine("DEBUG_SPECULAR",SPECULAR_DIAGNOSTIC?1:0)
-            .withShaderDefine("SHADOW_RECONSTRUCTION",RECONSTRUCTION&&!opticalDiffuse?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
+            .withShaderDefine("SHADOW_RECONSTRUCTION",reconstruction?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
             .withShaderDefine("DIRECTIONAL_SPECULAR",specular?1:0).withBindGroupLayout(bindings.build())
             .withShaderDefine("SUN_PENUMBRA",penumbra?1:0)
             .withShaderDefine("OPTICAL_DIFFUSE",opticalDiffuse?1:0)
@@ -70,14 +69,18 @@ public final class ShadowPresenter implements AutoCloseable {
                     GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_COLOR))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
     }
-    private static final RenderPipeline RECONSTRUCTION_PIPELINE=RenderPipeline.builder()
-            .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt","pipeline/shadow_reconstruct"))
+    private static final RenderPipeline SPATIAL_PIPELINE=reconstructionPipeline(false);
+    private static final RenderPipeline MOTION_PIPELINE=reconstructionPipeline(true);
+    private static RenderPipeline reconstructionPipeline(boolean motion) {
+        return RenderPipeline.builder()
+            .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt",motion?"pipeline/shadow_reconstruct_motion":"pipeline/shadow_reconstruct"))
             .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt","core/shadow_reconstruct"))
-            .withShaderDefine("SHADOW_MOTION",MOTION?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
+            .withShaderDefine("SHADOW_MOTION",motion?1:0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("HistorySampler").withUniform("ShadowMotion",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
+    }
     private GpuTexture mask;
     private GpuTextureView maskView;
     private GpuTexture specular;
@@ -97,6 +100,7 @@ public final class ShadowPresenter implements AutoCloseable {
     private GpuTexture reconstruction;
     private GpuTextureView reconstructionView;
     private boolean reconstructionDirty=true;
+    private boolean useReconstruction,useMotion;
     private GpuTexture history;
     private GpuTextureView historyView;
     private CameraFrame currentCamera,historyCamera;
@@ -109,6 +113,7 @@ public final class ShadowPresenter implements AutoCloseable {
         currentCamera=camera;
         motionValid=compatible && historyCamera!=null;
     }
+    public void resetMotionHistory() { historyCamera=null;motionValid=false;historyNanos=0; }
     private void writeMotion() {
         var transform=new org.joml.Matrix4d();
         if(motionValid) transform=ShadowMotion.previousFromCurrent(currentCamera,historyCamera);
@@ -133,7 +138,7 @@ public final class ShadowPresenter implements AutoCloseable {
         enableGpu();
         // On creation and resize, allocate the GL targets while the native worker prepares
         // the same frame. Present still validates the actual lease and raster target.
-        if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height) prepareMask(width, height);
+        prepareMask(width, height);
     }
     public boolean present(LightingFrameLease lease) {
         LiquidMedia.clearDielectricRadiance(dielectricView);
@@ -146,10 +151,10 @@ public final class ShadowPresenter implements AutoCloseable {
         boolean hasSpecular=false,hasPenumbra=false,hasDielectric=false,hasRefinement=false;
         boolean hasIndirect=false,hasReceiverDistance=false;
         for(var plane:frame.planes()){
-            hasSpecular|=DIRECTIONAL_SPECULAR&&plane.signal()==OptionalLightingSignals.DIRECTIONAL_SPECULAR;
-            hasPenumbra|=SUN_PENUMBRA&&plane.signal()==OptionalLightingSignals.SUN_SHADOW_PENUMBRA;
-            hasDielectric|=plane.signal()==OptionalLightingSignals.DIELECTRIC_RADIANCE;
-            hasRefinement|=plane.signal()==OptionalLightingSignals.DIELECTRIC_REFINEMENT;
+            hasSpecular|=plane.signal()==NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR;
+            hasPenumbra|=plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA;
+            hasDielectric|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_RADIANCE;
+            hasRefinement|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT;
             hasIndirect|=plane.signal()==NativeLightingPlan.Signal.INDIRECT_DIFFUSE;
             hasReceiverDistance|=plane.signal()==NativeLightingPlan.Signal.NORMAL_DISTANCE;
         }
@@ -177,7 +182,7 @@ public final class ShadowPresenter implements AutoCloseable {
                 GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA32_FLOAT,frame.width(),frame.height(),1,1);
             dielectricRefinementView=device.createTextureView(dielectricRefinement);
         }
-        boolean copyIndirect=OPTICAL_DIFFUSE&&currentCamera!=null&&hasIndirect&&hasReceiverDistance;
+        boolean copyIndirect=SUPPORTS_OPTICAL_DIFFUSE&&currentCamera!=null&&hasIndirect&&hasReceiverDistance;
         if(copyIndirect&&indirect==null){
             int usage=GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING;
             var device=RenderSystem.getDevice();
@@ -231,16 +236,21 @@ public final class ShadowPresenter implements AutoCloseable {
         if (texture == null || texture.isClosed() || texture.getFormat() != GpuFormat.RGBA8_UNORM
                 || width <= 0 || height <= 0 || width > texture.getWidth(0) || height > texture.getHeight(0)
                 || target.getDepthTextureView() == null) return false;
-        if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height) {
+        boolean reconstructionEnabled=top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_RECONSTRUCTION.enabled();
+        boolean motionEnabled=reconstructionEnabled&&top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_MOTION.enabled();
+        if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height
+                ||useReconstruction!=reconstructionEnabled||useMotion!=motionEnabled) {
             closeMask();
+            useReconstruction=reconstructionEnabled;
+            useMotion=motionEnabled;
             mask = RenderSystem.getDevice().createTexture(() -> "MCVulkanRT shadow mask",
                     GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, FLOAT_GAIN?GpuFormat.RGBA16_FLOAT:GpuFormat.RGBA8_UNORM, width, height, 1, 1);
             maskView = RenderSystem.getDevice().createTextureView(mask);
-            if(RECONSTRUCTION) {
+            if(useReconstruction) {
                 reconstruction=RenderSystem.getDevice().createTexture(()->"MCVulkanRT coarse shadow reconstruction",
                         GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);
                 reconstructionView=RenderSystem.getDevice().createTextureView(reconstruction);
-                if(MOTION) {
+                if(useMotion) {
                     history=RenderSystem.getDevice().createTexture(()->"MCVulkanRT previous shadow geometry",
                         GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA16_FLOAT,width,height,1,1);
                     historyView=RenderSystem.getDevice().createTextureView(history);
@@ -255,7 +265,7 @@ public final class ShadowPresenter implements AutoCloseable {
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
         var target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-        LiquidMedia.prepare(currentCamera);
+        LiquidMedia.camera(currentCamera);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         boolean useIndirect=indirectValid&&currentCamera.width==target.width&&currentCamera.height==target.height;
         if(useIndirect&&TerrainDiffuseReceiver.current()==null)
@@ -263,21 +273,21 @@ public final class ShadowPresenter implements AutoCloseable {
         var probe=DielectricProbe.ENABLED?LiquidMedia.activeProbe(currentCamera):null;
         boolean stageImages=probe!=null&&probe.capturesImages();
         if(useIndirect&&!stageImages){historyCamera=null;historyNanos=0;}
-        if(RECONSTRUCTION && reconstructionDirty && (!useIndirect||stageImages)) {
+        if(useReconstruction && reconstructionDirty && (!useIndirect||stageImages)) {
             long reconstructionStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             writeMotion();
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count(motionValid?"delivery.shadowMotionEnabled":"delivery.shadowMotionReset",1);
-            if(MOTION) {
+            if(useMotion) {
                 var swap=reconstruction;reconstruction=history;history=swap;
                 var swapView=reconstructionView;reconstructionView=historyView;historyView=swapView;
             }
             var motionUniform=encoder.transientMemory().uploadGpu(motionData,256,GpuBuffer.USAGE_UNIFORM);
             try(var pass=encoder.createRenderPass(()->"MCVulkanRT coarse shadow edge analysis",reconstructionView,Optional.empty())) {
-                pass.setPipeline(RECONSTRUCTION_PIPELINE);
+                pass.setPipeline(useMotion?MOTION_PIPELINE:SPATIAL_PIPELINE);
                 var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
                 pass.bindTexture("InSampler",maskView,sampler);
                 pass.bindTexture("DepthSampler",target.getDepthTextureView(),sampler);
-                pass.bindTexture("HistorySampler",MOTION?historyView:maskView,sampler);
+                pass.bindTexture("HistorySampler",useMotion?historyView:maskView,sampler);
                 pass.setUniform("ShadowMotion",motionUniform);
                 pass.draw(3,1,0,0);
             }
@@ -295,7 +305,8 @@ public final class ShadowPresenter implements AutoCloseable {
                     target.width, target.height, 1, 1);
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
-        if(useIndirect)opticalReconstruction.prepare(encoder,currentCamera,receiverDistanceView);
+        var cameraUniform = opticalReconstruction.cameraUniform(encoder, currentCamera);
+        if(useIndirect)opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView);
         if(barrier){
             // The full-screen triangle reads NativeSampler ONLY at the pixel it writes.
             // ARB_texture_barrier permits exactly one same-texel read/write per invocation.
@@ -321,7 +332,7 @@ public final class ShadowPresenter implements AutoCloseable {
             try(var comparison=RenderSystem.getDevice().createTexture(()->"MCVulkanRT lighting probe comparison",
                     GpuTexture.USAGE_RENDER_ATTACHMENT,GpuFormat.RGBA8_UNORM,target.width,target.height,1,1);
                 var comparisonView=RenderSystem.getDevice().createTextureView(comparison)){
-                drawLighting(encoder,target,comparisonView,input,false,null);
+                drawLighting(encoder,target,comparisonView,input,false,null,cameraUniform);
                 probe.image("lighting-gain-without-optical-plane",comparison);
                 if(useIndirect){
                     try(var zero=RenderSystem.getDevice().createTexture(()->"MCVulkanRT lighting probe zero indirect",
@@ -329,37 +340,40 @@ public final class ShadowPresenter implements AutoCloseable {
                             GpuFormat.RGBA16_FLOAT,indirect.getWidth(0),indirect.getHeight(0),1,1);
                         var zeroView=RenderSystem.getDevice().createTextureView(zero)){
                         encoder.clearColorTexture(zero,new Vector4f());
-                        drawLighting(encoder,target,comparisonView,input,false,zeroView);
+                        drawLighting(encoder,target,comparisonView,input,false,zeroView,cameraUniform);
                         probe.image("lighting-gain-only",comparison);
                         if(useSpecular){
-                            drawLighting(encoder,target,comparisonView,input,true,zeroView);
+                            drawLighting(encoder,target,comparisonView,input,true,zeroView,cameraUniform);
                             probe.image("lighting-gain-and-specular",comparison);
                         }
                     }
-                    drawLighting(encoder,target,comparisonView,input,false,indirectView);
+                    drawLighting(encoder,target,comparisonView,input,false,indirectView,cameraUniform);
                     probe.image("lighting-gain-and-indirect",comparison);
                 }else if(useSpecular){
-                    drawLighting(encoder,target,comparisonView,input,true,null);
+                    drawLighting(encoder,target,comparisonView,input,true,null,cameraUniform);
                     probe.image("lighting-gain-and-specular",comparison);
                 }
             }
             // Debug draws may read the main color texture after the original barrier.
             if(barrier)nativeColorBarrier();
         }
-        drawLighting(encoder,target,target.getColorTextureView(),input,useSpecular,useIndirect?indirectView:null);
+        drawLighting(encoder,target,target.getColorTextureView(),input,useSpecular,useIndirect?indirectView:null,cameraUniform);
         return true;
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("delivery.compositeInclusive",started);}
     }
 
     private void drawLighting(CommandEncoder encoder, RenderTarget target, GpuTextureView output, GpuTextureView input,
-            boolean useSpecular, GpuTextureView opticalDiffuse) {
+            boolean useSpecular, GpuTextureView opticalDiffuse, GpuBufferSlice cameraUniform) {
         try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain lighting", output, Optional.empty())) {
-            pass.setPipeline(PIPELINES[(useSpecular?1:0)|(penumbraValid?2:0)|(opticalDiffuse!=null?4:0)]);
+            boolean reconstruction=useReconstruction&&opticalDiffuse==null;
+            pass.setPipeline(PIPELINES[(useSpecular?1:0)|(penumbraValid?2:0)|(opticalDiffuse!=null?4:0)|(reconstruction?8:0)]);
+            pass.setUniform("Fog", RenderSystem.getShaderFog());
+            pass.setUniform("OpticalFrame", cameraUniform);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
             pass.bindTexture("NativeSampler", input, sampler);
-            if(RECONSTRUCTION&&opticalDiffuse==null)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
+            if(reconstruction)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
             if(useSpecular)pass.bindTexture("SpecularSampler",specularView,sampler);
             if(penumbraValid)pass.bindTexture("PenumbraSampler",penumbraView,sampler);
             if(opticalDiffuse!=null){
@@ -406,7 +420,7 @@ public final class ShadowPresenter implements AutoCloseable {
         if(penumbra!=null){penumbra.close();penumbra=null;}
         if(specularView!=null){specularView.close();specularView=null;}
         if(specular!=null){specular.close();specular=null;}
-        historyCamera=null;motionValid=false;historyNanos=0;
+        resetMotionHistory();
         if(historyView!=null){historyView.close();historyView=null;}
         if(history!=null){history.close();history=null;}
         if(reconstructionView!=null){reconstructionView.close();reconstructionView=null;}

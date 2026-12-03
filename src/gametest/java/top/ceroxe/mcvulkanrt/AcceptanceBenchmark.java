@@ -179,7 +179,7 @@ final class AcceptanceBenchmark {
                         MOTION_TICKS,RENDER_DISTANCE,Integer.getInteger("mcvulkanrt.benchmarkWidth",2560),
                         Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),
                         top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowWidth(),top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowHeight(),
-                        top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE);
+                        RenderSettings.SHADOW_SCALE.value());
         } finally {
             if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
             else System.setProperty("mcvulkanrt.disabled", previousDisabled);
@@ -479,7 +479,7 @@ final class AcceptanceBenchmark {
     }
     private static void measureCameraShake(ClientGameTestContext context){
         context.waitFor(client->RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE,600);
-        if (VISIBLE_ACCEPTANCE && FrameDeliveryProbe.FG_REQUESTED) {
+        if (VISIBLE_ACCEPTANCE && FrameDeliveryProbe.requested()) {
             context.runOnClient(client -> org.lwjgl.glfw.GLFW.glfwFocusWindow(client.getWindow().handle()));
             long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
             RealtimeWindow.run(java.time.Duration.ofSeconds(22),
@@ -502,7 +502,7 @@ final class AcceptanceBenchmark {
         finally{context.runOnClient(client->shaking=false);}
         var end=context.computeOnClient(client -> new ShakeEnd(position(client), FrameDeliveryProbe.totals(), FrameProbe.stop()));
         var result=end.frames();
-        if (FrameDeliveryProbe.FG_REQUESTED) {
+        if (FrameDeliveryProbe.requested()) {
             long focused = end.delivery().focusedPresents() - start.delivery().focusedPresents();
             long generated = end.delivery().generatedFrames() - start.delivery().generatedFrames();
             boolean valid = focused >= result.frames() * .95 && generated >= result.frames() * .95;

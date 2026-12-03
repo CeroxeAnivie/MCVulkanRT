@@ -1,4 +1,5 @@
 #version 330
+#moj_import <mcvulkanrt:display_color.glsl>
 uniform sampler2D DepthSampler;
 uniform sampler2D LiquidVisibilitySampler;
 uniform sampler2D ParticleDepthSampler;
@@ -19,7 +20,6 @@ flat in uint fluidLight;
 in vec4 fluidOptics;
 out vec4 fragColor;
 
-vec3 linearColor(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 vec3 pointAt(vec2 uv, float depth) {
     vec4 p = WorldFromClip * vec4(uv * 2.0 - 1.0, depth, 1.0);
     return p.xyz / p.w;
@@ -106,19 +106,13 @@ void main() {
     ivec2 candidatePixel = clamp(ivec2(candidate * vec2(size)), ivec2(0), size - 1);
     float candidateDepth = texelFetch(DepthSampler, candidatePixel, 0).r;
     bool valid = candidateDepth > 0.0;
-    vec3 transmittedColor;
     if (valid) {
         vec3 candidatePoint = pointAt((vec2(candidatePixel) + 0.5) / vec2(size), candidateDepth);
         valid = continuousDepth(candidatePixel, size, candidatePoint, planePoint, geometric);
     }
-    if (valid) {
-        transmittedColor = linearColor(texelFetch(SceneSampler, candidatePixel, 0).rgb);
-        vec4 optical = texelFetch(OpticalDepthSampler, candidatePixel, 0);
-        transmittedColor *= exp(-max(optical.rgb, vec3(0.0)) * Control.y);
-    } else {
-        transmittedColor = linearColor(texelFetch(SceneSampler, pixel, 0).rgb);
-        vec4 optical = texelFetch(OpticalDepthSampler, pixel, 0);
-        transmittedColor *= exp(-max(optical.rgb, vec3(0.0)) * Control.y);
-    }
-    fragColor = vec4(pow(max(transmittedColor, vec3(0.0)), vec3(1.0 / 2.2)), 1.0);
+    // The scene copy already contains raster air. This fallback filters it through the liquid once.
+    ivec2 samplePixel = valid ? candidatePixel : pixel;
+    vec3 original = texelFetch(SceneSampler, samplePixel, 0).rgb;
+    vec3 optical = max(texelFetch(OpticalDepthSampler, samplePixel, 0).rgb, vec3(0));
+    fragColor = vec4(linear_to_srgb(srgb_to_linear(original) * exp(-optical * Control.y)), 1.0);
 }

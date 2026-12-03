@@ -17,6 +17,13 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
+import it.unimi.dsi.fastutil.longs.LongSet;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
 import org.joml.Matrix4d;
 import org.joml.Vector4d;
 import org.lwjgl.opengl.GL11;
@@ -47,8 +54,7 @@ final class DielectricProbe {
     private static Completion completion;
 
     private static Set<String> stagePhases() {
-        String phases = System.getProperty("mcvulkanrt.dielectricStagePhases",
-                System.getProperty("mcvulkanrt.dielectricStagePhase", "sweep-14"));
+        String phases = System.getProperty("mcvulkanrt.dielectricStagePhases", "sweep-14");
         return Arrays.stream(phases.split(","))
                 .map(String::trim)
                 .filter(phase -> !phase.isEmpty())
@@ -286,6 +292,53 @@ final class DielectricProbe {
     void interfaceAfter(RenderTarget target, String layer, GpuTextureView coverage) {
         resolvedPass = coverage != null;
         framebuffer("interface-after", layer, target, coverage);
+    }
+
+    void interfaceSelection(RenderTarget target, CameraFrame drawCamera, int sections, int meshes, int visited) {
+        if (!capturesImages()) return;
+        var client = Minecraft.getInstance();
+        var renderer = client.levelRenderer;
+        var area = renderer.viewArea();
+        var frustum = client.gameRenderer.mainCamera().getCullFrustum();
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=admission sequence={} phase={} visited={} sections={} meshes={} camera={} extent={}x{} target={}x{} format={} depth={}",
+                sequence, phase, visited, sections, meshes, drawCamera != null, camera.width, camera.height,
+                target.width, target.height, target.getColorTexture().getFormat(), target.getDepthTextureView() != null);
+        if (area == null || MOTION == null) return;
+        var graph = renderer.sectionOcclusionGraph();
+        var visibleNow = new ArrayList<RenderSection>();
+        graph.addSectionsInFrustum(frustum, visibleNow, new ArrayList<>());
+        var graphEmpty = graphSet(graph, "emptySections");
+        var graphLoaded = graphSet(graph, "loadedChunks");
+        var point = BlockPos.containing(MOTION.x, MOTION.y, MOTION.z);
+        int y = point.getY() & ~15;
+        for (int dx = -16; dx <= 16; dx += 16) for (int dz = -16; dz <= 16; dz += 16) {
+            var section = area.getRenderSectionAt(new BlockPos((point.getX() & ~15) + dx, y, (point.getZ() & ~15) + dz));
+            if (section == null) continue;
+            var mesh = section.getSectionMesh();
+            var solid = mesh.getSectionDraw(ChunkSectionLayer.SOLID);
+            var bindings = mesh instanceof SectionDrawBindings.Owner owner ? owner.mcvulkanrt$drawBindings() : null;
+            var media = mesh instanceof CompiledTerrain terrain ? terrain.mcvulkanrt$opticalMedia().stream()
+                    .map(source -> source.profileId() + ":" + source.rasterIndexCount()).toList() : java.util.List.of();
+            long node = section.getSectionNode();
+            var origin = section.getRenderOrigin();
+            var chunk = client.level.getChunkSource().getChunk(origin.getX() >> 4, origin.getZ() >> 4, net.minecraft.world.level.chunk.status.ChunkStatus.FULL, false);
+            boolean sourceEmpty = chunk == null || chunk.getSection(chunk.getSectionIndex(origin.getY())).hasOnlyAir();
+            MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=section-admission sequence={} origin={} inGraph={} inFrustum={} selected={} fresh={} graphEmpty={} graphLoaded={} sourceEmpty={} mesh={} solidIndices={} solidBinding={} media={}",
+                    sequence, section.getRenderOrigin(), renderer.sectionOcclusionGraph().getNode(section) != null,
+                    frustum.isVisible(section.getBoundingBox()), renderer.visibleSections().contains(section), visibleNow.contains(section),
+                    graphEmpty.contains(node), graphLoaded.contains(ChunkPos.fromSectionNode(node)), sourceEmpty, mesh,
+                    solid == null ? 0 : solid.indexCount(), bindings != null && bindings.draw(ChunkSectionLayer.SOLID.ordinal()) != null, media);
+        }
+    }
+
+    private static LongSet graphSet(SectionOcclusionGraph graph, String name) {
+        try {
+            var field = SectionOcclusionGraph.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return (LongSet) field.get(graph);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     void finish(RenderTarget target) {

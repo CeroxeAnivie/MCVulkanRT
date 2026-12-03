@@ -1,7 +1,6 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.nio.*;
-import java.lang.reflect.*;
 import java.util.*;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.rt.renderer.api.*;
@@ -53,20 +52,16 @@ final class AtlasOpacityGpuChecks {
             System.out.println("ATLAS_NATIVE_VERTEX_ALPHA_GPU_PIXELS_OK states="+states.length+" shadowPixels="+compared);
         }
     }
-    @SuppressWarnings("unchecked") private static void selected(FeatureScene scene,FeatureGeometry.Part part,AtlasReader atlas)throws Exception{
-        Field a=FeatureScene.class.getDeclaredField("atlas");a.setAccessible(true);a.set(scene,atlas);
-        Class<?> type=Class.forName("top.ceroxe.mcvulkanrt.renderer.FeatureScene$Selected");var constructor=type.getDeclaredConstructor(FeatureGeometry.Part.class,AffineTransform.class);constructor.setAccessible(true);
-        Field selection=FeatureScene.class.getDeclaredField("selected");selection.setAccessible(true);((List<Object>)selection.get(scene)).add(constructor.newInstance(part,part.transform()));
-        Field atlasParts=FeatureScene.class.getDeclaredField("atlasParts");atlasParts.setAccessible(true);((List<FeatureGeometry.Part>)atlasParts.get(scene)).add(part);
-    }
     static void reloadedAssetsFirstFrame()throws Exception{
         try(var fixture=new AtlasShadowGpuFixture();var atlas=new AtlasReader()){
             var scene=new FeatureScene();var material=new FeatureGeometry.Material(BlockAtlas.TEXTURE_LOCATION,true,false);
             var part=new FeatureGeometry.Part(material,AtlasTestAccess.source(),2,AffineTransform.identity(),"native_atlas_reload_caster");
-            selected(scene,part,atlas);byte[] previous=null;int compared=0;
+            var frame = new FeatureGeometry.Frame(0, 0, 0, List.of(part), true);
+            byte[] previous=null;int compared=0;
             for(int epoch=0;epoch<3;epoch++){
                 if(epoch!=0)atlas.close();byte[] left=AtlasTestAccess.pattern(4,epoch%3),right=AtlasTestAccess.pattern(4,(epoch+1)%3);
                 var staged=AtlasTestAccess.stage(atlas,20+epoch*8,4,left,right);
+                assertTrue(scene.poll(frame, null, atlas));
                 AtlasTestAccess.select(atlas,staged.left(),true,true);AtlasTestAccess.select(atlas,staged.right(),true,true);
                 // Exactly production's poll -> scene-reset -> synchronize order: no second selection or warm-up frame.
                 scene.resetAssets();var tx=fixture.beginSceneReset();assertTrue(atlas.publish(tx));assertTrue(scene.synchronize(tx));

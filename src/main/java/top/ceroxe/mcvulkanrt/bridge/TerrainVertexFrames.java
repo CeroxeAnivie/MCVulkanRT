@@ -116,9 +116,22 @@ public final class TerrainVertexFrames {
             exported = new float[Math.multiplyExact(vertexCount,3)];
             for (int vertex=0;vertex<codes.length;vertex++) Capture.unpack(Byte.toUnsignedInt(codes[vertex]),palette,exported,vertex);
         }
-        return MeshAsset.adoptImmutableViews(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,indices,materials);
+        return MeshAsset.adoptImmutableArrays(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,
+                copyRemaining(indices),copyRemaining(materials));
     }
     private static final float[] EMPTY_NORMALS = new float[0];
+
+    private static int[] copyRemaining(IntBuffer source) {
+        int[] values = new int[source.remaining()];
+        source.duplicate().get(values);
+        return values;
+    }
+
+    private static long[] copyRemaining(LongBuffer source) {
+        long[] values = new long[source.remaining()];
+        source.duplicate().get(values);
+        return values;
+    }
 
     /** Capture MC's final floats directly; no quantization or repeated normalization. */
     public static final class Capture {

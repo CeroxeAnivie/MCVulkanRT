@@ -2,13 +2,10 @@
 import argparse
 import csv
 import hashlib
-import json
 from pathlib import Path
 from statistics import pvariance
 
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+from capture_artifacts import read_json
 
 
 def main():
@@ -16,8 +13,8 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("runs", nargs="+", help="First RT run is the before-optimization reference")
     args = parser.parse_args()
-    lock = read(args.root / "vanilla-baseline-locked.json")
-    contract = read(args.root / "test-contract.json")
+    lock = read_json(args.root / "vanilla-baseline-locked.json")
+    contract = read_json(args.root / "test-contract.json")
     baseline = args.root / lock["run"] / "benchmark" / "combined-stress-rt.json"
     if hashlib.sha256(baseline.read_bytes()).hexdigest() != lock["resultSha256"]:
         raise ValueError("Locked baseline has changed")
@@ -26,7 +23,7 @@ def main():
     before = None
     for name in [lock["run"], *args.runs]:
         directory = args.root / name / "benchmark"
-        score = read(directory / "combined-stress-rt.json")
+        score = read_json(directory / "combined-stress-rt.json")
         for key in ("route", "ticks", "seed", "width", "height", "renderDistance", "hardTurns"):
             if score[key] != contract[key]:
                 raise ValueError(f"{name}: contract mismatch: {key}")

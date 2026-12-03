@@ -63,7 +63,7 @@ try {
     # The JFR snapshot also survives a native host that stalls after saving its world.
     $stopMarker=Join-Path $sessionDirectory 'stop.request'
     $window=$null
-    # Match the client's default and the JVM's last explicit property override.
+    # Match the selected client default and any explicit developer override.
     $requiresFg=$true
     foreach($arg in $launch.vm){
         if($arg -cmatch '^-Dmcvulkanrt\.frameGeneration(?:=(.*))?$'){$requiresFg=$Matches[1] -ieq 'true'}

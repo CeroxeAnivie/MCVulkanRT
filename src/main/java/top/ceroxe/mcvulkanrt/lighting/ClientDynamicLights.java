@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
+import top.ceroxe.mcvulkanrt.RenderSettings;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
@@ -39,8 +41,8 @@ public final class ClientDynamicLights {
         var client = Minecraft.getInstance();
         synchronizeWorld(client.level);
         buffer.begin(); entities=items=particles=layers=beams=0;
-        if (client.level == null || Boolean.getBoolean("mcvulkanrt.localLightsDisabled")
-                || Boolean.getBoolean("mcvulkanrt.dynamicLightsDisabled")) return buffer;
+        if (client.level == null || !RenderSettings.LOCAL_LIGHTS.enabled()
+                || !RenderSettings.DYNAMIC_LIGHTS.enabled()) return buffer;
         buffer.moon(moonX,moonY,moonZ,moonIntensity);
         float partial = client.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         var dispatcher = client.getEntityRenderDispatcher();

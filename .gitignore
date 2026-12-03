@@ -16,7 +16,11 @@ replay_pid*.log
 
 # Minecraft development runtime data; never part of the project or release.
 /data/
+/config/
 /downloads/
+/mods/
+/resourcepacks/
+/run-client/
 /saves/
 /screenshots/
 /options.txt

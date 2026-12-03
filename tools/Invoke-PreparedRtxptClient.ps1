@@ -19,6 +19,21 @@ if(!$launch.main -or !(Test-Path -LiteralPath $launch.directory -PathType Contai
 if(@($launch.vm).Count -gt 4096 -or @($launch.program).Count -gt 4096 -or @($launch.classpath).Count -eq 0){throw 'Invalid prepared argument count'}
 foreach($path in $launch.classpath){if(!(Test-Path -LiteralPath $path)){throw 'A prepared classpath entry is missing'}}
 if($launch.main -eq 'net.fabricmc.devlaunchinjector.Main'){
+    $modPrefix='-Dfabric.addMods='
+    $modFlags=@($launch.vm | Where-Object {$_.StartsWith($modPrefix,[StringComparison]::Ordinal)})
+    if($modFlags.Count -ne 1){throw 'Expected exactly one packaged MCVulkanRT candidate; prepare a fresh acceptance suite'}
+    $modPath=[IO.Path]::GetFullPath($modFlags[0].Substring($modPrefix.Length),$launch.directory)
+    if(!(Test-Path -LiteralPath $modPath -PathType Leaf)){throw "Prepared MCVulkanRT JAR is missing: $modPath. Prepare a fresh acceptance suite."}
+    try{
+        $archive=[IO.Compression.ZipFile]::OpenRead($modPath)
+        try{
+            $metadata=$archive.GetEntry('fabric.mod.json')
+            if(!$metadata){throw 'Missing fabric.mod.json'}
+            $reader=[IO.StreamReader]::new($metadata.Open(),[Text.Encoding]::UTF8)
+            try{$mod=$reader.ReadToEnd() | ConvertFrom-Json}finally{$reader.Dispose()}
+            if($mod.id -cne 'mcvulkanrt'){throw "Expected mod id mcvulkanrt, found '$($mod.id)'"}
+        }finally{$archive.Dispose()}
+    }catch{throw "Invalid prepared MCVulkanRT JAR: $modPath. $($_.Exception.Message)"}
     $prefix='-Dfabric.dli.config='
     $config=@($launch.vm | Where-Object { $_.StartsWith($prefix,[StringComparison]::Ordinal) })
     if($config.Count -ne 1){throw 'The prepared client needs exactly one Fabric dev-launch config'}

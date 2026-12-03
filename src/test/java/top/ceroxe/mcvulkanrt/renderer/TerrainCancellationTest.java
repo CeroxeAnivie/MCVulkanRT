@@ -5,6 +5,7 @@ import java.util.List;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
+import top.ceroxe.mcvulkanrt.RenderSettings;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -28,14 +29,6 @@ class TerrainCancellationTest {
     private static Field field(Class<?> type,String name)throws Exception{var field=type.getDeclaredField(name);field.setAccessible(true);return field;}
     private static Class<?> pendingType(){return java.util.Arrays.stream(TerrainRenderer.class.getDeclaredClasses())
         .filter(nested->nested.getSimpleName().equals("Pending")).findFirst().orElseThrow();}
-    private static Object pending(CameraFrame camera,RenderFrameRequest request)throws Exception{
-        return pending(camera,request,0f);
-    }
-    private static Object pending(CameraFrame camera,RenderFrameRequest request,float rain)throws Exception{
-        var constructor=pendingType().getDeclaredConstructors()[0];constructor.setAccessible(true);
-        return constructor.newInstance(null,camera,new CompletableFuture<>(),0,
-            request.environment(),null,false,4,5,6,null,null,rain);
-    }
     private static FeatureGeometry.Part part(Object identity,float x) {
         var vertices=new FeatureVertices(new float[]{0,0,0,1,0,0,0,1,0},new float[0],new float[0],new float[0],new int[]{-1,-1,-1},new int[]{0,1,2});
         return new FeatureGeometry.Part(new FeatureGeometry.Material(null,true,false),vertices,2,
@@ -75,7 +68,8 @@ class TerrainCancellationTest {
         var future=CompletableFuture.completedFuture((NativeLightingDriver.Packet)null);
         var pendingType=pendingType();
         var constructor=pendingType.getDeclaredConstructors()[0];constructor.setAccessible(true);
-        var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f,null);
+        var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f,
+                RenderSettings.revision(),null);
         field(TerrainRenderer.class,"driver").set(terrain,driver);
         field(TerrainRenderer.class,"pending").set(terrain,pending);
         try {

@@ -12,7 +12,7 @@ final class StatusHud {
     private static final long STARTUP_REFRESH_NANOS = 80_000_000L;
     private static final long STARTUP_DOT_INTERVAL_NANOS = 150_000_000L;
     private static final int STARTUP_TEXT_X = 28;
-    private static boolean visible=!Boolean.getBoolean("mcvulkanrt.hideHud");
+    private static boolean visible = !Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
     private static long startupRefreshed;
     private static double displayedStartupPercent;
@@ -68,7 +68,7 @@ final class StatusHud {
                 first = "RT: " + state.detail();
                 hint = "按 H 隐藏 HUD";
                 second = String.format(Locale.ROOT, "渲染 %d FPS", client.getFps());
-                if (FrameDeliveryProbe.FG_REQUESTED) {
+                if (FrameDeliveryProbe.requested()) {
                     if (delivery.sampled()) {
                         second = String.format(Locale.ROOT, "渲染 %.0f FPS | 呈现 %.0f FPS",
                                 delivery.renderFps(), delivery.presentFps());
@@ -99,7 +99,7 @@ final class StatusHud {
             String demonstration = RenderStatus.demonstration();
             if (demonstration != null) width = Math.max(width, client.font.width(demonstration) + 12);
             int startupOffset = startup != null ? 11 : 0;
-            int presentationOffset = FrameDeliveryProbe.FG_REQUESTED ? 11 : 0;
+            int presentationOffset = FrameDeliveryProbe.requested() ? 11 : 0;
             int statsOffset = startupOffset + presentationOffset;
             graphics.fill(4, 4, width + 4, (demonstration == null ? 74 : 85) + statsOffset, 0xa010141c);
             graphics.text(client.font, first, 10, 8, color, true);
@@ -113,7 +113,7 @@ final class StatusHud {
             }
             graphics.text(client.font, hint, 10, 19 + startupOffset, 0xffaaaaaa, true);
             graphics.text(client.font, second, 10, 30 + startupOffset, 0xffeeeeee, true);
-            if (FrameDeliveryProbe.FG_REQUESTED) graphics.text(client.font, fg, 10, 41 + startupOffset, 0xffeeeeee, true);
+            if (FrameDeliveryProbe.requested()) graphics.text(client.font, fg, 10, 41 + startupOffset, 0xffeeeeee, true);
             graphics.text(client.font, frameTime, 10, 41 + statsOffset, slow ? 0xffffd078 : 0xffeeeeee, true);
             graphics.text(client.font, output, 10, 52 + statsOffset, 0xffeeeeee, true);
             graphics.text(client.font, gpu, 10, 63 + statsOffset, 0xffeeeeee, true);

@@ -17,7 +17,7 @@ abstract class OffscreenSectionMixin {
     @Inject(method="setSectionNode",at=@At("HEAD"))
     private void moving(long section,CallbackInfo ci){OffscreenTerrain.moving((RenderSection)(Object)this,section);}
     @Inject(method="setSectionNode",at=@At("RETURN"))
-    private void moved(long section,CallbackInfo ci){OffscreenTerrain.moved((RenderSection)(Object)this);}
+    private void moved(long section,CallbackInfo ci){OffscreenTerrain.changed((RenderSection)(Object)this);}
     @Inject(method="reset",at=@At("RETURN"))
     private void reset(CallbackInfo ci){OffscreenTerrain.changed((RenderSection)(Object)this);}
 }

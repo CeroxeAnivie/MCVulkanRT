@@ -14,26 +14,19 @@ RTRendererAPI 8.0.0 和 RTXPT 模块已嵌入模组，不要另装旧版 API 实
 
 ## 帧生成
 
-Windows x64 客户端默认请求 DLSS 2× 帧生成。把交付桥和 Streamline x64 运行库放进游戏实例：
+Windows x64 客户端默认请求 DLSS 2× 帧生成。交付桥和 Streamline 已随模组 JAR 内置，与 RTXPT 一起校验并解包到实例的 `mcvulkanrt/` 缓存，无需另装 DLL。运行库初始化失败或硬件不支持时，客户端继续用原版呈现，并在 HUD 显示原因。调试时可用 `-Dmcvulkanrt.frameDeliveryProbe=<DLL>` 和 `-Dmcvulkanrt.frameGenerationSdk=<目录>` 分别覆盖路径，或用 `-Dmcvulkanrt.frameGeneration=false` 关闭帧生成。
 
-```text
-mcvulkanrt/frame-generation/FrameDeliveryProbe.dll
-mcvulkanrt/frame-generation/streamline/  # Streamline bin/x64 的文件
-```
-
-也可以通过 `mcvulkanrt.frameDeliveryProbe` 指定桥接 DLL 的绝对路径，通过 `mcvulkanrt.frameGenerationSdk` 指定运行库目录。缺少文件、硬件初始化失败或平台不受支持时，客户端继续用原版呈现，并在 HUD 显示原因。调试时可用 `-Dmcvulkanrt.frameGeneration=false` 显式关闭帧生成；Gradle 启动可传 `-PframeGeneration=false`。
-
-HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显隐；按键可在 Minecraft 的按键设置中重绑定。
+HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显隐，按键可在 Minecraft 的按键设置中重绑定。进入世界后输入 `/mcvulkanrt` 查看[可即时调整的渲染设置](docs/render-settings.md)。
 
 ## 构建
 
-先确保 Gradle 可以解析 RTRendererAPI 的 `renderer-api` 与 `renderer-rtxpt` 8.0.0 模块，再运行：
+在 Windows 上安装 PowerShell 7、Visual Studio C++ x64 构建工具和 Windows SDK，并确保 Gradle 能解析 RTRendererAPI 的 `renderer-api` 与 `renderer-rtxpt` 8.0.0 模块。将 `MCVULKANRT_STREAMLINE_SDK_ROOT` 设为 Streamline 2.14.16 的 SDK 根目录（含 `include/` 和 `license.txt`），也可传 `-PframeGenerationSdkRoot=<目录>`。构建时用该 SDK 的头文件编译交付桥，运行库沿用 RTXPT 制品内的签名 DLL。运行：
 
 ```powershell
 .\gradlew.bat --no-daemon build
 ```
 
-模组 JAR 输出到 `build/libs/`。运行单元测试：
+模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.4.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
 
 ```powershell
 .\gradlew.bat test
@@ -43,5 +36,7 @@ GPU 验收和性能采样使用独立准备与启动流程，见[验收套件说
 
 ## 文档
 
-- [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定透射、吸收和粗糙度参数。
+- [游戏内渲染设置](docs/render-settings.md)：在游戏里调整光追效果、阴影采样和帧生成。
+- [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定折射率和吸收系数。
+- [开发调试开关](docs/developer-debugging.md)：逐项关闭默认效果，定位兼容和渲染问题。
 - [验收套件](docs/acceptance-suites.md)：准备游戏实例、运行 GPU 验收和采集性能数据。

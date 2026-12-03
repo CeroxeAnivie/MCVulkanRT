@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import top.ceroxe.mcvulkanrt.RenderStatus;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 
 /** Owned by the render thread; no allocation in the frame callback. */
 public final class FrameProbe {
@@ -44,6 +45,7 @@ public final class FrameProbe {
         tracesAtStart = top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.tracedFrames();
         reuseAtStart = top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.reusedFrames();
         window = new Window(); window.rayTracing = enabled; window.streaming = streamingAllowed; window.begin();
+        ComponentTiming.beginWindow(enabled, streamingAllowed);
     }
     private static final boolean MANUAL_DIAGNOSTICS=Boolean.getBoolean("mcvulkanrt.manualSlowDiagnostics");
     public static void frame() {
@@ -81,7 +83,7 @@ public final class FrameProbe {
         int sections = RenderStatus.current().sections();
         loadedMin = Math.min(loadedMin, loaded); loadedMax = Math.max(loadedMax, loaded);
         sectionsMin = Math.min(sectionsMin, sections); sectionsMax = Math.max(sectionsMax, sections);
-        top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.traceFrame(last==0?0:now-last,
+        ComponentTiming.traceFrame(last==0?0:now-last,
             client.player==null?0:client.player.getYRot(),client.player==null?0:client.player.getXRot());
         last = now;
         if (slowFrame.isEnabled()) slowFrame.begin();
@@ -105,6 +107,7 @@ public final class FrameProbe {
                 top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.tracedFrames() - tracesAtStart,
                 top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.reusedFrames() - reuseAtStart, samples);
         window.frames = count; window.fps = result.fps(); window.end(); window.commit(); window = null;
+        ComponentTiming.endWindow(result.frames());
         return result;
     }
     public static void stopIfRunning() { running = false; window = null; }

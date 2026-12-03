@@ -272,7 +272,6 @@ abstract class TerrainSelectionMixin {
 
     @Unique private static boolean mcvulkanrt$missingOpticalPlane() {
         return OpticalFallbackDraw.hasModels() && (!TerrainBridge.worldPresented() || LiquidMedia.dielectricRadiance() == null
-                || !LiquidMedia.enabled() || Boolean.getBoolean("mcvulkanrt.disableLiquidSurface")
-                || Boolean.getBoolean("mcvulkanrt.liquidShowNormals"));
+                || !LiquidMedia.dielectricSurfaceEnabled());
     }
 }

@@ -28,6 +28,7 @@ public final class OfflineShaders {
     private final ZipFile minecraft;
     private final Set<String> processedSources = new HashSet<>();
     private final long compiler;
+    private String worldFog;
 
     private OfflineShaders(Path sources, Path output, ZipFile minecraft, long compiler) {
         this.sources = sources;
@@ -66,6 +67,15 @@ public final class OfflineShaders {
     }
 
     private void mainShaders() throws IOException {
+        // Vanilla's shader loader and the packaged diffuse-receiver variant must use the same include.
+        String vanillaFog = minecraftShader("include/fog.glsl");
+        worldFog = requireReplace(vanillaFog, "float FogCloudsEnd;", "float FogCloudsEnd;\n    vec4 FogAirMedium;")
+                .replace("total_fog_value(", "vanilla_total_fog_value(").replace("apply_fog(", "vanilla_apply_fog(")
+                + '\n' + Files.readString(sources.resolve("display_color.glsl"), UTF_8)
+                + '\n' + Files.readString(sources.resolve("air_fog.glsl"), UTF_8);
+        Path fogResource = output.resolve("assets/minecraft/shaders/include/fog.glsl");
+        Files.createDirectories(fogResource.getParent());
+        Files.writeString(fogResource, worldFog, UTF_8);
         shader("screenquad", "vsh");
         shader("liquid_interior", "fsh");
         shader("liquid_composite", "fsh");
@@ -160,6 +170,7 @@ public final class OfflineShaders {
     }
 
     private String minecraftShader(String path) throws IOException {
+        if (worldFog != null && path.equals("include/fog.glsl")) return worldFog;
         var entry = minecraft.getEntry("assets/minecraft/shaders/" + path);
         if (entry == null) throw new IOException("Missing Minecraft shader build input: " + path);
         try (var input = minecraft.getInputStream(entry)) {

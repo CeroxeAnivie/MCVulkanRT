@@ -3,6 +3,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.BindGroupLayout;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
@@ -35,11 +36,7 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
 
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
 
-    void prepare(CommandEncoder encoder, CameraFrame camera, GpuTextureView distance) {
-        if (receiver == null) {
-            int width = distance.getWidth(0), height = distance.getHeight(0);
-            receiver = new Attachment("optical receiver planes", GpuFormat.RGBA32_FLOAT, width, height);
-        }
+    GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera) {
         frame.clear();
         // RT input is forward [0,1]; the depth attachment is reverse [0,1].
         double[] projection = camera.projection();
@@ -47,7 +44,14 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
             transform.set(c, r, r == 2 ? projection[12 + c] - projection[8 + c] : projection[r * 4 + c]);
         putMatrix(transform.invert());
         putMatrix(camera.worldToViewRotation(transform));
-        var uniform = encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
+        return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
+    }
+
+    void prepare(CommandEncoder encoder, GpuBufferSlice uniform, GpuTextureView distance) {
+        if (receiver == null) {
+            int width = distance.getWidth(0), height = distance.getHeight(0);
+            receiver = new Attachment("optical receiver planes", GpuFormat.RGBA32_FLOAT, width, height);
+        }
         var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
         try (var pass = encoder.createRenderPass(() -> "MCVulkanRT optical receiver planes", receiver.view, Optional.empty())) {
             pass.setPipeline(RECEIVER);

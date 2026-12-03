@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,11 +10,15 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BeaconBeamOwner;
 import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
+import top.ceroxe.mcvulkanrt.bridge.LiquidOptics;
 
 /** Chunk events capture initial emission; the block mutation hook handles subsequent state changes. */
 public final class ClientBlockLights {
@@ -21,10 +26,12 @@ public final class ClientBlockLights {
     private static final Map<ChunkPos, LevelChunk> chunks = new HashMap<>();
     private static final Map<ChunkPos, List<BlockEntity>> beaconChunks = new HashMap<>();
     private static final ArrayDeque<Scan> pending = new ArrayDeque<>();
+    private static final long SCAN_BUDGET_NANOS = 2_000_000L;
+    private static final int MAX_SECTIONS_PER_TICK = 64;
     // scanPending runs on the client thread. replaceSection consumes both arrays synchronously.
     private static final byte[] scanLevels = new byte[4096];
     private static final int[] scanColors = new int[4096];
-    private static final net.minecraft.core.Direction[] FACES = net.minecraft.core.Direction.values();
+    private static final Direction[] FACES = Direction.values();
     private static ClientLevel world;
     private static final class Scan {
         final LevelChunk chunk;
@@ -71,43 +78,50 @@ public final class ClientBlockLights {
         ClientTickEvents.END_CLIENT_TICK.register(client -> scanPending());
     }
 
-    public static void changed(ClientLevel level, BlockPos position, net.minecraft.world.level.block.state.BlockState state) {
-        if (level == world) {
-            var chunk=chunks.get(new ChunkPos(position.getX()>>4,position.getZ()>>4));
-            if(chunk!=null)refreshBeacons(chunk);
-            refreshEmission(position);
-            // Exposing or sealing one face also changes the adjacent medium sources.
-            for(var direction:FACES)refreshEmission(position.relative(direction));
-        }
+    public static void refreshAfterBlockChange(ClientLevel level, BlockPos position) {
+        if (level != world) return;
+        var chunk = chunks.get(new ChunkPos(position.getX() >> 4, position.getZ() >> 4));
+        if (chunk != null) refreshBeacons(chunk);
+        var neighbor = new BlockPos.MutableBlockPos();
+        refreshEmission(position, neighbor);
+        // Exposing or sealing one face also changes the adjacent medium sources.
+        for (var direction : FACES) refreshEmission(position.relative(direction), neighbor);
     }
 
     private static void refreshBeacons(LevelChunk chunk) {
-        var owners=new java.util.ArrayList<BlockEntity>();
-        for(var entity:chunk.getBlockEntities().values())
-            if(entity instanceof BeaconBeamOwner)owners.add(entity);
-        if(owners.isEmpty())beaconChunks.remove(chunk.getPos());
-        else beaconChunks.put(chunk.getPos(),List.copyOf(owners));
+        var owners = new ArrayList<BlockEntity>();
+        for (var entity : chunk.getBlockEntities().values()) {
+            if (entity instanceof BeaconBeamOwner) owners.add(entity);
+        }
+        if (owners.isEmpty()) beaconChunks.remove(chunk.getPos());
+        else beaconChunks.put(chunk.getPos(), List.copyOf(owners));
     }
 
-    private static void refreshEmission(BlockPos position){
-        if(!world.hasChunk(position.getX()>>4,position.getZ()>>4))return;
-        var state=world.getBlockState(position);var emission=EmissionMaterials.block(state);
-        INDEX.set(position.getX(),position.getY(),position.getZ(),emission.level()>0&&buriedMedium(position,state,new BlockPos.MutableBlockPos())?0:emission.level(),sourceColor(state,emission.rgb()));
+    private static void refreshEmission(BlockPos position, BlockPos.MutableBlockPos neighbor) {
+        if (!world.hasChunk(position.getX() >> 4, position.getZ() >> 4)) return;
+        var state = world.getBlockState(position);
+        var emission = EmissionMaterials.block(state);
+        int level = emission.level() > 0 && buriedMedium(position, state, neighbor) ? 0 : emission.level();
+        INDEX.set(position.getX(), position.getY(), position.getZ(), level, sourceColor(state, emission.rgb()));
     }
-    private static int sourceColor(net.minecraft.world.level.block.state.BlockState state,int rgb){
-        return (rgb&0xffffff)|(state.is(net.minecraft.world.level.block.Blocks.LAVA)?BlockLightIndex.LAVA_PATCH:0);
+
+    private static int sourceColor(BlockState state, int rgb) {
+        return (rgb & 0xffffff) | (state.is(Blocks.LAVA) ? BlockLightIndex.LAVA_PATCH : 0);
     }
+
     /** A sealed opaque emitting medium has no externally visible emitter support. */
-    private static boolean buriedMedium(BlockPos position,net.minecraft.world.level.block.state.BlockState state,BlockPos.MutableBlockPos neighborPos){
-        if(Boolean.getBoolean("mcvulkanrt.keepBuriedMediumLights"))return false;
-        var fluid=state.getFluidState();var profile=top.ceroxe.mcvulkanrt.bridge.LiquidOptics.profile(fluid);
-        if(profile==null||!profile.emissive())return false;
-        for(var direction:FACES){
-            neighborPos.setWithOffset(position,direction);
-            if(!world.hasChunk(neighborPos.getX()>>4,neighborPos.getZ()>>4))return false;
-            var neighbor=world.getBlockState(neighborPos);
-            if(!neighbor.getFluidState().isEmpty()&&neighbor.getFluidState().getType().isSame(fluid.getType()))continue;
-            if(neighbor.isSolidRender())continue;
+    private static boolean buriedMedium(BlockPos position, BlockState state, BlockPos.MutableBlockPos neighborPos) {
+        if (Boolean.getBoolean("mcvulkanrt.keepBuriedMediumLights")) return false;
+        var fluid = state.getFluidState();
+        var profile = LiquidOptics.profile(fluid);
+        if (profile == null || !profile.emissive()) return false;
+        for (var direction : FACES) {
+            neighborPos.setWithOffset(position, direction);
+            if (!world.hasChunk(neighborPos.getX() >> 4, neighborPos.getZ() >> 4)) return false;
+            var neighbor = world.getBlockState(neighborPos);
+            var neighborFluid = neighbor.getFluidState();
+            if (!neighborFluid.isEmpty() && neighborFluid.getType().isSame(fluid.getType())) continue;
+            if (neighbor.isSolidRender()) continue;
             return false;
         }
         return true;
@@ -120,7 +134,7 @@ public final class ClientBlockLights {
         }
         if (pending.isEmpty()) return;
         try (var phase = RenderPhaseEvent.start("light-capture")) {
-            long deadline = System.nanoTime() + 2_000_000L;
+            long deadline = System.nanoTime() + SCAN_BUDGET_NANOS;
             int scanned = 0;
             var position=new BlockPos.MutableBlockPos();
             var neighbor=new BlockPos.MutableBlockPos();
@@ -149,7 +163,7 @@ public final class ClientBlockLights {
                 }
                 INDEX.replaceSection(job.chunk.getPos().x(), job.chunk.getSectionYFromSectionIndex(job.section), job.chunk.getPos().z(), levels,colors);
                 if (++job.section == job.chunk.getSections().length) pending.removeFirst();
-            } while (!pending.isEmpty() && ++scanned < 64 && System.nanoTime() < deadline);
+            } while (!pending.isEmpty() && ++scanned < MAX_SECTIONS_PER_TICK && System.nanoTime() < deadline);
         }
     }
 

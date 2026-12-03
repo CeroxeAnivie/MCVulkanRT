@@ -1,4 +1,5 @@
 #version 330
+#moj_import <mcvulkanrt:display_color.glsl>
 uniform sampler2D NativeSampler;
 uniform sampler2D OpticalDepthSampler;
 layout(std140) uniform LiquidFrame {
@@ -12,6 +13,5 @@ void main(){
     vec3 optical=max(texelFetch(OpticalDepthSampler,pixel,0).rgb,vec3(0.0));
     if(max(optical.r,max(optical.g,optical.b))<1e-5){fragColor=vec4(original,1.0);return;}
     vec3 transmission=exp(-min(optical*Control.y,vec3(80.0)));
-    vec3 source=pow(max(SourceColor.rgb,vec3(0.0)),vec3(2.2));
-    fragColor=vec4(pow(max(pow(original,vec3(2.2))*transmission+source*(1.0-transmission),vec3(0.0)),vec3(1.0/2.2)),1.0);
+    fragColor=vec4(linear_to_srgb(mix(SourceColor.rgb,srgb_to_linear(original),transmission)),1.0);
 }

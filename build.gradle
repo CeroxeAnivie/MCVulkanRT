@@ -4,6 +4,9 @@ plugins {
 
 repositories { mavenLocal(); mavenCentral() }
 
+ext.rendererVersion = '8.0.0'
+ext.rendererModules = ['renderer-api', 'renderer-rtxpt'].asImmutable()
+
 loom {
     runs {
         client {
@@ -35,34 +38,63 @@ fabricApi.configureTests {
     enableClientGameTests = true
     clearRunDirectory = false
 }
+def launchToggle = { String propertyName ->
+    def value = project.findProperty(propertyName)?.toString()?.toLowerCase(Locale.ROOT)
+    switch (value) {
+        case null: return null
+        case '':
+        case 'true': return true
+        case 'false': return false
+        default: throw new GradleException("${propertyName} must be true or false")
+    }
+}
 loom.runs.configureEach {
+    for (flag in ['disabled', 'hideHud', 'dynamicLightsDisabled', 'localLightsDisabled',
+                  'disableDirectionalSpecular', 'disableSunPenumbra', 'disableOpticalDiffuse', 'disableDielectricRadiance',
+                  'disableDielectricRefinement', 'disableLiquidMedia', 'disableLiquidBatching',
+                  'disableLiquidSurface', 'disableShadowMotion', 'disableShadowReconstruction',
+                  'disableEarlyRtSubmit', 'disableStagedBufferReuse', 'featureGeometryDisabled', 'vanillaWater']) {
+        def selected = launchToggle(flag)
+        if (selected != null) vmArg "-Dmcvulkanrt.${flag}=${selected}"
+    }
+    if (project.hasProperty('scheduledLighting')) {
+        def scheduled = project.property('scheduledLighting').toString().toLowerCase(Locale.ROOT)
+        if (!(scheduled in ['true', 'false'])) throw new GradleException('scheduledLighting must be true or false')
+        vmArg "-Dmcvulkanrt.scheduledLighting=${scheduled}"
+    }
+    if (project.hasProperty('shadowScale')) {
+        def scale = project.property('shadowScale').toString().toInteger()
+        if (!(scale in 1..5)) throw new GradleException('shadowScale must be between 1 and 5')
+        vmArg "-Dmcvulkanrt.shadowScale=${scale}"
+    }
+    if (project.hasProperty('timeoutMs')) {
+        def timeout = project.property('timeoutMs').toString().toLong()
+        if (!(timeout in 50L..30000L)) throw new GradleException('timeoutMs must be between 50 and 30000')
+        vmArg "-Dmcvulkanrt.timeoutMs=${timeout}"
+    }
     if (name in ['client', 'clientGameTest']) {
         def defaultFg = name == 'client' || project.hasProperty('visibleAcceptance')
-        def configuredFg = project.findProperty('frameGeneration')?.toString()
-        if (configuredFg != null && !(configuredFg.toLowerCase(Locale.ROOT) in ['', 'true', 'false']))
-            throw new GradleException('frameGeneration must be true or false')
-        def fg = configuredFg == null ? defaultFg : !configuredFg.equalsIgnoreCase('false')
+        def configuredFg = launchToggle('frameGeneration')
+        def fg = configuredFg == null ? defaultFg : configuredFg
         vmArg '-Dmcvulkanrt.frameGeneration=' + fg
         for (pathName in ['frameDeliveryProbe', 'frameGenerationSdk']) {
             if (project.hasProperty(pathName)) vmArg '-Dmcvulkanrt.' + pathName + '=' + project.file(project.property(pathName)).absolutePath
         }
     }
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
-    if (project.hasProperty('shadowScale')) vmArg "-Dmcvulkanrt.shadowScale=${project.property('shadowScale')}"
-    if (project.hasProperty('spinWaitMicros')) vmArg "-Dmcvulkanrt.spinWaitMicros=${project.property('spinWaitMicros')}"
     if (name == 'clientGameTest') {
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress','combinedStress1122','legacyCombinedStress','acceptanceSuite','fastFlight','normalTerrain','creativeBenchmark','visibleAcceptance','manualAcceptanceOnly','rainShadowsAcceptance','lightBrightnessTest','movementOnly','rtOnly','debugSpecularPlane','waterSweepTiming','waterSweepSkipOpticalDiffuse']) {
-            if (project.hasProperty(flag)) vmArg '-Dmcvulkanrt.' + flag + '=true'
-        }
-        if (project.hasProperty('experimentalWater')) {
-            vmArg '-Dmcvulkanrt.experimentalWater=' + (project.property('experimentalWater').toString() != 'false')
+        for (flag in ['combinedStress', 'combinedStress1122', 'legacyCombinedStress', 'acceptanceSuite',
+                      'fastFlight', 'normalTerrain', 'creativeBenchmark', 'visibleAcceptance',
+                      'manualAcceptanceOnly', 'rainShadowsAcceptance', 'lightBrightnessTest',
+                      'movementOnly', 'rtOnly', 'debugSpecularPlane', 'waterSweepTiming']) {
+            if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
         for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
-        for (propertyName in ['dielectricStageOutput','dielectricStagePhase','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles']) {
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhases','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {
@@ -83,17 +115,11 @@ loom.runs.configureEach {
             if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
-        if (project.hasProperty('lifecycleStress')) vmArg '-Dmcvulkanrt.lifecycleStress=true'
-        if (project.hasProperty('localLightTest')) vmArg '-Dmcvulkanrt.localLightTest=true'
-        if (project.hasProperty('v4LightTest')) vmArg '-Dmcvulkanrt.v4LightTest=true'
-        if (project.hasProperty('buildLightGallery')) vmArg '-Dmcvulkanrt.buildLightGallery=true'
-        if (project.hasProperty('torchSupportCheck')) vmArg '-Dmcvulkanrt.torchSupportCheck=true'
-        if (project.hasProperty('stainedGlassTorchTest')) vmArg '-Dmcvulkanrt.stainedGlassTorchTest=true'
-        for (flag in ['opticalCausticTest', 'localCausticTest']) {
+        for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
+                      'torchSupportCheck', 'stainedGlassTorchTest', 'opticalCausticTest',
+                      'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
-        if (project.hasProperty('opticalResourcePackTest')) vmArg '-Dmcvulkanrt.opticalResourcePackTest=true'
-        if (project.hasProperty('clearGlassVisualTest')) vmArg '-Dmcvulkanrt.clearGlassVisualTest=true'
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
         if (project.hasProperty('vanillaWaterSmoke')) vmArg '-Dmcvulkanrt.vanillaWaterSmoke=true'
         if (project.hasProperty('dielectricPerformanceScene')) {
@@ -103,7 +129,6 @@ loom.runs.configureEach {
                 vmArg "-Dmcvulkanrt.benchmarkWidth=${project.findProperty('benchmarkWidth') ?: '1600'}"
                 vmArg "-Dmcvulkanrt.benchmarkHeight=${project.findProperty('benchmarkHeight') ?: '900'}"
             }
-            if (project.hasProperty('disableDielectricRadiance')) vmArg '-Dmcvulkanrt.disableDielectricRadiance=true'
         }
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
         if (project.hasProperty('nativeResizeControl')) {
@@ -116,16 +141,17 @@ loom.runs.configureEach {
     }
 }
 
+apply from: 'tools/frame-generation.gradle'
+
 dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    implementation('top.ceroxe.rt:renderer-api:8.0.0') { transitive = false }
-    implementation('top.ceroxe.rt:renderer-rtxpt:8.0.0') { transitive = false }
     // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
-    include('top.ceroxe.rt:renderer-api:8.0.0') { transitive = false }
-    include('top.ceroxe.rt:renderer-rtxpt:8.0.0') { transitive = false }
+    implementation("top.ceroxe.rt:renderer-api:${rendererVersion}") { transitive = false }
+    include("top.ceroxe.rt:renderer-api:${rendererVersion}") { transitive = false }
+    implementation(packagedRtxpt)
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testImplementation 'org.junit.platform:junit-platform-launcher'
@@ -173,16 +199,24 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 25
 }
 def modVersion = project.version.toString()
+base {
+    archivesName = "${project.name}-fabric-${minecraft_version}"
+}
+tasks.withType(Jar).configureEach {
+    archiveVersion = "v${modVersion}"
+}
 processResources {
     inputs.property 'version', modVersion
+    inputs.property 'rendererVersion', rendererVersion
     filesMatching('fabric.mod.json') {
-        expand version: modVersion
+        expand version: modVersion, rendererVersion: rendererVersion
     }
     exclude 'assets/mcvulkanrt/shaders/core/**'
     from(compileShaders)
 }
 tasks.named('jar', Jar) {
     includeEmptyDirs = false
+    from(packagedRtxpt) { into 'META-INF/jars' }
 }
 tasks.named('processGametestResources') {
     exclude 'assets/mcvulkanrt/shaders/core/**'
@@ -196,11 +230,4 @@ test {
     systemProperty 'mcvulkanrt.frameGeneration', 'false'
     useJUnitPlatform { excludeTags 'native' }
 }
-tasks.register('nativeSmoke') {
-    description = 'Use the native JVM host to exercise the published renderer.'
-    doLast {
-        throw new GradleException('Prepare with tools/Prepare-NativeTests.ps1, then run tools/Start-AcceptanceSuite.ps1 -Descriptor <launch.json>. Native RTXPT tests require the host executable.')
-    }
-}
-
 apply from: 'tools/acceptance-launch.gradle'

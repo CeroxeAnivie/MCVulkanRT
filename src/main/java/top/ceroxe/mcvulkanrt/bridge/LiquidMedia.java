@@ -29,6 +29,8 @@ import net.minecraft.resources.Identifier;
 import org.joml.Matrix4d;
 import org.joml.Vector4f;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
+import top.ceroxe.mcvulkanrt.RenderControl;
+import top.ceroxe.mcvulkanrt.RenderSettings;
 import top.ceroxe.rt.renderer.api.Rgb;
 
 /** Retained native boundaries, exact straight-ray absorption and bounded screen-space surface optics. */
@@ -109,7 +111,6 @@ public final class LiquidMedia {
 
 
 
-    private static CameraFrame dielectricCamera;
     private static DielectricProbe dielectricProbe;
 
     private static CameraRenderState state;
@@ -118,7 +119,7 @@ public final class LiquidMedia {
     private static long frame,lastEffect;
     private static boolean prepared,liquidFog,worldFrame;
     private static boolean capturedFeatureDepth;
-    private static int replacedFog;
+    private static boolean replacedFog;
     private static float fogEnd=96;
     private static final Vector4f sourceColor=new Vector4f();
     private static LiquidOptics.Profile interior;
@@ -127,26 +128,32 @@ public final class LiquidMedia {
     private static boolean reported,dryVerified;
     private static long compositedFrames;
     private static int visitedSections,availableVertices;
-    private static final long EPOCH=System.nanoTime();
     private static final class Draw { int firstVertex;LiquidMesh mesh;int x,y,z;Cached gpu;}
     private static final class Cached {final GpuBuffer buffer;long touched;Cached(GpuBuffer buffer){this.buffer=buffer;}}
     private LiquidMedia(){}
     private static Identifier id(String name){return Identifier.fromNamespaceAndPath("mcvulkanrt",name);}
-    public static boolean enabled(){return !Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")&&!Boolean.getBoolean("mcvulkanrt.disabled");}
+    public static boolean enabled() {
+        return RenderSettings.LIQUID_MEDIA.enabled() && !RenderControl.disabled();
+    }
+    public static boolean dielectricSurfaceEnabled() {
+        return enabled() && RenderSettings.LIQUID_SURFACE.enabled();
+    }
     public static long compositedFrames(){return compositedFrames;}
-    public static boolean dryIdentityVerified(){return dryVerified;}
     public static int selectedSections(){return selected;}
     public static String diagnostics(){return "visited="+visitedSections+" availableVertices="+availableVertices+" cached="+GPU.size();}
+    public static String dielectricDiagnostics(){return DIELECTRIC.selectedSections()+"/"+DIELECTRIC.selectedMeshes();}
     public static boolean submerged(){return interior!=null;}
     public static String profile(){return interior==null?"air":interior.emissive()?"lava":"registered-fluid";}
 
-    public static void replaceFog(FogData fog,Camera view,ClientLevel world,float distance){
-        replacedFog=0;
+    public static void replaceFog(FogData fog, Camera view, ClientLevel world) {
+        replacedFog = false;
         if(!enabled())return;
         var pos=BlockPos.containing(view.position());
         var fluid=world.getFluidState(pos);var p=LiquidOptics.profile(fluid);
         if(p==null||view.position().y>=pos.getY()+fluid.getHeight(world,pos))return;
-        sourceColor.set(fog.color);fogEnd=Math.max(1,fog.environmentalEnd);replacedFog=1;
+        sourceColor.set(AtmosphericMedium.linear(fog.color.x), AtmosphericMedium.linear(fog.color.y),
+                AtmosphericMedium.linear(fog.color.z), fog.color.w);
+        fogEnd=Math.max(1,fog.environmentalEnd);replacedFog=true;
         fog.environmentalStart=Float.MAX_VALUE;fog.environmentalEnd=Float.MAX_VALUE;
         fog.skyEnd=Float.MAX_VALUE;fog.cloudEnd=Float.MAX_VALUE;
     }
@@ -154,7 +161,7 @@ public final class LiquidMedia {
         clearFrame();
         var world=Minecraft.getInstance().level;
         if(world!=level){close();level=world;}
-        state=current;frame++;worldFrame=true;prepared=false;capturedFeatureDepth=false;camera=null;uniform=null;liquidFog=replacedFog!=0;replacedFog=0;
+        state=current;frame++;worldFrame=true;prepared=false;capturedFeatureDepth=false;camera=null;uniform=null;liquidFog=replacedFog;replacedFog=false;
         interior=null;density=1;
         if(world!=null&&enabled()){
             var pos=BlockPos.containing(current.pos);var f=world.getFluidState(pos);
@@ -175,7 +182,7 @@ public final class LiquidMedia {
         visitedSections++;
         if(!enabled())return;
         var p=section.getRenderOrigin();
-        if(OptionalLightingSignals.DIELECTRIC_RADIANCE!=null&&mesh instanceof CompiledTerrain terrain)
+        if(RenderSettings.DIELECTRIC_RADIANCE.enabled()&&mesh instanceof CompiledTerrain terrain)
             DIELECTRIC.select(terrain.mcvulkanrt$opticalMedia(),p.getX(),p.getY(),p.getZ());
         if(!(mesh instanceof LiquidMesh.Owner owner))return;
         var liquid=owner.mcvulkanrt$liquid();availableVertices+=liquid.vertexCount();if(liquid.vertexCount()==0)return;
@@ -184,11 +191,10 @@ public final class LiquidMedia {
         selectedRefractive|=liquid.hasRefractive();
         var d=SELECTED.get(selected++);d.mesh=liquid;d.x=p.getX();d.y=p.getY();d.z=p.getZ();
     }
-    public static void prepare(CameraFrame current){camera=current;}
     public static void camera(CameraFrame current){camera=current;}
     static void publishDielectricRadiance(CameraFrame current,GpuTextureView view,GpuTextureView refinement){
         if(worldFrame&&current!=null&&current==TerrainBridge.cameraFrame()){
-            dielectricRadiance=view;dielectricRefinement=refinement;dielectricCamera=current;
+            dielectricRadiance=view;dielectricRefinement=refinement;
         }
     }
     static void probeDielectricRadiance(long sequence,long sceneRevision,CameraFrame current,GpuTextureView view,GpuTextureView refinement){
@@ -196,7 +202,7 @@ public final class LiquidMedia {
             dielectricProbe=DielectricProbe.start(sequence,sceneRevision,current,view,refinement);
     }
     static void clearDielectricRadiance(GpuTextureView view){
-        if(dielectricRadiance==view){dielectricRadiance=null;dielectricRefinement=null;dielectricCamera=null;}
+        if(dielectricRadiance==view){dielectricRadiance=null;dielectricRefinement=null;}
     }
     static DielectricProbe activeProbe(CameraFrame current){
         return dielectricProbe!=null&&dielectricProbe.matches(current)?dielectricProbe:null;
@@ -217,13 +223,17 @@ public final class LiquidMedia {
     }
     private static void clearFrame(){
         dielectricProbe=null;
-        dielectricRadiance=null;dielectricRefinement=null;dielectricCoverage=null;dielectricCamera=null;
+        dielectricRadiance=null;dielectricRefinement=null;dielectricCoverage=null;
     }
     /** Absorb opaque light before native translucent textures, particles and surfaces are drawn. */
     public static void beforeTranslucent(){
         if(!worldFrame||prepared||camera==null||state==null||!enabled())return;
-        if(selected==0&&interior==null){
-            if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")){dryVerified=true;MCVulkanRTClient.LOG.info("LIQUID_DRY_IDENTITY: no liquid selected, no render pass or color write");}
+        boolean verifyDryFrame = !dryVerified && Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity");
+        if (selected == 0 && interior == null) {
+            if (verifyDryFrame) {
+                dryVerified = true;
+                MCVulkanRTClient.LOG.info("LIQUID_DRY_IDENTITY: no liquid selected, no render pass or color write");
+            }
             return;
         }
         var target=Minecraft.getInstance().gameRenderer.mainRenderTarget();if(target.getDepthTextureView()==null)return;
@@ -233,7 +243,7 @@ public final class LiquidMedia {
         var clipFromWorld=new Matrix4d().m22(-1).m32(1).mul(matrix(camera.projection()))
                 .mul(new Matrix4d(cameraWorld).invert().translate(state.pos.x,state.pos.y,state.pos.z));
         absorptionArea.reset(target.width,target.height);
-        if(interior!=null || selectedRefractive || probe!=null || Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")
+        if(interior!=null || selectedRefractive || probe!=null || verifyDryFrame
                 || !(target.getColorTexture() instanceof com.mojang.blaze3d.opengl.GlTexture)) absorptionArea.full();
         else for(int i=0;i<selected&&!absorptionArea.isFull();i++){
             var d=SELECTED.get(i);
@@ -260,7 +270,8 @@ public final class LiquidMedia {
         var sigma=interior==null?Rgb.ZERO:interior.medium().absorption();
         FRAME_DATA.putFloat(sigma.red()).putFloat(sigma.green()).putFloat(sigma.blue()).putFloat(interior==null?0:interior.medium().indexOfRefraction());
         FRAME_DATA.putFloat(interior!=null?sourceColor.x:0).putFloat(interior!=null?sourceColor.y:0).putFloat(interior!=null?sourceColor.z:0).putFloat(0);
-        FRAME_DATA.putFloat(Math.max(32,state.depthFar)).putFloat(density*EXTINCTION_SCALE).putFloat(Boolean.getBoolean("mcvulkanrt.liquidFreezeTime")?0:(float)(((System.nanoTime()-EPOCH)*1e-9)%4096)).putFloat(Boolean.getBoolean("mcvulkanrt.liquidShowNormals")?2:liquidFog?1:0);
+        // Only Control.x (far distance) and Control.y (extinction scale) are used by the shaders.
+        FRAME_DATA.putFloat(Math.max(32, state.depthFar)).putFloat(density * EXTINCTION_SCALE).putFloat(0).putFloat(0);
         var env=TerrainBridge.environment();
         FRAME_DATA.putFloat(env.skyRed()).putFloat(env.skyGreen()).putFloat(env.skyBlue()).putFloat(MinecraftLighting.skyFactor());
         FRAME_DATA.putFloat(-env.sunDirectionX()).putFloat(-env.sunDirectionY()).putFloat(-env.sunDirectionZ()).putFloat(env.sunIntensity());
@@ -305,7 +316,7 @@ public final class LiquidMedia {
             pass.draw(3,1,0,0);
         }
         if(probe!=null)probe.image("04-after-absorption",target.getColorTexture());
-        if(Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity")&&!dryVerified)verifyDry(target.getColorTexture(),target.width,target.height);
+        if (verifyDryFrame) verifyDry(target.getColorTexture(), target.width, target.height);
         prepared=true;
         if(!reported){reported=true;MCVulkanRTClient.LOG.info("LIQUID_MEDIA_READY: nativeBoundaries=true, analyticAbsorption=true, screenRefractionFallback=true, tracedDielectricCoverageMerge=true, volumeSteps=0, sections={}",selected);}
     }
@@ -315,7 +326,7 @@ public final class LiquidMedia {
     private static boolean needsSurfaceResolve(){
         // With only emissive faces the surface shader writes the input color verbatim
         // and its depth attachment is private. Mixed meshes still require depth arbitration.
-        return selectedRefractive&&!Boolean.getBoolean("mcvulkanrt.disableLiquidSurface");
+        return selectedRefractive&&RenderSettings.LIQUID_SURFACE.enabled();
     }
     /** On the main target, save pre-terrain features before they share depth with the terrain. */
     public static void captureFeatureDepth(){
@@ -327,8 +338,7 @@ public final class LiquidMedia {
         if(!worldFrame)return;
         var client=Minecraft.getInstance();
         var translucent=client.levelRenderer.translucentTarget();
-        if(dielectricRadiance!=null&&enabled()&&!Boolean.getBoolean("mcvulkanrt.disableLiquidSurface")
-                &&!Boolean.getBoolean("mcvulkanrt.liquidShowNormals")){
+        if(dielectricRadiance!=null&&dielectricSurfaceEnabled()){
             // Fabulous sorts this color and depth as terrain, independently of particles.
             var target=translucent!=null?translucent:client.gameRenderer.mainRenderTarget();
             var probe=dielectricProbe!=null&&dielectricProbe.matches(camera)?dielectricProbe:null;
@@ -336,6 +346,7 @@ public final class LiquidMedia {
             if(probe!=null){
                 probe.image("05-before-interface",target.getColorTexture());
                 probe.interfaceBefore(target,layer);
+                probe.interfaceSelection(target, camera, DIELECTRIC.selectedSections(), DIELECTRIC.selectedMeshes(), visitedSections);
                 if(probe.capturesImages()){
                     probe.lightingPlane("interface-raw-radiance",dielectricRadiance.texture(),false);
                     var depth=target.getDepthTexture();

@@ -1,4 +1,6 @@
 #version 330
+#moj_import <minecraft:fog.glsl>
+layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; };
 #ifndef SHADOW_RECONSTRUCTION
 #define SHADOW_RECONSTRUCTION 0
 #endif
@@ -95,32 +97,43 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
     return mix(factor,mix(darkGain,litGain,coverage),weight);
 }
 #endif
-vec3 srgbToLinear(vec3 color) {
-    return mix(color/12.92,pow((color+.055)/1.055,vec3(2.4)),greaterThan(color,vec3(.04045)));
-}
-vec3 linearToSrgb(vec3 color) {
-    return mix(color*12.92,1.055*pow(max(color,vec3(0.0)),vec3(1.0/2.4))-.055,
-        greaterThan(color,vec3(.0031308)));
-}
-vec3 composeLight(vec3 nativeColor,vec3 gain,vec3 specular,vec3 indirect) {
+vec3 addedRadiance(vec3 specular, vec3 indirect) {
 #if OPTICAL_DIFFUSE
     vec3 encodedMaterial = texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0).rgb;
     indirect *= encodedMaterial * encodedMaterial;
 #endif
-    vec3 diffuse=nativeColor*gain;
 #if DIRECTIONAL_SPECULAR
     const float MAX_LINEAR_REFLECTION=.12;
     vec3 reflection=clamp(specular,vec3(0.0),vec3(MAX_LINEAR_REFLECTION));
-    return linearToSrgb(srgbToLinear(diffuse)+reflection+indirect);
-#elif OPTICAL_DIFFUSE
-    return any(greaterThan(indirect,vec3(0.0)))?linearToSrgb(srgbToLinear(diffuse)+indirect):diffuse;
-#else
-    return diffuse;
+    indirect += reflection;
 #endif
+    return indirect;
 }
 vec3 displaySpecularDiagnostic(vec3 specular) {
     vec3 compressed=max(specular,vec3(0.0))/(vec3(0.15)+max(specular,vec3(0.0)));
     return mix(compressed*12.92,1.055*pow(compressed,vec3(1.0/2.4))-.055,greaterThan(compressed,vec3(.0031308)));
+}
+vec3 lightRasterReceiver(vec3 raster, vec3 gain, vec3 specular, vec3 indirect, vec2 ndc, float depth) {
+    vec3 added = addedRadiance(specular, indirect);
+    if (FogAirExtinction <= 0.0) {
+        vec3 diffuse = raster * gain;
+        return any(greaterThan(added, vec3(0))) ? linear_to_srgb(srgb_to_linear(diffuse) + added) : diffuse;
+    }
+    if (all(equal(gain, vec3(1))) && all(equal(added, vec3(0)))) return raster;
+    vec4 v = ViewFromClip * vec4(ndc, depth, 1.0);
+    vec3 pos = transpose(mat3(ViewRotation)) * (v.xyz / v.w);
+    float edge = linear_fog_value(fog_cylindrical_distance(pos), FogRenderDistanceStart, FogRenderDistanceEnd) * FogColor.a;
+    float t = air_transmission(length(pos));
+    if (edge >= 1.0 || t < 1e-5) return raster;
+    // Remove the display-space edge first. The lighting delta then acts only on transmitted surface radiance.
+    vec3 throughAir = (raster - edge * FogColor.rgb) / (1.0 - edge);
+    vec3 observed = srgb_to_linear(throughAir);
+    vec3 delta = added;
+    if (any(notEqual(gain, vec3(1)))) {
+        vec3 surface = max((observed - (1.0 - t) * FogAirMedium.rgb) / t, vec3(0));
+        delta += srgb_to_linear(linear_to_srgb(surface) * gain) - surface;
+    }
+    return mix(linear_to_srgb(max(observed + t * delta, vec3(0))), FogColor.rgb, edge);
 }
 void main() {
     // Minecraft uses reverse depth: untouched sky has zero depth.
@@ -159,7 +172,7 @@ void main() {
 #if SUN_PENUMBRA
         gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
-        fragColor = vec4(composeLight(nativeColor,gain,specular,indirect),1.0);
+        fragColor = vec4(lightRasterReceiver(nativeColor,gain,specular,indirect,rasterNdc,centerDepth),1.0);
         return;
     }
     vec2 samplePosition = maskUv * vec2(maskSize) - vec2(0.5);
@@ -274,5 +287,5 @@ void main() {
     fragColor=vec4(displaySpecularDiagnostic(specular),1.0);
     return;
 #endif
-    fragColor = vec4(composeLight(nativeColor,factor,specular,indirect),1.0);
+    fragColor = vec4(lightRasterReceiver(nativeColor,factor,specular,indirect,rasterNdc,centerDepth),1.0);
 }

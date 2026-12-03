@@ -1,0 +1,47 @@
+package top.ceroxe.mcvulkanrt.renderer;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import static org.lwjgl.opengl.GL33.*;
+
+/** Resolve the same vanilla sources and packaged Fog override that Minecraft imports. */
+final class WorldShaderFixture {
+    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <minecraft:([a-z_]+\\.glsl)>$");
+
+    static String resource(String path) {
+        try {
+            var urls = WorldShaderFixture.class.getClassLoader().getResources("assets/minecraft/shaders/" + path);
+            while (urls.hasMoreElements()) {
+                try (var input = urls.nextElement().openStream()) {
+                    String source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                    if (!path.equals("include/fog.glsl") || source.contains("vec4 FogAirMedium;")) return source;
+                }
+            }
+            throw new AssertionError("Missing shader resource " + path);
+        } catch (IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    static String expand(String source) {
+        return IMPORT.matcher(source).replaceAll(m -> Matcher.quoteReplacement(resource("include/" + m.group(1))
+                .replaceFirst("(?m)^#version [^\\r\\n]+", "")));
+    }
+
+    static void bindNeutralFog(int program) {
+        int fog = glGetUniformBlockIndex(program, "Fog");
+        if (fog == GL_INVALID_INDEX) return;
+        // One zero block per hidden context, shared by its neutral-fog comparison programs.
+        int binding = 12;
+        if (glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, binding) == 0) {
+            int buffer = glGenBuffers();
+            glBindBuffer(GL_UNIFORM_BUFFER, buffer);
+            glBufferData(GL_UNIFORM_BUFFER, new float[32], GL_STATIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
+        }
+        glUniformBlockBinding(program, fog, binding);
+        int optical = glGetUniformBlockIndex(program, "OpticalFrame");
+        if (optical != GL_INVALID_INDEX) glUniformBlockBinding(program, optical, binding);
+    }
+}

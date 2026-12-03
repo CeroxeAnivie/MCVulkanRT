@@ -4,71 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import csv
-import math
-import re
 import statistics
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
 
-
-COORDINATES = re.compile(
-    r"MC_DIELECTRIC_PROBE stage=coordinates sequence=(?P<sequence>\d+)"
-    r".*?cameraSequence=(?P<camera_sequence>\d+) phase=(?P<phase>\S+)"
-    r".*?signalExtent=(?P<width>\d+)x(?P<height>\d+)"
-    r" signalPixelTopLeft=(?P<pixel_x>\d+),(?P<pixel_y>\d+)"
-)
-LOADED = re.compile(
-    r"MC_DIELECTRIC_PROBE stage=loaded sequence=(?P<sequence>\d+)"
-    r".*?linearRgbSignedHitDistance=\[[^,]+,[^,]+,[^,]+,(?P<distance>[^\]]+)\]"
-)
-
-
-@dataclass(frozen=True)
-class Photon:
-    camera_sequence: int
-    phase: str
-    width: int
-    height: int
-    pixel_x: int
-    pixel_y: int
-    distance: float
-
-
-def read_photons(log_path: Path) -> dict[int, Photon]:
-    coordinates = {}
-    distances = {}
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if match := COORDINATES.search(line):
-            sequence = int(match["sequence"])
-            if sequence in coordinates:
-                raise ValueError(f"duplicate coordinate record for photon {sequence}")
-            coordinates[sequence] = match
-        if match := LOADED.search(line):
-            sequence = int(match["sequence"])
-            if sequence in distances:
-                raise ValueError(f"duplicate distance record for photon {sequence}")
-            distances[sequence] = float(match["distance"])
-    if coordinates.keys() != distances.keys():
-        raise ValueError("photon coordinate and signed-distance records do not pair")
-
-    result = {}
-    for sequence, match in coordinates.items():
-        photon = Photon(
-            camera_sequence=int(match["camera_sequence"]),
-            phase=match["phase"],
-            width=int(match["width"]),
-            height=int(match["height"]),
-            pixel_x=int(match["pixel_x"]),
-            pixel_y=int(match["pixel_y"]),
-            distance=distances[sequence],
-        )
-        if (photon.width < 1 or photon.height < 1 or photon.pixel_x >= photon.width
-                or photon.pixel_y >= photon.height or photon.distance <= 0):
-            raise ValueError(f"invalid photon sample {sequence}: {photon}")
-        result[sequence] = photon
-    return result
+from water_photon import read_camera_by_sequence, read_photons, trace_camera_ray
 
 
 def read_meshes(paths: list[Path]) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
@@ -141,33 +81,18 @@ def first_water_boundary(origin, direction, triangles, vertices):
     return None
 
 
-def trace_camera_ray(photon: Photon, camera: dict[str, str]):
-    # The radiance alpha was read from this reduced-resolution texel. Trace its
-    # center through the same frame's camera matrices, not the marker's ideal UV.
-    u = (photon.pixel_x + 0.5) / photon.width
-    v = (photon.pixel_y + 0.5) / photon.height
-    local_x = (2 * u - 1) / float(camera["projection0"])
-    local_y = (1 - 2 * v) / float(camera["projection5"])
-    matrix = [float(camera[f"cameraToWorld{i}"]) for i in range(16)]
-    direction = (
-        matrix[0] * local_x + matrix[1] * local_y - matrix[2],
-        matrix[4] * local_x + matrix[5] * local_y - matrix[6],
-        matrix[8] * local_x + matrix[9] * local_y - matrix[10],
-    )
-    length = math.sqrt(dot(direction, direction))
-    return (matrix[3], matrix[7], matrix[11]), tuple(axis / length for axis in direction)
-
-
 def verify(log_path: Path, camera_path: Path, mesh_paths: list[Path], route: str, tolerance: float):
     photons = read_photons(log_path)
+    for photon in photons:
+        if photon.distance <= 0:
+            raise ValueError(f"invalid photon sample {photon.sequence}: {photon}")
     vertices, triangles = read_meshes(mesh_paths)
-    with camera_path.open(encoding="utf-8-sig", newline="") as stream:
-        cameras = {int(row["sequence"]): row for row in csv.DictReader(stream)}
+    cameras = read_camera_by_sequence(camera_path)
 
     results = []
     trailing = []
     seen_frames = set()
-    for photon in photons.values():
+    for photon in photons:
         camera = cameras.get(photon.camera_sequence)
         if camera is None:
             trailing.append(photon)

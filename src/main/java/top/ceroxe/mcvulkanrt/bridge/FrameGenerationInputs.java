@@ -14,7 +14,6 @@ import static org.lwjgl.opengl.GL45C.*;
 
 /** Render-thread input capture for the experimental GL-to-DXGI FG path. */
 public final class FrameGenerationInputs {
-    public static final boolean ENABLED = FrameDeliveryProbe.available();
     private static final Matrix4f projection = new Matrix4f();
     private static final Matrix4f previousProjectionView = new Matrix4f();
     private static final Matrix4f projectionView = new Matrix4f();

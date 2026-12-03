@@ -52,7 +52,7 @@ if($PSCmdlet.ParameterSetName -eq 'Host'){
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep','NativeTests')){throw 'Unknown acceptance suite'}
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep','AtmosphericFog','NativeTests')){throw 'Unknown acceptance suite'}
 if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
 $visible=$manifest.suite -in @('WindowedManual','WindowedCombinedStress')
 if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suite'}
@@ -80,6 +80,22 @@ if(!$visible -and $manifest.suite -ne 'NativeTests'){
     $runtimeFlags=@($flags | Where-Object {$_.StartsWith($runtimePrefix,[StringComparison]::Ordinal)})
     $runtimeBin=if($runtimeFlags.Count){$runtimeFlags[-1].Substring($runtimePrefix.Length)}
     Assert-HiddenAcceptanceHost $launcher.host $runDirectory $runtimeBin
+}
+if($manifest.suite -eq 'WaterSweep'){
+    $fixturePath=Join-Path $directory 'water-fixture.json'
+    $fixtureSave=Join-Path $runDirectory 'saves/water-sweep/level.dat'
+    if(!(Test-Path -LiteralPath $fixturePath -PathType Leaf) -or !(Test-Path -LiteralPath $fixtureSave -PathType Leaf)){
+        throw 'WaterSweep fixture metadata or save is missing; prepare a fresh suite'
+    }
+    $fixture=Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8|ConvertFrom-Json
+    if($fixture.vanillaWater -isnot [bool]){throw 'WaterSweep fixture is missing its expected water mode'}
+    if($fixture.vanillaWater -ne ($flags -contains '-Dmcvulkanrt.vanillaWater=true')){
+        throw 'WaterSweep launch options do not match the fixture water mode; prepare a fresh suite'
+    }
+    if($fixture.skipOpticalDiffuse -isnot [bool] -or
+       $fixture.skipOpticalDiffuse -ne ($flags -contains '-Dmcvulkanrt.disableOpticalDiffuse=true')){
+        throw 'WaterSweep launch options do not match the fixture optical diffuse mode; prepare a fresh suite'
+    }
 }
 if($manifest.suite -eq 'WindowedManual'){
     if(!$CheckOnly -and (Test-Path -LiteralPath $log)){throw 'This suite already ran; prepare a fresh suite to preserve its log'}
@@ -147,11 +163,13 @@ try{
     }
 }
 if($clientExit -eq 0 -and $manifest.suite -eq 'WaterSweep'){
-    $fixture=Get-Content -LiteralPath (Join-Path $directory 'water-fixture.json') -Raw -Encoding UTF8|ConvertFrom-Json
-    if($fixture.experimentalWater -isnot [bool]){throw 'WaterSweep fixture is missing its expected water mode'}
-    $expected=if($fixture.experimentalWater){'enabled=true residentWaterMeshes=[1-9][0-9]*'}else{'enabled=false residentWaterMeshes=0'}
+    $expected=if($fixture.vanillaWater){'enabled=false residentWaterMeshes=0'}else{'enabled=true residentWaterMeshes=[1-9][0-9]*'}
     if(!(Select-String -LiteralPath $log -Pattern ("WATER_SWEEP_MODE $expected\b") -Quiet)){
         throw "WaterSweep did not observe the requested water mode and geometry in the running client: $expected"
     }
+}
+if($clientExit -eq 0 -and $manifest.suite -eq 'AtmosphericFog' -and
+    !(Select-String -LiteralPath $log -SimpleMatch 'ATMOSPHERIC_FOG_GAME_PASS' -Quiet)){
+    throw 'AtmosphericFog client exited without completing the air, rain, and submerged views'
 }
 exit $clientExit

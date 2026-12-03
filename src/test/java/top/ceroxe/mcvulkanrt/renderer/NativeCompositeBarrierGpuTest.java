@@ -32,7 +32,8 @@ class NativeCompositeBarrierGpuTest {
             GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();assertTrue(GL.getCapabilities().OpenGL45||GL.getCapabilities().GL_ARB_texture_barrier);
             vertex=shader(GL_VERTEX_SHADER,"#version 330\nout vec2 texCoord; void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;gl_Position=vec4(p*2.0-1.0,0,1);}");
             String source;try(var in=getClass().getClassLoader().getResourceAsStream("assets/mcvulkanrt/shaders/core/terrain_shadow.fsh")){assertNotNull(in);source=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
-            fragment=shader(GL_FRAGMENT_SHADER,source);program=glCreateProgram();glAttachShader(program,vertex);glAttachShader(program,fragment);glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
+            fragment=shader(GL_FRAGMENT_SHADER,WorldShaderFixture.expand(source));program=glCreateProgram();glAttachShader(program,vertex);glAttachShader(program,fragment);glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
+            WorldShaderFixture.bindNeutralFog(program);
             glUseProgram(program);glUniform1i(glGetUniformLocation(program,"InSampler"),0);glUniform1i(glGetUniformLocation(program,"DepthSampler"),1);glUniform1i(glGetUniformLocation(program,"NativeSampler"),2);
             vao=glGenVertexArrays();glBindVertexArray(vao);fbo=glGenFramebuffers();glBindFramebuffer(GL_FRAMEBUFFER,fbo);
             glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_SCISSOR_TEST);glDisable(GL_FRAMEBUFFER_SRGB);glColorMask(true,true,true,false);

@@ -57,6 +57,7 @@ final class DielectricComposite implements AutoCloseable {
             .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true, 0, COPLANAR_DEPTH_BIAS_UNITS))
             .withBindGroupLayout(BindGroupLayout.builder().withUniform("DielectricFrame", UniformType.UNIFORM_BUFFER)
                     .withUniform("DielectricSection", UniformType.UNIFORM_BUFFER)
+                    .withUniform("Fog", UniformType.UNIFORM_BUFFER)
                     .withUniform("Globals", UniformType.UNIFORM_BUFFER).withUniform("Projection", UniformType.UNIFORM_BUFFER)
                     .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
@@ -119,6 +120,14 @@ final class DielectricComposite implements AutoCloseable {
     void beginSelection() {
         for (int i = 0; i < selected; i++) visible.get(i).media = null;
         selected = 0;
+    }
+
+    int selectedSections() { return selected; }
+    int selectedMeshes() {
+        int count = 0;
+        for (int i = 0; i < selected; i++) for (var source : visible.get(i).media)
+            if (source.rasterIndexCount() != 0) count++;
+        return count;
     }
 
     void select(List<OpticalMediumMesh> media, int x, int y, int z) {
@@ -193,6 +202,7 @@ final class DielectricComposite implements AutoCloseable {
                 .withRenderArea(new RenderPass.RenderArea(0, 0, colorView.getWidth(0), colorView.getHeight(0)));
         try (var pass = encoder.createRenderPass(attachments)) {
             pass.setUniform("DielectricFrame", frameUniform);
+            pass.setUniform("Fog", RenderSystem.getShaderFog());
             pass.setUniform("Globals", RenderSystem.getGlobalSettingsUniform());
             pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);

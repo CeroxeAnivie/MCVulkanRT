@@ -25,16 +25,21 @@ class FrameGenerationRuntimeTest {
                 "sl.reflex.dll", "nvngx_dlssg.dll")) Files.createFile(sdk.resolve(file));
     }
 
-    @Test void defaultsToInstanceRuntimeAndHonorsIndependentOverrides() throws IOException {
-        Path local = game.resolve("mcvulkanrt/frame-generation");
-        Path sdk = local.resolve("streamline");
-        installSdk(sdk);
-        Path bridge = Files.createFile(local.resolve("FrameDeliveryProbe.dll"));
+    @Test void installsIntoTheVerifiedRtxptCacheAndHonorsIndependentOverrides() throws IOException {
         var runtime = FrameGenerationRuntime.resolve(props, () -> game);
-        assertTrue(runtime.requested());
-        assertTrue(runtime.available());
+        assertTrue(runtime.available(), runtime.status());
+        Path sdk = runtime.sdk();
+        Path bridge = sdk.resolve("FrameDeliveryProbe.dll");
         assertEquals(bridge, runtime.bridge());
-        assertEquals(sdk, runtime.sdk());
+        assertEquals(game.resolve("mcvulkanrt"), sdk.getParent().getParent());
+        assertTrue(Files.isRegularFile(sdk.getParent().resolve(".complete")));
+        assertTrue(Files.isRegularFile(sdk.resolve("rtrenderer_rtxpt.dll")));
+        assertEquals(runtime, FrameGenerationRuntime.resolve(props, () -> game));
+        long bridgeSize = Files.size(bridge);
+        Files.delete(sdk.getParent().resolve(".complete"));
+        Files.writeString(bridge, "interrupted extraction");
+        assertEquals(runtime, FrameGenerationRuntime.resolve(props, () -> game));
+        assertEquals(bridgeSize, Files.size(bridge));
 
         Path override = Files.createFile(game.resolve("explicit.dll"));
         props.setProperty("mcvulkanrt.frameDeliveryProbe", override.toString());
@@ -52,19 +57,22 @@ class FrameGenerationRuntimeTest {
         assertEquals(bridge, FrameGenerationRuntime.resolve(props, () -> game).bridge());
     }
 
-    @Test void missingRuntimeFallsBackWithoutChangingRequest() {
-        var missing = FrameGenerationRuntime.resolve(props, () -> game);
-        assertTrue(missing.requested());
+    @Test void missingExplicitBridgeReportsTheMissingBridge() {
+        props.setProperty("mcvulkanrt.frameDeliveryProbe", game.resolve("missing.dll").toString());
+        props.setProperty("mcvulkanrt.frameGenerationSdk", game.toString());
+        var missing = FrameGenerationRuntime.resolve(props, () -> fail("both paths explicit"));
         assertFalse(missing.available());
         assertTrue(missing.status().contains("FrameDeliveryProbe.dll"));
     }
 
-    @Test void offAndUnsupportedPlatformsSkipRuntimeDiscovery() {
-        props.setProperty("mcvulkanrt.frameGeneration", "false");
-        var off = FrameGenerationRuntime.resolve(props, () -> fail("FG disabled"));
-        assertFalse(off.requested());
-        assertFalse(off.available());
-        props.remove("mcvulkanrt.frameGeneration");
+    @Test void invalidCacheLocationFallsBackToOpenGl() throws IOException {
+        Files.createFile(game.resolve("mcvulkanrt"));
+        var failed = FrameGenerationRuntime.resolve(props, () -> game);
+        assertFalse(failed.available());
+        assertTrue(failed.status().contains("详见日志"));
+    }
+
+    @Test void unsupportedPlatformsSkipRuntimeDiscovery() {
         props.setProperty("os.arch", "aarch64");
         assertFalse(FrameGenerationRuntime.resolve(props, () -> fail("unsupported CPU")).available());
         props.setProperty("os.arch", "amd64");

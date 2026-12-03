@@ -4,7 +4,6 @@ import java.util.Objects;
 
 /** Exact owner/acceleration-generation certificate. It does not retain native resource ownership. */
 public final class FrameTlasLifetime {
-    public static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.certifiedFrameTlasUpdates");
     private static final ThreadLocal<Certificate> RESOLVED = new ThreadLocal<>();
     private FrameTlasLifetime() {}
     public record Certificate(Object owner, Object token, long sceneRevision) {

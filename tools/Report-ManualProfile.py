@@ -11,9 +11,8 @@ import re
 from pathlib import Path
 from statistics import mean, pstdev
 
-
-P95_LIMIT_NS = 10_000_000
-MAX_LIMIT_NS = 16_670_000
+from capture_artifacts import read_json
+from frame_timing import MAX_LIMIT_NS, P95_LIMIT_NS, interpolated_percentile
 
 
 def load_jfr(path):
@@ -49,14 +48,10 @@ def metrics(rows):
     if not spans:
         return {"frames": 0, "passes_limits": None, "over_10_ms": 0, "over_16_67_ms": 0}
 
-    def percentile(percent):
-        index, remainder = divmod((len(spans) - 1) * percent, 100)
-        return spans[index] + (spans[min(index + 1, len(spans) - 1)] - spans[index]) * remainder / 100
-
-    p95 = percentile(95)
+    p95 = interpolated_percentile(spans, 95)
     return dict(frames=len(spans), average_fps=round(1e9 / mean(spans), 3), mean_ms=milliseconds(mean(spans)),
-                stddev_ms=milliseconds(pstdev(spans)), p50_ms=milliseconds(percentile(50)), p95_ms=p95 / 1e6,
-                p99_ms=milliseconds(percentile(99)), max_ms=spans[-1] / 1e6,
+                stddev_ms=milliseconds(pstdev(spans)), p50_ms=milliseconds(interpolated_percentile(spans, 50)),
+                p95_ms=p95 / 1e6, p99_ms=milliseconds(interpolated_percentile(spans, 99)), max_ms=spans[-1] / 1e6,
                 over_10_ms=sum(x > P95_LIMIT_NS for x in spans), over_16_67_ms=sum(x > MAX_LIMIT_NS for x in spans),
                 passes_limits=p95 <= P95_LIMIT_NS and spans[-1] <= MAX_LIMIT_NS,
                 at_least_50_ms=sum(x >= 50_000_000 for x in spans), at_least_100_ms=sum(x >= 100_000_000 for x in spans))
@@ -157,11 +152,11 @@ def renderer_evidence(log_path, presented_frames):
                     if marker not in first_line:
                         failures.append(marker)
                     first_line.setdefault(marker, number)
-                elif marker == "MCVULKANRT_DEFAULTS":
-                    water = re.search(r"\bexperimentalWater=(true|false)\b", fields)
-                    if water:
-                        key = "experimentalWater=" + water[1]
-                        if water[1] == "false" and key not in first_line:
+                elif marker == "Applied client defaults":
+                    media = re.search(r"\bliquidMediaEnabled=(true|false)\b", fields)
+                    if media:
+                        key = "liquidMediaEnabled=" + media[1]
+                        if media[1] == "false" and key not in first_line:
                             failures.append(key)
                         first_line.setdefault(key, number)
                 elif marker == "RESIDENT_RTXPT_SCENE" and "nativeLifecycle=true" in fields:
@@ -170,7 +165,7 @@ def renderer_evidence(log_path, presented_frames):
                     first_line.setdefault(marker, number)
     except OSError:
         missing.append("client.log")
-    missing.extend(marker for marker in ("experimentalWater=true", "LIQUID_MEDIA_READY", "RESIDENT_RTXPT_SCENE")
+    missing.extend(marker for marker in ("liquidMediaEnabled=true", "LIQUID_MEDIA_READY", "RESIDENT_RTXPT_SCENE")
                    if marker not in first_line)
     if not presented_frames:
         missing.append("foreground GL sequence with LightingFrameTiming.presented=true")
@@ -335,7 +330,7 @@ def main():
     summary, rows = report(args.capture, args.long_ms)
     window_path = args.capture.parent / "manual-window.json"
     if window_path.is_file():
-        window = json.loads(window_path.read_text(encoding="utf-8-sig"))
+        window = read_json(window_path)
         start, end = (round(datetime.fromisoformat(window[k]).timestamp() * 1e9) for k in ("takeover", "end"))
         front = [r for r in rows if start <= r["utc_ns"] and r["utc_end_ns"] <= end and r["foreground"]]
         misses = [r for r in front if r["interval_ns"] > MAX_LIMIT_NS]
@@ -358,7 +353,8 @@ def main():
             spans = sorted(r["interval_ms"] for r in subset)
             measured[label] = dict(n=len(spans), total_s=round(sum(spans)/1000, 2), fps=round(1000/mean(spans), 2),
                                    p95=spans[math.ceil(.95*len(spans))-1], p99=spans[math.ceil(.99*len(spans))-1],
-                                   max=spans[-1], gt10=sum(t > 10 for t in spans), gt16=sum(t > 16.67 for t in spans),
+                                   max=spans[-1], gt10=sum(t > P95_LIMIT_NS / 1e6 for t in spans),
+                                   gt16=sum(t > MAX_LIMIT_NS / 1e6 for t in spans),
                                    variance=round(pstdev(spans)**2, 2))
         (args.capture / "one-minute-metrics.json").write_text(json.dumps(measured, indent=2) + "\n", encoding="utf-8")
     (args.capture / "manual-frame-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

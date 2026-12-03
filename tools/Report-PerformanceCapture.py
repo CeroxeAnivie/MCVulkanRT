@@ -15,6 +15,8 @@ import tempfile
 from pathlib import Path
 from time import monotonic
 
+from capture_artifacts import read_json
+from frame_timing import MAX_LIMIT_NS, P95_LIMIT_NS, interpolated_percentile
 EXPECTED_INTERVALS = 1407
 FRAME_TRACE_THRESHOLD_NS = 16_666_667  # ComponentTiming.traceFrame
 JFR_STACK_DEPTH = 64
@@ -84,10 +86,6 @@ def utc_timestamp(value):
     return stamp
 
 
-def read_json(path):
-    return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
 def read_csv(path):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         return list(csv.DictReader(stream))
@@ -111,16 +109,12 @@ def frame_intervals(path, combined=False):
 
 def frame_metrics(intervals):
     values = [interval / 1e6 for interval in intervals]
-    ordered = sorted(values)
     ordered_ns = sorted(intervals)
-    def frame_percentile(percent):
-        # Match the manual acceptance report; compare the unrounded nanoseconds.
-        index, remainder = divmod((len(ordered_ns) - 1) * percent, 100)
-        return (ordered_ns[index] + (ordered_ns[min(index + 1, len(ordered_ns) - 1)] - ordered_ns[index]) * remainder / 100) / 1e6
+    p95_ns = interpolated_percentile(ordered_ns, 95)
     mean = sum(values) / len(values)
     variance = sum((v - mean) ** 2 for v in values) / len(values)
     tail_count = max(1, math.ceil(len(values) * .01))
-    tail_mean = sum(ordered[-tail_count:]) / tail_count
+    tail_mean = sum(ns / 1e6 for ns in ordered_ns[-tail_count:]) / tail_count
     longest = streak = over25 = 0
     for value in values:
         if value > 25:
@@ -132,12 +126,12 @@ def frame_metrics(intervals):
     return {
         "frames": len(values), "averageFps": 1000 / mean, "meanMs": mean,
         "stddevMs": math.sqrt(variance), "varianceMs2": variance,
-        "p50Ms": frame_percentile(50), "p95Ms": frame_percentile(95),
-        "p99Ms": frame_percentile(99), "maxMs": ordered[-1],
-        "over10ms": sum(ns > 10_000_000 for ns in intervals),
-        "over16_67ms": sum(ns > 16_670_000 for ns in intervals),
-        "overBudgetMs": sum(max(0, ns - 16_670_000) for ns in intervals) / 1e6,
-        "passesTimingLimits": frame_percentile(95) <= 10 and ordered_ns[-1] <= 16_670_000,
+        "p50Ms": interpolated_percentile(ordered_ns, 50) / 1e6, "p95Ms": p95_ns / 1e6,
+        "p99Ms": interpolated_percentile(ordered_ns, 99) / 1e6, "maxMs": ordered_ns[-1] / 1e6,
+        "over10ms": sum(ns > P95_LIMIT_NS for ns in intervals),
+        "over16_67ms": sum(ns > MAX_LIMIT_NS for ns in intervals),
+        "overBudgetMs": sum(max(0, ns - MAX_LIMIT_NS) for ns in intervals) / 1e6,
+        "passesTimingLimits": p95_ns <= P95_LIMIT_NS and ordered_ns[-1] <= MAX_LIMIT_NS,
         "over25ms": over25, "longestOver25ms": longest,
         "onePercentLowFps": 1000 / tail_mean,
     }

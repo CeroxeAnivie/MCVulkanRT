@@ -21,11 +21,12 @@ class ShadowReconstructionGpuTest {
     private static int program(String source) {
         int vertex=glCreateShader(GL_VERTEX_SHADER),fragment=glCreateShader(GL_FRAGMENT_SHADER);
         glShaderSource(vertex,"#version 330\nout vec2 texCoord;void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;gl_Position=vec4(p*2-1,0,1);}");
-        glShaderSource(fragment,source);glCompileShader(vertex);glCompileShader(fragment);
+        glShaderSource(fragment,WorldShaderFixture.expand(source));glCompileShader(vertex);glCompileShader(fragment);
         assertEquals(GL_TRUE,glGetShaderi(vertex,GL_COMPILE_STATUS),glGetShaderInfoLog(vertex));
         assertEquals(GL_TRUE,glGetShaderi(fragment,GL_COMPILE_STATUS),glGetShaderInfoLog(fragment));
         int p=glCreateProgram();glAttachShader(p,vertex);glAttachShader(p,fragment);glLinkProgram(p);
         assertEquals(GL_TRUE,glGetProgrami(p,GL_LINK_STATUS),glGetProgramInfoLog(p));glDeleteShader(vertex);glDeleteShader(fragment);
+        WorldShaderFixture.bindNeutralFog(p);
         glUseProgram(p);String[] names={"InSampler","DepthSampler","NativeSampler","ReconstructionSampler"};
         for(int unit=0;unit<names.length;unit++)glUniform1i(glGetUniformLocation(p,names[unit]),unit);
         return p;

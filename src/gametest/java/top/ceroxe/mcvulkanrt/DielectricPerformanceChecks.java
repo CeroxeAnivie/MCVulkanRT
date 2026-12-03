@@ -31,7 +31,6 @@ import org.lwjgl.system.MemoryUtil;
 import top.ceroxe.mcvulkanrt.benchmark.FrameProbe;
 import top.ceroxe.mcvulkanrt.benchmark.RealtimeWindow;
 import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
-import top.ceroxe.mcvulkanrt.bridge.OptionalLightingSignals;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** Samples one scene per fresh client with only the exact dielectric signal switched off in the control. */
@@ -69,10 +68,9 @@ final class DielectricPerformanceChecks {
     static void run(ClientGameTestContext context) {
         var scene = Scene.selected();
         boolean enabled = !Boolean.getBoolean(DISABLE_DIELECTRIC);
-        if (enabled != (OptionalLightingSignals.DIELECTRIC_RADIANCE != null))
+        if (enabled != RenderSettings.DIELECTRIC_RADIANCE.enabled())
             throw new AssertionError("Dielectric signal availability does not match the requested mode; use a fresh client with API 8.0.0");
-        if (Boolean.getBoolean("mcvulkanrt.disabled") || Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")
-                || Boolean.getBoolean("mcvulkanrt.disableLiquidSurface") || Boolean.getBoolean("mcvulkanrt.liquidShowNormals"))
+        if (!LiquidMedia.dielectricSurfaceEnabled())
             throw new IllegalArgumentException("Keep RT and normal liquid rendering enabled in both dielectric performance runs");
         int width = Integer.getInteger("mcvulkanrt.benchmarkWidth", 1600);
         int height = Integer.getInteger("mcvulkanrt.benchmarkHeight", 900);

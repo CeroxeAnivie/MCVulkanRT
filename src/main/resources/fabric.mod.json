@@ -7,6 +7,7 @@
   "environment": "client",
   "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },
   "mixins": ["mcvulkanrt.mixins.json"],
+  "jars": [{ "file": "META-INF/jars/renderer-rtxpt-${rendererVersion}.jar" }],
   "depends": {
     "fabricloader": ">=0.20.1",
     "minecraft": "26.2",

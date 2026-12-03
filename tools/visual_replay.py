@@ -2,12 +2,14 @@
 
 import csv
 from dataclasses import dataclass
-from importlib import import_module
-import json
 
 import numpy as np
 
-floor = import_module('Verify-WaterFloorMotion')
+from capture_artifacts import read_json
+from replay_capture import Capture, project
+from replay_terrain import Terrain
+
+
 ROUTES = ('glass', 'ocean-floor', 'ocean-top', 'ocean-up')
 GLASS_BLOCKS = {
     'red': (-686, 66, 255), 'yellow': (-687, 66, 254),
@@ -17,13 +19,9 @@ GLASS_SIZE = 1024, 800
 FACE_GRID = 32
 
 
-def read_json(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
-
-
 @dataclass
 class Replay:
-    capture: floor.Capture
+    capture: Capture
     # (viewport width, height, GL readback origin x, y) in full-target pixels.
     viewport: tuple
     suite: dict
@@ -54,7 +52,7 @@ def load_glass(directory, fixture):
     if path.stat().st_size != len(rows) * width * height * 4:
         raise ValueError('incomplete glass RGBA')
     rgb = np.memmap(path, dtype='u1', mode='r', shape=(len(rows), height, width, 4))[:, ::-1, :, :3]
-    return floor.Capture(rgb, matrices[:, 0], matrices[:, 1], sequences, fixture), viewport
+    return Capture(rgb, matrices[:, 0], matrices[:, 1], sequences, fixture), viewport
 
 
 def load_replay(directory, route):
@@ -72,13 +70,13 @@ def load_replay(directory, route):
         marker = 'GLASS_SWEEP_CAPTURE: frames=208, unlit=0,'
         region = directory / 'game/saves/water-sweep/dimensions/minecraft/overworld/region'
         origins = np.array(list(GLASS_BLOCKS.values()))
-        terrain = floor.Terrain.load(region, origins, 1)
+        terrain = Terrain.load(region, origins, 1)
         for name, xyz in GLASS_BLOCKS.items():
             block = terrain.names[terrain.blocks[tuple(xyz - terrain.origin)]]
             if block != f'minecraft:{name}_stained_glass':
                 raise ValueError(f'glass ROI at {xyz} expected {name}, got {block}')
     else:
-        capture = floor.Capture.load(directory)
+        capture = Capture.load(directory)
         frames, height, width, _ = capture.colors.shape
         if frames != 88 or fixture['motion'] != 'combined':
             raise ValueError(f'expected 88 combined wave/camera frames, got {frames} {fixture["motion"]}')
@@ -97,7 +95,7 @@ def pair_replays(a, b):
     for field in ('suite', 'renderDistance', 'shadowScale'):
         if a.suite[field] != b.suite[field]:
             raise ValueError(f'suite mismatch: {field}')
-    for field in ('route', 'motion', 'experimentalWater', 'skipOpticalDiffuse', 'staticOccluders', 'levelDatSha256'):
+    for field in ('route', 'motion', 'vanillaWater', 'skipOpticalDiffuse', 'staticOccluders', 'levelDatSha256'):
         if a.capture.fixture[field] != b.capture.fixture[field]:
             raise ValueError(f'fixture mismatch: {field}')
     for field in ('pose', 'projection'):
@@ -158,7 +156,7 @@ def glass_pixels(name, points, normals, replay, frame):
     eye = pose[:3, 3]
     width, height, crop_x, crop_y = replay.viewport
     _, h, w, _ = replay.capture.colors.shape
-    xy = floor.project(points, pose, replay.capture.projection[frame], width, height)
+    xy = project(points, pose, replay.capture.projection[frame], width, height)
     xy -= [crop_x, height - crop_y - h]  # Convert GL crop origin to top-left.
     valid = np.all((xy >= 0) & (xy < [w - 1, h - 1]), axis=1)
     valid &= np.sum((eye - points) * normals, axis=1) > 0
