@@ -1,0 +1,146 @@
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+def fgLibraries = ['sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlssg.dll']
+def fgRenderer = configurations.create('frameGenerationRenderer') {
+    canBeConsumed = false
+    transitive = false
+}
+dependencies.add(fgRenderer.name, "top.ceroxe.rt:renderer-rtxpt:${rendererVersion}")
+
+def sdkFiles = layout.buildDirectory.dir('frame-generation/streamline')
+def extractSdk = tasks.register('extractFrameGenerationSdk') {
+    inputs.files(fgRenderer)
+    inputs.property('libraries', fgLibraries)
+    outputs.file(sdkFiles.map { it.file('sl.interposer.dll') })
+    doLast {
+        def missing = fgLibraries.collectEntries { ["bin/${it}".toString(), it] }
+        File destination = sdkFiles.get().asFile
+        destination.mkdirs()
+        new ZipFile(fgRenderer.singleFile).withCloseable { jar ->
+            def runtime = jar.getEntry('META-INF/native/windows-x86_64/rtxpt-runtime.zip')
+            if (runtime == null) throw new GradleException('renderer-rtxpt JAR is missing its Windows runtime bundle')
+            new ZipInputStream(jar.getInputStream(runtime)).withCloseable { zip ->
+                while (!missing.isEmpty()) {
+                    def entry = zip.nextEntry
+                    if (entry == null) break
+                    def name = missing.remove(entry.name)
+                    if (name == 'sl.interposer.dll') new File(destination, name).withOutputStream { zip.transferTo(it) }
+                }
+            }
+        }
+        if (!missing.isEmpty()) throw new GradleException("RTXPT runtime is missing frame generation DLLs: ${missing.values()}")
+    }
+}
+
+def sdkRoot = providers.gradleProperty('frameGenerationSdkRoot')
+        .orElse(providers.environmentVariable('MCVULKANRT_STREAMLINE_SDK_ROOT'))
+def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        .map { it.metadata.installationPath.asFile }
+def bridge = layout.buildDirectory.file('frame-generation/bridge/FrameDeliveryProbe.dll')
+def buildBridge = tasks.register('buildFrameDeliveryBridge', Exec) {
+    dependsOn(extractSdk)
+    inputs.files('tools/FrameDeliveryProbe.cpp', 'tools/FrameDeliveryStreamline.hpp', 'tools/Build-FrameDelivery.ps1')
+    inputs.files(sdkRoot.map { new File(file(it), 'include') })
+    inputs.file(sdkFiles.map { it.file('sl.interposer.dll') })
+    inputs.property('jdk', javaHome.map { it.absolutePath })
+    outputs.file(bridge)
+    doFirst {
+        if (!sdkRoot.present) throw new GradleException('Set -PframeGenerationSdkRoot or MCVULKANRT_STREAMLINE_SDK_ROOT to the Streamline SDK root (see README).')
+        commandLine 'pwsh', '-NoProfile', '-File', file('tools/Build-FrameDelivery.ps1'),
+                '-SdkRoot', file(sdkRoot.get()), '-JavaHome', javaHome.get(), '-Output', bridge.get().asFile,
+                '-Interposer', sdkFiles.get().file('sl.interposer.dll').asFile
+    }
+}
+
+def nativeRoot = 'META-INF/native/windows-x86_64/'
+def runtimeZip = nativeRoot + 'rtxpt-runtime.zip'
+def runtimeHash = nativeRoot + 'rtxpt-runtime.sha256'
+def filesHash = nativeRoot + 'rtxpt-runtime.files.sha256'
+def patchedJar = layout.buildDirectory.file("frame-generation/renderer-rtxpt-${rendererVersion}.jar")
+def bundle = tasks.register('bundleFrameGeneration') {
+    dependsOn(buildBridge)
+    inputs.files(fgRenderer)
+    inputs.file(bridge)
+    inputs.files(sdkRoot.map { new File(file(it), 'license.txt') })
+    outputs.file(patchedJar)
+    doLast {
+        def license = new File(file(sdkRoot.get()), 'license.txt')
+        def dll = bridge.get().asFile
+        def added = ['bin/FrameDeliveryProbe.dll': dll.bytes, 'licenses/MCVulkanRT-Streamline-LICENSE.txt': license.bytes]
+        def archive = new File(temporaryDir, 'rtxpt-runtime.zip')
+        def output = new File(temporaryDir, patchedJar.get().asFile.name)
+        def sha256 = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+        def entry = { String name ->
+            def result = new ZipEntry(name)
+            result.setTimeLocal(java.time.LocalDateTime.of(1980, 2, 1, 0, 0))
+            result
+        }
+        def writeEntry = { ZipOutputStream zip, String name, byte[] data ->
+            zip.putNextEntry(entry(name))
+            zip.write(data)
+            zip.closeEntry()
+        }
+        try {
+            new ZipFile(fgRenderer.singleFile).withCloseable { original ->
+                [runtimeZip, runtimeHash, filesHash].each {
+                    if (original.getEntry(it) == null) throw new GradleException("Missing ${it} in RTXPT artifact")
+                }
+                def digest = MessageDigest.getInstance('SHA-256')
+                archive.withOutputStream { fileStream ->
+                    new ZipOutputStream(new java.security.DigestOutputStream(fileStream, digest)).withCloseable { zip ->
+                        new ZipInputStream(original.getInputStream(original.getEntry(runtimeZip))).withCloseable { source ->
+                            for (def next = source.nextEntry; next != null; next = source.nextEntry) {
+                                def copied = entry(next.name)
+                                // RTXPT compares shader and source timestamps after extraction.
+                                if (next.lastModifiedTime != null) copied.setLastModifiedTime(next.lastModifiedTime)
+                                zip.putNextEntry(copied)
+                                source.transferTo(zip)
+                                zip.closeEntry()
+                            }
+                        }
+                        added.each { name, bytes -> writeEntry(zip, name, bytes) }
+                    }
+                }
+                def manifest = original.getInputStream(original.getEntry(filesHash)).withCloseable {
+                    it.getText('US-ASCII').stripTrailing() + '\n'
+                }
+                manifest += added.collect { name, bytes -> "${sha256(bytes)}  ${name}\n" }.join('')
+                def updatedHash = digest.digest().encodeHex().toString()
+                output.withOutputStream { fileStream ->
+                    new ZipOutputStream(fileStream).withCloseable { zip ->
+                        original.entries().each { existing ->
+                            if (existing.name == runtimeZip || existing.name == runtimeHash || existing.name == filesHash) return
+                            zip.putNextEntry(entry(existing.name))
+                            original.getInputStream(existing).withCloseable { it.transferTo(zip) }
+                            zip.closeEntry()
+                        }
+                        // Loom normally adds Fabric metadata when including the plain Maven JAR.
+                        if (original.getEntry('fabric.mod.json') == null) {
+                            def metadata = [schemaVersion: 1, id: 'top_ceroxe_rt_renderer-rtxpt',
+                                    name: 'renderer-rtxpt', version: rendererVersion,
+                                    custom: ['fabric-loom:generated': true]]
+                            writeEntry(zip, 'fabric.mod.json', JsonOutput.toJson(metadata).getBytes('UTF-8'))
+                        }
+                        zip.putNextEntry(entry(runtimeZip))
+                        archive.withInputStream { it.transferTo(zip) }
+                        zip.closeEntry()
+                        writeEntry(zip, runtimeHash, (updatedHash + '\n').getBytes('US-ASCII'))
+                        writeEntry(zip, filesHash, manifest.getBytes('US-ASCII'))
+                    }
+                }
+            }
+            java.nio.file.Files.move(output.toPath(), patchedJar.get().asFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            java.nio.file.Files.deleteIfExists(archive.toPath())
+            java.nio.file.Files.deleteIfExists(output.toPath())
+        }
+    }
+}
+
+ext.packagedRtxpt = files(patchedJar).builtBy(bundle)

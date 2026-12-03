@@ -16,7 +16,46 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 public final class TerrainGameTest implements FabricClientGameTest {
     public static void updateCameraShake(net.minecraft.client.Minecraft client){AcceptanceBenchmark.updateCameraShake(client);AcceptanceBenchmark.updateHeightMotion(client);}
 
+    private static void verifyRenderSettings(ClientGameTestContext context) {
+        context.runOnClient(client -> client.getConnection().sendCommand("mcvulkanrt rt off"));
+        context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 100);
+        long disabledFrames = TerrainRenderer.deliveredFrames();
+        context.waitTicks(5);
+        if (TerrainRenderer.deliveredFrames() != disabledFrames)
+            throw new AssertionError("RT delivered a lighting frame while disabled");
+
+        context.runOnClient(client -> {
+            var connection = client.getConnection();
+            connection.sendCommand("mcvulkanrt shadowScale 2");
+            connection.sendCommand("mcvulkanrt directionalSpecular off");
+            connection.sendCommand("mcvulkanrt shadowReconstruction off");
+            connection.sendCommand("mcvulkanrt rt on");
+        });
+        context.waitFor(client -> TerrainRenderer.deliveredFrames() > disabledFrames
+                && TerrainRenderer.shadowWidth() == (client.getWindow().getWidth() + 1) / 2, 600);
+        if (RenderSettings.DIRECTIONAL_SPECULAR.enabled() || RenderSettings.SHADOW_RECONSTRUCTION.enabled())
+            throw new AssertionError("The client command did not apply the lighting settings");
+
+        long unfilteredFrames = TerrainRenderer.deliveredFrames();
+        context.runOnClient(client -> {
+            var connection = client.getConnection();
+            connection.sendCommand("mcvulkanrt directionalSpecular reset");
+            connection.sendCommand("mcvulkanrt shadowReconstruction reset");
+            connection.sendCommand("mcvulkanrt shadowMotion off");
+            connection.sendCommand("mcvulkanrt shadowScale reset");
+            connection.sendCommand("mcvulkanrt rt reset");
+        });
+        context.waitFor(client -> TerrainRenderer.deliveredFrames() > unfilteredFrames
+                && TerrainRenderer.shadowWidth() == (client.getWindow().getWidth() + 2) / 3, 600);
+        if (!RenderSettings.DIRECTIONAL_SPECULAR.enabled() || !RenderSettings.SHADOW_RECONSTRUCTION.enabled()
+                || RenderSettings.SHADOW_MOTION.enabled())
+            throw new AssertionError("The client command did not restore the expected lighting settings");
+        context.runOnClient(client -> client.getConnection().sendCommand("mcvulkanrt shadowMotion reset"));
+        MCVulkanRTClient.LOG.info("RENDER_SETTINGS_SMOKE_PASS: deliveredFrames={}", TerrainRenderer.deliveredFrames());
+    }
+
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.atmosphericFogTest")) { AtmosphericFogGameTest.run(context); return; }
         String startupRoute = System.getProperty("mcvulkanrt.startupRoute");
         if (startupRoute != null) { StartupWarmupGameTest.run(context, startupRoute); return; }
         String waterRoute = System.getProperty("mcvulkanrt.waterSweepRoute");
@@ -32,8 +71,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
         String probeScene = System.getProperty("mcvulkanrt.dielectricProbeScene");
         if (probeScene != null) { top.ceroxe.mcvulkanrt.bridge.DielectricProbeGameTest.run(context, probeScene); return; }
         if (Boolean.getBoolean("mcvulkanrt.stainedGlassTorchTest")) { StainedGlassTorchGameTest.run(context); return; }
-        if (Boolean.getBoolean("mcvulkanrt.opticalResourcePackTest")
-                || Boolean.getBoolean("mcvulkanrt.clearGlassVisualTest")) { OpticalResourcePackGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.opticalResourcePackTest")) { OpticalResourcePackGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.vanillaWaterSmoke")) { LiquidSmokeChecks.run(context); return; }
         if(Boolean.getBoolean("mcvulkanrt.dielectricPerformance")){DielectricPerformanceChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.combinedStress")){CombinedStressBenchmark.run(context);return;}
@@ -64,7 +102,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
             // Falling leaf particles move between A/B screenshots and are outside the terrain shadow contract.
             client.options.particles().set(net.minecraft.server.level.ParticleStatus.MINIMAL);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
-            client.options.maxAnisotropyBit().set(4);
+            client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
         try (var world = context.worldBuilder().adjustSettings(creator -> {
@@ -101,11 +139,16 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     client.player.setYRot(0);
                 });
                 long initialFrames = TerrainRenderer.deliveredFrames();
+                boolean renderSettingsSmoke = Boolean.getBoolean("mcvulkanrt.renderSettingsSmoke");
                 context.waitFor(client -> {
                     if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK)
                         throw new AssertionError("RT initialization failed: " + RenderStatus.current());
                     return TerrainRenderer.deliveredFrames() >= initialFrames + 5;
-                }, 600);
+                }, renderSettingsSmoke ? 2_400 : 600);
+                if (renderSettingsSmoke) {
+                    verifyRenderSettings(context);
+                    return;
+                }
                 long initialTraces = TerrainRenderer.tracedFrames();
                 for (int i = 0; i < 6; i++) {
                     final int yaw = -4 + i * 2;

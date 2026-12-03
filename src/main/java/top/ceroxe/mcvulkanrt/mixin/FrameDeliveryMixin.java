@@ -52,20 +52,23 @@ abstract class FrameDeliveryMixin {
     @Inject(method = "present", at = @At("HEAD"), cancellable = true)
     private void deliverFinalColor(CallbackInfo ci) {
         if(!top.ceroxe.mcvulkanrt.bridge.TerrainBridge.allowDisplay()){ci.cancel();return;}
-        if (!FrameDeliveryProbe.available()) return;
         GlTextureView color = mcvulkanrt$color;
         if (color == null) return;
         CommandEncoderBackend encoder = mcvulkanrt$encoder;
         mcvulkanrt$color = null;
         mcvulkanrt$encoder = null;
         GlStateManager._disableScissorTest();
-        if (mcvulkanrt$delivery.present(color.glId(), swapchainWidth, swapchainHeight, mcvulkanrt$vsync)) ci.cancel();
+        if (FrameDeliveryProbe.available() && mcvulkanrt$delivery.present(color.glId(), swapchainWidth, swapchainHeight, mcvulkanrt$vsync)) ci.cancel();
         else blitFromTexture(encoder, color);
     }
 
     @Inject(method = "present", at = @At("RETURN"))
     private void afterVanillaSwap(CallbackInfo ci) {
-        if (!FrameDeliveryProbe.available() || swapchainWidth <= 0 || swapchainHeight <= 0) return;
+        if (!FrameDeliveryProbe.available()) {
+            if (mcvulkanrt$delivery != null) mcvulkanrt$delivery.pauseAfterOpenGlPresent();
+            return;
+        }
+        if (swapchainWidth <= 0 || swapchainHeight <= 0) return;
         if (mcvulkanrt$delivery == null) mcvulkanrt$delivery = new FrameDeliveryProbe();
         boolean sizeMismatch = mcvulkanrt$sizeMismatch;
         mcvulkanrt$sizeMismatch = false;
@@ -76,6 +79,6 @@ abstract class FrameDeliveryMixin {
     @Inject(method = "close", at = @At("HEAD"))
     private void closeDelivery(CallbackInfo ci) {
         if (mcvulkanrt$delivery != null) mcvulkanrt$delivery.close();
-        if (FrameGenerationInputs.ENABLED) FrameGenerationInputs.release();
+        FrameGenerationInputs.release();
     }
 }

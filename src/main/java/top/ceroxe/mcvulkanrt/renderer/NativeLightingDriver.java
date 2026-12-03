@@ -75,8 +75,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private Future<Packet> current;
     private CompletableFuture<Packet> offered;
     private Future<Packet> displayCommit;
-    private static final boolean SCHEDULED_OUTPUT=Boolean.parseBoolean(System.getProperty("mcvulkanrt.scheduledLighting","true"))
-            &&!top.ceroxe.mcvulkanrt.bridge.FrameGenerationInputs.ENABLED;
+    private static final boolean SCHEDULED_OUTPUT=Boolean.parseBoolean(System.getProperty("mcvulkanrt.scheduledLighting","true"));
     private Packet retiring;
     private Packet discardedPacket;
     private Future<RenderFrameRequest> discarding;
@@ -245,7 +244,8 @@ final class NativeLightingDriver implements AutoCloseable {
         if(current!=null||retiring!=null||discarding!=null)throw new IllegalStateException("Previous lighting frame still owned by producer");
         var transactions=List.copyOf(pending);pending.clear();
         Thread consumer=Thread.currentThread();
-        var offer=SCHEDULED_OUTPUT&&startupComplete?new CompletableFuture<Packet>():null;
+        var offer=SCHEDULED_OUTPUT&&startupComplete&&!top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe.available()
+                ?new CompletableFuture<Packet>():null;
         offered=offer;
         if(timing!=null)timing.enqueued=System.nanoTime();
         current=owner.submit(()->{

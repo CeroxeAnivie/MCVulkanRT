@@ -110,7 +110,7 @@ final class NativeLightSources {
             while(w<4&&(cell&15)+w<16&&same(slots[cell+w],i,packed,rgb))w++;
             depth:while(d<4&&(cell>>>8)+d<16){for(int x=0;x<w;x++)if(!same(slots[cell+256*d+x],i,packed,rgb))break depth; d++;}
             for(int z=0;z<d;z++)Arrays.fill(slots,cell+256*z,cell+256*z+w,0);
-            var q=sources[i];out.add(w==1&&d==1?q:new SparseLightSource(q.id(),q.shape(),q.x()+(w-1)*.5,q.y(),q.z()+(d-1)*.5,w*.5f,.5f,d*.5f,0,-1,0,q.red(),q.green(),q.blue(),q.intensity(),q.range(),1,1,-1,q.composition(),q.group(),true,q.layer(),q.attenuation(),q.visibility()));
+            var q=sources[i];out.add(w==1&&d==1?q:new SparseLightSource(q.id(),q.shape(),q.x()+(w-1)*.5,q.y(),q.z()+(d-1)*.5,w*.5f,.5f,d*.5f,0,-1,0,q.red(),q.green(),q.blue(),q.intensity(),q.range(),1,1,-1,q.composition(),q.group(),true,q.layer(),q.attenuation(),q.visibility(),q.visibilityRadius()));
         }
         return out.toArray(SparseLightSource[]::new);
     }
@@ -137,6 +137,6 @@ final class NativeLightSources {
                 r,g,b,level/15f,level,1,1,-1,SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,0,true,
                 dynamic?SparseLightSource.Layer.DYNAMIC:SparseLightSource.Layer.STATIC,
                 SparseLightSource.Attenuation.MANHATTAN_LINEAR,
-                dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1);
+                dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,-1);
     }
 }

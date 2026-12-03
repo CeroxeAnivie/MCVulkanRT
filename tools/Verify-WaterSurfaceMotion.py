@@ -7,9 +7,11 @@ import math
 import re
 from pathlib import Path
 
+from capture_artifacts import read_json
+
 
 def verify(directory, first, last):
-    fixture = json.loads((directory / 'water-fixture.json').read_text(encoding='utf-8-sig'))
+    fixture = read_json(directory / 'water-fixture.json')
     route, motion = fixture['route'], fixture.get('motion', 'camera')
     log = (directory / 'client.log').read_text(encoding='utf-8', errors='replace')
     if 'RT_WORLD_PRESENTATION_STOPPED' in log or f'route={route}, frames=88' not in log:

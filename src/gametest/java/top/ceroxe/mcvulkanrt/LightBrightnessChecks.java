@@ -1,5 +1,7 @@
 package top.ceroxe.mcvulkanrt;
 
+import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Set;
 import javax.imageio.ImageIO;
@@ -11,6 +13,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -20,8 +23,31 @@ import top.ceroxe.mcvulkanrt.lighting.*;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** One fixed white room: static double-lighting, dynamic floor response and clipping. */
-final class LightBrightnessChecks {
+public final class LightBrightnessChecks {
+    private static final double BRIGHTER_LUMA_CODES = 6;
+    private static final double MAX_AFFECTED_FLOOR_FRACTION = .01;
+    private static final int MIN_LIGHT_RESPONSE_PIXELS = 100;
+    private static final int CLIPPED_CHANNEL_CODE = 254;
+    private static final int CLIPPING_BASELINE_LIMIT = 250;
+    private static final double[] LINEAR_SRGB_CODES = linearSrgbCodes();
+    private static volatile BlockPos suppressedVanillaSource;
+
+    private record FloorPatch(double left, double top, double right, double bottom) {}
+    private static final FloorPatch FLOOR = new FloorPatch(.20, .62, .65, .86);
+    // Keep the hand-held comparison on the floor, away from the crosshair, HUD, and item model.
+    private static final FloorPatch HELD_ITEM_FLOOR = new FloorPatch(.34, .62, .66, .79);
+    // Level-three candle light reaches the floor just in front of the emitter, not the foreground.
+    private static final FloorPatch CANDLE_FLOOR = new FloorPatch(.45, .51, .55, .57);
+
+    private enum Comparison { TRACED_SOURCE, STATIC_REPLACEMENT, DYNAMIC_SOURCE }
+
+    public static boolean suppressesVanillaEmission(long position) {
+        var source = suppressedVanillaSource;
+        return source != null && source.asLong() == position;
+    }
+
     static void run(ClientGameTestContext context) {
+        boolean dynamicOnly = Boolean.getBoolean("mcvulkanrt.brightnessDynamicOnly");
         context.runOnClient(client -> {
             client.options.renderDistance().set(5); client.options.simulationDistance().set(5);
             client.options.framerateLimit().set(260); client.options.enableVsync().set(false);
@@ -55,8 +81,10 @@ final class LightBrightnessChecks {
                 AcceptanceBenchmark.awaitStable(context,"brightness-room",1,1200);
                 world.getConnection().waitForChunksRender(false,1200);
                 context.waitFor(client -> ClientBlockLights.pendingChunks()==0 && TerrainBridge.environment().sunIntensity()==0,600);
+                StartupWarmupGameTest.awaitRendererReady(context);
                 context.runOnClient(client -> client.options.setCameraType(CameraType.FIRST_PERSON));
                 var emitter = new BlockPos(x,y,z+4);
+                var floorLightProbe = emitter.north(2);
                 var states = new net.minecraft.world.level.block.state.BlockState[]{Blocks.TORCH.defaultBlockState(),
                         Blocks.SOUL_TORCH.defaultBlockState(), Blocks.FIRE.defaultBlockState(), Blocks.SOUL_FIRE.defaultBlockState(),
                         Blocks.GLOWSTONE.defaultBlockState(), Blocks.SEA_LANTERN.defaultBlockState(),
@@ -64,24 +92,51 @@ final class LightBrightnessChecks {
                         Blocks.LAVA.defaultBlockState()};
                 String[] names = {"torch","soul-torch","fire","soul-fire","glowstone","sea-lantern","redstone-torch","candle","lava"};
                 System.setProperty("mcvulkanrt.dynamicLightsDisabled","true");
-                for (int i=Boolean.getBoolean("mcvulkanrt.brightnessDynamicOnly")?states.length:0; i<states.length; i++) {
+                for (int i=dynamicOnly?states.length:0; i<states.length; i++) {
                     var state = states[i];
                     world.getServer().runOnServer(server -> {
                         var level=server.overworld();
-                        level.setBlockAndUpdate(emitter,Blocks.AIR.defaultBlockState());
                         level.setBlockAndUpdate(emitter.below(),state.is(Blocks.SOUL_FIRE)?Blocks.SOUL_SOIL.defaultBlockState():Blocks.NETHERRACK.defaultBlockState());
+                        // Contain the fluid without adding a separate refractive glass surface.
                         for (var side : new BlockPos[]{emitter.north(),emitter.south(),emitter.east(),emitter.west()})
-                            level.setBlockAndUpdate(side,state.is(Blocks.LAVA)?Blocks.GLASS.defaultBlockState():Blocks.AIR.defaultBlockState());
-                        level.setBlockAndUpdate(emitter,state);
+                            level.setBlockAndUpdate(side,state.is(Blocks.LAVA)?Blocks.BARRIER.defaultBlockState():Blocks.AIR.defaultBlockState());
                     });
-                    context.waitFor(client -> ClientBlockLights.index().level(emitter.getX(),emitter.getY(),emitter.getZ())==state.getLightEmission(),200);
-                    world.getConnection().waitForChunksRender(false,400); context.waitTicks(6);
-                    System.setProperty("mcvulkanrt.disabled","true"); context.waitTicks(3);
-                    Path nativeImage=context.takeScreenshot("brightness-"+names[i]+"-native");
-                    System.clearProperty("mcvulkanrt.disabled"); ready(context);
-                    Path traced=context.takeScreenshot("brightness-"+names[i]+"-restored");
-                    measure(nativeImage,traced,names[i],false);
+                    // The single-light reference uses the exact same block; only vanilla propagation is suppressed.
+                    Path tracedOnly;
+                    Path dark;
+                    suppressedVanillaSource = emitter;
+                    try {
+                        world.getServer().runOnServer(server -> server.overworld().setBlockAndUpdate(emitter, state));
+                        awaitSource(context, emitter, state.getLightEmission());
+                        world.getConnection().waitForChunksRender(false, 400);
+                        ready(context);
+                        context.runOnClient(client -> {
+                            int baked = client.level.getBrightness(LightLayer.BLOCK, floorLightProbe);
+                            if (baked != 0) throw new AssertionError("Unexpected vanilla block light in traced-only reference: " + baked);
+                        });
+                        tracedOnly = context.takeScreenshot("brightness-" + names[i] + "-traced-only");
+                        System.setProperty("mcvulkanrt.disabled", "true");
+                        context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 200);
+                        dark = context.takeScreenshot("brightness-" + names[i] + "-dark");
+                        System.clearProperty("mcvulkanrt.disabled");
+                        world.getServer().runOnServer(server -> server.overworld().setBlockAndUpdate(emitter, Blocks.AIR.defaultBlockState()));
+                        awaitSource(context, emitter, 0);
+                    } finally {
+                        suppressedVanillaSource = null;
+                    }
+                    world.getServer().runOnServer(server -> server.overworld().setBlockAndUpdate(emitter, state));
+                    awaitSource(context, emitter, state.getLightEmission());
+                    context.waitFor(client -> client.level.getBrightness(LightLayer.BLOCK, floorLightProbe) > 0, 200);
+                    world.getConnection().waitForChunksRender(false, 400);
+                    ready(context);
+                    Path bakedAndTraced = context.takeScreenshot("brightness-" + names[i] + "-baked-and-traced");
+                    var floor = state.is(Blocks.CANDLE) ? CANDLE_FLOOR : FLOOR;
+                    measure(dark, tracedOnly, names[i], Comparison.TRACED_SOURCE, floor);
+                    measure(tracedOnly, bakedAndTraced, names[i], Comparison.STATIC_REPLACEMENT, floor);
                     context.runOnClient(client -> MCVulkanRTClient.LOG.info("BRIGHTNESS_SOURCE: type={}, nativeLevel={}, observed={}",state,state.getLightEmission(),EmissionMaterials.block(state)));
+                    world.getServer().runOnServer(server -> server.overworld().setBlockAndUpdate(emitter, Blocks.AIR.defaultBlockState()));
+                    awaitSource(context, emitter, 0);
+                    context.waitFor(client -> client.level.getBrightness(LightLayer.BLOCK, floorLightProbe) == 0, 200);
                 }
                 world.getServer().runOnServer(server -> {
                     var level=server.overworld(); level.setBlockAndUpdate(emitter,Blocks.AIR.defaultBlockState());
@@ -99,7 +154,7 @@ final class LightBrightnessChecks {
                         var off=context.takeScreenshot("brightness-held-"+itemName+"-"+slot+"-off");
                         System.clearProperty("mcvulkanrt.dynamicLightsDisabled"); context.waitTicks(6); ready(context);
                         var on=context.takeScreenshot("brightness-held-"+itemName+"-"+slot+"-on");
-                        measure(off,on,"held-"+itemName+"-"+slot,true);
+                        measure(off, on, "held-" + itemName + "-" + slot, Comparison.DYNAMIC_SOURCE, HELD_ITEM_FLOOR);
                         context.runOnClient(client -> {
                             var position=HeldItemLights.position(client.player,slot);
                             if (position==null || position.distanceTo(client.player.position())>3) throw new AssertionError("Invalid current-frame hand position: "+position);
@@ -116,14 +171,21 @@ final class LightBrightnessChecks {
                 var droppedOff=context.takeScreenshot("brightness-dropped-off");
                 System.clearProperty("mcvulkanrt.dynamicLightsDisabled");context.waitTicks(6);ready(context);
                 var droppedOn=context.takeScreenshot("brightness-dropped-on");
-                measure(droppedOff,droppedOn,"dropped-soul-torch",true);
-                MCVulkanRTClient.LOG.info("LIGHT_BRIGHTNESS_ACCEPTANCE_OK: static={}, held=6, dropped=1",Boolean.getBoolean("mcvulkanrt.brightnessDynamicOnly")?0:9);
+                measure(droppedOff, droppedOn, "dropped-soul-torch", Comparison.DYNAMIC_SOURCE, FLOOR);
             } finally {
                 System.clearProperty("mcvulkanrt.dynamicLightsDisabled"); System.clearProperty("mcvulkanrt.disabled");
                 world.getServer().runOnServer(server -> server.halt(false));
             }
         }
+        // Reaching this point means both the fixture body and its world shutdown completed.
+        if (dynamicOnly) MCVulkanRTClient.LOG.info("LIGHT_BRIGHTNESS_DYNAMIC_OK: held=6, dropped=1");
+        else MCVulkanRTClient.LOG.info("LIGHT_BRIGHTNESS_ACCEPTANCE_OK: static=9, held=6, dropped=1");
     }
+
+    private static void awaitSource(ClientGameTestContext context, BlockPos source, int level) {
+        context.waitFor(client -> ClientBlockLights.index().level(source.getX(), source.getY(), source.getZ()) == level, 200);
+    }
+
     private static void ready(ClientGameTestContext context) {
         long before=TerrainRenderer.deliveredFrames();
         context.waitFor(client -> {
@@ -131,25 +193,74 @@ final class LightBrightnessChecks {
             return RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE && TerrainRenderer.deliveredFrames()>before+5;
         },600);
     }
-    private static void measure(Path before,Path after,String name,boolean dynamic) {
+    private static void measure(Path before, Path after, String name, Comparison comparison, FloorPatch floor) {
+        var baseline = readScreenshot(before);
+        var lit = readScreenshot(after);
+        int width = baseline.getWidth(), height = baseline.getHeight();
+        if (width != lit.getWidth() || height != lit.getHeight()) {
+            throw new AssertionError("Brightness screenshots have different sizes: " + before + ", " + after);
+        }
+
+        int left = (int) (width * floor.left), right = (int) (width * floor.right);
+        int top = (int) (height * floor.top), bottom = (int) (height * floor.bottom);
+        long pixels = (long) (right - left) * (bottom - top);
+        long brighter = 0, newlyClipped = 0;
+        double baselineLuma = 0, litLuma = 0;
+        int peakChannel = 0;
+        // The fixed cameras keep this patch on white concrete, below the emitter and HUD.
+        for (int y = top; y < bottom; y++) {
+            for (int x = left; x < right; x++) {
+                int p = baseline.getRGB(x, y), q = lit.getRGB(x, y);
+                int pr = p >>> 16 & 255, pg = p >>> 8 & 255, pb = p & 255;
+                int qr = q >>> 16 & 255, qg = q >>> 8 & 255, qb = q & 255;
+                double oldLuma = lumaCode(pr, pg, pb), newLuma = lumaCode(qr, qg, qb);
+                if (newLuma - oldLuma > BRIGHTER_LUMA_CODES) brighter++;
+                if (newlyClipped(pr, qr) || newlyClipped(pg, qg) || newlyClipped(pb, qb)) newlyClipped++;
+                baselineLuma += oldLuma;
+                litLuma += newLuma;
+                peakChannel = Math.max(peakChannel, Math.max(qr, Math.max(qg, qb)));
+            }
+        }
+        MCVulkanRTClient.LOG.info("LIGHT_BRIGHTNESS_PIXELS: name={}, comparison={}, pixels={}, baselineMeanLuma={}, litMeanLuma={}, brighter={}, newlyClipped={}, peakChannel={}",
+                name, comparison, pixels, baselineLuma / pixels, litLuma / pixels, brighter, newlyClipped, peakChannel);
+        if (comparison == Comparison.STATIC_REPLACEMENT && brighter > pixels * MAX_AFFECTED_FLOOR_FRACTION) {
+            throw new AssertionError("Static light was amplified twice: " + name + ", pixels=" + brighter);
+        }
+        if (comparison != Comparison.STATIC_REPLACEMENT && brighter < MIN_LIGHT_RESPONSE_PIXELS) {
+            throw new AssertionError("Source did not light floor: " + name + ", comparison=" + comparison + ", pixels=" + brighter);
+        }
+        if (newlyClipped > pixels * MAX_AFFECTED_FLOOR_FRACTION) {
+            throw new AssertionError("Light clips the white floor: " + name + ", pixels=" + newlyClipped);
+        }
+    }
+
+    private static BufferedImage readScreenshot(Path path) {
         try {
-            var a=ImageIO.read(before.toFile());var b=ImageIO.read(after.toFile());
-            long pixels=0,brighter=0,newClipped=0;double base=0,lit=0;int maximum=0;
-            // Common white floor, excluding HUD, crosshair, item models and hotbar.
-            for(int py=(int)(a.getHeight()*.62);py<(int)(a.getHeight()*.86);py++)
-                for(int px=(int)(a.getWidth()*.2);px<(int)(a.getWidth()*.65);px++) {
-                    int p=a.getRGB(px,py),q=b.getRGB(px,py);
-                    int pr=p>>>16&255,pg=p>>>8&255,pb=p&255,qr=q>>>16&255,qg=q>>>8&255,qb=q&255;
-                    int oldMax=Math.max(pr,Math.max(pg,pb)),newMax=Math.max(qr,Math.max(qg,qb));
-                    if(newMax>oldMax+6) brighter++;
-                    if(newMax>=254 && oldMax<250) newClipped++;
-                    base+=(pr+pg+pb)/3.0;lit+=(qr+qg+qb)/3.0;maximum=Math.max(maximum,newMax);pixels++;
-                }
-            MCVulkanRTClient.LOG.info("LIGHT_BRIGHTNESS_PIXELS: name={}, dynamic={}, pixels={}, nativeMean={}, rtMean={}, brighter={}, newlyClipped={}, max={}",
-                    name,dynamic,pixels,base/pixels,lit/pixels,brighter,newClipped,maximum);
-            if(dynamic && brighter<100) throw new AssertionError("Dynamic source did not light floor: "+name+", pixels="+brighter);
-            if(!dynamic && brighter>pixels*.01) throw new AssertionError("Static light was amplified twice: "+name+", pixels="+brighter);
-            if(newClipped>pixels*.01) throw new AssertionError("Light clips the white floor: "+name+", pixels="+newClipped);
-        } catch(java.io.IOException failure) { throw new IllegalStateException(failure); }
+            var image = ImageIO.read(path.toFile());
+            if (image != null) return image;
+            throw new IllegalStateException("Unsupported brightness screenshot: " + path);
+        } catch (IOException failure) {
+            throw new IllegalStateException("Could not read brightness screenshot: " + path, failure);
+        }
+    }
+
+    private static boolean newlyClipped(int before, int after) {
+        return before < CLIPPING_BASELINE_LIMIT && after >= CLIPPED_CHANNEL_CODE;
+    }
+
+    private static double lumaCode(int red, int green, int blue) {
+        // The brightest channel measures hue as well as brightness. Compare display luminance
+        // and encode it back into 8-bit sRGB units to keep the six-code tolerance meaningful.
+        double luminance = .2126 * LINEAR_SRGB_CODES[red] + .7152 * LINEAR_SRGB_CODES[green] + .0722 * LINEAR_SRGB_CODES[blue];
+        return 255 * (luminance <= .0031308 ? 12.92 * luminance : 1.055 * Math.pow(luminance, 1.0 / 2.4) - .055);
+    }
+
+    private static double[] linearSrgbCodes() {
+        var codes = new double[256];
+        for (int i = 0; i < codes.length; i++) {
+            double srgb = i / 255.0;
+            codes[i] = srgb <= .04045 ? srgb / 12.92 : Math.pow((srgb + .055) / 1.055, 2.4);
+        }
+        return codes;
     }
 }

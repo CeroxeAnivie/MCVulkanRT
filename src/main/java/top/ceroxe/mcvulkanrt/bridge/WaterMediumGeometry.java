@@ -10,7 +10,7 @@ import top.ceroxe.rt.renderer.api.Rgb;
 
 /** Section-local water union, compiled from vanilla's fluid cells and four unoffset corner heights. */
 public final class WaterMediumGeometry {
-    public static final boolean ENABLED = !"false".equalsIgnoreCase(System.getProperty("mcvulkanrt.experimentalWater"));
+    public static final boolean ENABLED = !Boolean.getBoolean("mcvulkanrt.vanillaWater");
     static final String PROFILE = "water";
     private static final Medium WATER = new Medium(new Rgb(.085f, .035f, .017f), 1.333f);
     // Vanilla's summation order can differ across neighboring cells. Match subpixel corners before welding.

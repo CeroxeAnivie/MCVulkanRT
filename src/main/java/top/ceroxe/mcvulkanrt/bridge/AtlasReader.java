@@ -45,13 +45,13 @@ public final class AtlasReader implements AutoCloseable {
             var current=atlas.getTexture();
             if(current!=source){
                 close();source=current;width=current.getWidth(0);height=current.getHeight(0);gridWidth=(width+15)/16;
-                if(SurfaceRoughness.ENABLED)resourceManager=client.getResourceManager();
+                resourceManager=client.getResourceManager();
                 grid=new Tile[Math.multiplyExact(gridWidth,(height+15)/16)];var list=new ArrayList<Tile>();
                 for(var sprite:((TextureAtlasAccessor)atlas).mcvulkanrt$sprites()){
                     var tile=new Tile(NEXT_ID.getAndAdd(TILE_ID_STRIDE),sprite.getU0(),sprite.getV0(),sprite.getU1(),sprite.getV1(),
                         sprite.contents().width(),sprite.contents().height(),(SpritePixels)(Object)sprite.contents(),sprite.contents().name());
                     if(tile.torchFlame)torchTile=tile;
-                    if(SurfaceRoughness.ENABLED)roughnessTiles.put(tile.spriteName,tile);
+                    roughnessTiles.put(tile.spriteName,tile);
                     list.add(tile);int x0=Math.round(tile.u0*width),y0=Math.round(tile.v0*height);
                     for(int y=y0/16;y<=(y0+tile.height-1)/16;y++)for(int x=x0/16;x<=(x0+tile.width-1)/16;x++)grid[y*gridWidth+x]=tile;
                 }
@@ -202,7 +202,7 @@ public final class AtlasReader implements AutoCloseable {
                     var roughness=resourceManager==null?new SurfaceRoughness.Sample(SurfaceRoughness.fallback(baseTexture),null)
                         :SurfaceRoughness.read(resourceManager,baseTexture,tile.width,tile.height,tile.id+1,tile.pixels.mcvulkanrt$animation());
                     tile.roughness=roughness.factor();tile.pendingRoughness=roughness.texture();
-                    if(SurfaceRoughness.ENABLED)tile.incidentAlbedo=representativeAlbedo(tile);
+                    tile.incidentAlbedo=representativeAlbedo(tile);
                     if(tile.pendingRoughness!=null)tile.roughnessTextureId=tile.pendingRoughness.id();
                     if(roughness.animation()!=null){
                         tile.roughnessTextureId=tile.id+1;

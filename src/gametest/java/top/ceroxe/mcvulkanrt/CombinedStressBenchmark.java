@@ -92,7 +92,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!RT_ENABLED));
         if (!RT_ENABLED) RenderStatus.disabled();
         boolean foreground = Boolean.getBoolean("mcvulkanrt.visibleAcceptance");
-        if (FrameDeliveryProbe.FG_REQUESTED && !foreground)
+        if (FrameDeliveryProbe.requested() && !foreground)
             throw new IllegalArgumentException("Frame generation stress requires a foreground window");
         int width = Integer.getInteger("mcvulkanrt.benchmarkWidth", 2560);
         int height = Integer.getInteger("mcvulkanrt.benchmarkHeight", 1494);
@@ -115,7 +115,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 GLFW.glfwShowWindow(client.getWindow().handle());
                 GLFW.glfwFocusWindow(client.getWindow().handle());
                 client.getWindow().setTitle("MCVulkanRT | Streaming stress (FG "
-                        + (FrameDeliveryProbe.FG_REQUESTED ? "On" : "Off") + ")");
+                        + (FrameDeliveryProbe.requested() ? "On" : "Off") + ")");
             } else if (GLFW.glfwGetWindowAttrib(client.getWindow().handle(), GLFW.GLFW_VISIBLE) != 0) {
                 throw new AssertionError("Combined automatic stress window must remain hidden");
             }
@@ -163,7 +163,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 return System.nanoTime() - stableSince[0] >= 3_000_000_000L;
             }, 3600);
             if (foreground) context.runOnClient(client -> GLFW.glfwFocusWindow(client.getWindow().handle()));
-            if (FrameDeliveryProbe.FG_REQUESTED) {
+            if (FrameDeliveryProbe.requested()) {
                 long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
                 RealtimeWindow.run(Duration.ofSeconds(22),
                         () -> FrameDeliveryProbe.isGenerating() || System.nanoTime() >= until);
@@ -415,9 +415,9 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         else result.put("targetBlocksPerTick", STEP_BLOCKS);
         long focused = deliveryEnd.focusedPresents() - deliveryStart.focusedPresents();
         long generated = deliveryEnd.generatedFrames() - deliveryStart.generatedFrames();
-        boolean validFg = !FrameDeliveryProbe.FG_REQUESTED || (focused >= count * .95 && generated >= count * .95);
-        result.put("frameGeneration", FrameDeliveryProbe.FG_REQUESTED);
-        if (FrameDeliveryProbe.FG_REQUESTED) {
+        boolean validFg = !FrameDeliveryProbe.requested() || (focused >= count * .95 && generated >= count * .95);
+        result.put("frameGeneration", FrameDeliveryProbe.requested());
+        if (FrameDeliveryProbe.requested()) {
             result.put("focusedPresents", focused); result.put("generatedFrames", generated);
             result.put("sdkOutputFps", (count + generated) * 1e9 / total);
         }

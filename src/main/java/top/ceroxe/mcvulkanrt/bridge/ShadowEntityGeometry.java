@@ -22,6 +22,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.Entity;
 import top.ceroxe.mcvulkanrt.lighting.EntityLightStates;
+import top.ceroxe.mcvulkanrt.RenderControl;
 import top.ceroxe.mcvulkanrt.renderer.CasterFrustum;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.mixin.BufferBuilderAccess;
@@ -74,7 +75,7 @@ public final class ShadowEntityGeometry {
     public static void capture(CameraRenderState camera, DeltaTracker delta) {
         capturedEntities=0;
         var client=Minecraft.getInstance();
-        if(client.level==null || Boolean.getBoolean("mcvulkanrt.featureGeometryDisabled") || Boolean.getBoolean("mcvulkanrt.disabled")) return;
+        if (client.level == null || !FeatureGeometry.captureEnabled() || RenderControl.disabled()) return;
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
         var dispatcher=client.getEntityRenderDispatcher();

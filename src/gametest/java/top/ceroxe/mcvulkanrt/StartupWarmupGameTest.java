@@ -32,7 +32,7 @@ public final class StartupWarmupGameTest {
             case "immediate-world" -> false;
             default -> throw new IllegalArgumentException("Unknown startup route: " + route);
         };
-        if (waitForMenu) context.waitFor(client -> TerrainBridge.startupReady(), STARTUP_TIMEOUT_TICKS);
+        if (waitForMenu) awaitRendererReady(context);
         try (var world = new StartupWorld(context, route)) {
             context.runOnClient(client -> {
                 boolean ready = TerrainBridge.startupReady();
@@ -48,6 +48,14 @@ public final class StartupWarmupGameTest {
             }, STARTUP_TIMEOUT_TICKS);
             MCVulkanRTClient.LOG.info("RTXPT_STARTUP_ROUTE: route={}, takeover=true", route);
         }
+    }
+
+    static void awaitRendererReady(ClientGameTestContext context) {
+        context.waitFor(client -> {
+            var status = RenderStatus.current();
+            if (status.mode() == RenderStatus.Mode.FALLBACK) throw new AssertionError(status);
+            return TerrainBridge.startupReady();
+        }, STARTUP_TIMEOUT_TICKS);
     }
 
     private record StartupWorld(ClientGameTestContext context, String route) implements AutoCloseable {

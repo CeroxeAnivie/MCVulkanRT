@@ -36,12 +36,12 @@ if($manifest.windowVisible){throw 'Performance capture requires a hidden suite.'
 switch($manifest.suite){
     'WaterSweep' {
         $fixture=Get-Content -LiteralPath (Join-Path $suiteDirectory 'water-fixture.json') -Raw -Encoding UTF8|ConvertFrom-Json
-        if($fixture.route -ne 'ocean-floor' -or !$fixture.experimentalWater -or !$fixture.timingOnly){throw 'WaterSweep capture requires timing-only ocean-floor with effect water.'}
+        if($fixture.vanillaWater -isnot [bool] -or $fixture.route -ne 'ocean-floor' -or $fixture.vanillaWater -or !$fixture.timingOnly){throw 'WaterSweep capture requires timing-only ocean-floor with effect water.'}
         $windowBegin='WATER_SWEEP_TIMING_WINDOW_BEGIN'
     }
     'HiddenCombinedStress' {
         $fixture=Get-Content -LiteralPath (Join-Path $suiteDirectory 'combined-stress-fixture.json') -Raw -Encoding UTF8|ConvertFrom-Json
-        if($fixture.route -ne '1122-combined-stress' -or !$fixture.experimentalWater){throw 'Combined stress capture requires the 1122 fixture with effect water.'}
+        if($fixture.vanillaWater -isnot [bool] -or $fixture.route -ne '1122-combined-stress' -or $fixture.vanillaWater){throw 'Combined stress capture requires the 1122 fixture with effect water.'}
         $windowBegin='COMBINED_STRESS_TIMING_WINDOW_BEGIN'
     }
     default {throw "Unsupported performance capture suite: $($manifest.suite)"}

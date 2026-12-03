@@ -6,214 +6,29 @@ for the selected examples. Run with --self-test for synthetic controls.
 """
 
 import argparse
-import csv
-from dataclasses import dataclass
 import heapq
-import io
 import json
-from pathlib import Path
-import re
 import unittest
-import gzip
-import zlib
+from pathlib import Path
 
 import numpy as np
 
+from replay_capture import DISPLAY_JUMP, LUMA_WEIGHTS, Capture, pixel_rays, project
+from replay_terrain import OPEN, SOLID, UNKNOWN, VEGETATION, Terrain, block_indices
 
-OPEN, SOLID, VEGETATION, UNKNOWN = range(4)
-PLANTS = {'seagrass', 'tall_seagrass', 'kelp', 'kelp_plant'}
-OPEN_BLOCKS = {'air', 'cave_air', 'void_air', 'water', 'bubble_column'}
-FULL_BLOCKS = {
-    'stone', 'granite', 'andesite', 'diorite', 'deepslate', 'tuff', 'calcite',
-    'gravel', 'sand', 'red_sand', 'sandstone', 'clay', 'dirt', 'grass_block',
-    'coarse_dirt', 'mud', 'packed_mud', 'muddy_mangrove_roots', 'bedrock',
-    'moss_block', 'magma_block', 'obsidian', 'cobblestone', 'terracotta',
-}
-WEIGHTS = np.array([.2126, .7152, .0722], dtype=np.float32)
-DISPLAY_JUMP = 12
+
 EDGE_CONTRAST = 10
 MIN_PLANT_CHROMA = 7
 EXAMPLES = 12
-
-
-def material(name):
-    if not name.startswith('minecraft:'):
-        return UNKNOWN
-    name = name.removeprefix('minecraft:')
-    if name in OPEN_BLOCKS:
-        return OPEN
-    if name in PLANTS:
-        return VEGETATION
-    if name in FULL_BLOCKS or name.endswith('_ore'):
-        return SOLID
-    return UNKNOWN
-
-
-def block_indices(states):
-    palette = states['palette']
-    if len(palette) == 1:
-        return np.zeros(4096, dtype=np.intp)
-    bits = max(4, (len(palette) - 1).bit_length())
-    per_word = 64 // bits
-    offsets = np.arange(4096, dtype=np.uint64)
-    words = np.asarray(states['data'], dtype=np.int64).view(np.uint64)
-    return ((words[offsets // per_word] >> ((offsets % per_word) * bits)) & ((1 << bits)-1)).astype(np.intp)
-
-
-@dataclass
-class Terrain:
-    origin: np.ndarray
-    blocks: np.ndarray
-    types: np.ndarray
-    names: list
-
-    @classmethod
-    def load(cls, region, eyes, distance):
-        import nbtlib
-
-        lower = np.floor((eyes.min(axis=0) - distance) / 16).astype(int)
-        upper = np.floor((eyes.max(axis=0) + distance) / 16).astype(int) + 1
-        blocks = np.zeros(tuple((upper - lower) * 16), np.uint16)
-        names = ['(unavailable)']
-        by_name = {names[0]: 0}
-        headers = {}
-        for cx in range(lower[0], upper[0]):
-            for cz in range(lower[2], upper[2]):
-                path = region / f'r.{cx // 32}.{cz // 32}.mca'
-                if path not in headers:
-                    headers[path] = path.read_bytes() if path.is_file() else b''
-                data = headers[path]
-                slot = 4 * ((cx % 32) + 32 * (cz % 32))
-                offset = 4096 * int.from_bytes(data[slot:slot+3], 'big')
-                if offset == 0:
-                    continue
-                if offset + 5 > len(data):
-                    raise ValueError(f'Invalid chunk offset in {path}, chunk {(cx, cz)}')
-                length = int.from_bytes(data[offset:offset+4], 'big')
-                if length < 1 or offset + 4 + length > len(data):
-                    raise ValueError(f'Truncated chunk in {path}, chunk {(cx, cz)}')
-                payload = data[offset+5:offset+4+length]
-                codec = data[offset+4]
-                if codec == 1:
-                    payload = gzip.decompress(payload)
-                elif codec == 2:
-                    payload = zlib.decompress(payload)
-                elif codec != 3:
-                    raise ValueError(f'Unsupported Anvil compression {codec} in {path}')
-                chunk = nbtlib.File.parse(io.BytesIO(payload))
-                if (int(chunk['xPos']), int(chunk['zPos'])) != (cx, cz):
-                    raise ValueError(f'Mismatched chunk location in {path}, chunk {(cx, cz)}')
-                x, z = (cx - lower[0]) * 16, (cz - lower[2]) * 16
-                for section in chunk['sections']:
-                    sy = int(section['Y'])
-                    if not lower[1] <= sy < upper[1]:
-                        continue
-                    y = (sy - lower[1]) * 16
-                    states = section.get('block_states')
-                    if states is None:
-                        continue
-                    palette_ids = []
-                    for state in states['palette']:
-                        name = str(state['Name'])
-                        if name not in by_name:
-                            by_name[name] = len(names)
-                            names.append(name)
-                        palette_ids.append(by_name[name])
-                    section_ids = np.asarray(palette_ids)[block_indices(states)]
-                    blocks[x:x+16, y:y+16, z:z+16] = section_ids.reshape(16, 16, 16).transpose(2, 0, 1)
-        return cls(lower * 16, blocks, np.array([material(name) for name in names]), names)
-
-    def cast(self, eye, rays, distance):
-        """Find opaque face and first intersected plant voxel independently."""
-        count = len(rays)
-        cells = np.broadcast_to(np.floor(eye).astype(int) - self.origin, (count, 3)).copy()
-        step = np.sign(rays).astype(int)
-        inv = np.divide(1., rays, out=np.zeros_like(rays), where=rays != 0)
-        boundary = (cells + self.origin + (step > 0) - eye) * inv
-        boundary[step == 0] = np.inf
-        advance = np.abs(inv)
-        active = np.arange(count)
-        depth = np.zeros(count)
-        face = np.full(count, -1, dtype=np.int8)
-        hit = np.full(count, -1, dtype=np.intp)
-        plant = hit.copy()
-        entry = face.copy()
-        bound = np.array(self.blocks.shape)
-        yz = bound[1] * bound[2]
-        while active.size:
-            cell = cells[active]
-            inside = np.all((cell >= 0) & (cell < bound), axis=1)
-            active, cell = active[inside], cell[inside]
-            index = cell[:, 0] * yz + cell[:, 1] * bound[2] + cell[:, 2]
-            kind = self.types[self.blocks.ravel()[index]]
-            new_plant = (kind == VEGETATION) & (plant[active] < 0)
-            plant[active[new_plant]] = index[new_plant]
-            solid = (kind == SOLID) & (entry[active] >= 0)
-            hit[active[solid]] = index[solid]
-            face[active[solid]] = entry[active[solid]]
-            active = active[(kind == OPEN) | (kind == VEGETATION)]
-            axis = boundary[active].argmin(axis=1)
-            next_depth = boundary[active, axis]
-            within = next_depth <= distance
-            active, axis = active[within], axis[within]
-            depth[active] = next_depth[within]
-            direction = step[active, axis]
-            cells[active, axis] += direction
-            boundary[active, axis] += advance[active, axis]
-            entry[active] = axis * 2 + (direction < 0)
-        return hit, face, depth, plant
-
-    def describe(self, index):
-        if index < 0:
-            return None
-        return dict(block=(self.origin + np.unravel_index(index, self.blocks.shape)).tolist(),
-                    name=self.names[self.blocks.ravel()[index]])
-
-
-@dataclass
-class Capture:
-    colors: np.ndarray
-    pose: np.ndarray
-    projection: np.ndarray
-    sequences: list
-    fixture: dict
-    scenes: list | None = None
-
-    @classmethod
-    def load(cls, directory):
-        (camera,) = (directory / 'benchmark').glob('*-camera.csv')
-        match = re.search(r'-(\d+)x(\d+)-camera\.csv$', camera.name)
-        if not match:
-            raise ValueError(f'Missing viewport in {camera.name}')
-        width, height = map(int, match.groups())
-        rgba = camera.with_name(camera.name.removesuffix('-camera.csv') + '.rgba')
-        with camera.open(newline='', encoding='utf-8-sig') as stream:
-            rows = list(csv.DictReader(stream))
-        sequences = [int(row['sequence']) for row in rows]
-        if (width < 2 or height < 2 or len(rows) < 3 or
-                [int(row['frame']) for row in rows] != list(range(len(rows))) or
-                sequences != list(range(sequences[0], sequences[0] + len(rows))) or
-                rgba.stat().st_size != len(rows) * width * height * 4):
-            raise ValueError(f'Invalid frame or RGBA coverage in {directory}')
-        matrix = lambda field: np.array([[float(row[f'{field}{i}']) for i in range(16)]
-                                         for row in rows]).reshape(-1, 4, 4)
-        pose, projection = matrix('cameraToWorld'), matrix('projection')
-        if not (np.isfinite(pose).all() and np.isfinite(projection).all() and
-                np.allclose(pose[:, 3], [0, 0, 0, 1]) and
-                np.allclose(pose[:, :3, :3].transpose(0, 2, 1) @ pose[:, :3, :3], np.eye(3), atol=1e-5)):
-            raise ValueError(f'Invalid camera or projection in {directory}')
-        colors = np.memmap(rgba, dtype='u1', mode='r', shape=(len(rows), height, width, 4))[:, ::-1, :, :3]
-        fixture = json.loads((directory / 'water-fixture.json').read_text(encoding='utf-8-sig'))
-        scenes = ([(row['localReceivers'], row['opticalSections']) for row in rows]
-                  if {'localReceivers', 'opticalSections'} <= rows[0].keys() else None)
-        return cls(colors, pose, projection, sequences, fixture, scenes)
 
 
 def check_pair(rt, control, allow_renderer_change=False, same_water_mode=False, require_scene=False):
     if (rt.colors.shape != control.colors.shape or not np.array_equal(rt.pose, control.pose) or
             not np.array_equal(rt.projection, control.projection)):
         raise ValueError('RT and control camera tracks or extents differ')
-    if rt.fixture.get('experimentalWater') is not True or control.fixture.get('experimentalWater') is not same_water_mode:
+    expected_control_vanilla_water = not same_water_mode
+    if (rt.fixture.get('vanillaWater') is not False or
+            control.fixture.get('vanillaWater') is not expected_control_vanilla_water):
         raise ValueError('Capture water mode differs from the requested comparison')
     if require_scene:
         if bool(rt.fixture.get('staticOccluders')) != bool(control.fixture.get('staticOccluders')):
@@ -234,21 +49,6 @@ def check_pair(rt, control, allow_renderer_change=False, same_water_mode=False, 
     if changes and not allow_renderer_change:
         raise ValueError(f'Renderer differs from control: {", ".join(changes)}. Use --allow-renderer-change to compare versions.')
     return changes
-
-
-def pixel_rays(pixel, pose, projection, width, height):
-    ndc = (pixel + .5) * [2 / width, -2 / height] + [-1, 1]
-    clip = np.column_stack((ndc, np.full(len(ndc), .5), np.ones(len(ndc))))
-    eye = clip @ np.linalg.inv(projection).T
-    rays = (eye[:, :3] / eye[:, 3:4]) @ pose[:3, :3].T
-    return rays / np.linalg.norm(rays, axis=1, keepdims=True)
-
-
-def project(points, pose, projection, width, height):
-    local = (points - pose[:3, 3]) @ np.linalg.inv(pose[:3, :3]).T
-    clip = np.column_stack((local, np.ones(len(local)))) @ projection.T
-    ndc = clip[:, :3] / np.where(clip[:, 3:4] > 0, clip[:, 3:4], np.nan)
-    return (ndc[:, :2] + [1, -1]) * [width / 2, -height / 2] - .5
 
 
 def footprint(pixel, width, height):
@@ -272,8 +72,8 @@ def vegetation_color(rgb):
 
 def edge_contrasts(front_rt, back_rt, front_control, back_control):
     """Both contrasts are foreground minus background in display luma."""
-    return ((front_rt @ WEIGHTS)[:, None] - back_rt @ WEIGHTS,
-            (front_control @ WEIGHTS)[:, None] - back_control @ WEIGHTS)
+    return ((front_rt @ LUMA_WEIGHTS)[:, None] - back_rt @ LUMA_WEIGHTS,
+            (front_control @ LUMA_WEIGHTS)[:, None] - back_control @ LUMA_WEIGHTS)
 
 
 def sample_receiver(terrain, points, hit, face, capture, control, frame, distance):
@@ -297,7 +97,7 @@ def impulse(before, current, after):
 
 def linear_luma(rgb):
     value = np.asarray(rgb) / 255
-    return float(np.where(value <= .04045, value / 12.92, ((value + .055) / 1.055) ** 2.4) @ WEIGHTS)
+    return float(np.where(value <= .04045, value / 12.92, ((value + .055) / 1.055) ** 2.4) @ LUMA_WEIGHTS)
 
 
 class Examples:
@@ -397,8 +197,8 @@ def audit(rt, control, terrain, distance, stride):
         prev_pixel, prev_ok, prev_rt, prev_control = sample(frame-1)
         next_pixel, next_ok, next_rt, next_control = sample(frame+1)
         current_rt, current_control = rt_rgb[candidates], control_rgb[candidates]
-        rt_jump = impulse(prev_rt @ WEIGHTS, current_rt @ WEIGHTS, next_rt @ WEIGHTS)
-        control_jump = impulse(prev_control @ WEIGHTS, current_control @ WEIGHTS, next_control @ WEIGHTS)
+        rt_jump = impulse(prev_rt @ LUMA_WEIGHTS, current_rt @ LUMA_WEIGHTS, next_rt @ LUMA_WEIGHTS)
+        control_jump = impulse(prev_control @ LUMA_WEIGHTS, current_control @ LUMA_WEIGHTS, next_control @ LUMA_WEIGHTS)
         stable = prev_ok & next_ok
         # A one-pixel texture sample is retained only if the neighboring control
         # captures corroborate the receiver color under the same projection.
@@ -486,15 +286,15 @@ def self_test():
                            modJarSha256='a', rtxptDllSha256='c')
             view = np.eye(4)[None]
             color = np.zeros((1, 2, 2, 3), np.uint8)
-            control = Capture(color, view, view, [9], dict(fixture, experimentalWater=False))
-            rt = Capture(color, view, view, [20], dict(fixture, experimentalWater=True, modJarSha256='b'))
+            control = Capture(color, view, view, [9], dict(fixture, vanillaWater=True))
+            rt = Capture(color, view, view, [20], dict(fixture, vanillaWater=False, modJarSha256='b'))
             with self.assertRaisesRegex(ValueError, 'Renderer differs'):
                 check_pair(rt, control)
             self.assertEqual(check_pair(rt, control, True), {'modJarSha256': ['a', 'b']})
 
         def test_single_shader_bypass_keeps_water_enabled(self):
             fixture = dict(route='floor', motion='camera', levelDatSha256='world', jvmHostSha256='host',
-                           experimentalWater=True)
+                           vanillaWater=False)
             view = np.eye(4)[None]
             color = np.zeros((1, 2, 2, 3), np.uint8)
             rt = Capture(color, view, view, [20], dict(fixture, fluxDepositShaderSha256='render'))
@@ -523,7 +323,7 @@ def main():
     parser.add_argument('--distance', type=float, default=14, help='Maximum ray distance in blocks')
     parser.add_argument('--stride', type=int, default=2, help='Pixel sampling stride, interleaved across frames')
     parser.add_argument('--allow-renderer-change', action='store_true', help='Permit candidate/control binary or renderer option differences')
-    parser.add_argument('--same-water-mode', action='store_true', help='Require experimental water in both captures')
+    parser.add_argument('--same-water-mode', action='store_true', help='Require effect water in both captures (vanillaWater=false)')
     parser.add_argument('--require-scene', action='store_true', help='Reject comparisons unless local receiver and global optical geometry match every frame')
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()

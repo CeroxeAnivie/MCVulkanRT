@@ -1,0 +1,127 @@
+package top.ceroxe.mcvulkanrt;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Properties;
+
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+
+/** User overrides are published together after the config file is saved. */
+public enum RenderSettings {
+    RT("rt", "disabled"),
+    LOCAL_LIGHTS("localLights", "localLightsDisabled"),
+    DYNAMIC_LIGHTS("dynamicLights", "dynamicLightsDisabled"),
+    ENTITY_GEOMETRY("entityGeometry", "featureGeometryDisabled"),
+    DIRECTIONAL_SPECULAR("directionalSpecular", "disableDirectionalSpecular"),
+    SUN_PENUMBRA("sunPenumbra", "disableSunPenumbra"),
+    SHADOW_RECONSTRUCTION("shadowReconstruction", "disableShadowReconstruction"),
+    SHADOW_MOTION("shadowMotion", "disableShadowMotion"),
+    SHADOW_SCALE("shadowScale", "shadowScale", 1, 5, 3),
+    OPTICAL_DIFFUSE("opticalDiffuse", "disableOpticalDiffuse"),
+    DIELECTRIC_RADIANCE("dielectricRadiance", "disableDielectricRadiance"),
+    DIELECTRIC_REFINEMENT("dielectricRefinement", "disableDielectricRefinement"),
+    LIQUID_MEDIA("liquidMedia", "disableLiquidMedia"),
+    LIQUID_SURFACE("liquidSurface", "disableLiquidSurface"),
+    FRAME_GENERATION("frameGeneration", "frameGeneration", true);
+
+    private static volatile Map<RenderSettings, Integer> overrides = Map.of();
+    private static long revision;
+    private static Path file;
+    private final String key;
+    private final String property;
+    private final int min, max, defaultValue;
+    private final boolean propertyEnables;
+
+    RenderSettings(String key, String disableProperty) {
+        this(key, disableProperty, false);
+    }
+
+    RenderSettings(String key, String property, int min, int max, int defaultValue) {
+        this(key, property, min, max, defaultValue, false);
+    }
+
+    RenderSettings(String key, String property, boolean propertyEnables) {
+        this(key, property, 0, 1, 1, propertyEnables);
+    }
+
+    RenderSettings(String key, String property, int min, int max, int defaultValue, boolean propertyEnables) {
+        this.key = key;
+        this.property = "mcvulkanrt." + property;
+        this.min = min;
+        this.max = max;
+        this.defaultValue = defaultValue;
+        this.propertyEnables = propertyEnables;
+    }
+
+    String key() { return key; }
+    int min() { return min; }
+    int max() { return max; }
+    boolean isToggle() { return min == 0 && max == 1; }
+    String display() { return isToggle() ? (enabled() ? "on" : "off") : Integer.toString(value()); }
+
+    public boolean enabled() { return value() != 0; }
+    public static long revision() { return revision; }
+
+    public int value() {
+        Integer override = overrides.get(this);
+        if (override != null) return override;
+        if (isToggle()) {
+            if (propertyEnables) return Boolean.parseBoolean(System.getProperty(property, "true")) ? 1 : 0;
+            return Boolean.getBoolean(property) ? 0 : defaultValue;
+        }
+        return Math.clamp(Integer.getInteger(property, defaultValue), min, max);
+    }
+
+    static void load(Path path) {
+        file = path;
+        var loaded = new EnumMap<RenderSettings, Integer>(RenderSettings.class);
+        if (Files.exists(path)) {
+            try (var reader = Files.newBufferedReader(path)) {
+                var properties = new Properties();
+                properties.load(reader);
+                for (var setting : values()) {
+                    String raw = properties.getProperty(setting.key);
+                    if (raw == null) continue;
+                    try {
+                        int value = Integer.parseInt(raw);
+                        if (value < setting.min || value > setting.max) throw new NumberFormatException();
+                        loaded.put(setting, value);
+                    } catch (NumberFormatException invalid) {
+                        MCVulkanRTClient.LOG.warn("Ignoring invalid render setting: key={}", setting.key);
+                    }
+                }
+            } catch (IOException | IllegalArgumentException failure) {
+                MCVulkanRTClient.LOG.warn("Could not read render settings: file={}", path, failure);
+            }
+        }
+        overrides = Map.copyOf(loaded);
+    }
+
+    void save(Integer value) throws IOException {
+        if (value != null && (value < min || value > max)) throw new IllegalArgumentException(key);
+        var next = new EnumMap<RenderSettings, Integer>(RenderSettings.class);
+        next.putAll(overrides);
+        if (value == null) next.remove(this);
+        else next.put(this, value);
+        if (next.equals(overrides)) return;
+
+        var properties = new Properties();
+        next.forEach((setting, selected) -> properties.setProperty(setting.key, Integer.toString(selected)));
+        Files.createDirectories(file.getParent());
+        Path temporary = Files.createTempFile(file.getParent(), "mcvulkanrt-render-", ".tmp");
+        try {
+            try (var writer = Files.newBufferedWriter(temporary)) {
+                properties.store(writer, "MCVulkanRT render settings");
+            }
+            Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING);
+            overrides = Map.copyOf(next);
+            revision++;
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+}

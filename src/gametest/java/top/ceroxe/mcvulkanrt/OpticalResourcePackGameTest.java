@@ -41,7 +41,6 @@ import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
 import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackMesh;
 import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
-import top.ceroxe.mcvulkanrt.bridge.OptionalLightingSignals;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
@@ -67,8 +66,7 @@ final class OpticalResourcePackGameTest {
     private OpticalResourcePackGameTest() {}
 
     static void run(ClientGameTestContext context) {
-        if (OptionalLightingSignals.DIELECTRIC_RADIANCE == null || Boolean.getBoolean("mcvulkanrt.disableLiquidMedia")
-                || Boolean.getBoolean("mcvulkanrt.disableLiquidSurface") || Boolean.getBoolean("mcvulkanrt.liquidShowNormals"))
+        if (!RenderSettings.DIELECTRIC_RADIANCE.enabled() || !LiquidMedia.dielectricSurfaceEnabled())
             throw new AssertionError("Optical resource-pack framebuffer test requires normal rendering with dielectric radiance");
         var oldView = context.computeOnClient(client -> ViewOptions.capture(client.options));
         try (var pack = createPack(context.computeOnClient(client -> client.getResourcePackDirectory()));

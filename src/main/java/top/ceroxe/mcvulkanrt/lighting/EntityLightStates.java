@@ -4,6 +4,7 @@ import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.entity.Entity;
+import top.ceroxe.mcvulkanrt.RenderControl;
 import top.ceroxe.mcvulkanrt.RenderStatus;
 
 /** Only native states extracted for this world frame may serve the lighting query. */
@@ -34,7 +35,7 @@ public final class EntityLightStates {
         ClientDynamicLights.synchronizeWorld((net.minecraft.client.multiplayer.ClientLevel)level);
         clear();
         world = level;
-        replacesGroundShadow = !Boolean.getBoolean("mcvulkanrt.disabled")
+        replacesGroundShadow = !RenderControl.disabled()
                 && RenderStatus.current().mode() != RenderStatus.Mode.FALLBACK;
         extracting = true;
     }

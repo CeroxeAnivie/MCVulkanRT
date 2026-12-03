@@ -42,7 +42,7 @@ class LiquidSurfaceVisibilityGpuTest {
     }
 
     private static void checkSurfacePass() {
-        // Both sloped quads cover the viewport; they must shade differently in the shader's normals mode.
+        // Both quads cover the viewport and the first is nearer at every pixel in reverse Z.
         int vertices = glCreateBuffers();
         glNamedBufferData(vertices, new float[]{
                 -1,-1,.50f, 1,-1,.75f, 1,1,.75f, 1,1,.75f, -1,1,.50f, -1,-1,.50f,
@@ -53,6 +53,9 @@ class LiquidSurfaceVisibilityGpuTest {
         glEnableVertexArrayAttrib(vao, 0);
         glVertexArrayAttribFormat(vao, 0, 3, GL_FLOAT, false, 0);
         glVertexArrayAttribBinding(vao, 0, 0);
+        glEnableVertexArrayAttrib(vao, 6);
+        glVertexArrayAttribFormat(vao, 6, 3, GL_FLOAT, false, 0);
+        glVertexArrayAttribBinding(vao, 6, 0);
         glBindVertexArray(vao);
         glVertexAttribI1ui(4, 0);
         glVertexAttrib4f(5, 1.333f, 0, .09f, 0);
@@ -61,9 +64,8 @@ class LiquidSurfaceVisibilityGpuTest {
         identity(frame, 0);
         identity(frame, 16);
         frame[34] = -1; // EyeOffset.z
-        frame[47] = 2; // Control.w: surface normals
-        frame[53] = 1; // SunDirection.y
-        int liquidFrame = uniform("LiquidFrame", frame);
+        frame[45] = 1; // Control.y: extinction scale
+        uniform("LiquidFrame", frame);
         float[] section = new float[40];
         identity(section, 0);
         identity(section, 20); // TerrainView
@@ -79,6 +81,9 @@ class LiquidSurfaceVisibilityGpuTest {
         int output = texture(GL_RGBA8);
         int nativeColor = texture(GL_RGBA8);
         int sceneColor = texture(GL_RGBA8);
+        int opticalDepth = texture(GL_RGBA8);
+        glClearTexImage(sceneColor, 0, GL_RGBA, GL_FLOAT, new float[]{.36f, .58f, .77f, 1});
+        glClearTexImage(opticalDepth, 0, GL_RGBA, GL_FLOAT, new float[]{0, 0, 0, 0});
         int depth = texture(GL_DEPTH_COMPONENT32F);
         int fbo = glCreateFramebuffers();
         glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, output, 0);
@@ -98,8 +103,7 @@ class LiquidSurfaceVisibilityGpuTest {
         bind("DepthSampler", sceneDepth);
         bind("SceneSampler", sceneColor);
         bind("NativeSampler", nativeColor);
-        bind("OpticalDepthSampler", sceneColor);
-        bind("LightSampler", sceneColor);
+        bind("OpticalDepthSampler", opticalDepth);
 
         int program = glCreateProgram();
         try {
@@ -118,11 +122,17 @@ class LiquidSurfaceVisibilityGpuTest {
             writeDepth(particleDepth, new float[SIZE * SIZE]);
             writeDepth(sceneDepth, nativeDepth);
             int[] near = draw(0);
-            glReadPixels(0, 0, SIZE, SIZE, GL_DEPTH_COMPONENT, GL_FLOAT, nativeDepth);
+            nativeDepth = readDepth();
             assertTrue(Arrays.stream(near).noneMatch(pixel -> pixel == DRY_COLOR));
-            assertNotEquals(near[0], draw(6)[0], "The farther sloped surface must be visibly different");
+            assertTrue(Arrays.stream(draw(6)).noneMatch(pixel -> pixel == DRY_COLOR));
+            float[] farDepth = readDepth();
+            for (int i = 0; i < nativeDepth.length; i++) {
+                assertTrue(nativeDepth[i] > farDepth[i], "Invalid near/far fixture depth at pixel " + i);
+            }
             assertArrayEquals(near, draw(0, 6));
+            assertArrayEquals(nativeDepth, readDepth());
             assertArrayEquals(near, draw(6, 0));
+            assertArrayEquals(nativeDepth, readDepth());
 
             // A nearer translucent particle depth preserves the native particle pixel
             // instead of allowing the later liquid composite to overwrite it.
@@ -156,8 +166,6 @@ class LiquidSurfaceVisibilityGpuTest {
             }
 
             // Lava still shades from the current animated native color, not a cached previous surface.
-            frame[47] = 0;
-            glNamedBufferSubData(liquidFrame, 0, frame);
             glVertexAttrib4f(5, 1.45f, 1, .75f, .25f);
             glClearTexImage(nativeColor, 0, GL_RGBA, GL_FLOAT, new float[]{.26f,.10f,.03f,1});
             int dark = draw(0)[0];
@@ -176,6 +184,12 @@ class LiquidSurfaceVisibilityGpuTest {
         for (int first : firstVertices) glDrawArrays(GL_TRIANGLES, first, 6);
         int[] pixels = new int[SIZE * SIZE];
         glReadPixels(0, 0, SIZE, SIZE, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
+        return pixels;
+    }
+
+    private static float[] readDepth() {
+        float[] pixels = new float[SIZE * SIZE];
+        glReadPixels(0, 0, SIZE, SIZE, GL_DEPTH_COMPONENT, GL_FLOAT, pixels);
         return pixels;
     }
 

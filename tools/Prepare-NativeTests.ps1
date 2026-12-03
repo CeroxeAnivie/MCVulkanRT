@@ -30,15 +30,6 @@ if($InitScript){$arguments+=@('-I',[IO.Path]::GetFullPath($InitScript,$repo))}
 $plan=[ordered]@{schema=1;suite='NativeTests';descriptor=$descriptor;directory=$output;runDirectory=$repo;
     windowVisible=$false;clientStarted=$false;gradleArguments=$arguments}
 if($PlanOnly){[pscustomobject]$plan;return}
-if(Test-Path -LiteralPath $output){throw 'Use a fresh OutputDirectory; results are never overwritten'}
-New-Item -ItemType Directory -Path $output|Out-Null
-$utf8=[Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText((Join-Path $output 'suite.json'),($plan|ConvertTo-Json -Depth 8)+[Environment]::NewLine,$utf8)
-$argumentFile=Join-Path $output 'gradle-arguments.json'
-[IO.File]::WriteAllText($argumentFile,(ConvertTo-Json -InputObject $arguments),$utf8)
-$pwsh=(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
-$buildArguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-AcceptanceGradle.ps1'),'-Executable',$GradleExecutable,'-ArgumentsFile',$argumentFile)
-& (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $buildArguments -WorkingDirectory $repo -MemoryLimitGB 10 -TimeoutSeconds 900
-if($LASTEXITCODE -ne 0){throw "Native test preparation failed: exit=$LASTEXITCODE"}
-if(!(Test-Path -LiteralPath $descriptor -PathType Leaf)){throw 'No native launch descriptor was produced'}
+. (Join-Path $PSScriptRoot 'AcceptancePreparation.ps1')
+Invoke-AcceptancePreparation -Plan $plan -Repository $repo -GradleExecutable $GradleExecutable -MemoryLimitGB 10
 Write-Output "NATIVE_TESTS_PREPARED gpuStarted=false descriptor=$descriptor"

@@ -2,80 +2,44 @@ package top.ceroxe.mcvulkanrt;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 import top.ceroxe.mcvulkanrt.bridge.OpticalProfileReload;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
-import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
+import top.ceroxe.mcvulkanrt.diagnostics.ClientDiagnostics;
+import top.ceroxe.mcvulkanrt.lighting.ClientBlockLights;
+import top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
     public static final int DEFAULT_RENDER_DISTANCE = 12;
 
-    @Override public void onInitializeClient() {
+    @Override
+    public void onInitializeClient() {
+        RenderSettings.load(FabricLoader.getInstance().getConfigDir().resolve("mcvulkanrt-render.properties"));
+        RenderSettingsCommand.register();
         OpticalProfileReload.register();
         TerrainBridge.install(new TerrainRenderer());
-        // The RT status HUD is user-controlled through a standard rebindable key.
         StatusHud.register();
         // Requested startup default; the player can still change it in video settings.
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             TerrainBridge.clientStarted();
             client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
-            LOG.info("MCVULKANRT_DEFAULTS: renderDistance={}, shadowScale={}, experimentalWater={}",
-                    DEFAULT_RENDER_DISTANCE, top.ceroxe.mcvulkanrt.renderer.ShadowSampling.SCALE,
-                    WaterMediumGeometry.ENABLED);
+            LOG.info("Applied client defaults: renderDistance={}, liquidMediaEnabled={}",
+                    DEFAULT_RENDER_DISTANCE, LiquidMedia.enabled());
         });
-        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.register();
+        ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
-            TerrainBridge.reset(); top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.reset();
+            TerrainBridge.reset();
+            ClientDynamicLights.reset();
             TerrainBridge.startupWarmup();
         }));
-        if (Boolean.getBoolean("mcvulkanrt.manualProbe")) {
-            int[] ticks = {0};
-            ClientTickEvents.END_CLIENT_TICK.register(client -> {
-                if (client.player == null || ++ticks[0] % 100 != 0) return;
-                var target = client.gameRenderer.mainRenderTarget();
-                var terrain = TerrainBridge.snapshot();
-                long sourceBytes = terrain == null ? 0 : terrain.sections().stream()
-                        .mapToLong(section -> section.mesh().ownedArrayBytes()).sum();
-                LOG.info("MANUAL_PLAY: position=({}, {}, {}), yaw={}, pitch={}, mouseGrabbed={}, screen={}, paused={}, extent={}x{}, RT={}, sourceArraysMiB={}, heapUsedMiB={}, timings={}, lights={}, pendingLightChunks={}, particleLights={}, layerLights={}, rejectedLights={}",
-                        client.player.getX(), client.player.getY(), client.player.getZ(), client.player.getYRot(),
-                        client.player.getXRot(), client.mouseHandler.isMouseGrabbed(),
-                        client.gui.screen() == null ? "game" : client.gui.screen().getClass().getSimpleName(), client.isPaused(),
-                        target.width, target.height, RenderStatus.current().mode(), sourceBytes / 1048576,
-                        (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576,
-                        FrameTimings.current(), top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.index().sourceCount(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.particleSources(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.layerSources(),
-                        top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.rejectedSources());
-            });
-        }
-        if (Boolean.getBoolean("mcvulkanrt.verifyMixins")) {
-            ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
-                try {
-                    for (String target : new String[]{
-                            "net.minecraft.client.renderer.chunk.CompiledSectionMesh",
-                            "net.minecraft.client.renderer.chunk.ChunkSectionsToRender",
-                            "net.minecraft.client.renderer.LevelRenderer",
-                            "net.minecraft.client.renderer.GameRenderer"}) {
-                        Class.forName(target, false, getClass().getClassLoader());
-                    }
-                    if (!top.ceroxe.mcvulkanrt.bridge.CompiledTerrain.class.isAssignableFrom(
-                            net.minecraft.client.renderer.chunk.CompiledSectionMesh.class)) {
-                        throw new IllegalStateException("Terrain mixin was not applied");
-                    }
-                    LOG.info("MCVULKANRT_MIXIN_SMOKE_OK: all four targets transformed in real Fabric client");
-                } catch (ClassNotFoundException failure) { throw new IllegalStateException(failure); }
-                finally { client.stop(); }
-            });
-        }
-        ClientLifecycleEvents.CLIENT_STARTED.register(client -> LOG.info("MCVULKANRT_DISPLAY: {}",
-                com.mojang.blaze3d.systems.RenderSystem.getDevice().getDeviceInfo()));
+        ClientDiagnostics.register();
         LOG.info("MCVulkanRT: native Minecraft controls with colored hardware-RT terrain direct light (Minecraft 26.2)");
     }
 }

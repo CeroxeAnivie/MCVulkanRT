@@ -35,7 +35,7 @@ public final class DielectricProbeGameTest {
     public static void run(ClientGameTestContext context, String scene) {
         if (!List.of("clear", "dyed", "pane", "ice", "honey", "slime").contains(scene))
             throw new AssertionError("Unknown probe scene: " + scene);
-        if (!DielectricProbe.ENABLED || OptionalLightingSignals.DIELECTRIC_RADIANCE == null
+        if (!DielectricProbe.ENABLED || !top.ceroxe.mcvulkanrt.RenderSettings.DIELECTRIC_RADIANCE.enabled()
                 || Boolean.getBoolean("mcvulkanrt.disableLiquidMedia") || Boolean.getBoolean("mcvulkanrt.disableLiquidSurface"))
             throw new AssertionError("Set RTR_DIELECTRIC_PROBE and use normal dielectric rendering");
         String disabled = System.setProperty(DISABLED, "true");

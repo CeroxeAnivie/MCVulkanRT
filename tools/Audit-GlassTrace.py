@@ -7,17 +7,19 @@ native pair/source, distinct compiled fragments, and viewport probes on both sid
 import argparse
 from collections import defaultdict
 import csv
-from importlib import import_module
 import json
 from pathlib import Path
 import re
 
 import numpy as np
 
+from capture_artifacts import read_json
 from glass_optics import WORLD, display8, eligible, resolve
-from visual_replay import floor, load_replay, pair_replays, read_json
+from replay_capture import project
+from visual_metrics import compare_route, summarize
+from visual_replay import load_replay, pair_replays
 
-comparison = import_module('Compare-VisualReplay')
+
 WINDOW = range(164, 171)
 
 
@@ -142,7 +144,7 @@ def inspect_frame(f, replay, mc, native, need_viewport):
     size = tuple(map(int, field(coord, 'signalExtent').split('x')))
     require(field(coord, 'nativeExtent') == f'{vw}x{vh}', 'probe framebuffer differs')
     pose, projection = capture.pose[f], capture.projection[f]
-    uv = (floor.project(WORLD[None, :], pose, projection, vw, vh)[0]+.5)/[vw, vh]
+    uv = (project(WORLD[None, :], pose, projection, vw, vh)[0]+.5)/[vw, vh]
     require(np.allclose(uv, [float(v) for v in field(coord, 'uv').split(',')], atol=1e-9, rtol=0)
             and tuple((uv*[vw,vh]).astype(int)) == pixel, 'probe is not at the selected world point')
     coarse = xy(coord, 'signalPixelTopLeft')
@@ -219,12 +221,12 @@ def audit(dirs, shader_ab):
                             'coarseSignalDelta': np.subtract(back['coarseRay']['signal'],out['coarseRay']['signal']).tolist(),
                             'viewportSignalDelta': np.subtract(back['viewportRay']['signal'],out['viewportRay']['signal']).tolist(),
                             'displayDelta8': np.subtract(back['final8'],out['final8']).tolist()})
-    visual = comparison.compare_route(dirs, 'glass', 8)
+    visual = compare_route(dirs, 'glass', 8)
     stable = {i for i in range(1,len(masks)-1) if all(masks[i-1:i+2]) and scenes[0][i-1] == scenes[0][i] == scenes[0][i+1]}
     rois = {}
     for name,rows in visual['byFrame'].items():
         if name != 'screen':
-            rois[name] = comparison.summarize([r for r in rows if r['frame'] in stable])
+            rois[name] = summarize([r for r in rows if r['frame'] in stable])
     return {'directories': list(map(str,dirs)), 'sameSceneFrames': sum(masks), 'stableTripletCenters': sorted(stable),
             'glassRegionsOnStableTriplets': rois, 'raysByRun': frames, 'samePoseReturn': returns,
             'history': 'Same-frame dielectric reconstruction. Terminal local lighting uses primary=false.'}

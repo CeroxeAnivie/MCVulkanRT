@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -13,19 +13,17 @@ param(
     [string]$InitScript='',
     [string]$FrameDeliveryProbe='',
     [string]$FrameGenerationSdk='',
-    [switch]$EnableFrameGeneration,
     [switch]$DisableFrameGeneration,
     [switch]$RainShadows,
     [switch]$DebugSpecularPlane,
     [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
     [string]$DielectricStageOutput='',
-    [string]$DielectricStagePhase='sweep-14',
+    [string]$DielectricStagePhases='',
     [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','ocean-far-top','pool-top','pool-top-open','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-up-critical','pool-up-critical-night','pool-up-open','pool-up-layered','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
     [string]$WaterSweepSave,
     [string]$CombinedStressSave,
     [ValidateSet('live','camera','waves','combined')][string]$WaterSweepMotion='live',
     [switch]$WaterSweepStaticOccluders,
-    [switch]$ExperimentalWater,
     [switch]$VanillaWater,
     [switch]$WaterSweepTiming,
     [ValidateRange(0,32)][int]$WaterSweepSteadyTimingCycles=0,
@@ -38,8 +36,8 @@ $ErrorActionPreference='Stop'
 $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
 if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
-if($ExperimentalWater -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'ExperimentalWater requires WaterSweep or VanillaWaterSmoke'}
-if($VanillaWater -and ($ExperimentalWater -or $Suite -ne 'WaterSweep')){throw 'VanillaWater requires WaterSweep without ExperimentalWater'}
+if($VanillaWater -and $Suite -ne 'WaterSweep'){throw 'VanillaWater requires WaterSweep'}
+if($DisableFrameGeneration -and !$visible){throw 'Frame generation can only be disabled for a visible suite'}
 if($WaterSweepTiming -and $Suite -ne 'WaterSweep'){throw 'WaterSweepTiming requires the hidden WaterSweep suite'}
 if($WaterSweepSteadyTimingCycles -and !$WaterSweepTiming){throw 'Steady timing cycles require WaterSweepTiming'}
 if($WaterSweepSkipOpticalDiffuse -and $Suite -notin @('WaterSweep','VanillaWaterSmoke')){throw 'WaterSweepSkipOpticalDiffuse requires WaterSweep or VanillaWaterSmoke'}
@@ -107,12 +105,9 @@ if($LegacyCombinedStress){
     if($Suite -notin @('HiddenCombinedStress','WindowedCombinedStress')){throw 'Legacy route requires a combined stress suite'}
     $arguments+='-PlegacyCombinedStress'
 }
-if($EnableFrameGeneration -and $DisableFrameGeneration){throw 'Choose either EnableFrameGeneration or DisableFrameGeneration'}
-if($EnableFrameGeneration -and !$visible){throw 'Frame generation requires a visible suite'}
-if($DisableFrameGeneration){$arguments+='-PframeGeneration=false'}
-elseif($EnableFrameGeneration){$arguments+='-PframeGeneration=true'}
 if($FrameDeliveryProbe){$arguments+='-PframeDeliveryProbe='+[IO.Path]::GetFullPath($FrameDeliveryProbe,$repo)}
 if($FrameGenerationSdk){$arguments+='-PframeGenerationSdk='+[IO.Path]::GetFullPath($FrameGenerationSdk,$repo)}
+if($DisableFrameGeneration){$arguments+='-PframeGeneration=false'}
 switch($Suite){
     'HiddenCombinedStress' {$arguments+=@('-PcombinedStress','-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
     'WindowedCombinedStress' {$arguments+=@('-PcombinedStress','-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark')}
@@ -120,6 +115,7 @@ switch($Suite){
     'HiddenRainShadows' {$arguments+=@('-PrainShadowsAcceptance','-PnormalTerrain')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PmanualAcceptanceOnly','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
+    'AtmosphericFog' {$arguments+='-PatmosphericFogTest'}
     'OpticalCaustics' {$arguments+='-PopticalCausticTest'}
     'LocalCaustics' {$arguments+='-PlocalCausticTest'}
 }
@@ -127,10 +123,10 @@ if($RainShadows){
     if($Suite -ne 'WindowedManual'){throw 'RainShadows requires WindowedManual'}
     $arguments+='-PrainShadowsAcceptance'
 }
-if($Suite -eq 'VanillaWaterSmoke'){$arguments+='-PvanillaWaterSmoke'}
+if($Suite -eq 'VanillaWaterSmoke'){$arguments+=@('-PvanillaWaterSmoke','-PvanillaWater')}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepRoute=$WaterSweepRoute"}
 if($CombinedStressSave){$arguments+='-PcombinedStress1122'}
-if($VanillaWater -or ($Suite -eq 'VanillaWaterSmoke' -and !$ExperimentalWater)){$arguments+='-PexperimentalWater=false'}
+if($VanillaWater){$arguments+='-PvanillaWater'}
 if($WaterSweepTiming){$arguments+='-PwaterSweepTiming'}
 if($WaterSweepSteadyTimingCycles){$arguments+="-PwaterSweepSteadyTimingCycles=$WaterSweepSteadyTimingCycles"}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepMotion=$WaterSweepMotion"}
@@ -138,11 +134,11 @@ if($WaterSweepStaticOccluders){
     if($Suite -ne 'WaterSweep' -or $visible -or $WaterSweepTiming){throw 'Static occluders require an isolated visual WaterSweep'}
     $arguments+='-PwaterSweepStaticOccluders=true'
 }
-if($WaterSweepSkipOpticalDiffuse){$arguments+='-PwaterSweepSkipOpticalDiffuse'}
+if($WaterSweepSkipOpticalDiffuse){$arguments+='-PdisableOpticalDiffuse'}
 if($DebugSpecularPlane){$arguments+='-PdebugSpecularPlane'}
 if($DielectricProbeScene){$arguments+='-PdielectricProbeScene='+$DielectricProbeScene}
 if($DielectricStageOutput){$arguments+='-PdielectricStageOutput='+[IO.Path]::GetFullPath($DielectricStageOutput,$repo)}
-if($DielectricStagePhase){$arguments+='-PdielectricStagePhase='+$DielectricStagePhase}
+if($DielectricStagePhases){$arguments+='-PdielectricStagePhases='+$DielectricStagePhases}
 if($RtxptRuntime){
     $arguments+="-PacceptanceRtxptRuntime=$RtxptRuntime"
 }
@@ -150,17 +146,10 @@ $plan=[ordered]@{schema=1;suite=$Suite;descriptor=$descriptor;directory=$output;
     reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;shadowScale=$ShadowScale;
     windowVisible=$visible;clientStarted=$false;heap=$Heap;gradleArguments=$arguments}
 if($PlanOnly){[pscustomobject]$plan;return}
-if(Test-Path -LiteralPath $output){throw 'Use a fresh OutputDirectory; results are never overwritten'}
-New-Item -ItemType Directory -Path $output|Out-Null
+. (Join-Path $PSScriptRoot 'AcceptancePreparation.ps1')
+Invoke-AcceptancePreparation -Plan $plan -Repository $repo -GradleExecutable $GradleExecutable `
+    -MemoryLimitGB 0 -MemoryLogPath (Join-Path $output 'prepare-memory.csv')
 $utf8=[Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText((Join-Path $output 'suite.json'),($plan|ConvertTo-Json -Depth 8)+[Environment]::NewLine,$utf8)
-$argumentFile=Join-Path $output 'gradle-arguments.json'
-[IO.File]::WriteAllText($argumentFile,(ConvertTo-Json -InputObject $arguments),$utf8)
-$pwsh=(Get-Command pwsh.exe -CommandType Application -ErrorAction Stop).Source
-$buildArguments=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'Invoke-AcceptanceGradle.ps1'),'-Executable',$GradleExecutable,'-ArgumentsFile',$argumentFile)
-& (Join-Path $PSScriptRoot 'Invoke-BoundedBuild.ps1') -FilePath $pwsh -ArgumentList $buildArguments -WorkingDirectory $repo -MemoryLimitGB 0 -MemoryLogPath (Join-Path $output 'prepare-memory.csv') -TimeoutSeconds 900
-if($LASTEXITCODE -ne 0){throw "Acceptance preparation failed: exit=$LASTEXITCODE"}
-if(!(Test-Path -LiteralPath $descriptor -PathType Leaf)){throw 'No native launch descriptor was produced'}
 if($CombinedStressSave){
     $fixtureWorld=Join-Path $runDirectory 'saves/combined-stress-fixture'
     & robocopy.exe $CombinedStressSave $fixtureWorld /E /XF session.lock /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null
@@ -168,7 +157,7 @@ if($CombinedStressSave){
     $launch=Get-Content -LiteralPath $descriptor -Raw -Encoding UTF8|ConvertFrom-Json
     $modFlag=@($launch.vm | Where-Object {$_.StartsWith('-Dfabric.addMods=',[StringComparison]::Ordinal)})
     if($modFlag.Count -ne 1){throw 'Combined stress requires exactly one packaged MCVulkanRT artifact'}
-    $fixture=[ordered]@{route='1122-combined-stress'; experimentalWater=$true;
+    $fixture=[ordered]@{route='1122-combined-stress'; vanillaWater=$false;
         levelDatSha256=(Get-FileHash -LiteralPath (Join-Path $fixtureWorld 'level.dat')).Hash;
         modJarSha256=(Get-FileHash -LiteralPath $modFlag[0].Substring('-Dfabric.addMods='.Length)).Hash;
         jvmHostSha256=$launch.hostSha256}
@@ -189,7 +178,7 @@ if($Suite -eq 'WaterSweep'){
     $modFlag=@($launch.vm | Where-Object {$_.StartsWith('-Dfabric.addMods=',[StringComparison]::Ordinal)})
     if($modFlag.Count -ne 1){throw 'WaterSweep requires exactly one packaged MCVulkanRT artifact'}
     $modJar=$modFlag[0].Substring('-Dfabric.addMods='.Length)
-    $fixture=[ordered]@{route=$WaterSweepRoute; experimentalWater=!$VanillaWater;
+    $fixture=[ordered]@{route=$WaterSweepRoute; vanillaWater=[bool]$VanillaWater;
         timingOnly=[bool]$WaterSweepTiming; motion=$WaterSweepMotion; skipOpticalDiffuse=[bool]$WaterSweepSkipOpticalDiffuse;
         staticOccluders=[bool]$WaterSweepStaticOccluders;
         levelDatSha256=(Get-FileHash -LiteralPath $savedLevel).Hash; modJarSha256=(Get-FileHash -LiteralPath $modJar).Hash;

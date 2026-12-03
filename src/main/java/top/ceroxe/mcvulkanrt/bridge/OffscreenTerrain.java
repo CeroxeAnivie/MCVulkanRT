@@ -22,7 +22,6 @@ import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 /** Native mesh update index; never scans the whole ViewArea on an ordinary frame. */
 public final class OffscreenTerrain {
     private static volatile RotatingSectionStorage<RenderSection> owner;
-    private static volatile long lastStorageMoveNanos;
     private static final IdentityHashMap<RenderSection,Entry> slots=new IdentityHashMap<>();
     private static final Long2ObjectOpenHashMap<Entry> nodes=new Long2ObjectOpenHashMap<>();
     private static final Long2ObjectOpenHashMap<ArrayList<Entry>> columns=new Long2ObjectOpenHashMap<>();
@@ -112,14 +111,6 @@ public final class OffscreenTerrain {
         var entry=nodes.get(node);
         return entry==null?ViewAreaDepartures.Slot.ABSENT:entry.incomplete?ViewAreaDepartures.Slot.INCOMPLETE:ViewAreaDepartures.Slot.COMPLETE;
     }
-    /** ViewArea slot rotation is spatial motion, not a change of camera yaw/pitch. */
-    public static void moved(RenderSection section) {
-        if(owner!=null)lastStorageMoveNanos=System.nanoTime();
-        changed(section);
-    }
-    public static boolean stationaryStorage(long now) {
-        return owner!=null&&now-lastStorageMoveNanos>=500_000_000L;
-    }
     /** Native dirty events wake only their slot; no separate compile task or dirty-state ownership. */
     public static void sourceChanged(SectionUpdateTracker tracker,int x,int y,int z) {
         if(owner!=null){long node=SectionPos.asLong(x,y,z);departures.invalidate(node);sourceChanges.add(tracker,node);}
@@ -131,7 +122,6 @@ public final class OffscreenTerrain {
         moon=new ShadowCasterVolume.Direction(moonX,moonY,moonZ,moonlight);
     }
     private static void clear() {
-        lastStorageMoveNanos=System.nanoTime();
         departures.clear();
         residentOwner=new Object();residentRevision=0;residentDelta=null;residentDirty.clear();residentNodes.clear();
         opticalNodes.clear();residentOptics=TerrainFrame.OpticalSections.EMPTY;
@@ -164,6 +154,7 @@ public final class OffscreenTerrain {
         }
         wake(entry);
         entry.mesh=mesh;entry.x=x;entry.y=y;entry.z=z;
+        if(meshChanged)entry.sealInvalidated=false;
         boolean complete=mesh==CompiledSectionMesh.EMPTY||mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete();
         if(!complete&&!entry.incomplete)incompleteSlots++;
         else if(complete&&entry.incomplete)incompleteSlots--;
@@ -303,7 +294,8 @@ public final class OffscreenTerrain {
         var sourceNodes=sourceChanges.take(tracker);
         if(sourceNodes!=null)for(var iterator=sourceNodes.iterator();iterator.hasNext();){
             long changedNode=iterator.nextLong();
-            var entry=nodes.get(changedNode);if(entry!=null)wake(entry);
+            var entry=nodes.get(changedNode);
+            if(entry!=null){entry.sealInvalidated=true;wake(entry);}
             changedColumns.add(column(changedNode));
         }
         // Native readiness is column-wide. Only a changed column's eight neighbors can unlock;
@@ -631,6 +623,22 @@ public final class OffscreenTerrain {
         return false;
     }
 
+    /** Resolve against the same native publication used to build this frame's RT terrain. */
+    public static boolean hidesCaster(TerrainFrame terrain, CameraFrame camera, double[] bounds) {
+        if (owner == null || terrain == null || !terrain.complete() || terrain.sceneDelta() != residentDelta
+                || terrain.sections() != residentVisibleSections || camera == null) return false;
+        long node = SectionPos.asLong(((int)Math.floor(bounds[0])) >> 4, ((int)Math.floor(bounds[1])) >> 4,
+                ((int)Math.floor(bounds[2])) >> 4);
+        var entry = nodes.get(node);
+        if (entry == null || entry.sealInvalidated || entry.incomplete || !entry.optics.isEmpty()
+                || entry.nativeSection.getSectionNode() != node || entry.nativeSection.getSectionMesh() != entry.mesh
+                || !(entry.mesh instanceof CompiledTerrain compiled)) return false;
+        var solid = compiled.mcvulkanrt$mesh(net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID);
+        if (solid == null || solid.sealedCells() == null) return false;
+        if (!previousFades.isEmpty() && previousFades.containsKey(solid.section(entry.x, entry.y, entry.z, 1).location())) return false;
+        return solid.sealedCells().hides(entry.x, entry.y, entry.z, bounds, camera.x(), camera.y(), camera.z());
+    }
+
     private static long receiverSequence;
     public static final class LayerLifetime {
         private boolean retained;
@@ -677,22 +685,7 @@ public final class OffscreenTerrain {
         return false;
     }
 
-    /** Diagnostic query after append drained native lifecycle events; never requests a chunk load. */
-    public enum SourceState { UNKNOWN, UNLOADED, OUTSIDE_VIEW, INCOMPLETE, EMPTY_LAYER, RECOMPILED, CURRENT }
-    public static SourceState sourceState(TerrainMesh source,int x,int y,int z){
-        if(owner==null||ownerLevel==null)return SourceState.UNKNOWN;
-        if(ownerLevel.getChunk(x>>4,z>>4,ChunkStatus.FULL,false)==null)return SourceState.UNLOADED;
-        var entry=nodes.get(SectionPos.asLong(x>>4,y>>4,z>>4));
-        if(entry==null||entry.x!=x||entry.y!=y||entry.z!=z)return SourceState.OUTSIDE_VIEW;
-        if(entry.incomplete)return SourceState.INCOMPLETE;
-        for(var current:entry.meshes)if(current==source)return SourceState.CURRENT;
-        for(var current:entry.meshes)if(current.layer==source.layer)return SourceState.RECOMPILED;
-        return SourceState.EMPTY_LAYER;
-    }
-
     public static Statistics statistics(){return new Statistics(revision,slots.size(),compiled.size(),incompleteSlots,candidateMeshes,extras.size(),rebuilds,drained,rebuildNanos,compilePending.size()+waitingLoaded+waitingNeighbors+waitingVisible,waitingLoaded,waitingNeighbors,compileSubmissions,compileSourceChecks,waitingVisible,receiverRebuilds,casterColumnQueries,compileColumnChecks,compileNeighborChecks);}
-    /** False also includes native empty-but-not-yet-compiled slots; never advertise a full ViewArea from cached meshes. */
-    public static boolean nativeCoverageComplete(){return owner!=null&&incompleteSlots==0;}
     /** World-space AABB broad phase for terrain or entity casters, after this frame's terrain selection. */
     public static boolean mayCast(ShadowCasterVolume.Box worldBounds) {
         // Capture can happen before prepareChunkRenders. Never cull it using last frame's receivers.
@@ -719,7 +712,7 @@ public final class OffscreenTerrain {
         int x,y,z,index=-1,pendingIndex=-1,columnIndex=-1,waitReason;
         long column;
         long node=Long.MIN_VALUE;
-        boolean incomplete;
+        boolean incomplete,sealInvalidated;
         Entry(RenderSection section){nativeSection=section;}
     }
     private static final class ColumnReadiness {

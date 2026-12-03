@@ -1,75 +1,114 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.world.item.*;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
+import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BlockItemStateProperties;
 import net.minecraft.world.level.block.state.BlockState;
 import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
-import top.ceroxe.mcvulkanrt.mixin.*;
+import top.ceroxe.mcvulkanrt.mixin.ItemEmissionAccess;
 
 /** Source intensity is authored state/model data; color is a cached texture-derived approximation. */
 public final class EmissionMaterials {
     public record Emission(int level, int rgb) {}
+
     public static final Emission NONE = new Emission(0, 0xffffff);
-    private static final Map<BlockState, Emission> BLOCKS = new IdentityHashMap<>();
-    private static final java.util.ArrayList<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart> PARTS=new java.util.ArrayList<>();
-    private static final net.minecraft.util.RandomSource RANDOM=net.minecraft.util.RandomSource.create(42);
+    private static final long MODEL_VARIANT_SEED = 42;
+    private static final Direction[] CULLED_FACES = Direction.values();
+    private static final Map<BlockState, Emission> BLOCK_EMISSIONS = new IdentityHashMap<>();
+    private static final ArrayList<BlockStateModelPart> MODEL_PARTS = new ArrayList<>();
+    private static final RandomSource MODEL_RANDOM = RandomSource.create(MODEL_VARIANT_SEED);
     private static final ItemStackRenderState ITEM_MODEL = new ItemStackRenderState();
     private static Object atlas;
+
     private EmissionMaterials() {}
+
     public static boolean pollReload() {
         var texture = BlockAtlas.get(Minecraft.getInstance()).getTexture();
         if (texture == atlas) return false;
-        atlas = texture; BLOCKS.clear(); EmissionColors.clear(); return true;
+        atlas = texture;
+        BLOCK_EMISSIONS.clear();
+        EmissionColors.clear();
+        return true;
     }
-    public static Emission block(BlockState state) { return BLOCKS.computeIfAbsent(state, EmissionMaterials::resolve); }
-    private static Emission resolve(BlockState state) {
+
+    public static Emission block(BlockState state) {
+        return BLOCK_EMISSIONS.computeIfAbsent(state, EmissionMaterials::resolveBlock);
+    }
+
+    private static Emission resolveBlock(BlockState state) {
         if (state.isAir()) return NONE;
-        int level = state.getLightEmission(), color = 0xffffff;
-        var model=Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
-        PARTS.clear(); RANDOM.setSeed(42); model.collectParts(RANDOM,PARTS);
-        var parts = PARTS;
-        int best = -1;
-        net.minecraft.client.renderer.texture.TextureAtlasSprite selected=null;
-        if (parts != null) for (var part : parts) for (int face = -1; face < 6; face++) {
-            for (var quad : part.getQuads(face < 0 ? null : Direction.values()[face])) {
-                var material = quad.materialInfo();
-                level = Math.max(level, material.lightEmission());
-                int candidate = material.lightEmission();
-                if (candidate > best) { best = candidate; selected=material.sprite(); }
+        var models = Minecraft.getInstance().getModelManager();
+        var model = models.getBlockStateModelSet().get(state);
+        MODEL_PARTS.clear();
+        MODEL_RANDOM.setSeed(MODEL_VARIANT_SEED);
+        model.collectParts(MODEL_RANDOM, MODEL_PARTS);
+
+        int level = state.getLightEmission();
+        int brightestMaterial = -1;
+        TextureAtlasSprite emissionSprite = null;
+        for (var part : MODEL_PARTS) {
+            // Unculled quads come first; ties keep the first material in model order.
+            for (int face = -1; face < CULLED_FACES.length; face++) {
+                for (var quad : part.getQuads(face < 0 ? null : CULLED_FACES[face])) {
+                    var material = quad.materialInfo();
+                    int materialLevel = material.lightEmission();
+                    level = Math.max(level, materialLevel);
+                    if (materialLevel > brightestMaterial) {
+                        brightestMaterial = materialLevel;
+                        emissionSprite = material.sprite();
+                    }
+                }
             }
         }
-        if(level>0 && selected!=null) color=EmissionColors.sprite(selected);
-        if(level>0 && selected==null) color=EmissionColors.sprite(model.particleMaterial().sprite());
-        if (!state.getFluidState().isEmpty() && level > 0) {
-            var fluid = state.getFluidState();
-            var fluidModel = Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(fluid);
+        if (level == 0) return NONE;
+        int color = EmissionColors.sprite(emissionSprite != null ? emissionSprite : model.particleMaterial().sprite());
+        var fluid = state.getFluidState();
+        if (!fluid.isEmpty()) {
+            var fluidModel = models.getFluidStateModelSet().get(fluid);
             color = EmissionColors.sprite(fluidModel.stillMaterial().sprite());
         }
-        if(level>0 && Boolean.getBoolean("mcvulkanrt.v4LightTest"))
-            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("V4_EMISSION_MODEL: state={}, parts={}, sprite={}, rgb={}",state,parts.size(),selected==null?"particle":selected.contents().name(),Integer.toHexString(color));
-        return level == 0 ? NONE : new Emission(level, color);
+        return new Emission(level, color);
     }
-    public static Emission item(ItemStack stack, net.minecraft.world.entity.Entity owner) {
+
+    public static Emission item(ItemStack stack, Entity owner) {
         if (stack.isEmpty()) return NONE;
-        Emission emission = NONE;
-        if (stack.getItem() instanceof BlockItem block) emission = block(stack.getOrDefault(DataComponents.BLOCK_STATE,
-                BlockItemStateProperties.EMPTY).apply(block.getBlock().defaultBlockState()));
-        else if (stack.getItem() instanceof BucketItem bucket) emission = block(bucket.getContent().defaultFluidState().createLegacyBlock());
-        var client = Minecraft.getInstance();
-        client.getItemModelResolver().updateForNonLiving(ITEM_MODEL, stack, ItemDisplayContext.GROUND, owner);
-        var access = (ItemEmissionAccess)ITEM_MODEL;
-        int level = emission.level(), color = emission.rgb();
-        for (int i=0; i<access.mcvulkanrt$layerCount(); i++) for (var quad : access.mcvulkanrt$layers()[i].prepareQuadList()) {
-            if (quad.materialInfo().lightEmission() > level) {
-                level = quad.materialInfo().lightEmission(); color = EmissionColors.sprite(quad.materialInfo().sprite());
+        var base = baseItemEmission(stack);
+        Minecraft.getInstance().getItemModelResolver().updateForNonLiving(ITEM_MODEL, stack, ItemDisplayContext.GROUND, owner);
+        var access = (ItemEmissionAccess) ITEM_MODEL;
+        int level = base.level(), color = base.rgb();
+        for (int i = 0; i < access.mcvulkanrt$layerCount(); i++) {
+            for (var quad : access.mcvulkanrt$layers()[i].prepareQuadList()) {
+                var material = quad.materialInfo();
+                if (material.lightEmission() > level) {
+                    level = material.lightEmission();
+                    color = EmissionColors.sprite(material.sprite());
+                }
             }
         }
         return level == 0 ? NONE : new Emission(level, color);
+    }
+
+    private static Emission baseItemEmission(ItemStack stack) {
+        return switch (stack.getItem()) {
+            case BlockItem item -> {
+                var properties = stack.getOrDefault(DataComponents.BLOCK_STATE, BlockItemStateProperties.EMPTY);
+                yield block(properties.apply(item.getBlock().defaultBlockState()));
+            }
+            case BucketItem bucket -> block(bucket.getContent().defaultFluidState().createLegacyBlock());
+            default -> NONE;
+        };
     }
 }

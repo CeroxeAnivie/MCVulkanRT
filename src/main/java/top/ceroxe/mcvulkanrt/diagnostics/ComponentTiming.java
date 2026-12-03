@@ -100,7 +100,7 @@ public final class ComponentTiming {
             if(ns==0&&calls==0&&units==0)continue;
             double totalMs=ns/1e6,perFrame=totalMs/Math.max(1,frames);
             String line=String.format(Locale.ROOT,"%s,%d,%s,%s,%d,%d,%d,%.6f,%.9f%n",name,frames,counter.stage,counter.thread,ns,calls,units,totalMs,perFrame);csv.append(line);
-            MCVulkanRTClient.LOG.info("COMPONENT_TIMING window={} frames={} stage={} thread={} totalMs={} msPerFrame={} calls={} units={}",name,frames,counter.stage,counter.thread,totalMs,perFrame,calls,units);
+            MCVulkanRTClient.LOG.debug("Component timing sample: window={}, frames={}, stage={}, thread={}, totalMs={}, msPerFrame={}, calls={}, units={}",name,frames,counter.stage,counter.thread,totalMs,perFrame,calls,units);
         }
         String output=System.getProperty("mcvulkanrt.componentTimingFile");if(output!=null)try{
             Path path=Path.of(output);if(path.getParent()!=null)Files.createDirectories(path.getParent());

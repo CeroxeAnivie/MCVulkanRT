@@ -73,6 +73,9 @@ final class FeatureScene {
     boolean poll(FeatureGeometry.Frame frame){return poll(frame,null);}
     boolean poll(FeatureGeometry.Frame frame,CameraFrame camera){return poll(frame,camera,null);}
     boolean poll(FeatureGeometry.Frame frame,CameraFrame camera,AtlasReader atlas){
+        return poll(frame,camera,atlas,null);
+    }
+    boolean poll(FeatureGeometry.Frame frame,CameraFrame camera,AtlasReader atlas,TerrainFrame terrain){
         this.atlas=atlas;
         if(AUDIT_REUSE){auditSameCamera=camera!=null&&camera.sameView(auditCamera);auditCamera=camera;}
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
@@ -84,6 +87,7 @@ final class FeatureScene {
         selected.clear();selectedPoses.clear();atlasParts.clear();
         if(!frame.complete())return false;
         Set<Identifier> seen=new HashSet<>();
+        int sealedCasters=0;
         AffineTransform sectionOrigin=null;
         for(var part:frame.parts()){
             if((part.visibilityMask()&SHADOW_MASK)==0)continue;
@@ -101,6 +105,8 @@ final class FeatureScene {
             part.vertices().copyLocalBounds(localBounds);
             FeatureBounds.transform(localBounds,transform,box);
             if(frustum!=null&&!frustum.mayCast(box,sun,moon)){culled++;continue;}
+            // Anonymous parts share positional identities. Keep their ordering and motion history intact.
+            if(part.identity()!=null && OffscreenTerrain.hidesCaster(terrain,camera,box)){culled++;sealedCasters++;continue;}
             if(!OffscreenTerrain.mayCast(box[0],box[1],box[2],box[3],box[4],box[5])){culled++;continue;}
             var key=part.material().texture();
             if(atlas!=null&&atlas.contains(key)){
@@ -124,6 +130,7 @@ final class FeatureScene {
             else top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.castersAwaitingAlpha",1);
         }
         // Keep outstanding reads even if the caster leaves the frustum before its fence signals.
+        ComponentTiming.count("entity.sealedCasterParts",sealedCasters);
         for(var entry:materials.entrySet())if(residents.hasMaterial(entry.getValue().id))seen.add(entry.getKey().texture());
         images.entrySet().removeIf(entry->entry.getValue().ready&&!seen.contains(entry.getKey()));
         return true;
@@ -336,5 +343,13 @@ final class FeatureScene {
     }
     void resetAssets(){entries.clear();primitiveSlots.clear();parkedSlots.clear();submittedSlots.clear();framePrimitives=FramePrimitiveBatch.empty();residents.clear();materials.clear();nextMaterial=epoch=0;lastParts=lastCasters=0;auditCamera=null;auditSameCamera=false;auditPoseSamples=0;}
     void reset(){resetAssets();selected.clear();selectedPoses.clear();atlasParts.clear();images.clear();atlas=null;}
-    void close(){top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("ENTITY_GEOMETRY_WORK: meshesUploaded={}, framePrimitiveRecordsBuilt={}, culled={}",residents.takeUploadCount(),transformsUploaded,culled);reset();transformsUploaded=culled=0;}
+    void close(){
+        long meshesUploaded = residents.takeUploadCount();
+        var logger = top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG;
+        if (logger.isDebugEnabled()) {
+            logger.debug("Entity shadow geometry work: meshesUploaded={}, framePrimitiveRecordsBuilt={}, culled={}",
+                    meshesUploaded,transformsUploaded,culled);
+        }
+        reset();transformsUploaded=culled=0;
+    }
 }

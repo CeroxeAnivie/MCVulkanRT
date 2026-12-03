@@ -1,3 +1,4 @@
 {
-  "key.mcvulkanrt.hud": "Toggle ray tracing status HUD"
+  "key.mcvulkanrt.hud": "Toggle ray tracing status HUD",
+  "mcvulkanrt.settings.save_failed": "Could not save %s. The setting was not changed."
 }

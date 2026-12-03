@@ -16,6 +16,6 @@ import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
 abstract class LiquidFogMixin {
     @Inject(method="setupFog",at=@At("RETURN"))
     private void absorption(FogData fog,Camera camera,ClientLevel level,float distance,DeltaTracker delta,CallbackInfo ci){
-        LiquidMedia.replaceFog(fog,camera,level,distance);
+        LiquidMedia.replaceFog(fog,camera,level);
     }
 }

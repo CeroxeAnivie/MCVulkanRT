@@ -17,7 +17,7 @@ abstract class BlockEmissionMixin {
         BlockState previous = ci.getReturnValue();
         if (previous != null && previous != state
                 && ((LevelChunk)(Object)this).getLevel() instanceof ClientLevel level) {
-            ClientBlockLights.changed(level, position, state);
+            ClientBlockLights.refreshAfterBlockChange(level, position);
         }
     }
 }

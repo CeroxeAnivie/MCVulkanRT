@@ -129,8 +129,8 @@ final class LightingFrameCopy implements AutoCloseable {
                 glImportSemaphoreWin32HandleEXT(semaphore,GL_HANDLE_TYPE_D3D12_FENCE_EXT,frame.fenceHandle());
                 for(int i=0;i<textures.length;i++) {
                     var plane=frame.planes().get(i);
-                    boolean dielectricPlane=plane.signal()==OptionalLightingSignals.DIELECTRIC_RADIANCE;
-                    boolean refinementPlane=plane.signal()==OptionalLightingSignals.DIELECTRIC_REFINEMENT;
+                    boolean dielectricPlane=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_RADIANCE;
+                    boolean refinementPlane=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT;
                     boolean distancePlane=plane.signal()==NativeLightingPlan.Signal.NORMAL_DISTANCE;
                     boolean indirectPlane=plane.signal()==NativeLightingPlan.Signal.INDIRECT_DIFFUSE;
                     boolean wide=dielectricPlane||refinementPlane||distancePlane;
@@ -146,8 +146,8 @@ final class LightingFrameCopy implements AutoCloseable {
                     textures[i]=glCreateTextures(GL_TEXTURE_2D);
                     glTextureStorageMem2DEXT(textures[i],1,wide?GL_RGBA32F:floating?GL_RGBA16F:GL_RGBA8,frame.width(),frame.height(),memory[i],0);
                     if(plane.signal()==NativeLightingPlan.Signal.DIRECT_GAIN && gain==0) gain=textures[i];
-                    else if(plane.signal()==OptionalLightingSignals.DIRECTIONAL_SPECULAR && specular==0) specular=textures[i];
-                    else if(plane.signal()==OptionalLightingSignals.SUN_SHADOW_PENUMBRA && penumbra==0) penumbra=textures[i];
+                    else if(plane.signal()==NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR && specular==0) specular=textures[i];
+                    else if(plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA && penumbra==0) penumbra=textures[i];
                     else if(dielectricPlane && dielectric==0) dielectric=textures[i];
                     else if(refinementPlane && refinement==0) refinement=textures[i];
                     else if(indirectPlane && indirect==0) indirect=textures[i];

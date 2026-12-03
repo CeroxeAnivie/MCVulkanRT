@@ -52,7 +52,7 @@ final class ComplexTerrainBenchmark {
             client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             client.options.vignette().set(false);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
-            client.options.maxAnisotropyBit().set(4);
+            client.options.maxAnisotropyBit().set(3);
             client.options.textureFiltering().set(net.minecraft.client.TextureFilteringMethod.ANISOTROPIC);
         });
         try (var world = context.worldBuilder().adjustSettings(creator -> {

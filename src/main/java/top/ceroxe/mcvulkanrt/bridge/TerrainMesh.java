@@ -33,10 +33,11 @@ public final class TerrainMesh {
     private TerrainRoughness roughness;
     public TerrainRoughness roughness(){return roughness;}
     private java.util.BitSet emissiveVertices;
+    private SealedSectionCells sealedCells;
+    SealedSectionCells sealedCells() { return sealedCells; }
     public boolean emissiveVertex(int vertex){return emissiveVertices!=null&&emissiveVertices.get(vertex);}
     public boolean hasEmissiveVertices(){return emissiveVertices!=null&&!emissiveVertices.isEmpty();}
     public boolean sameSurfaceFlags(TerrainMesh other){return java.util.Objects.equals(emissiveVertices,other.emissiveVertices);}
-    public long surfaceMaterial(int vertex){return emissiveVertex(vertex)?TerrainSurfaceFlags.EMISSIVE_MATERIAL:1;}
 
     public final int vertexCount;
     public final boolean cutout;
@@ -233,6 +234,10 @@ public final class TerrainMesh {
         captured.opaqueColors=opaqueColors;
         captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
+        // The native SOLID export uses opaque materials. Custom indices can leave holes in an apparent quad.
+        if (positions != null && indices == null && (emissive == null || emissive.isEmpty())) {
+            captured.sealedCells = SealedSectionCells.fromOpaqueQuads(positions);
+        }
         return captured;
     }
 
@@ -293,5 +298,5 @@ public final class TerrainMesh {
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+(packedLight==null?0L:packedLight.length))*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.length*4L) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
+    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+(packedLight==null?0L:packedLight.length))*4L) + (atlasCenters==null?0:atlasCenters.length*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.length*4L) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes())+(sealedCells==null?0L:sealedCells.bytes()); }
 }
