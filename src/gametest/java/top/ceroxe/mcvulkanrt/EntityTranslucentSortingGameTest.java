@@ -22,8 +22,8 @@ public final class EntityTranslucentSortingGameTest {
     private static long uploaded;
 
     static void run(ClientGameTestContext context) {
-        if (FabricLoader.getInstance().isModLoaded("sodium") || RenderSettings.FRAME_GENERATION.enabled()) {
-            throw new AssertionError("Entity translucent sorting requires no Sodium and FG off");
+        if (FabricLoader.getInstance().isModLoaded("indium") || RenderSettings.FRAME_GENERATION.enabled()) {
+            throw new AssertionError("Entity translucent sorting requires standalone terrain rendering and FG off");
         }
         context.runOnClient(client -> {
             fixture = RenderTypes.entityTranslucent(Identifier.withDefaultNamespace("textures/entity/slime/slime.png"), false);
