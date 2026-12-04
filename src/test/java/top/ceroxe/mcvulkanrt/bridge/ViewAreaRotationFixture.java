@@ -7,7 +7,10 @@ public final class ViewAreaRotationFixture {
     private final ViewAreaDepartures tracker=new ViewAreaDepartures();
     private final Object chunk=new Object();
     public Map<Long,ViewAreaDepartures.Ticket> leave(long key){
-        tracker.moving(key,chunk,chunk);
+        return leave(key,key+1);
+    }
+    public Map<Long,ViewAreaDepartures.Ticket> leave(long key,long destination){
+        tracker.moving(key,destination,chunk,chunk);
         return tracker.advance(k->chunk,k->ViewAreaDepartures.Slot.ABSENT);
     }
     public Map<Long,ViewAreaDepartures.Ticket> complete(){return tracker.advance(k->chunk,k->ViewAreaDepartures.Slot.COMPLETE);}

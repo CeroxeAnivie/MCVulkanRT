@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.diagnostics;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.LongAdder;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +22,7 @@ public final class ComponentTiming {
     private static volatile Counter[] counters=new Counter[0];
     private static long[] samples=new long[0],windowBefore=new long[0],traceBefore=new long[0];
     private static volatile String window;
+    private static final List<Runnable> windowEndListeners = new CopyOnWriteArrayList<>();
     private static final boolean TRACE=Boolean.getBoolean("mcvulkanrt.frameTrace");
     private static final StringBuilder traceRows=new StringBuilder();
     private static int traceFrame;
@@ -28,6 +30,11 @@ public final class ComponentTiming {
     public static void nameWindow(String value){if(ENABLED)window=value;}
     /** The asynchronous renderer uses the same formal sampling window as the frame trace. */
     public static boolean windowActive(){return window!=null;}
+    /** Registers a window-end notification and returns an action that unregisters it. */
+    public static Runnable onWindowEnd(Runnable listener) {
+        windowEndListeners.add(listener);
+        return () -> windowEndListeners.remove(listener);
+    }
     public static void traceFrame(long interval,float yaw,float pitch){
         if(!ENABLED||!TRACE||window==null)return;
         var now=snapshot();
@@ -93,6 +100,7 @@ public final class ComponentTiming {
     }
     public static void endWindow(int frames){
         if(!ENABLED||window==null)return;var after=snapshot();String name=window;window=null;
+        for (var listener : windowEndListeners) listener.run();
         var ordered=Arrays.copyOf(after,after.length);Arrays.sort(ordered,COUNTER_ORDER);
         var csv=new StringBuilder();
         for(var counter:ordered){

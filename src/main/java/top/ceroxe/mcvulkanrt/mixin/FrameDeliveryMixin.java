@@ -37,6 +37,8 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "blitFromTexture", at = @At("HEAD"), cancellable = true)
     private void stageFinalColor(CommandEncoderBackend encoder, GpuTextureView color, CallbackInfo ci) {
+        mcvulkanrt$color = null;
+        mcvulkanrt$encoder = null;
         if (!FrameDeliveryProbe.available()) return;
         mcvulkanrt$sizeMismatch = swapchainWidth != color.getWidth(0) || swapchainHeight != color.getHeight(0);
         if (mcvulkanrt$delivery == null) return;
@@ -51,12 +53,15 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "present", at = @At("HEAD"), cancellable = true)
     private void deliverFinalColor(CallbackInfo ci) {
-        if(!top.ceroxe.mcvulkanrt.bridge.TerrainBridge.allowDisplay()){ci.cancel();return;}
         GlTextureView color = mcvulkanrt$color;
-        if (color == null) return;
         CommandEncoderBackend encoder = mcvulkanrt$encoder;
         mcvulkanrt$color = null;
         mcvulkanrt$encoder = null;
+        if (!top.ceroxe.mcvulkanrt.bridge.TerrainBridge.allowDisplay()) {
+            ci.cancel();
+            return;
+        }
+        if (color == null) return;
         GlStateManager._disableScissorTest();
         if (FrameDeliveryProbe.available() && mcvulkanrt$delivery.present(color.glId(), swapchainWidth, swapchainHeight, mcvulkanrt$vsync)) ci.cancel();
         else blitFromTexture(encoder, color);

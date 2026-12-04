@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -180,6 +181,64 @@ class NativeLightingDriverLifecycleTest {
         };
         try { assertFalse(TerrainRenderer.awaitPresentation(future,0,"startup")); }
         finally {((ExecutorService)field(driver,"owner")).shutdownNow();}
+    }
+    @Test void scheduledLightingAllowsCompositionBeforeSubmissionButGatesDisplay() throws Exception {
+        verifyScheduledLighting(null);
+    }
+    @Test void lateSubmissionFailureRejectsAnAlreadyTakenLightingPacket() throws Exception {
+        verifyScheduledLighting(new IllegalStateException("Injected native submission failure"));
+    }
+    private static void verifyScheduledLighting(RuntimeException failure) throws Exception {
+        var plan=NativeLightingPlan.defaults(16,16);
+        var request=RenderFrameRequest.builder(1,16,16,CameraState.lookAt(0,0,4,0,0,0).build()).build();
+        var finishSubmit=new CountDownLatch(1);
+        var closes=new AtomicInteger();
+        try(var driver=driver()){
+            var lighting=(NativeLightingControl)Proxy.newProxyInstance(NativeLightingControl.class.getClassLoader(),
+                    new Class<?>[]{NativeLightingControl.class},(proxy,method,args)->{
+                assertEquals("trySubmitLighting",method.getName());
+                var actual=(RenderFrameRequest)args[0];
+                var lease=new Lease();
+                lease.frame=new LightingFrameLease.Frame(1,actual.sequence(),actual.minimumSceneRevision(),0,
+                        16,16,1,1,2,0,actual.clock(),List.of());
+                @SuppressWarnings("unchecked") var output=(Consumer<LightingFrameLease>)args[1];
+                output.accept(lease);
+                assertTrue(finishSubmit.await(10,TimeUnit.SECONDS));
+                if(failure!=null)throw failure;
+                return new Renderer.FrameSubmitted(Renderer.FrameSubmissionResult.accepted(1,0,Set.of()));
+            });
+            var sparse=(SparseLightingControl)Proxy.newProxyInstance(SparseLightingControl.class.getClassLoader(),
+                    new Class<?>[]{SparseLightingControl.class},(proxy,method,args)->{
+                assertEquals("sparseLightingCapacity",method.getName());
+                return new SparseLightingControl.Capacity(1,1,1);
+            });
+            field(driver,"renderer",renderer(closes,new AtomicReference<>()));
+            field(driver,"lighting",lighting);field(driver,"sparse",sparse);
+            field(driver,"plan",plan);field(driver,"startupComplete",true);
+            try{
+                var submission=driver.prepare(request,plan,null,List.of(),List.of(),null,Duration.ofSeconds(2),null);
+                var ready=driver.outputReady(submission);
+                assertNotSame(submission,ready);
+                var reserved=ready.get(2,TimeUnit.SECONDS);
+                assertFalse(submission.isDone());
+                var packet=driver.takeOutput(submission);
+                assertSame(reserved,packet);
+                try(var lease=packet.lease()){
+                    assertEquals(request.sequence(),lease.frame().sequence());
+                    lease.markImported();
+                    lease.completionSignalEnqueued();
+                }
+                assertTrue(driver.needsDisplayCommit());
+                assertThrows(IllegalStateException.class,()->driver.commitDisplay(0));
+                assertTrue(driver.needsDisplayCommit());
+                finishSubmit.countDown();
+                if(failure==null)assertDoesNotThrow(()->driver.commitDisplay(TimeUnit.SECONDS.toNanos(2)));
+                else assertSame(failure,assertThrows(IllegalStateException.class,()->driver.commitDisplay(TimeUnit.SECONDS.toNanos(2))));
+                assertFalse(driver.needsDisplayCommit());
+                assertEquals(1,((Lease)packet.lease()).closes);
+            }finally{finishSubmit.countDown();}
+        }
+        assertEquals(1,closes.get());
     }
     @Test void asyncCloseReturnsWhileSubmissionAndNativeCloseAreHeldOnTheOwner() throws Exception {
         verifyAsyncClose(false);

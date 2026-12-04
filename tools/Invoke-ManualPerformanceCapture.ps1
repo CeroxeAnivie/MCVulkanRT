@@ -22,12 +22,26 @@ if($launch.vm -notcontains '-Dmcvulkanrt.visibleAcceptance=true'){throw 'Use a v
 if(!(Test-Path -LiteralPath $VtuneExecutable -PathType Leaf)){throw "VTune missing: $VtuneExecutable"}
 if(Test-Path -LiteralPath $capture){throw "Capture already exists: $capture"}
 if(Test-Path -LiteralPath $request){throw "Manual capture request already exists: $request"}
+$candidate=@($launch.vm | Where-Object { $_ -clike '-Dfabric.addMods=*' })
+if($candidate.Count -ne 1){throw 'Expected one packaged MCVulkanRT candidate for the manual capture.'}
+$candidatePath=[IO.Path]::GetFullPath($candidate[0].Substring('-Dfabric.addMods='.Length),$launch.directory)
+$cachePath=Join-Path $launch.directory 'mcvulkanrt'
+if(Get-Process -Name rtrenderer_jvm_host -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($cachePath+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) }){
+    throw 'Close the running game before preparing its packaged runtime.'
+}
+$java=Join-Path (Split-Path -Parent (Split-Path -Parent $launch.jvm)) 'java.exe'
+$bundle=& $java (Join-Path $PSScriptRoot 'PrepareManualRuntime.java') $candidatePath $cachePath
+if($LASTEXITCODE -ne 0 -or $bundle -notmatch '^RTXPT-[\d.]+-[a-f0-9]+$'){throw 'Could not verify the runtime embedded in the manual candidate.'}
+$bin=Join-Path $cachePath $bundle 'bin'
+$launch.host=(Get-Item -LiteralPath (Join-Path $bin 'rtrenderer_jvm_host.exe')).FullName
+$launch.hostSha256=(Get-FileHash -LiteralPath $launch.host -Algorithm SHA256).Hash.ToLowerInvariant()
+$launch.vm=@($launch.vm | Where-Object {$_ -cnotlike '-Dtop.ceroxe.rt.rtxpt.runtime=*'}) + "-Dtop.ceroxe.rt.rtxpt.runtime=$bin"
 if($launch.environmentOverrides.RTR_RTXPT_GPU_PROFILE){
     # Reusing a launch descriptor must keep GPU queries alongside this run's JFR and VTune recording.
     $launch.environmentOverrides.RTR_RTXPT_GPU_PROFILE=Join-Path $capture 'gpu-stages.csv'
-    $descriptorPath=Join-Path $sessionDirectory 'capture-launch.json'
-    $launch | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $descriptorPath -Encoding utf8
 }
+$descriptorPath=Join-Path $sessionDirectory 'capture-launch.json'
+$launch | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $descriptorPath -Encoding utf8
 & $launcher -Descriptor $descriptorPath -LogPath $clientLog -CheckOnly
 New-Item -ItemType Directory -Path $capture,(Split-Path -Parent $request) -Force | Out-Null
 if(Test-Path -LiteralPath $started){Move-Item -LiteralPath $started -Destination (Join-Path $sessionDirectory 'previous-manual-profile.started')}
@@ -78,13 +92,15 @@ try {
             $stream=[IO.File]::Open($clientLog,'Open','Read','ReadWrite, Delete')
             $logReader=[IO.StreamReader]::new($stream)
         }
-        if($logReader -and ($requiresFg -or !$window)){
+        if($logReader){
             $lines=($partial+$logReader.ReadToEnd()) -split "`n"
             $partial=$lines[-1]
             for($i=0;$i -lt $lines.Count-1;$i++){
                 $line=$lines[$i]
+                if(!$fgError -and $line -match 'RTXPT_STARTUP_FAILED:|RT_WORLD_PRESENTATION_STOPPED:'){$fgError="RT capture failed: $line"}
                 if(!$sceneTime -and $line -match '^\[(\d\d:\d\d:\d\d)\].*\bRESIDENT_RTXPT_SCENE:'){$sceneTime=$Matches[1]}
                 if($requiresFg){
+                    if(!$fgError -and $line.Contains('Could not install bundled frame generation runtime')){$fgError="FG capture failed: $line"}
                     if(!$generated -and $line -match 'SDK_presents=(?:[2-9]|[1-9]\d+) generated_total=[1-9]\d* status=0x0\b'){$generated=$true}
                     if($line.Contains('DXGI frame delivery stopped')){$fgError='DXGI frame delivery failed. See client.log for the native error.'}
                 }

@@ -20,7 +20,7 @@ abstract class TerrainCompileResultsMixin implements TerrainCompileSnapshot, Opt
     @Unique private top.ceroxe.mcvulkanrt.bridge.LiquidMesh mcvulkanrt$liquid=top.ceroxe.mcvulkanrt.bridge.LiquidMesh.EMPTY;
     @Override public top.ceroxe.mcvulkanrt.bridge.LiquidMesh mcvulkanrt$liquid(){return mcvulkanrt$liquid;}
     @Override public void mcvulkanrt$liquid(top.ceroxe.mcvulkanrt.bridge.LiquidMesh mesh){mcvulkanrt$liquid=mesh;}
-    @Unique private CompiledTerrain mcvulkanrt$terrain;
+    @Unique private CompiledTerrain.Snapshot mcvulkanrt$terrain;
     @Override public void mcvulkanrt$prepareTerrain(List<OpticalMediumMesh> opticalMedia){
         if(mcvulkanrt$terrain==null)mcvulkanrt$terrain=CompiledTerrain.capture((SectionCompiler.Results)(Object)this,opticalMedia);
     }
@@ -28,6 +28,9 @@ abstract class TerrainCompileResultsMixin implements TerrainCompileSnapshot, Opt
         // Custom compile paths may construct Results without invoking SectionCompiler.
         if(mcvulkanrt$terrain==null)mcvulkanrt$terrain=CompiledTerrain.capture((SectionCompiler.Results)(Object)this);
         var result=mcvulkanrt$terrain;mcvulkanrt$terrain=null;return result;
+    }
+    @Override public void mcvulkanrt$reuseLayers(CompiledTerrain previous){
+        if(mcvulkanrt$terrain!=null)mcvulkanrt$terrain=mcvulkanrt$terrain.sharingUnchangedLayers(previous);
     }
     @Inject(method="release",at=@At("HEAD"))
     private void releaseTerrain(CallbackInfo ci){mcvulkanrt$terrain=null;mcvulkanrt$liquid=top.ceroxe.mcvulkanrt.bridge.LiquidMesh.EMPTY;mcvulkanrt$opticalFallback=OpticalFallbackMesh.EMPTY;}

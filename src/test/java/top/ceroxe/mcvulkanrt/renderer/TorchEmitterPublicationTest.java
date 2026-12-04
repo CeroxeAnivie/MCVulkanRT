@@ -200,7 +200,7 @@ class TorchEmitterPublicationTest {
 
     private static TerrainMesh model(int facing, boolean packed, boolean translucent) throws Exception {
         int count = FACES.length * 4;
-        float[] xyz = new float[count * 3], uv = new float[count * 2], centers = new float[FACES.length * 2];
+        float[] xyz = new float[count * 3], uv = new float[count * 2];
         for (int face = 0; face < FACES.length; face++) for (int corner = 0; corner < 4; corner++) {
             int i = face * 4 + corner, bits = FACES[face][corner];
             var p = point(facing, (bits & 1) == 0 ? 7 : 9, (bits & 2) == 0 ? 0 : 10, (bits & 4) == 0 ? 7 : 9);
@@ -208,22 +208,10 @@ class TorchEmitterPublicationTest {
             uv[i * 2] = (corner < 2 ? 7 : 9) / 32f; // Sprite occupies the left half of the test atlas.
             boolean minV = corner == 0 || corner == 3;
             uv[i * 2 + 1] = (face == 0 ? minV ? 13 : 15 : minV ? 6 : face == 1 ? 8 : 16) / 16f;
-            centers[face * 2] += uv[i * 2] / 4;
-            centers[face * 2 + 1] += uv[i * 2 + 1] / 4;
         }
-        if (!packed) {
-            int[] alpha = new int[count]; Arrays.fill(alpha, 255);
-            return mesh(xyz, uv, alpha, translucent ? ChunkSectionLayer.TRANSLUCENT : ChunkSectionLayer.CUTOUT);
-        }
-        var constructor = TerrainMesh.class.getDeclaredConstructor(float[].class, int.class, int[].class, int[].class, int.class, TerrainVertexFrames.Capture.class);
-        constructor.setAccessible(true);
-        var mesh = constructor.newInstance(xyz, 0, null, null, count, null);
-        for (var name : List.of("atlasCenters", "opaqueAtlasUv")) {
-            var field = TerrainMesh.class.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(mesh, name.equals("atlasCenters") ? centers : uv);
-        }
-        return mesh;
+        int[] alpha = new int[count]; Arrays.fill(alpha, 255);
+        return mesh(xyz, uv, alpha, packed ? ChunkSectionLayer.SOLID :
+                translucent ? ChunkSectionLayer.TRANSLUCENT : ChunkSectionLayer.CUTOUT);
     }
 
     private static TerrainMesh maskedQuadWithAlphaRamp() throws Exception {
@@ -238,10 +226,14 @@ class TorchEmitterPublicationTest {
             vertices.putFloat(xyz[i*3]).putFloat(xyz[i*3+1]).putFloat(xyz[i*3+2]);
             vertices.putInt(alpha[i] << 24 | 0xffffff).putFloat(uv[i*2]).putFloat(uv[i*2+1]).putInt(0);
         }
-        var constructor = TerrainMesh.class.getDeclaredConstructor(byte[].class, int[].class, int.class,
-                ChunkSectionLayer.class, TerrainVertexFrames.Capture.class, int.class);
-        constructor.setAccessible(true);
-        return constructor.newInstance(vertices.array(), null, alpha.length, layer, null, 28);
+        try (var storage = new com.mojang.blaze3d.vertex.ByteBufferBuilder(vertices.capacity())) {
+            org.lwjgl.system.MemoryUtil.memCopy(vertices.array(), storage.reserve(vertices.capacity()), 0, vertices.capacity());
+            var state = new com.mojang.blaze3d.vertex.MeshData.DrawState(com.mojang.blaze3d.vertex.DefaultVertexFormat.BLOCK,
+                    alpha.length, alpha.length / 4 * 6, com.mojang.blaze3d.PrimitiveTopology.QUADS, com.mojang.blaze3d.IndexType.SHORT);
+            try (var data = new com.mojang.blaze3d.vertex.MeshData(storage.build(), state)) {
+                return TerrainMesh.copy(data, layer);
+            }
+        }
     }
 
     private static double[] point(int facing, double x, double y, double z) {

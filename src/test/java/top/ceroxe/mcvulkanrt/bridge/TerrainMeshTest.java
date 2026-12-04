@@ -94,7 +94,7 @@ class TerrainMeshTest {
         for (int i = 0; i < expected.length; i++) assertEquals(expected[i], snapshot.index(i));
         assertTrue(snapshot.hasOpaqueAppearance());
         assertTrue(snapshot.hasOpaqueColors());
-        assertEquals(208, snapshot.ownedArrayBytes());
+        assertEquals(192, snapshot.ownedArrayBytes());
         assertTrue(snapshot.sharesOpaquePositions());
         assertTrue(snapshot.hasAtlasCenters());
         assertEquals(0x12121212, Float.floatToRawIntBits(snapshot.atlasCenterU(0)));

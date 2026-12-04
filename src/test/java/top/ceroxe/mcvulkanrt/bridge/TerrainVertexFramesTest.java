@@ -56,12 +56,17 @@ class TerrainVertexFramesTest {
         assertTrue(TerrainVertexFrames.borrow(constant(0,0,1),vertices(0,0,0,1,0,0,1,1,.5f,0,1,0),4,true).hasAuthoredNormals());
         assertTrue(TerrainVertexFrames.borrow(constant(0,0,1),face(),4,false).hasAuthoredNormals());
         int[] indices={0,1,2,2,3,0};
-        var mesh=smooth.adoptMesh(7,new float[]{0,0,0,1,0,0,1,1,0,0,1,0},new float[0],new float[0],new int[0],indices,new long[]{1,1});
+        long[] materials={1,1};
+        var mesh=smooth.adoptMesh(7,new float[]{0,0,0,1,0,0,1,1,0,0,1,0},new float[0],new float[0],new int[0],indices,materials);
         assertEquals(4,mesh.vertexCount());
         assertEquals(2,mesh.triangleCount());
         assertEquals(12,mesh.normals().remaining());
         assertEquals(0,mesh.tangents().remaining(),"Shadow shader has no tangent consumer");
         for(int i=0;i<indices.length;i++)assertEquals(indices[i],mesh.triangleIndices().get(i));
+        indices[0]=2;
+        materials[0]=7;
+        assertEquals(0,mesh.triangleIndices().get(0));
+        assertEquals(1,mesh.triangleMaterialIds().get(0));
         assertEquals(.5f,mesh.normals().get(2));
     }
 

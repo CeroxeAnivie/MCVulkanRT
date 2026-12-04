@@ -1,10 +1,7 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import java.time.Duration;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.LockSupport;
@@ -66,7 +63,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private final long startupStartedNanos = System.nanoTime();
     private final List<SceneTransaction> pending=new ArrayList<>();
     private final SparseLightingPublisher sources=new SparseLightingPublisher();
-    private final SlowFrameDiagnostics slowFrames=Boolean.getBoolean("mcvulkanrt.nativeSlowFrames")?new SlowFrameDiagnostics():null;
+    private final NativeSlowFrameCapture slowFrames=Boolean.getBoolean("mcvulkanrt.nativeSlowFrames")?new NativeSlowFrameCapture():null;
     private Renderer renderer;
     private NativeLightingControl lighting;
     private SparseLightingControl sparse;
@@ -152,6 +149,7 @@ final class NativeLightingDriver implements AutoCloseable {
                 if(asyncClosing)return null;
                 startupStage(StartupStage.PSO);
                 submitWarmupFrame(initialPlan, viewportWidth, viewportHeight);
+                if(slowFrames!=null)slowFrames.warmupComplete();
                 RtxptRenderers.prewarmDirectChannelMaximum(renderer);
                 recording.completed = true;
                 startupStage(StartupStage.WORLD_READY);
@@ -193,8 +191,9 @@ final class NativeLightingDriver implements AutoCloseable {
             sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
             lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
             plan=requested;
-            if(slowFrames!=null)slowFrames.initialize(renderer);
-            else renderer.extension(RtxptDiagnosticAccess.class).orElseThrow().diagnosticLevel(RtxptDiagnostics.Level.OFF);
+            var diagnostics=renderer.extension(RtxptDiagnosticAccess.class).orElseThrow();
+            if(slowFrames!=null)slowFrames.initialize(diagnostics,owner);
+            else diagnostics.diagnosticLevel(RtxptDiagnostics.Level.OFF);
         }catch(RuntimeException|LinkageError failure){
             openingFailure=failure;
             throw failure;
@@ -244,7 +243,8 @@ final class NativeLightingDriver implements AutoCloseable {
         if(current!=null||retiring!=null||discarding!=null)throw new IllegalStateException("Previous lighting frame still owned by producer");
         var transactions=List.copyOf(pending);pending.clear();
         Thread consumer=Thread.currentThread();
-        var offer=SCHEDULED_OUTPUT&&startupComplete&&!top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe.available()
+        // Both presenters commit the native submission before swapping. GL waits on this frame's ready fence.
+        var offer=SCHEDULED_OUTPUT&&startupComplete
                 ?new CompletableFuture<Packet>():null;
         offered=offer;
         if(timing!=null)timing.enqueued=System.nanoTime();
@@ -279,7 +279,7 @@ final class NativeLightingDriver implements AutoCloseable {
             if(timing!=null)timing.submitStart=admissionStarted;
             if(!startupComplete)startupStage(StartupStage.SUBMIT);
             while(true){
-                long submitBegin=slowFrames==null?0:System.nanoTime();
+                long submitBegin=slowFrames==null?0:slowFrames.beginSubmit();
                 var attempt=offer==null?renderer.trySubmit(actual):lighting.trySubmitLighting(actual,lease->{
                     try {
                         var frame=lease.frame();
@@ -297,7 +297,7 @@ final class NativeLightingDriver implements AutoCloseable {
                     }catch(RuntimeException|Error failure){lease.close();throw failure;}
                 });
                 if(timing!=null)timing.submitEnd=System.nanoTime();
-                long submitEnd=slowFrames==null?0:System.nanoTime();
+                long submitEnd=submitBegin==0?0:System.nanoTime();
                 ComponentTiming.count("delivery.admissionAttempts",1);
                 if(slowFrames!=null&&attempt instanceof Renderer.FrameSubmitted value)
                     slowFrames.submitted(value.submission(),submitBegin,submitEnd);
@@ -432,124 +432,6 @@ final class NativeLightingDriver implements AutoCloseable {
         if(System.nanoTime()>=deadline)throw new IllegalStateException("RTXPT lighting delivery timed out");
         LockSupport.parkNanos(50_000);
     }
-    /** Explicit local investigation only: -Dmcvulkanrt.nativeSlowFrames=true.
-     * All access and polls stay on the native owner; normal production never creates this object. */
-    private static final class SlowFrameDiagnostics {
-        private final Path output=Path.of(System.getProperty("mcvulkanrt.nativeSlowFrameDirectory",
-                "build/acceptance/api8-current-diagnostic/native-slow-frames"));
-        private final long thresholdNanos=Duration.ofMillis(Math.max(1,Long.getLong("mcvulkanrt.nativeSlowFrameMillis",100))).toNanos();
-        private final int limit=Math.max(1,Integer.getInteger("mcvulkanrt.nativeSlowFrameLimit",64));
-        private final boolean windowOnly=Boolean.getBoolean("mcvulkanrt.nativeSlowFrameWindowOnly");
-        private final int ordinaryStride=Math.max(0,Integer.getInteger("mcvulkanrt.nativeSampleStride",0));
-        private final ExecutorService exporter=Executors.newSingleThreadExecutor(task->{
-            var thread=new Thread(task,"MCVulkanRT-diagnostic-export");thread.setDaemon(true);thread.setPriority(Thread.MIN_PRIORITY);return thread;
-        });
-        private RtxptDiagnosticAccess access;
-        private RtxptDiagnostics.Monitor javaMonitor;
-        private RtxptDiagnostics.NativeMonitor nativeMonitor;
-        private int captures;
-        private boolean notesWritten;
-        private volatile boolean exportFailed;
-        private record Capture(long sequence,long revision,long begin,long end,java.time.Instant capturedAt,
-                boolean nativeReady,RtxptDiagnostics.Snapshot javaSnapshot,
-                RtxptDiagnostics.NativeSnapshot nativeSnapshot,long snapshotPollNanos){}
-        void initialize(Renderer renderer) {
-            access=renderer.extension(RtxptDiagnosticAccess.class).orElseThrow();
-            access.diagnosticLevel(RtxptDiagnostics.Level.DEEP);
-            if(!windowOnly)javaMonitor=access.diagnosticMonitor();
-        }
-        void submitted(Renderer.FrameSubmissionResult submission,long begin,long end) {
-            if(exportFailed||captures>=limit)return;
-            try {
-                if(windowOnly){
-                    if(!ComponentTiming.windowActive()){
-                        nativeMonitor=null;javaMonitor=null;
-                        return;
-                    }
-                    if(javaMonitor==null){
-                        // Start both cursors together after this first submit, excluding warmup events.
-                        javaMonitor=access.diagnosticMonitor();
-                        nativeMonitor=access.nativeDiagnosticMonitor();
-                        return;
-                    }
-                }
-                // The native handle exists only after the first successful submit. Acquiring a
-                // monitor starts at its current cursor, so that first native frame is unavailable.
-                boolean nativeReady=nativeMonitor!=null;
-                if(!nativeReady)nativeMonitor=access.nativeDiagnosticMonitor();
-                if(end-begin<thresholdNanos&&(ordinaryStride==0||submission.frameSequence()%ordinaryStride!=0)){
-                    javaMonitor.skipToLatest();
-                    nativeMonitor.skipToLatest();
-                    return;
-                }
-                long captureBegin=System.nanoTime();
-                var javaSnapshot=javaMonitor.poll();
-                var nativeSnapshot=nativeMonitor.poll();
-                long snapshotPollNanos=System.nanoTime()-captureBegin;
-                var capture=new Capture(submission.frameSequence(),submission.scheduledSceneRevision(),begin,end,
-                        java.time.Instant.now(),nativeReady,javaSnapshot,nativeSnapshot,snapshotPollNanos);
-                exporter.execute(()->write(capture));
-                captures++;
-            } catch(RuntimeException failure) {
-                failExport(failure);
-            }
-        }
-        private void write(Capture capture) {
-            if(exportFailed)return;
-            try {
-                Files.createDirectories(output);
-                if(!notesWritten){Files.writeString(output.resolve("capture-notes.txt"),
-                    "Opt-in DEEP diagnostics; threshold_ns="+thresholdNanos+"; capture_limit="+limit+"\n"
-                    +"Deep diagnostics remain enabled for the renderer lifetime; CSV captures are bounded by capture_limit.\n"
-                    +"Snapshots are polled after successful submits. Snapshot polling cost is recorded separately from async disk export.\n"
-                    +"Snapshots may include earlier frames: join by sequence and scene_revision, not poll_sequence alone.\n"
-                    +"Native and Java monotonic clocks are not calibrated to each other. Use each clock only within its own domain.\n"
-                    +"Native monitor acquisition skips existing events; first native frame is marked unavailable.\n"
-                    +"Bounded recorder loss and native scope flags are exported without filtering.\n"
-                    +"Formatting and disk writes run on a low-priority background thread.\n",
-                    StandardCharsets.UTF_8,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING);notesWritten=true;}
-                long sequence=capture.sequence(),revision=capture.revision();
-                var javaSnapshot=capture.javaSnapshot();var nativeSnapshot=capture.nativeSnapshot();
-                var javaRows=new StringBuilder();
-                for(var event:javaSnapshot.events())javaRows.append(sequence).append(',').append(event.ordinal()).append(',')
-                    .append(event.sequence()).append(',').append(event.sceneRevision()).append(',').append(event.stage()).append(',')
-                    .append(event.beginNanos()).append(',').append(event.durationNanos()).append(',').append(event.items()).append(',')
-                    .append(event.bytes()).append(',').append(event.failed()).append('\n');
-                var nativeRows=new StringBuilder();
-                for(var event:nativeSnapshot.events())nativeRows.append(sequence).append(',').append(nativeSnapshot.generation()).append(',')
-                    .append(event.ordinal()).append(',').append(event.sequence()).append(',').append(event.sceneRevision()).append(',')
-                    .append(event.thread()).append(',').append(event.scopeId()).append(',').append(event.parentScopeId()).append(',')
-                    .append(event.stage()).append(',').append(event.beginNanos()).append(',').append(event.inclusiveNanos()).append(',')
-                    .append(event.selfNanos()).append(',').append(event.threadCpuNanos()).append(',').append(event.threadCpuSelfNanos()).append(',')
-                    .append(event.items()).append(',').append(event.bytes()).append(',').append(event.flags()).append(',').append(event.tasks()).append(',').append(Long.toUnsignedString(event.subject(),16)).append('\n');
-                append("java-events.csv","poll_sequence,ordinal,sequence,scene_revision,stage,begin_ns,duration_ns,items,bytes,failed",javaRows.toString());
-                append("native-events.csv","poll_sequence,generation,ordinal,sequence,scene_revision,thread_id,scope_id,parent_scope_id,stage,begin_ns,inclusive_ns,self_ns,thread_cpu_ns,thread_cpu_self_ns,items,bytes,flags,tasks,subject_hex",nativeRows.toString());
-                append("slow-frames.csv","sequence,scene_revision,submit_begin_ns,submit_end_ns,submit_ns,wall_time,native_frame_available,java_lost_events,native_lost_events,native_generation,native_next_ordinal,java_events,native_events,snapshot_poll_ns",
-                    sequence+","+revision+","+capture.begin()+","+capture.end()+","+(capture.end()-capture.begin())+","+capture.capturedAt()+","+capture.nativeReady()+","+javaSnapshot.lostEvents()+","+nativeSnapshot.lostEvents()+","+nativeSnapshot.generation()+","+nativeSnapshot.nextOrdinal()+","+javaSnapshot.events().size()+","+nativeSnapshot.events().size()+","+capture.snapshotPollNanos()+"\n");
-            } catch(java.io.IOException|RuntimeException failure) {
-                failExport(failure);
-            }
-        }
-        private synchronized void failExport(Throwable failure) {
-            if(exportFailed)return;
-            exportFailed=true;
-            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.warn("Native slow-frame diagnostic export stopped; deep recording remains enabled",failure);
-        }
-        private void append(String file,String header,String rows)throws java.io.IOException {
-            Path path=output.resolve(file);
-            if(!Files.exists(path))Files.writeString(path,header+"\n",StandardCharsets.UTF_8,StandardOpenOption.CREATE_NEW);
-            if(!rows.isEmpty())Files.writeString(path,rows,StandardCharsets.UTF_8,StandardOpenOption.APPEND);
-        }
-        void close() {
-            exporter.shutdown();
-            try {
-                if(!exporter.awaitTermination(10,TimeUnit.SECONDS))
-                    top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.warn("Native slow-frame diagnostic export did not drain before shutdown");
-            } catch(InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
     /** Call on the presentation thread after retiring its imported GPU resources. */
     CompletionStage<Void> closeAsync(){
         if(closed)return CompletableFuture.completedStage(null);
@@ -606,12 +488,15 @@ final class NativeLightingDriver implements AutoCloseable {
         Throwable failure=null;
         try{retire();}catch(RuntimeException|Error e){failure=e;}
         try{
-            await(owner.submit(()->{if(renderer!=null)renderer.close();return null;}));
+            await(owner.submit(()->{
+                try{if(renderer!=null)renderer.close();}
+                finally{if(slowFrames!=null)slowFrames.close();}
+                return null;
+            }));
             renderer=null;closed=true;
         }
         catch(RuntimeException|Error e){if(failure==null)failure=e;else failure.addSuppressed(e);}
         finally{
-            if(slowFrames!=null)slowFrames.close();
             // A live imported consumer can legitimately prevent API shutdown.
             // Keep its owner available so completion can retire and close retry.
             if(closed){owner.shutdown();pending.clear();sources.reset();}

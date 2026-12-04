@@ -4,6 +4,7 @@ import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -30,13 +31,15 @@ public final class FrameGenerationInputs {
     private FrameGenerationInputs() {}
 
     public static void begin() {
+        if (!hudCaptured) previousWorld = null;
         worldCaptured = hudCaptured = false;
     }
 
     public static void projection(Matrix4f value) { projection.set(value); }
 
     public static void captureWorld(Minecraft client, RenderTarget target, CameraRenderState camera) {
-        if (failed || client.level == null || client.isPaused() || client.gui.screen() != null
+        var screen = client.gui.screen();
+        if (failed || client.level == null || client.isPaused() || (screen != null && !(screen instanceof ChatScreen))
                 || camera.isPanoramicMode || !FrameDeliveryProbe.canCapture(target.width, target.height)
                 || !(target.getDepthTexture() instanceof GlTexture source)) {
             previousWorld = null;

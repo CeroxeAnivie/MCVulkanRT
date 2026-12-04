@@ -205,7 +205,7 @@ public final class WaterSweepGameTest {
             if (!daylight.equals("day") && !daylight.equals("noon")) {
                 throw new IllegalArgumentException("Unsupported water sweep daylight: " + daylight);
             }
-            commands.performPrefixedCommand(source, "time set " + (isNightRoute(route) ? "midnight" : daylight));
+            commands.performPrefixedCommand(source, "time set " + (route.equals("pool-shadow-top") ? "3500" : isNightRoute(route) ? "midnight" : daylight));
             commands.performPrefixedCommand(source, "weather clear");
             commands.performPrefixedCommand(source, "gamemode spectator @a");
             server.getGameRules().set(GameRules.ADVANCE_TIME, MOTION.equals("fixed-live"), server);
@@ -230,6 +230,9 @@ public final class WaterSweepGameTest {
                 var commands = server.getCommands();
                 var source = server.createCommandSourceStack();
                 for (String command : POOL_COMMANDS) commands.performPrefixedCommand(source, command);
+                if (route.equals("pool-shadow-top")) {
+                    for (String command : SHADOW_EDGE_COMMANDS) commands.performPrefixedCommand(source, command);
+                }
                 if (isCriticalAngleRoute(route)) {
                     commands.performPrefixedCommand(source, "fill -634 79 235 -626 79 244 minecraft:air");
                     commands.performPrefixedCommand(source, "fill -616 76 235 -616 78 244 minecraft:air");
@@ -292,6 +295,11 @@ public final class WaterSweepGameTest {
                         : client.level.getBlockState(magentaMarker).is(Blocks.CONCRETE.pick(DyeColor.MAGENTA))
                             && client.level.getBlockState(eastMarker).is(Blocks.CONCRETE.pick(DyeColor.CYAN)))
                     && (!route.equals("pool-top-open") || client.level.getBlockState(new BlockPos(-628, 79, 240)).is(Blocks.AIR))
+                    && (!route.equals("pool-shadow-top") || (client.level.getBlockState(new BlockPos(-631, 86, 240)).is(Blocks.STONE)
+                            && client.level.getBlockState(new BlockPos(-631, 85, 236)).is(Blocks.OAK_FENCE)
+                            && client.level.getBlockState(new BlockPos(-627, 86, 243)).is(Blocks.OAK_LEAVES)
+                            && client.level.getBlockState(new BlockPos(-628, 85, 238)).is(Blocks.STAINED_GLASS.pick(DyeColor.RED))
+                            && client.level.getFluidState(new BlockPos(-625, 83, 241)).is(FluidTags.WATER)))
                     && (!route.equals("pool-up-layered") || client.level.getBlockState(new BlockPos(-631, 76, 240))
                             .is(Blocks.STAINED_GLASS.pick(DyeColor.RED)))
                     && client.level.getBlockState(new BlockPos(-628, 68, 240)).is(Blocks.CONCRETE.pick(DyeColor.YELLOW))
@@ -356,6 +364,18 @@ public final class WaterSweepGameTest {
         "fill -616 76 235 -616 78 244 minecraft:cyan_concrete"
     };
 
+    // Neutral receiver with an opaque corner, sub-texel fence, alpha cutout, dielectric and water.
+    // Elevated above the pool so existing pool and submerged residency markers stay intact.
+    private static final String[] SHADOW_EDGE_COMMANDS = {
+        "fill -642 84 228 -611 97 254 minecraft:air",
+        "fill -642 82 228 -611 83 254 minecraft:light_gray_concrete",
+        "fill -631 84 240 -630 86 240 minecraft:stone",
+        "fill -631 84 235 -631 85 236 minecraft:oak_fence",
+        "fill -627 86 242 -626 86 244 minecraft:oak_leaves[persistent=true]",
+        "fill -628 84 237 -628 85 238 minecraft:red_stained_glass",
+        "fill -626 83 239 -623 83 242 minecraft:water"
+    };
+
     public static Pose cameraPose() {
         return activeRoute == null ? null : pose(activeRoute, active == null ? 0 : active.frames());
     }
@@ -393,6 +413,9 @@ public final class WaterSweepGameTest {
             frame = (step / SWEEP_FRAMES & 1) == 0 ? step % SWEEP_FRAMES : SWEEP_FRAMES - 1 - step % SWEEP_FRAMES;
         }
         double t = Math.clamp((frame - STILL_FRAMES) / (MOVE_FRAMES - 1.0), 0.0, 1.0);
+        if (route.equals("pool-shadow-top")) {
+            return new Pose(new Vec3(-638.5, 90.25, Math.fma(8.0, t, START_Z)), -77, 34);
+        }
         if (route.equals("ocean-shallows")) {
             return new Pose(new Vec3(-623.25, 61.8, Math.fma(1.6, t, 207.0)), -23, 54);
         }
@@ -583,7 +606,9 @@ public final class WaterSweepGameTest {
     }
 
     private static void logPoolReceiverLighting(ClientLevel level, int frame) {
-        var receiver = new BlockPos(-628, 68, 240);
+        boolean shadowPlatform = activeRoute.equals("pool-shadow-top");
+        var receiver = shadowPlatform ? new BlockPos(-634, 83, 240) : new BlockPos(-628, 68, 240);
+        var receiverBlock = Blocks.CONCRETE.pick(shadowPlatform ? DyeColor.LIGHT_GRAY : DyeColor.YELLOW);
         var state = level.getBlockState(receiver);
         var fluid = level.getFluidState(receiver);
         var camera = Minecraft.getInstance().gameRenderer.mainCamera();
@@ -591,7 +616,8 @@ public final class WaterSweepGameTest {
         var receiverRay = level.clip(new ClipContext(camera.position(), target,
                 ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, Minecraft.getInstance().player));
         if (receiverRay.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK
-                || !level.getBlockState(receiverRay.getBlockPos()).is(Blocks.CONCRETE.pick(DyeColor.YELLOW))) {
+                || !level.getBlockState(receiverRay.getBlockPos()).is(receiverBlock)
+                || (shadowPlatform && receiverRay.getBlockPos().getY() != receiver.getY())) {
             throw new AssertionError("Pool receiver is hidden at frame " + frame + " on " + activeRoute
                     + ": receiver surface=" + receiver + ", first opaque hit=" + receiverRay.getBlockPos()
                     + " state=" + level.getBlockState(receiverRay.getBlockPos()));

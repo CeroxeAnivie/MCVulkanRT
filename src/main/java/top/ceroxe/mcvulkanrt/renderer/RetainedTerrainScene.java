@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.renderer;
 
 import java.lang.ref.WeakReference;
 import java.util.*;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import top.ceroxe.mcvulkanrt.bridge.*;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
@@ -14,7 +15,10 @@ final class RetainedTerrainScene {
     private static final class Node {
         final long id;AffineTransform transform;
         WeakReference<TerrainMesh> source;long sourceId;int fingerprint;float visibility;
+        AtlasReader materialAtlas;long materialEpoch;
         TerrainMesh wakeSource;long wakeCharge;
+        SlotTransfer transfer;
+        boolean hidden;
         MeshConverter.Residency.Lease geometry;long seen;BlockLightIndex.SectionRange bounds;boolean recyclable,emissive;
         Node(long id,TerrainFrame.Location location){this.id=id;place(location);}
         void place(TerrainFrame.Location location){
@@ -38,12 +42,15 @@ final class RetainedTerrainScene {
     }
     private final Map<TerrainFrame.Location,Node> nodes=new HashMap<>();
     private final ParkedLeaves<TerrainFrame.Location,Node> parked=new ParkedLeaves<>(192,16L*1024*1024);
+    private record SlotTransfer(TerrainFrame.Location origin,ViewAreaDepartures.Ticket ticket,Node donor) {}
+    private final Long2ObjectOpenHashMap<SlotTransfer> slotTargets=new Long2ObjectOpenHashMap<>();
     private static final long MAX_WAKE_SOURCE_BYTES=16L*1024*1024;
     private long wakeSourceBytes,exactSourceWakes;
     private final MeshConverter.Residency meshes=new MeshConverter.Residency();
     private final RetainedTorchEmitters torchEmitters=new RetainedTorchEmitters();
     private final Bounds bounds=new Bounds();
     private final ArrayDeque<Node> vacated=new ArrayDeque<>();
+    private final ArrayList<Node> newlyParked=new ArrayList<>();
     private List<TerrainFrame.Section> previous;
     private final ArrayList<NativeLightingPublication.Instance> attributes=new ArrayList<>();
     private long epoch,nextMesh=1L<<36,nextInstance=1L<<40,publicationRevision;
@@ -74,9 +81,14 @@ final class RetainedTerrainScene {
                     if(ticket!=null&&!hadTorchFaces&&!node.emissive&&!usesTorchMaterial(node,atlas)
                             &&parked.park(key,node,ticket,node.geometry.payloadBytes())){
                         retainWakeSource(node);
+                        if(node.recyclable&&node.geometry.users()==1){
+                            node.transfer=new SlotTransfer(key,ticket,node);
+                            slotTargets.put(ticket.destination(),node.transfer);
+                            if(phase!=null)phase.parkedSlotTargets++;
+                        }
                         ComponentTiming.count("scene.viewAreaTerrainParks",1);
                         bounds.change(node.bounds,-1);node.bounds=null;
-                        attributes.add(new NativeLightingPublication.Instance(node.id,0,0,0,0,0,0,0));
+                        node.hidden=true;newlyParked.add(node);
                         continue;
                     }
                     if(node.recyclable&&node.geometry.users()==1)vacated.addLast(node);
@@ -87,13 +99,26 @@ final class RetainedTerrainScene {
                         var key=section.location();var node=nodes.get(key);boolean moved=false;
                         boolean waking=false;
                         if(node==null&&(node=parked.wake(key,delta.rotations().get(key.sectionKey())))!=null){
-                            nodes.put(key,node);waking=true;
+                            forgetSlotTarget(node);
+                            node.hidden=false;nodes.put(key,node);waking=true;
                         }
-                        if(node==null&&recyclable(section.mesh())&&(node=vacated.pollFirst())!=null){
-                            node.place(key);nodes.put(key,node);moved=true;
-                            ComponentTiming.count("scene.residentRelocated",1);
+                        MeshConverter.Residency.Lease transferred=null;
+                        if(node==null&&recyclable(section.mesh())){
+                            node=vacated.pollFirst();
+                            if(node!=null){
+                                node.place(key);nodes.put(key,node);moved=true;
+                                ComponentTiming.count("scene.residentRelocated",1);
+                            }else if(!slotTargets.isEmpty()&&(node=takeSlotMesh(key,transaction))!=null){
+                                nodes.put(key,node);moved=true;transferred=node.geometry;
+                            }
                         }
                         changed|=update(section,atlas,transaction,phase,node,moved,waking);
+                        if(phase!=null&&transferred!=null){
+                            phase.movedSlotMeshes++;
+                            if(node.geometry==transferred)phase.unchangedSlotMeshes++;else phase.replacedSlotMeshes++;
+                        }
+                        if(ComponentTiming.ENABLED&&transferred!=null)
+                            ComponentTiming.count(node.geometry==transferred?"scene.slotMeshUnchanged":"scene.slotMeshReplaced",1);
                     }
                 } finally {
                     for(var node:vacated)remove(node,transaction);
@@ -109,14 +134,36 @@ final class RetainedTerrainScene {
                 ComponentTiming.count("scene.residentSnapshotNodes",frame.sections().size());
             }
             changed|=retireParked(!incremental,transaction);
-            var meshChanges=meshes.flush(transaction);changed|=meshChanges.changed();
-            if(phase!=null){phase.meshUploads=meshChanges.uploads();phase.meshRemovals=meshChanges.removals();phase.sceneApplied=changed;}
+            for(var parkedNode:newlyParked)if(parkedNode.hidden)
+                attributes.add(new NativeLightingPublication.Instance(parkedNode.id,0,0,0,0,0,0,0));
+            var meshChanges=meshes.flush(transaction,phase!=null);changed|=meshChanges.changed();
+            if(phase!=null){phase.meshUploads=meshChanges.uploads();phase.meshRemovals=meshChanges.removals();
+                phase.payloadBytes=meshChanges.exportedBytes();phase.sceneApplied=changed;}
             range=bounds.range();previous=frame.sections();publicationOwner=delta==null?null:delta.owner();publicationRevision=delta==null?0:delta.revision();
             return changed;
-        }finally{ComponentTiming.end("scene.residentDelta",started);}
+        }finally{newlyParked.clear();ComponentTiming.end("scene.residentDelta",started);}
     }
     private static boolean recyclable(TerrainMesh mesh){
         return mesh.layer==net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID&&!mesh.hasEmissiveVertices();
+    }
+    private void forgetSlotTarget(Node node){
+        if(node.transfer==null)return;
+        slotTargets.remove(node.transfer.ticket.destination(),node.transfer);
+        node.transfer=null;
+    }
+    /** Reuse the exclusive mesh definition. Each new world position starts its own motion history. */
+    private Node takeSlotMesh(TerrainFrame.Location destination,SceneTransaction.Builder transaction){
+        var slot=slotTargets.get(destination.sectionKey());
+        if(slot==null||!slot.ticket.pending()||slot.donor.geometry.users()!=1)return null;
+        var donor=parked.take(slot.origin,slot.ticket);
+        if(donor==null)throw new IllegalStateException("Terrain slot target lost its parked mesh");
+        forgetSlotTarget(donor);
+        takeWakeSource(donor);
+        donor.hidden=false;
+        transaction.removeInstance(donor.id);
+        var arriving=new Node(nextInstance++,destination);
+        arriving.geometry=donor.geometry;arriving.fingerprint=donor.fingerprint;
+        return arriving;
     }
     // Torch materials can emit independently of the explicit optical emitter list.
     private static boolean usesTorchMaterial(Node node,AtlasReader atlas){
@@ -130,8 +177,9 @@ final class RetainedTerrainScene {
     }
     private boolean retireParked(boolean all,SceneTransaction.Builder transaction){
         return parked.retire(all,(key,node)->{
+            forgetSlotTarget(node);
             takeWakeSource(node);
-            attributes.removeIf(attribute->attribute.id()==node.id);
+            node.hidden=false;
             transaction.removeInstance(node.id);meshes.release(node.geometry);
         });
     }
@@ -163,26 +211,38 @@ final class RetainedTerrainScene {
             }
             boolean same=exactWake||!fresh&&node.fingerprint==source.shadowFingerprint&&(prior!=null&&!waking
                 ?MeshConverter.sameShadowInputs(prior,source):MeshConverter.sameShadowAssetInputs(node.geometry.asset(),source,atlas));
+            long boundMesh=node.geometry==null?-1:node.geometry.asset().id();
+            long atlasEpoch=atlas==null?0:atlas.generation();
+            boolean relit=!fresh&&!moved&&!waking&&source.relights(node.sourceId)&&node.materialAtlas==atlas
+                    &&node.materialEpoch==atlasEpoch&&(source.roughness()==null||source.hasAtlasCenters()&&atlas!=null);
             if(!same){
                 long meshId=node.geometry!=null&&node.geometry.users()==1?node.geometry.asset().id():nextMesh++;
-                node.geometry=meshes.replace(node.geometry,MeshConverter.convert(source,atlas,meshId));
-                ComponentTiming.count("scene.residentGeometryChanges",1);
+                var asset=relit?node.geometry.asset().withAdoptedLightmap(meshId,source.exportedLightmap())
+                        :MeshConverter.convert(source,atlas,meshId);
+                node.geometry=meshes.replace(node.geometry,asset);
+                ComponentTiming.count(relit?"scene.residentLightmapEdits":"scene.residentGeometryChanges",1);
                 if(phase!=null){if(fresh)phase.newInstances++;else phase.meshReplacements++;}
                 changed=true;
             }
-            if(changed||moved){
+            // Updating a definition affects its existing users. Only a new binding or
+            // a different transform needs its own instance publication in the same transaction.
+            if(fresh||moved||node.geometry.asset().id()!=boundMesh){
                 int rayMask=source.layer.translucent()?2:3;
                 transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(rayMask).build());
                 changed=true;
             }
             node.source=new WeakReference<>(source);node.sourceId=source.id;node.fingerprint=source.shadowFingerprint;
-            if(!exactWake)torchEmitters.replace(section,atlas);
+            if(!exactWake&&!relit)torchEmitters.replace(section,atlas);
+            node.materialAtlas=atlas;node.materialEpoch=atlasEpoch;
             node.recyclable=recyclable(source);
             node.emissive=source.hasEmissiveVertices();
-            bounds.change(node.bounds,-1);
-            node.bounds=new BlockLightIndex.SectionRange(lightSection(section.x(),source.minX,-1),lightSection(section.y(),source.minY,-1),lightSection(section.z(),source.minZ,-1),
+            var nextBounds=new BlockLightIndex.SectionRange(lightSection(section.x(),source.minX,-1),lightSection(section.y(),source.minY,-1),lightSection(section.z(),source.minZ,-1),
                 lightSection(section.x(),source.maxX,1),lightSection(section.y(),source.maxY,1),lightSection(section.z(),source.maxZ,1));
-            bounds.change(node.bounds,1);
+            if(!nextBounds.equals(node.bounds)){
+                bounds.change(node.bounds,-1);
+                node.bounds=nextBounds;
+                bounds.change(nextBounds,1);
+            }
         }
         if(fresh||moved||waking||node.visibility!=section.visibility()){
             node.visibility=section.visibility();
@@ -213,5 +273,5 @@ final class RetainedTerrainScene {
     int parkedCount(){return parked.size();}
     long parkedBytes(){return parked.bytes()+wakeSourceBytes;}
     long exactSourceWakes(){return exactSourceWakes;}
-    void reset(){nodes.clear();parked.clear();wakeSourceBytes=exactSourceWakes=0;meshes.reset();torchEmitters.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
+    void reset(){nodes.clear();parked.clear();slotTargets.clear();wakeSourceBytes=exactSourceWakes=0;meshes.reset();torchEmitters.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
 }

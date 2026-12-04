@@ -8,6 +8,7 @@ param(
     [ValidateRange(60,3600)][int]$VtuneReportTimeoutSeconds=900,
     [Parameter(ParameterSetName='Capture')][ValidateRange(60,43200)][int]$TimeoutSeconds=900,
     [Parameter(ParameterSetName='Capture')][ValidateRange(0,43200)][int]$AttachTimeoutSeconds=0,
+    [Parameter(ParameterSetName='Capture')][switch]$AttachAfterRenderInit,
     [Parameter(ParameterSetName='Capture')][ValidateRange(10,3600)][int]$VtuneFinalizeTimeoutSeconds=240,
     [Parameter(ParameterSetName='Capture')][ValidateRange(1,4096)][int]$NativeSlowFrameLimit=64,
     [Parameter(ParameterSetName='Capture')][ValidateRange(1,1000)][int]$NativeSlowFrameMillis=1,
@@ -133,11 +134,11 @@ if(!$analysisOnly){
             if($markers -match $windowBegin -or ($AttachTimeoutSeconds -gt 0 -and $wait.Elapsed.TotalSeconds -ge $AttachTimeoutSeconds)){
                 $state.vtuneStatus='missed-attach-window'
                 Write-Warning 'VTune missed the attach window. JFR and frame collection will continue.'
-            }elseif($target -and $markers){
+            }elseif($target -and $markers -and (!$AttachAfterRenderInit -or (Select-String -LiteralPath $clientLog -SimpleMatch 'Backend library:' -Quiet))){
                 # Collector initialization can take longer than the WaterSweep warmup.
                 # Attach once the JVM is running and trim its startup samples in the report.
                 $state.vtuneAttachRequestedUtc=[DateTime]::UtcNow.ToString('o')
-                $state.vtuneAttachTrigger=if($markers -match '\[jfr,startup\]'){'jfr-started'}else{'fabric-started'}
+                $state.vtuneAttachTrigger=if($AttachAfterRenderInit){'render-initialized'}elseif($markers -match '\[jfr,startup\]'){'jfr-started'}else{'fabric-started'}
                 $state.vtuneTargetPid=$target.ProcessId
                 Write-Output "PERF_CAPTURE: attaching VTune hotspots to PID $($target.ProcessId) at $($state.vtuneAttachRequestedUtc) ($($state.vtuneAttachTrigger))."
                 $vtuneArgs="-collect hotspots -target-pid=$($target.ProcessId) -data-limit=0 -result-dir=`"$vtuneDirectory`""

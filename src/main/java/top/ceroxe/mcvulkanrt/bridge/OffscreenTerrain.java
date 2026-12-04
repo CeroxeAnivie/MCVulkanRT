@@ -102,7 +102,7 @@ public final class OffscreenTerrain {
         var entry=slots.get(section);
         if(entry==null||entry.publishedChunk==null||residentDirty.containsKey(entry)||entry.node==next
                 ||entry.node!=section.getSectionNode()||entry.mesh!=section.getSectionMesh())return;
-        departures.moving(entry.node,entry.publishedChunk.get(),loadedChunk(entry.node));
+        departures.moving(entry.node,next,entry.publishedChunk.get(),loadedChunk(entry.node));
     }
     private static ChunkAccess loadedChunk(long node){
         return ownerLevel==null?null:ownerLevel.getChunk(SectionPos.x(node),SectionPos.z(node),ChunkStatus.FULL,false);
@@ -373,23 +373,30 @@ public final class OffscreenTerrain {
         try{
             drain();
             var rotations=departures.advance(OffscreenTerrain::loadedChunk,OffscreenTerrain::slotState);
+            if(residentDelta!=null&&residentDirty.isEmpty()&&visible.isEmpty()&&previousFades.isEmpty()){
+                selectionReady=false;receiverVolume=null;
+                ComponentTiming.count("scene.residentNativeMeshes",residentVisibleSections.size());
+                return residentVisibleSections;
+            }
             publishOpticalSections(rotations);
             var changed=new java.util.LinkedHashMap<TerrainFrame.Location,TerrainFrame.Section>();
             var removed=new java.util.LinkedHashSet<TerrainFrame.Location>();
-            for(var entry:residentDirty.keySet())for(var old:entry.residentPublished){
-                residentNodes.remove(old);removed.add(old);
-            }
+            // Resolve all slot owners before deleting anything: two slots can exchange coordinates in one frame.
+            for(var entry:residentDirty.keySet())removed.addAll(entry.residentPublished);
             for(var entry:residentDirty.keySet()){
                 var current=new ArrayList<TerrainFrame.Location>();
                 for(var mesh:entry.meshes){
                     var section=mesh.section(entry.x,entry.y,entry.z,1);var key=section.location();
-                    current.add(key);residentNodes.put(key,section);changed.put(key,section);removed.remove(key);
+                    current.add(key);removed.remove(key);
+                    var previous=residentNodes.get(key);
+                    if(previous==null||previous.mesh()!=mesh){residentNodes.put(key,section);changed.put(key,section);}
                 }
                 entry.residentPublished=List.copyOf(current);
                 var chunk=current.isEmpty()&&entry.optics.isEmpty()?null:loadedChunk(entry.node);
                 entry.publishedChunk=chunk==null?null:new java.lang.ref.WeakReference<>(chunk);
             }
             residentDirty.clear();
+            for(var key:removed)residentNodes.remove(key);
             java.util.Map<TerrainFrame.Location,TerrainFrame.Section> fades=null;
             for(var section:visible)if(section.visibility()!=1){
                 if(fades==null)fades=new java.util.HashMap<>();fades.put(section.location(),section);

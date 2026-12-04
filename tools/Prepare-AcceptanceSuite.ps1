@@ -19,7 +19,7 @@ param(
     [ValidateSet('clear','dyed')][string]$DielectricProbeScene,
     [string]$DielectricStageOutput='',
     [string]$DielectricStagePhases='',
-    [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','ocean-far-top','pool-top','pool-top-open','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-up-critical','pool-up-critical-night','pool-up-open','pool-up-layered','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
+    [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','ocean-far-top','pool-top','pool-top-open','pool-shadow-top','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-up-critical','pool-up-critical-night','pool-up-open','pool-up-layered','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
     [string]$WaterSweepSave,
     [string]$CombinedStressSave,
     [ValidateSet('live','camera','waves','combined')][string]$WaterSweepMotion='live',

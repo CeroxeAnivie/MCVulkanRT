@@ -10,7 +10,7 @@
 namespace {
 struct Streamline {
     HMODULE module{};
-    bool initialized{}, active{}, submitting{};
+    bool initialized{}, active{}, submitting{}, hasFrameGenerationResources{};
     uint32_t frame{};
     sl::FrameToken* token{};
     sl::ViewportHandle viewport{0};
@@ -95,11 +95,18 @@ struct Streamline {
         if (active != enable) {
             sl::DLSSGOptions options{};
             options.mode = enable ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+            options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
             options.numFramesToGenerate = 1;
             options.numBackBuffers = 3;
             check(setOptions(viewport, options), "Set Frame Generation mode");
             active = enable;
+            if (enable) hasFrameGenerationResources = true;
         }
+    }
+    void freeFrameGenerationResources() {
+        if (!hasFrameGenerationResources) return;
+        check(api<PFun_slFreeResources>("slFreeResources")(sl::kFeatureDLSS_G, viewport), "Release frame generation resources");
+        hasFrameGenerationResources = false;
     }
     void beginInput() {
         cancelFrame();

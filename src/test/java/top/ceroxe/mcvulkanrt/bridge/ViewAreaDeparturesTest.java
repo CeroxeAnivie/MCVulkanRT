@@ -7,14 +7,14 @@ import static top.ceroxe.mcvulkanrt.bridge.ViewAreaDepartures.Slot.*;
 class ViewAreaDeparturesTest {
     @Test void onlyAPublishedLoadedChunkWhichActuallyLeavesGetsATicket(){
         var tracker=new ViewAreaDepartures();var chunk=new Object();
-        tracker.moving(1,null,chunk);tracker.moving(2,chunk,null);tracker.moving(3,chunk,new Object());
-        tracker.moving(4,chunk,chunk);tracker.moving(5,chunk,chunk);
+        tracker.moving(1,11,null,chunk);tracker.moving(2,12,chunk,null);tracker.moving(3,13,chunk,new Object());
+        tracker.moving(4,14,chunk,chunk);tracker.moving(5,15,chunk,chunk);
         assertTrue(tracker.advance(k->chunk,k->k==4?COMPLETE:INCOMPLETE).isEmpty());
         assertTrue(tracker.advance(k->chunk,k->ABSENT).isEmpty());
     }
     @Test void replacementDirtyAndWorldReleaseCannotWakeAnOldTicket(){
         var tracker=new ViewAreaDepartures();var chunk=new Object();
-        for(long i=0;i<4;i++)tracker.moving(i,chunk,chunk);
+        for(long i=0;i<4;i++)tracker.moving(i,i+10,chunk,chunk);
         var leaves=tracker.advance(k->chunk,k->ABSENT);
         tracker.invalidate(0);tracker.advance(k->k==1?new Object():chunk,k->INCOMPLETE);
         var wake=tracker.advance(k->chunk,k->k==2?COMPLETE:ABSENT);
@@ -25,7 +25,7 @@ class ViewAreaDeparturesTest {
     }
     @Test void proofTableIsBoundedEvenIfNoRendererConsumesThePublication(){
         var tracker=new ViewAreaDepartures();var chunk=new Object();
-        for(long i=0;i<1024;i++)tracker.moving(i,chunk,chunk);
+        for(long i=0;i<1024;i++)tracker.moving(i,i+10,chunk,chunk);
         assertEquals(256,tracker.advance(k->chunk,k->ABSENT).size());
         assertTrue(tracker.advance(k->chunk,k->ABSENT).isEmpty());
     }

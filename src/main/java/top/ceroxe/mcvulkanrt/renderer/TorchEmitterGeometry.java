@@ -67,7 +67,8 @@ final class TorchEmitterGeometry {
         float v = vertices == null ? mesh.opaqueAtlasUv(i, 1) : vertices.getFloat(offset + 20);
         u = (u - tile.u0) / (tile.u1 - tile.u0);
         v = (v - tile.v0) / (tile.v1 - tile.v0);
-        if (vertices == null) return new Vertex(positions.get(i * 3), positions.get(i * 3 + 1), positions.get(i * 3 + 2), u, v, 1);
+        if (vertices == null) return new Vertex(positions.get(i * 3), positions.get(i * 3 + 1), positions.get(i * 3 + 2), u, v,
+                mesh.cutout ? (mesh.opaqueColor(i) >>> 24) / 255f : 1);
         return new Vertex(vertices.getFloat(offset), vertices.getFloat(offset + 4), vertices.getFloat(offset + 8), u, v,
                 (vertices.getInt(offset + 12) >>> 24) / 255f);
     }

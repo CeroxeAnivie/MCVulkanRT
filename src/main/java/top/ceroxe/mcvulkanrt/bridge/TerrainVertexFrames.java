@@ -109,6 +109,24 @@ public final class TerrainVertexFrames {
 
     public MeshAsset adoptMesh(long id,float[] positions,float[] uv,float[] light,int[] colors,
             IntBuffer indices,LongBuffer materials) {
+        return adoptMeshViews(id,positions,uv,light,colors,immutableCopy(indices),immutableCopy(materials));
+    }
+
+    static IntBuffer immutableCopy(IntBuffer input) {
+        int[] copy = new int[input.remaining()];
+        input.duplicate().get(copy);
+        return IntBuffer.wrap(copy).asReadOnlyBuffer();
+    }
+
+    static LongBuffer immutableCopy(LongBuffer input) {
+        long[] copy = new long[input.remaining()];
+        input.duplicate().get(copy);
+        return LongBuffer.wrap(copy).asReadOnlyBuffer();
+    }
+
+    /** Transfers channels whose backing storage stays immutable for the entire mesh lifetime. */
+    public MeshAsset adoptMeshViews(long id,float[] positions,float[] uv,float[] light,int[] colors,
+            IntBuffer indices,LongBuffer materials) {
         float[] exported = normals;
         // Compilation keeps the exact dictionary representation. Only a mesh
         // actually selected for RT needs its API-owned float channel once.
@@ -116,22 +134,10 @@ public final class TerrainVertexFrames {
             exported = new float[Math.multiplyExact(vertexCount,3)];
             for (int vertex=0;vertex<codes.length;vertex++) Capture.unpack(Byte.toUnsignedInt(codes[vertex]),palette,exported,vertex);
         }
-        return MeshAsset.adoptImmutableArrays(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,
-                copyRemaining(indices),copyRemaining(materials));
+        return MeshAsset.adoptImmutableViews(id,positions,exported==null?EMPTY_NORMALS:exported,uv,light,colors,
+                indices,materials);
     }
     private static final float[] EMPTY_NORMALS = new float[0];
-
-    private static int[] copyRemaining(IntBuffer source) {
-        int[] values = new int[source.remaining()];
-        source.duplicate().get(values);
-        return values;
-    }
-
-    private static long[] copyRemaining(LongBuffer source) {
-        long[] values = new long[source.remaining()];
-        source.duplicate().get(values);
-        return values;
-    }
 
     /** Capture MC's final floats directly; no quantization or repeated normalization. */
     public static final class Capture {

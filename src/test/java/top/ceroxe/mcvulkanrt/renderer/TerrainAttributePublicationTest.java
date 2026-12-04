@@ -21,13 +21,43 @@ class TerrainAttributePublicationTest {
         return quad(layer,new float[]{x,0,0,x+1,0,0,x+1,1,0,x,1,0},0,0);
     }
     static TerrainMesh quad(ChunkSectionLayer layer,float[] points,float u,float v)throws Exception{
+        return quad(layer,points,u,v,240);
+    }
+    private static TerrainMesh quad(ChunkSectionLayer layer,float[] points,float u,float v,int blockLight)throws Exception{
         var vertices=ByteBuffer.allocate(4*28).order(ByteOrder.LITTLE_ENDIAN);
         for(int i=0;i<4;i++){
             vertices.putFloat(points[i*3]).putFloat(points[i*3+1]).putFloat(points[i*3+2]);
-            vertices.putInt(-1).putFloat(u).putFloat(v).putShort((short)240).putShort((short)240);
+            vertices.putInt(-1).putFloat(u).putFloat(v).putShort((short)blockLight).putShort((short)240);
         }
         var ctor=TerrainMesh.class.getDeclaredConstructor(byte[].class,int[].class,int.class,ChunkSectionLayer.class,TerrainVertexFrames.Capture.class,int.class);
         ctor.setAccessible(true);return ctor.newInstance(vertices.array(),null,4,layer,null,28);
+    }
+    private static CompiledTerrain.Snapshot compile(TerrainMesh mesh){
+        var index=new TerrainMesh[CompiledTerrain.LAYER_COUNT];index[mesh.layer.ordinal()]=mesh;
+        return new CompiledTerrain.Snapshot(java.util.Map.of(mesh.layer,mesh),index,List.of(),true);
+    }
+    @Test void relitSectionPublishesOnlyItsMeshLightmapAndMaterialEditsInvalidateTheProof()throws Exception{
+        var scene=new RetainedTerrainScene();var layer=ChunkSectionLayer.SOLID;
+        float[] pos={0,0,0,1,0,0,1,1,0,0,1,0};
+        var a=quad(layer,pos,0,0,32);var b=quad(layer,pos,0,0,80);
+        var first=SceneTransaction.builder(1);
+        scene.synchronize(new TerrainFrame(1,true,List.of(a.section(0,0,0,1))),null,first);
+        var original=first.build().upserts().meshes().getFirst();
+        compile(b).sharingUnchangedLayers(compile(a));assertTrue(b.relights(a.id));
+        var edit=SceneTransaction.builder(2);
+        scene.synchronize(new TerrainFrame(2,true,List.of(b.section(0,0,0,1))),null,edit);
+        var updates=edit.build().upserts();assertTrue(updates.instances().isEmpty());
+        var relit=updates.meshes().getFirst();assertEquals(original.id(),relit.id());
+        assertTrue(relit.sharesNonLightmapChannels(original));
+        assertEquals(80/240f,relit.lightmapCoordinates().get(0));assertEquals(32/240f,original.lightmapCoordinates().get(0));
+        var next=quad(layer,pos,Math.nextUp(0f),0,96);
+        compile(next).sharingUnchangedLayers(compile(b));assertFalse(next.relights(b.id));
+        var moved=quad(layer,new float[]{0,0,0,2,0,0,1,1,0,0,1,0},0,0,96);
+        compile(moved).sharingUnchangedLayers(compile(b));assertFalse(moved.relights(b.id));
+        assertThrows(IllegalArgumentException.class,()->relit.withAdoptedLightmap(original.id(),new float[1]));
+        assertThrows(IllegalArgumentException.class,()->relit.withAdoptedLightmap(-1,new float[0]));
+        var invalid=new float[8];invalid[3]=Float.NaN;
+        assertThrows(IllegalArgumentException.class,()->relit.withAdoptedLightmap(original.id(),invalid));
     }
     @Test void fadeDeltasRetainHostTableAndRealHostChangesStillPublish()throws Exception{
         var terrain=new TerrainRenderer(Path.of("build/test-runtime"));

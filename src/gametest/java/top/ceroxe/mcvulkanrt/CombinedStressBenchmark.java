@@ -37,7 +37,8 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 /** Test-only continuous streaming/camera stress. Shared unchanged by API 5 and API 8 runs. */
 public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final boolean SAVED_ROUTE = Boolean.getBoolean("mcvulkanrt.combinedStress1122");
-    private static final Vec3 ACCEPTANCE_START = new Vec3(-856.53, 64, 107.696);
+    // Leave two blocks of clearance above the 1122 shoreline so the first landed tick cannot cancel creative flight.
+    private static final Vec3 ACCEPTANCE_START = new Vec3(-856.53, 66, 107.696);
     private static final long GENERATED_SEED = 20261025;
     private static final int TICKS = Integer.getInteger("mcvulkanrt.stressTicks", 600);
     private static final int LEG_TICKS = 60;
@@ -142,6 +143,16 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             if (SAVED_ROUTE && !context.computeOnClient(client -> client.gui.hud.isHidden())) {
                 context.getInput().pressKey(options -> options.keyToggleGui);
                 context.waitFor(client -> client.gui.hud.isHidden(), 120);
+            }
+            if (SAVED_ROUTE) {
+                context.waitFor(client -> client.player.getAbilities().mayfly
+                        && Math.abs(client.player.getX() - ACCEPTANCE_START.x) < .1
+                        && Math.abs(client.player.getZ() - ACCEPTANCE_START.z) < .1, 600);
+                context.runOnClient(client -> {
+                    client.player.getAbilities().flying = true;
+                    client.player.getAbilities().setFlyingSpeed(SPEED);
+                    client.player.onUpdateAbilities();
+                });
             }
             context.waitFor(client -> client.player.getAbilities().flying && !client.player.onGround()
                     && client.player.getAbilities().getFlyingSpeed() == SPEED, 600);
