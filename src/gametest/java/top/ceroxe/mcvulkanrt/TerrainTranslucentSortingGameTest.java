@@ -37,7 +37,7 @@ public final class TerrainTranslucentSortingGameTest {
     private record Upload(CompiledSectionMesh mesh, byte[] indices, boolean initial) {}
 
     static void run(ClientGameTestContext context) {
-        if (FabricLoader.getInstance().isModLoaded("sodium") || FabricLoader.getInstance().isModLoaded("iris")
+        if (FabricLoader.getInstance().isModLoaded("indium") || FabricLoader.getInstance().isModLoaded("iris")
                 || RenderSettings.FRAME_GENERATION.enabled()) throw new AssertionError("Start with FG off and only MCVulkanRT");
         try (var world = context.worldBuilder().adjustSettings(creator -> {
             var flat = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET)

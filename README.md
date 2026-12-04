@@ -40,7 +40,7 @@ GPU 验收和性能采样使用独立准备与启动流程，见[验收套件说
 - [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定折射率和吸收系数。
 - [开发调试开关](docs/developer-debugging.md)：逐项关闭默认效果，定位兼容和渲染问题。
 - [验收套件](docs/acceptance-suites.md)：准备游戏实例、运行 GPU 验收和采集性能数据。
-- [Sodium + Iris 完整单装替代](docs/sodium-parity.md)，含 Sodium 0.9.1 首个验收里程碑、RT 关闭与接管时的功能要求，以及 Iris 光影包组合验收。
+- [单 JAR 渲染功能验收](docs/renderer-parity.md)：区块与实体渲染、RT 关闭与接管时的优化，以及 Iris 光影包兼容目标。
 
 ## 许可
 

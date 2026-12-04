@@ -22,8 +22,8 @@ final class EntityOcclusionGameTest {
     private static final BlockPos FRONT_WALL = new BlockPos(8, -56, 15);
 
     static void run(ClientGameTestContext context) {
-        if (FabricLoader.getInstance().isModLoaded("sodium") || RenderSettings.FRAME_GENERATION.enabled())
-            throw new AssertionError("Entity occlusion requires no Sodium and FG off");
+        if (FabricLoader.getInstance().isModLoaded("indium") || RenderSettings.FRAME_GENERATION.enabled())
+            throw new AssertionError("Entity occlusion requires standalone terrain rendering and FG off");
         try (var world = context.worldBuilder().adjustSettings(creator -> {
             var flat = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT);
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(flat));

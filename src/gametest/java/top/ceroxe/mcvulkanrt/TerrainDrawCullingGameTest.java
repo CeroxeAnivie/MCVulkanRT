@@ -30,8 +30,8 @@ public final class TerrainDrawCullingGameTest {
     static void run(ClientGameTestContext context) {
         boolean faceCulling = Boolean.getBoolean("mcvulkanrt.blockFaceCullingSmoke");
         var setting = faceCulling ? RenderSettings.BLOCK_FACE_CULLING : RenderSettings.FOG_OCCLUSION;
-        if (FabricLoader.getInstance().isModLoaded("sodium") || RenderSettings.FRAME_GENERATION.enabled()) {
-            throw new AssertionError("Terrain culling regression requires no Sodium and FG off");
+        if (FabricLoader.getInstance().isModLoaded("indium") || RenderSettings.FRAME_GENERATION.enabled()) {
+            throw new AssertionError("Terrain culling regression requires standalone terrain rendering and FG off");
         }
         try (var world = context.worldBuilder().adjustSettings(creator -> {
             var flat = creator.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT);
