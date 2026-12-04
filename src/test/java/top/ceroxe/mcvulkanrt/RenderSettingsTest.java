@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,5 +44,15 @@ class RenderSettingsTest {
         RenderSettings.load(blockedParent.resolve("render.properties"));
         assertThrows(IOException.class, () -> RenderSettings.SHADOW_MOTION.save(0));
         assertTrue(RenderSettings.SHADOW_MOTION.enabled());
+    }
+
+    @Test void migratesLegacyChunkDeferralAndPersistsSoon() throws IOException {
+        Path file = Files.writeString(directory.resolve("render.properties"), "deferChunkUpdates=1\n");
+        RenderSettings.load(file);
+        assertEquals(ChunkUpdateLatency.DEFERRED, RenderSettings.chunkUpdateLatency());
+        RenderSettings.CHUNK_UPDATE_LATENCY.save(ChunkUpdateLatency.SOON.id());
+        RenderSettings.load(file);
+        assertEquals(ChunkUpdateLatency.SOON, RenderSettings.chunkUpdateLatency());
+        assertFalse(Files.readString(file).contains("deferChunkUpdates"));
     }
 }

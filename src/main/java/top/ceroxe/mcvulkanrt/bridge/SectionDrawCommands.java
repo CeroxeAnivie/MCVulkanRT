@@ -21,6 +21,7 @@ public final class SectionDrawCommands {
     public interface Slice {
         RenderPass.Draw<GpuBufferSlice[]> mcvulkanrt$lastDraw();
         void mcvulkanrt$lastDraw(RenderPass.Draw<GpuBufferSlice[]> draw);
+        RenderPass.Draw<GpuBufferSlice[]> mcvulkanrt$faceDraw(RenderPass.Draw<GpuBufferSlice[]> draw, int range, int firstQuad, int quads);
     }
 
     public RenderPass.Draw<GpuBufferSlice[]> resolve(Slice slice, int sectionUboIndex, int slot,

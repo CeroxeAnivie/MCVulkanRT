@@ -6,6 +6,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.network.chat.Component;
+import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
@@ -23,7 +24,16 @@ final class RenderSettingsCommand {
                 var option = literal(setting.key())
                         .executes(context -> show(context.getSource(), setting))
                         .then(literal("reset").executes(context -> save(context.getSource(), setting, null)));
-                if (setting.isToggle()) {
+                if (setting == RenderSettings.CHUNK_UPDATE_LATENCY) {
+                    for (var mode : ChunkUpdateLatency.values()) {
+                        option.then(literal(mode.key()).executes(context -> save(context.getSource(), setting, mode.id())));
+                    }
+                    root.then(literal("deferChunkUpdates")
+                            .executes(context -> show(context.getSource(), setting))
+                            .then(literal("on").executes(context -> save(context.getSource(), setting, ChunkUpdateLatency.DEFERRED.id())))
+                            .then(literal("off").executes(context -> save(context.getSource(), setting, ChunkUpdateLatency.VANILLA.id())))
+                            .then(literal("reset").executes(context -> save(context.getSource(), setting, null))));
+                } else if (setting.isToggle()) {
                     option.then(literal("on").executes(context -> save(context.getSource(), setting, 1)));
                     option.then(literal("off").executes(context -> save(context.getSource(), setting, 0)));
                 } else {

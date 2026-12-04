@@ -25,7 +25,7 @@ public final class AtlasFeature {
             int i=triangle*3,a=nativeIndices[i],b=nativeIndices[i+1],c=nativeIndices[i+2];
             var tile=lookup.find((source.uv()[a*2]+source.uv()[b*2]+source.uv()[c*2])/3,
                     (source.uv()[a*2+1]+source.uv()[b*2+1]+source.uv()[c*2+1])/3);
-            materials[triangle]=tile.materialId(material.doubleSided());used.add(tile);
+            materials[triangle]=tile.surfaceMaterial(material);used.add(tile);
             for(int k=0;k<3;k++){
                 int nativeVertex=nativeIndices[i+k];
                 int mapped=primary==null?-1:primary[nativeVertex]-1;
@@ -50,7 +50,7 @@ public final class AtlasFeature {
             System.arraycopy(source.positions(),from*3,p,vertex*3,3);
             if(light.length!=0)source.copyLight(from,light,vertex*2);
             if(normals.length!=0)source.copyNormal(from,normals,vertex*3);
-            colors[vertex]=source.colors()[from];
+            colors[vertex]=material.surface().mode()==MaterialAsset.BlendMode.OPAQUE?source.colors()[from]|0xff000000:source.colors()[from];
             uv[vertex*2]=(source.uv()[from*2]-tile.u0)/(tile.u1-tile.u0);
             uv[vertex*2+1]=(source.uv()[from*2+1]-tile.v0)/(tile.v1-tile.v0);
         }

@@ -16,8 +16,6 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
-    public static final int DEFAULT_RENDER_DISTANCE = 12;
-
     @Override
     public void onInitializeClient() {
         RenderSettings.load(FabricLoader.getInstance().getConfigDir().resolve("mcvulkanrt-render.properties"));
@@ -25,12 +23,10 @@ public final class MCVulkanRTClient implements ClientModInitializer {
         OpticalProfileReload.register();
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();
-        // Requested startup default; the player can still change it in video settings.
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             TerrainBridge.clientStarted();
-            client.options.renderDistance().set(DEFAULT_RENDER_DISTANCE);
-            LOG.info("Applied client defaults: renderDistance={}, liquidMediaEnabled={}",
-                    DEFAULT_RENDER_DISTANCE, LiquidMedia.enabled());
+            LOG.info("Client started: renderDistance={}, liquidMediaEnabled={}",
+                    client.options.renderDistance().get(), LiquidMedia.enabled());
         });
         ClientBlockLights.register();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> TerrainBridge.shutdown());

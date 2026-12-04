@@ -55,6 +55,16 @@ public final class TerrainGameTest implements FabricClientGameTest {
     }
 
     @Override public void runTest(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.visibleTextureAnimationsSmoke")) { VisibleTextureAnimationsGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.renderOptionsScreenSmoke")) { RenderOptionsScreenGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.terrainFogOcclusionSmoke") || Boolean.getBoolean("mcvulkanrt.blockFaceCullingSmoke")) {
+            TerrainDrawCullingGameTest.run(context);
+            return;
+        }
+        if (Boolean.getBoolean("mcvulkanrt.entityTranslucentSortingSmoke")) { EntityTranslucentSortingGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.terrainTranslucentSortingSmoke")) { TerrainTranslucentSortingGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.entityOcclusionSmoke")) { EntityOcclusionGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.chunkBuildSmoke")) { ChunkBuildGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.atmosphericFogTest")) { AtmosphericFogGameTest.run(context); return; }
         String startupRoute = System.getProperty("mcvulkanrt.startupRoute");
         if (startupRoute != null) { StartupWarmupGameTest.run(context, startupRoute); return; }

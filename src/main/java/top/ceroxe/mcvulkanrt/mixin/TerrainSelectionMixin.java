@@ -1,14 +1,21 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.chunk.*;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.material.FogType;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Util;
 import org.spongepowered.asm.mixin.Shadow;
@@ -20,6 +27,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackDraw;
 import top.ceroxe.mcvulkanrt.bridge.OpticalFallbackMesh;
+import top.ceroxe.mcvulkanrt.terrain.TerrainTranslucency;
 import top.ceroxe.mcvulkanrt.bridge.SectionDrawBindings;
 import top.ceroxe.mcvulkanrt.bridge.SectionDrawCommands;
 import top.ceroxe.mcvulkanrt.bridge.SectionDrawList;
@@ -37,6 +45,12 @@ import java.util.function.BiConsumer;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.bridge.WorldFeatureUpload;
 import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
+import top.ceroxe.mcvulkanrt.bridge.CompiledTerrain;
+import top.ceroxe.mcvulkanrt.RenderSettings;
+import top.ceroxe.mcvulkanrt.terrain.TerrainFogOcclusion;
+import top.ceroxe.mcvulkanrt.terrain.TerrainFaceRanges;
+import top.ceroxe.mcvulkanrt.bridge.CameraFrame;
+import top.ceroxe.mcvulkanrt.bridge.VisibleBlockAnimations;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.textures.GpuSampler;
@@ -55,6 +69,10 @@ abstract class TerrainSelectionMixin {
     @Unique private final SectionUniformBatch mcvulkanrt$sectionInputs = new SectionUniformBatch();
     @Unique private EnumMap<ChunkSectionLayer, Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>> mcvulkanrt$previousGroups;
     @Unique private ChunkSectionsToRender mcvulkanrt$preparedChunks;
+    @Unique private TerrainFogOcclusion mcvulkanrt$fogOcclusion;
+    @Unique private boolean mcvulkanrt$collectAnimationUsage;
+    @Unique private CameraFrame mcvulkanrt$faceCullingEye;
+    @Unique private final TerrainFaceRanges.Selection mcvulkanrt$faceRanges = new TerrainFaceRanges.Selection();
     @Unique private final Runnable mcvulkanrt$onWorldVerticesReady = this::mcvulkanrt$prepareChunksBeforeFrameGraph;
     @Shadow @Final private LevelRenderState levelRenderState;
     @Shadow private SectionRenderDispatcher sectionRenderDispatcher;
@@ -71,6 +89,13 @@ abstract class TerrainSelectionMixin {
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.begin(camera);
         top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta);
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.begin(camera);
+        // A saturated terrain fragment has the clear fog color. Keep silhouettes in front
+        // of a visible sky, and keep the terrain depth needed by the submerged composite.
+        boolean fogBackdrop = !sky || camera.fogType == FogType.POWDER_SNOW || camera.fogType == FogType.LAVA
+                || camera.entityRenderState.doesMobEffectBlockSky || levelRenderState.skyRenderState.skybox == DimensionType.Skybox.NONE;
+        mcvulkanrt$fogOcclusion = RenderSettings.FOG_OCCLUSION.enabled() && fogBackdrop
+                && FogRendererAccess.mcvulkanrt$fogEnabled() && !LiquidMedia.submerged()
+                ? TerrainFogOcclusion.create(camera.pos, camera.fogData) : null;
     }
 
     @WrapOperation(method = "render", at = @At(value = "INVOKE", target =
@@ -101,21 +126,40 @@ abstract class TerrainSelectionMixin {
     @Inject(method="render",at=@At("RETURN"))
     private void endWorld(CallbackInfo ci){
         try{LiquidMedia.composite();}finally{LiquidMedia.endFrame();OpticalFallbackDraw.end();}
+        mcvulkanrt$fogOcclusion = null;
+        mcvulkanrt$faceCullingEye = null;
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end();
         TerrainBridge.endWorld();
     }
 
+    @ModifyExpressionValue(method = "scheduleResort", at = @At(value = "INVOKE", target =
+            "Lnet/minecraft/client/renderer/chunk/SectionMesh;isDifferentPointOfView(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;)Z"))
+    private boolean scheduleCameraResort(boolean different, @Local(argsOnly = true) SectionRenderDispatcher.RenderSection section,
+            @Local(argsOnly = true) Vec3 eye) {
+        if (different || !(section.getSectionMesh() instanceof CompiledSectionMesh mesh)) return different;
+        var geometry = TerrainTranslucency.of(mesh.getTransparencyState());
+        if (geometry == null) return false;
+        var origin = section.getRenderOrigin();
+        return geometry.needsUpload(TerrainTranslucency.Camera.at(eye, origin.getX(), origin.getY(), origin.getZ()));
+    }
+
     @Inject(method = "prepareChunkRenders", at = @At("HEAD"))
     private void begin(Matrix4fc view, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+        mcvulkanrt$collectAnimationUsage = VisibleBlockAnimations.enabled();
+        mcvulkanrt$faceCullingEye = RenderSettings.BLOCK_FACE_CULLING.enabled()
+                && !(SharedConstants.DEBUG_HOTKEYS && Minecraft.getInstance().wireframe) ? TerrainBridge.cameraFrame() : null;
         mcvulkanrt$sectionInputs.begin(view);
         TerrainBridge.beginSelection();
-        OpticalFallbackDraw.begin(view);
+        OpticalFallbackDraw.begin(view, levelRenderState.cameraRenderState.pos);
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.terrainView(view);
     }
 
     @Redirect(method = "prepareChunkRenders", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;getSectionMesh()Lnet/minecraft/client/renderer/chunk/SectionMesh;"))
     private SectionMesh select(SectionRenderDispatcher.RenderSection section) {
         var mesh = section.getSectionMesh();
+        if (mcvulkanrt$collectAnimationUsage && mesh.hasRenderableLayers()) {
+            VisibleBlockAnimations.mark(mesh instanceof VisibleBlockAnimations.Mesh usage ? usage.mcvulkanrt$animationUsage() : null);
+        }
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.select(section,mesh);
         if (mesh instanceof OpticalFallbackMesh.Owner owner) {
             var fallback = owner.mcvulkanrt$opticalFallback();
@@ -184,6 +228,7 @@ abstract class TerrainSelectionMixin {
             require = 1, allow = 1)
     private GpuBufferSlice[] mcvulkanrt$writeSections(DynamicUniforms uniforms, ChunkSectionInfo[] ignored) {
         // Vanilla has finished admissions and released the section dispatcher lock here.
+        VisibleBlockAnimations.flush();
         // The native worker can start while the raster path uploads uniforms and seals draw lists.
         TerrainBridge.endSelection();
         var storage = ((SectionUniformBatch.Access) (Object) uniforms).mcvulkanrt$chunkSections();
@@ -206,15 +251,29 @@ abstract class TerrainSelectionMixin {
     @WrapOperation(method = "prepareChunkRenders", at = @At(value = "INVOKE", target =
             "Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher;getRenderSectionSlice(Lnet/minecraft/client/renderer/chunk/SectionMesh;Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSectionBufferSlice;"))
     private SectionRenderDispatcher.RenderSectionBufferSlice drawBinding(SectionRenderDispatcher dispatcher,
-            SectionMesh mesh, ChunkSectionLayer layer, Operation<SectionRenderDispatcher.RenderSectionBufferSlice> lookup) {
+            SectionMesh mesh, ChunkSectionLayer layer, Operation<SectionRenderDispatcher.RenderSectionBufferSlice> lookup,
+            @Local SectionRenderDispatcher.RenderSection section, @Local SectionMesh.SectionDraw draw,
+            @Local BlockPos origin, @Local long now) {
+        SectionRenderDispatcher.RenderSectionBufferSlice binding = null;
         if (mesh instanceof SectionDrawBindings.Owner owner) {
             SectionDrawBindings bindings = owner.mcvulkanrt$drawBindings();
             if (bindings == null) return null;
             if (bindings.belongsTo(((SectionDrawBindings.Dispatcher) (Object) dispatcher).mcvulkanrt$stagingBuffer())) {
-                return bindings.draw(layer.ordinal());
+                binding = bindings.draw(layer.ordinal());
+                if (binding == null) return null;
             }
         }
-        return lookup.call(dispatcher, mesh, layer);
+        if (binding == null) binding = lookup.call(dispatcher, mesh, layer);
+        if (mcvulkanrt$fogOcclusion != null && binding != null && draw != null && !draw.hasCustomIndexBuffer()
+                && (layer == ChunkSectionLayer.SOLID || layer == ChunkSectionLayer.CUTOUT)
+                && mesh instanceof CompiledTerrain terrain && terrain.mcvulkanrt$complete()) {
+            var geometry = terrain.mcvulkanrt$mesh(layer);
+            if (geometry != null && mcvulkanrt$fogOcclusion.covers(origin, geometry)) {
+                TerrainBridge.admitted(mesh, layer, draw, origin, section.getVisibility(now));
+                return null;
+            }
+        }
+        return binding;
     }
     // MC 26.2's constructor lambda captures only finalUboIndex. Resolve it against the
     // uniform array supplied at execution, even if this command survives several frames.
@@ -227,6 +286,30 @@ abstract class TerrainSelectionMixin {
         if (mcvulkanrt$commands == null) mcvulkanrt$commands = new SectionDrawCommands();
         return mcvulkanrt$commands.resolve((SectionDrawCommands.Slice) (Object) slice, uboIndex, slot,
                 vertices, indices, indexType, first, count, base);
+    }
+
+    @WrapOperation(method = "prepareChunkRenders", at = @At(value = "INVOKE", ordinal = 1, target =
+            "Ljava/util/List;add(Ljava/lang/Object;)Z"), require = 1, allow = 1)
+    private boolean appendVisibleFaces(List<RenderPass.Draw<GpuBufferSlice[]>> draws, Object original, Operation<Boolean> append,
+            @Local SectionMesh mesh, @Local ChunkSectionLayer layer, @Local BlockPos origin,
+            @Local SectionRenderDispatcher.RenderSectionBufferSlice binding) {
+        var eye = mcvulkanrt$faceCullingEye;
+        if (eye != null && (layer.pipeline() == RenderPipelines.SOLID_TERRAIN || layer.pipeline() == RenderPipelines.CUTOUT_TERRAIN)
+                && mesh instanceof CompiledTerrain terrain && terrain.mcvulkanrt$complete()) {
+            @SuppressWarnings("unchecked") var draw = (RenderPass.Draw<GpuBufferSlice[]>) original;
+            var geometry = terrain.mcvulkanrt$mesh(layer);
+            if (draw.indexBuffer() == null && geometry != null && geometry.indexCount() == draw.indexCount()) {
+                var ranges = geometry.faceRanges();
+                var selected = mcvulkanrt$faceRanges;
+                if (ranges != null && ranges.select(eye.x() - origin.getX(), eye.y() - origin.getY(), eye.z() - origin.getZ(), selected)) {
+                    var cache = (SectionDrawCommands.Slice) (Object) binding;
+                    if (selected.firstCount > 0) append.call(draws, cache.mcvulkanrt$faceDraw(draw, 0, selected.first, selected.firstCount));
+                    if (selected.secondCount > 0) append.call(draws, cache.mcvulkanrt$faceDraw(draw, 1, selected.second, selected.secondCount));
+                    return selected.firstCount > 0 || selected.secondCount > 0;
+                }
+            }
+        }
+        return append.call(draws, original);
     }
     @Inject(method="prepareChunkRenders",at=@At(value="INVOKE",target="Lnet/minecraft/client/renderer/chunk/ChunkSectionLayer;pipeline()Lcom/mojang/blaze3d/pipeline/RenderPipeline;"))
     private void admitted(Matrix4fc view,CallbackInfoReturnable<ChunkSectionsToRender> cir,

@@ -27,6 +27,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     public static int shadowWidth(){return shadowWidth;}
     public static int shadowHeight(){return shadowHeight;}
     private final AtlasReader atlas=new AtlasReader();
+    @Override public void atlasesReady() {
+        atlas.prepareAtlases(net.minecraft.client.Minecraft.getInstance());
+    }
     private final FeatureScene features=new FeatureScene();
     private final ShadowPresenter presenter=new ShadowPresenter();
     private java.util.concurrent.CompletionStage<Void> nativeRetirement = java.util.concurrent.CompletableFuture.completedStage(null);
@@ -173,6 +176,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(terrain.sections().isEmpty()&&terrain.optics().resident().isEmpty()&&scene.size()==0
                 &&scene.parkedCount()==0&&!optics.hasLeaves()){RenderStatus.waiting("等待地形网格");return;}
         worldResourcesUsed = true;
+        atlas.ensureAtlases(net.minecraft.client.Minecraft.getInstance());
         if(!features.poll(FeatureGeometry.snapshot(),camera,atlas,terrain))
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count("entity.incompleteCapture",1);
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}

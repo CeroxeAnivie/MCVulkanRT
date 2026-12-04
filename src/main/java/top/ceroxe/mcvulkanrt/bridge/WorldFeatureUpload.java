@@ -8,5 +8,6 @@ public interface WorldFeatureUpload {
 
     interface Vertices {
         void mcvulkanrt$finishVertices();
+        void mcvulkanrt$sortWorldTranslucency(boolean enabled);
     }
 }

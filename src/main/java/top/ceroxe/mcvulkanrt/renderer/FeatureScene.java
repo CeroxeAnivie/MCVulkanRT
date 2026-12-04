@@ -274,11 +274,12 @@ final class FeatureScene {
         var image=cached==null?null:cached.usable();
         if(image==null||!image.ready)throw new IllegalStateException("Incomplete caster image");
         if(material.image==image)return false;
-        var builder=MaterialAsset.builder(material.id).doubleSided(source.doubleSided())
-                .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f).roughness(SurfaceRoughness.fallback(source.texture()));
+        var builder=source.surface().apply(MaterialAsset.builder(material.id)).doubleSided(source.doubleSided())
+                .roughness(SurfaceRoughness.fallback(source.texture()));
         if(image.rgba!=null){
-            transaction.upsert(TextureAsset.builder(material.id,image.width,image.height).pixelsRgba8(image.rgba)
-                    .colorSpace(TextureAsset.ColorSpace.LINEAR).filter(TextureAsset.Filter.NEAREST).build());
+            var pixels=source.surface().mode()==MaterialAsset.BlendMode.OPAQUE?PipelineSurface.opaquePixels(image.rgba):image.rgba;
+            transaction.upsert(TextureAsset.builder(material.id,image.width,image.height).pixelsRgba8(pixels)
+                    .colorSpace(TextureAsset.ColorSpace.SRGB).filter(TextureAsset.Filter.NEAREST).build());
             builder.baseColorTextureId(material.id);
         }
         transaction.upsert(builder.build());material.image=image;return true;

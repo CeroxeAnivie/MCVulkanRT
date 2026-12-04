@@ -264,6 +264,16 @@ public final class FeatureVertices {
     public MeshAsset asset(long id, long material) {
         return asset(id,uniformMaterials(indexCount()/3,material));
     }
+    public MeshAsset asset(long id,long material,PipelineSurface surface){
+        int[] export=colors;
+        if(surface.mode()==top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.OPAQUE){
+            for(int i=0;i<colors.length;i++)if((colors[i]>>>24)!=255){
+                if(export==colors)export=colors.clone();
+                export[i]|=0xff000000;
+            }
+        }
+        return asset(id,uniformMaterials(indexCount()/3,material),export);
+    }
     static long[] uniformMaterials(int triangles,long material){
         int hash=31*Long.hashCode(material)+triangles;
         int slot=(hash^(hash>>>16))&(UNIFORM_MATERIALS.length()-1);
@@ -279,8 +289,11 @@ public final class FeatureVertices {
     }
     // Internal geometry producers own these arrays; all accessors are read-only by convention.
     MeshAsset asset(long id,long[] materials) {
+        return asset(id,materials,colors);
+    }
+    private MeshAsset asset(long id,long[] materials,int[] exportColors){
         return MeshAsset.adoptImmutableArrays(id,positions,packedNormals==null?normals:packedNormals.immutableMeshValues(),
-                uv,packedLight==null?light:packedLight.immutableMeshValues(),colors,immutableMeshIndices(),materials);
+                uv,packedLight==null?light:packedLight.immutableMeshValues(),exportColors,immutableMeshIndices(),materials);
     }
     private int[] immutableMeshIndices(){
         if(!generatedQuadWinding || generatedIndexCount/6>MAX_CACHED_QUADS)return indices();

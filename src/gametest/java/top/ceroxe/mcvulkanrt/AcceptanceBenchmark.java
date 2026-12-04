@@ -41,7 +41,7 @@ final class AcceptanceBenchmark {
     private static final boolean FAST_FLIGHT = Boolean.getBoolean("mcvulkanrt.fastFlight");
     private static final boolean NORMAL_TERRAIN = VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.normalTerrain");
     private static final boolean CREATIVE_MODE = VISIBLE_ACCEPTANCE || Boolean.getBoolean("mcvulkanrt.creativeBenchmark");
-    private static final int RENDER_DISTANCE = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",MCVulkanRTClient.DEFAULT_RENDER_DISTANCE);
+    private static final int RENDER_DISTANCE = Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12);
     private static final boolean SURVIVAL_ROUTE = !VISIBLE_ACCEPTANCE && !FAST_FLIGHT && Boolean.getBoolean("mcvulkanrt.inputContract");
     private static final int MOTION_TICKS = Integer.getInteger("mcvulkanrt.benchmarkTicks",VISIBLE_MOTION ? 1200 : 300);
     private static volatile boolean motionRunning;

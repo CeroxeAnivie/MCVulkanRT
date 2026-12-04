@@ -32,4 +32,8 @@ abstract class StagedFeatureCaptureMixin {
         RigidFeatureCapture.flushed(mcvulkanrt$flushing);
         top.ceroxe.mcvulkanrt.lighting.EquipmentLightCapture.flushed(mcvulkanrt$flushing);mcvulkanrt$flushing=null;
     }
+
+    @Inject(method = "upload", at = @At(value = "INVOKE", shift = At.Shift.AFTER, target =
+            "Lnet/minecraft/client/renderer/StagedVertexBuffer;finishLastVertexBuilder()V"))
+    private void uploadSampledAnimations(CallbackInfo ci) { VisibleBlockAnimations.flush(); }
 }

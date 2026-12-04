@@ -12,6 +12,8 @@ class SectionDrawCommandsTest {
         RenderPass.Draw<GpuBufferSlice[]> last;
         public RenderPass.Draw<GpuBufferSlice[]> mcvulkanrt$lastDraw() { return last; }
         public void mcvulkanrt$lastDraw(RenderPass.Draw<GpuBufferSlice[]> draw) { last = draw; }
+        public RenderPass.Draw<GpuBufferSlice[]> mcvulkanrt$faceDraw(RenderPass.Draw<GpuBufferSlice[]> draw,
+                int range, int firstQuad, int quads) { throw new UnsupportedOperationException(); }
     }
 
     private static final class Buffer extends GpuBuffer {

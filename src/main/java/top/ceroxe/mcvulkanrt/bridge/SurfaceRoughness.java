@@ -14,12 +14,11 @@ public final class SurfaceRoughness {
     private SurfaceRoughness() {}
 
     public static float fallback(Identifier texture) {
-        if (texture == null) return UNSPECIFIED;
+        if (texture == null || !texture.getNamespace().equals("minecraft")) return UNSPECIFIED;
         String path = texture.getPath();
         if (!path.startsWith("textures/block/") || !path.endsWith(".png")) return UNSPECIFIED;
         String name = path.substring(path.lastIndexOf('/') + 1, path.length() - 4);
         // Dry substrate defaults for sprites without a resource-pack material map.
-        // Resolve once per atlas sprite, including variants and modded textures.
         if (name.contains("glass") || name.equals("ice") || name.endsWith("_ice")) return .18f;
         if (name.equals("iron_block") || name.equals("gold_block") || name.equals("netherite_block")) return .30f;
         if (name.contains("glazed_terracotta") || name.startsWith("polished_")

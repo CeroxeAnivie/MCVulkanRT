@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
+import top.ceroxe.mcvulkanrt.bridge.VisibleBlockAnimations;
 
 /** Do not pair newly packed sprites with compiled geometry from the previous atlas. */
 @Mixin(TextureAtlas.class)
@@ -15,6 +16,7 @@ abstract class TextureAtlasReloadMixin {
     private void invalidateOldAtlas(CallbackInfo ci) {
         var atlas = (TextureAtlas)(Object)this;
         if (!BlockAtlas.TEXTURE_LOCATION.equals(atlas.location())) return;
+        VisibleBlockAnimations.atlas(null);
         BlockAtlas.beginUpload();
         TerrainBridge.beginResourceReload();
     }
@@ -23,6 +25,10 @@ abstract class TextureAtlasReloadMixin {
     @Inject(method = "upload", at = @At("RETURN"), order = 1100)
     private void publishBlockSpriteFinder(CallbackInfo ci) {
         var atlas = (TextureAtlas)(Object)this;
-        if (BlockAtlas.TEXTURE_LOCATION.equals(atlas.location())) BlockAtlas.finishUpload(atlas);
+        if (BlockAtlas.TEXTURE_LOCATION.equals(atlas.location())) {
+            BlockAtlas.finishUpload(atlas);
+            top.ceroxe.mcvulkanrt.bridge.PipelineSurface.reload();
+            VisibleBlockAnimations.atlas(atlas);
+        }
     }
 }

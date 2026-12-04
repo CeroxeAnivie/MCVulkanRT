@@ -12,7 +12,9 @@ import top.ceroxe.mcvulkanrt.bridge.*;
 
 @Mixin(CompiledSectionMesh.class)
 abstract class CompiledTerrainMixin implements CompiledTerrain, LiquidMesh.Owner, OpticalFallbackMesh.Owner,
-        SectionDrawBindings.Owner {
+        SectionDrawBindings.Owner, VisibleBlockAnimations.Mesh {
+    @Unique private VisibleBlockAnimations.Usage mcvulkanrt$animationUsage;
+    @Override public VisibleBlockAnimations.Usage mcvulkanrt$animationUsage() { return mcvulkanrt$animationUsage; }
     @Unique private SectionDrawBindings mcvulkanrt$drawBindings;
     @Override public SectionDrawBindings mcvulkanrt$drawBindings() { return mcvulkanrt$drawBindings; }
     @Override public void mcvulkanrt$drawBindings(SectionDrawBindings bindings) { mcvulkanrt$drawBindings = bindings; }
@@ -27,6 +29,7 @@ abstract class CompiledTerrainMixin implements CompiledTerrain, LiquidMesh.Owner
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void capture(TranslucencyPointOfView view, SectionCompiler.Results results, CallbackInfo ci) {
+        mcvulkanrt$animationUsage = VisibleBlockAnimations.capture(results.renderedLayers.values());
         mcvulkanrt$liquid=((LiquidMesh.Owner)(Object)results).mcvulkanrt$liquid();
         mcvulkanrt$opticalFallback=((OpticalFallbackMesh.Owner)(Object)results).mcvulkanrt$opticalFallback();
         var snapshot=(Object)results instanceof TerrainCompileSnapshot prepared

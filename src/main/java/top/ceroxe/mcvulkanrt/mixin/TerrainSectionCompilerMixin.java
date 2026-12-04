@@ -36,6 +36,8 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainSectionSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
+import top.ceroxe.mcvulkanrt.terrain.TerrainFaceSplit;
+import top.ceroxe.mcvulkanrt.terrain.TerrainTranslucency;
 
 /** Vanilla and Fabric both obtain terrain writers here, before emitting vertices. */
 @Mixin(SectionCompiler.class)
@@ -109,8 +111,11 @@ abstract class TerrainSectionCompilerMixin {
             SectionBufferBuilderPack builders, CallbackInfoReturnable<SectionCompiler.Results> result,
             @Share("opticalCapture") LocalRef<OpticalMediumGeometry.Capture> captureRef){
         var raster = region instanceof OpticalRasterRegion view ? view : null;
-        if (raster != null && raster.isFallback()) return;
         var compiled = result.getReturnValue();
+        if (raster != null && raster.isFallback()) {
+            mcvulkanrt$splitRasterFaces(compiled, sorting, builders);
+            return;
+        }
         ((top.ceroxe.mcvulkanrt.bridge.LiquidMesh.Owner)(Object)compiled).mcvulkanrt$liquid(top.ceroxe.mcvulkanrt.bridge.LiquidBoundaryCapture.finish());
         var capture = captureRef.get();
         var original = raster == null ? region : raster.original();
@@ -127,6 +132,7 @@ abstract class TerrainSectionCompilerMixin {
             }
         }
         ((TerrainCompileSnapshot)(Object)compiled).mcvulkanrt$prepareTerrain(media);
+        mcvulkanrt$splitRasterFaces(compiled, sorting, builders);
         if (raster != null && raster.omittedModels()) {
             var fallback = ((SectionCompiler)(Object)this).compile(section, raster.fallback(), sorting, builders);
             try {
@@ -135,6 +141,21 @@ abstract class TerrainSectionCompilerMixin {
                 fallback.release();
             }
         }
+    }
+
+    @Unique
+    private static void mcvulkanrt$splitRasterFaces(SectionCompiler.Results compiled, VertexSorting sorting,
+            SectionBufferBuilderPack builders) {
+        var layer = ChunkSectionLayer.TRANSLUCENT;
+        var mesh = compiled.renderedLayers.get(layer);
+        if (mesh == null || compiled.transparencyState == null || !(sorting instanceof TerrainTranslucency.Camera camera)) return;
+
+        // The RT snapshot has already captured the unsplit geometry and its material flags.
+        var raster = TerrainFaceSplit.expand(mesh, compiled.transparencyState, builders.buffer(layer), camera);
+        if (raster == null) return;
+        compiled.renderedLayers.put(layer, raster.mesh());
+        compiled.transparencyState = raster.sorting();
+        mesh.close();
     }
 
     @Inject(method = "getOrBeginLayer", at = @At("RETURN"))

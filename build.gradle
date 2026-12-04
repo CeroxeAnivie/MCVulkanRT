@@ -117,7 +117,9 @@ loom.runs.configureEach {
         }
         for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
                       'torchSupportCheck', 'stainedGlassTorchTest', 'opticalCausticTest',
-                      'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest']) {
+                      'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest',
+                      'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
+                      'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
@@ -213,10 +215,14 @@ processResources {
     }
     exclude 'assets/mcvulkanrt/shaders/core/**'
     from(compileShaders)
+    from('LICENSE') { into 'META-INF' }
 }
 tasks.named('jar', Jar) {
     includeEmptyDirs = false
     from(packagedRtxpt) { into 'META-INF/jars' }
+}
+tasks.named('sourcesJar', Jar) {
+    from('LICENSE') { into 'META-INF' }
 }
 tasks.named('processGametestResources') {
     exclude 'assets/mcvulkanrt/shaders/core/**'
