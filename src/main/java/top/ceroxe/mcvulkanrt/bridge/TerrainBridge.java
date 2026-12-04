@@ -46,6 +46,7 @@ public final class TerrainBridge {
     private static boolean underwaterExterior;
 
     public interface Sink extends AutoCloseable {
+        default void atlasesReady() {}
         default boolean requiresDiffuseMaterial(TerrainFrame frame) { return false; }
         default void warmup(int framebufferWidth,int framebufferHeight) {}
         default boolean reportWarmup() { return false; }
@@ -64,6 +65,9 @@ public final class TerrainBridge {
         catch(RuntimeException|LinkageError failure){stopFailedSink("display-commit",failure);return false;}
     }
     public static void install(Sink value) { close(); sink = value; }
+    public static void atlasesReady() {
+        if(sink!=null)sink.atlasesReady();
+    }
     public static void projection(Matrix4fc value) { finalProjection = new Matrix4f(value); projectionSequence++; }
     public static void lighting(LevelRenderState state) {
         var sky = state.skyRenderState;

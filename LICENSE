@@ -1,0 +1,66 @@
+MCVulkanRT Minecraft Client License 1.0
+SPDX-License-Identifier: LicenseRef-MCVulkanRT-MC-1.0
+Copyright (c) 2026 Ceroxe. All rights reserved.
+
+1. Covered Material
+
+This license applies to the original Minecraft/Fabric client code, shaders,
+assets, documentation, tests, and client-side build tooling in MCVulkanRT,
+including their compiled or packaged forms, to the extent owned or controlled
+by the licensor. It applies to versions distributed with this license notice.
+It does not replace separate terms for RTRendererAPI, renderer-rtxpt, native
+components, Minecraft, Fabric, NVIDIA Streamline, or any other separately
+licensed material, even when those components are shipped in the same JAR.
+It does not revoke permissions previously granted under a different license.
+
+2. Limited Permission
+
+Subject to this license, you may inspect the Covered Material, install and run
+an official release for ordinary Minecraft gameplay, and copy, build, and
+modify the Covered Material privately for non-competitive personal use within
+your own devices. You may send your own changes to the licensor. You may link
+to the licensor's official downloads and list them in a modpack manifest that
+fetches the artifact from an official distribution channel. These permissions
+do not include hosting or embedding a copy in the modpack. Preserve all
+copyright, license, and attribution notices in permitted copies.
+
+3. Competitive Use Is Not Licensed
+
+A Competitive Offering is any product, mod, service, or component intended
+or reasonably capable of being marketed, supplied, or deployed as a practical
+substitute for any material function of the Covered Material, including
+Minecraft terrain rendering, client rendering optimization, or ray-traced
+client rendering. This applies whether the offering is free, paid, internal,
+public, distributed separately, bundled, or supplied as a service. An add-on
+that only interoperates with the client without replacing a material function
+is not a Competitive Offering solely by reason of that interoperability.
+
+You may not, directly or through another person, use the Covered Material to
+design, develop, implement, test, benchmark for development, train or fine-tune
+a model for, operate, distribute, support, or improve a Competitive Offering.
+You may not copy, port, translate, adapt, extract, or incorporate any Covered
+Material into a Competitive Offering, including through generated code,
+intermediaries, or a separately named compatibility layer. This section does
+not restrict genuinely independent work that does not make use of the Covered
+Material, or rights that applicable law does not allow this license to limit.
+
+4. No Redistribution or Other Grants
+
+Other than the limited permissions above, you may not publish, redistribute,
+mirror, sell, sublicense, or make the Covered Material or modified versions
+available to others, including source, binaries, assets, and extracted parts,
+without prior written permission from the licensor. No trademark license or
+separate patent license is granted. All rights not expressly granted are
+reserved. Mandatory rights under applicable law remain unaffected.
+
+5. Termination and Disclaimer
+
+The permissions granted here terminate automatically upon breach. To the
+extent permitted by law, upon termination you must stop using the Covered
+Material and delete copies in your control. Sections 3 through 5 survive
+termination to the extent applicable.
+
+THE COVERED MATERIAL IS PROVIDED "AS IS", WITHOUT WARRANTIES OR CONDITIONS
+OF ANY KIND, EXPRESS OR IMPLIED. TO THE EXTENT PERMITTED BY LAW, THE LICENSOR
+IS NOT LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE
+COVERED MATERIAL OR ITS USE.

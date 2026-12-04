@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Properties;
+import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
 
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
@@ -13,6 +14,14 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 /** User overrides are published together after the config file is saved. */
 public enum RenderSettings {
     RT("rt", "disabled"),
+    CHUNK_BUILD_THREADS("chunkBuildThreads", "chunkBuildThreads", 0, 64, 0),
+    CHUNK_UPDATE_LATENCY("chunkUpdateLatency", "chunkUpdateLatency", 0, 3, 0),
+    ENTITY_OCCLUSION("entityOcclusion", "entityOcclusion", 0, 1, 0, true),
+    ENTITY_TRANSLUCENT_SORTING("entityTranslucentSorting", "entityTranslucentSorting", 0, 1, 0, true),
+    TERRAIN_TRANSLUCENT_SORTING("terrainTranslucentSorting", "terrainTranslucentSorting", 0, 1, 0, true),
+    FOG_OCCLUSION("fogOcclusion", "fogOcclusion", 0, 1, 0, true),
+    BLOCK_FACE_CULLING("blockFaceCulling", "blockFaceCulling", 0, 1, 0, true),
+    VISIBLE_TEXTURE_ANIMATIONS("visibleTextureAnimations", "visibleTextureAnimations", 0, 1, 0, true),
     LOCAL_LIGHTS("localLights", "localLightsDisabled"),
     DYNAMIC_LIGHTS("dynamicLights", "dynamicLightsDisabled"),
     ENTITY_GEOMETRY("entityGeometry", "featureGeometryDisabled"),
@@ -61,7 +70,14 @@ public enum RenderSettings {
     int min() { return min; }
     int max() { return max; }
     boolean isToggle() { return min == 0 && max == 1; }
-    String display() { return isToggle() ? (enabled() ? "on" : "off") : Integer.toString(value()); }
+    String display() {
+        if (this == CHUNK_UPDATE_LATENCY) return chunkUpdateLatency().key();
+        return isToggle() ? (enabled() ? "on" : "off") : Integer.toString(value());
+    }
+
+    public static ChunkUpdateLatency chunkUpdateLatency() {
+        return ChunkUpdateLatency.fromId(CHUNK_UPDATE_LATENCY.value());
+    }
 
     public boolean enabled() { return value() != 0; }
     public static long revision() { return revision; }
@@ -69,8 +85,10 @@ public enum RenderSettings {
     public int value() {
         Integer override = overrides.get(this);
         if (override != null) return override;
+        if (this == CHUNK_UPDATE_LATENCY && System.getProperty(property) == null
+                && Boolean.getBoolean("mcvulkanrt.deferChunkUpdates")) return ChunkUpdateLatency.DEFERRED.id();
         if (isToggle()) {
-            if (propertyEnables) return Boolean.parseBoolean(System.getProperty(property, "true")) ? 1 : 0;
+            if (propertyEnables) return Boolean.parseBoolean(System.getProperty(property, Boolean.toString(defaultValue != 0))) ? 1 : 0;
             return Boolean.getBoolean(property) ? 0 : defaultValue;
         }
         return Math.clamp(Integer.getInteger(property, defaultValue), min, max);
@@ -85,6 +103,7 @@ public enum RenderSettings {
                 properties.load(reader);
                 for (var setting : values()) {
                     String raw = properties.getProperty(setting.key);
+                    if (raw == null && setting == CHUNK_UPDATE_LATENCY) raw = properties.getProperty("deferChunkUpdates");
                     if (raw == null) continue;
                     try {
                         int value = Integer.parseInt(raw);

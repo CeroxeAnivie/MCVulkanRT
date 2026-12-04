@@ -26,7 +26,7 @@ HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显
 .\gradlew.bat --no-daemon build
 ```
 
-模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.5.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
+模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.6.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
 
 ```powershell
 .\gradlew.bat test
@@ -40,3 +40,8 @@ GPU 验收和性能采样使用独立准备与启动流程，见[验收套件说
 - [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定折射率和吸收系数。
 - [开发调试开关](docs/developer-debugging.md)：逐项关闭默认效果，定位兼容和渲染问题。
 - [验收套件](docs/acceptance-suites.md)：准备游戏实例、运行 GPU 验收和采集性能数据。
+- [Sodium + Iris 完整单装替代](docs/sodium-parity.md)，含 Sodium 0.9.1 首个验收里程碑、RT 关闭与接管时的功能要求，以及 Iris 光影包组合验收。
+
+## 许可
+
+自有 Minecraft/Fabric 客户端按 [MCVulkanRT Minecraft Client License 1.0](LICENSE) 提供，许可正文也随发布 JAR 附带。允许正常玩游戏和非竞品用途的个人本地修改，不允许用本项目材料开发竞品或擅自分发。整合包可引用官方发布渠道。RTRendererAPI、RTXPT、原生组件和第三方文件仍按各自的授权处理。

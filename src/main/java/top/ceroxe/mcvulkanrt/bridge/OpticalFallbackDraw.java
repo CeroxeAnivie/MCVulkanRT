@@ -14,6 +14,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.DynamicUniforms.ChunkSectionInfo;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
 
 /** Render-thread selection of the current frame's original resource-pack models. */
@@ -27,18 +28,21 @@ public final class OpticalFallbackDraw {
     private record Section(OpticalFallbackMesh mesh, int x, int y, int z, float visibility) {}
     private record Staged(int section, OpticalFallbackMesh.Draw source, GpuBufferSlice vertices, GpuBufferSlice indices) {}
     private static Matrix4fc terrainView;
+    private static Vec3 camera;
 
     private OpticalFallbackDraw() {}
 
-    public static void begin(Matrix4fc view) {
+    public static void begin(Matrix4fc view, Vec3 cameraPosition) {
         end();
         terrainView = view;
+        camera = cameraPosition;
     }
 
     public static void end() {
         selected.clear();
         available = drawn = 0;
         terrainView = null;
+        camera = null;
         atlas = null;
         sampler = null;
     }
@@ -75,23 +79,31 @@ public final class OpticalFallbackDraw {
         // Lazy transient upload: healthy optical frames never allocate fallback GPU storage.
         var layers = group.layers();
         var batches = new ArrayList<ArrayList<Staged>>(layers.length);
+        boolean updateAnimations = VisibleBlockAnimations.enabled();
         int maxSequential = 0;
         for (var layer : layers) {
             var batch = new ArrayList<Staged>();
             batches.add(batch);
             for (int index = 0; index < info.length; index++) {
                 int section = bit == TRANSLUCENT ? info.length - 1 - index : index;
-                var source = selected.get(section).mesh.layer(layer);
+                var selectedSection = selected.get(section);
+                var source = selectedSection.mesh.layer(layer);
                 if (source == null) continue;
+                if (updateAnimations) VisibleBlockAnimations.mark(source.animations());
                 var vertices = encoder.transientMemory().allocateGpuMapped(source.vertices().length, 4, GpuBuffer.USAGE_VERTEX);
                 var vertexSlice = vertices.slice();
                 try (vertices) { vertices.data().put(source.vertices()); }
                 GpuBufferSlice indexSlice = null;
-                if (source.indices() == null) maxSequential = Math.max(maxSequential, source.count());
+                int indexBytes = source.indexBytes();
+                if (indexBytes == 0) maxSequential = Math.max(maxSequential, source.count());
                 else {
-                    var indices = encoder.transientMemory().allocateGpuMapped(source.indices().length, 4, GpuBuffer.USAGE_INDEX);
+                    var indices = encoder.transientMemory().allocateGpuMapped(indexBytes, 4, GpuBuffer.USAGE_INDEX);
                     indexSlice = indices.slice();
-                    try (indices) { indices.data().put(source.indices()); }
+                    // This mesh is separate from the chunk index buffer that Minecraft re-sorts on camera movement.
+                    try (indices) {
+                        source.writeIndices(indices.data(), (float)(camera.x - selectedSection.x),
+                                (float)(camera.y - selectedSection.y), (float)(camera.z - selectedSection.z));
+                    }
                 }
                 batch.add(new Staged(section, source, vertexSlice, indexSlice));
             }
@@ -99,6 +111,7 @@ public final class OpticalFallbackDraw {
         var sequential = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
         var defaultIndices = maxSequential == 0 ? null : sequential.getBuffer(maxSequential);
         var defaultType = maxSequential == 0 ? null : sequential.type();
+        if (updateAnimations) VisibleBlockAnimations.flush();
         try (var pass = encoder.createRenderPass(() -> "Optical model fallback", target.getColorTextureView(),
                 Optional.empty(), target.getDepthTextureView(), OptionalDouble.empty())) {
             RenderSystem.bindDefaultUniforms(pass);

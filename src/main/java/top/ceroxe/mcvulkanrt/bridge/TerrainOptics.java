@@ -22,7 +22,7 @@ public final class TerrainOptics {
     }
 
     public static boolean isOpaqueFluidSprite(Identifier sprite) {
-        if(sprite==null)return false;
+        if(sprite==null || !sprite.getNamespace().equals("minecraft"))return false;
         String path=sprite.getPath();
         return path.equals("lava_still")||path.equals("lava_flow")
                 ||path.endsWith("/lava_still")||path.endsWith("/lava_flow");
@@ -34,7 +34,7 @@ public final class TerrainOptics {
     }
 
     static boolean isGlassSprite(Identifier sprite){
-        if(sprite==null)return false;
+        if(sprite==null || !sprite.getNamespace().equals("minecraft"))return false;
         String path=sprite.getPath();
         String name=path.substring(path.lastIndexOf('/')+1);
         return name.equals("glass")||name.equals("glass_pane_top")||name.endsWith("_stained_glass")

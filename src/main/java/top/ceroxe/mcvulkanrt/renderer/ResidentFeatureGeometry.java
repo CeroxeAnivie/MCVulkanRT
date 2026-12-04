@@ -125,7 +125,7 @@ final class ResidentFeatureGeometry {
         boolean changed=!removals.isEmpty()||!uploads.isEmpty();
         for(long id:removals)transaction.removeMesh(id);
         for(var mesh:uploads){
-            transaction.upsert(mesh.usesAtlas?atlas.feature(mesh.vertices,mesh.source).asset(mesh.id):mesh.vertices.asset(mesh.id,mesh.material));
+            transaction.upsert(mesh.usesAtlas?atlas.feature(mesh.vertices,mesh.source).asset(mesh.id):mesh.vertices.asset(mesh.id,mesh.material,mesh.source.surface()));
             mesh.published=true;uploaded++;
         }
         removals.clear();uploads.clear();return changed;

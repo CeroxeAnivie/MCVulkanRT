@@ -12,6 +12,7 @@ import top.ceroxe.rt.renderer.api.MeshAsset;
 import java.util.concurrent.atomic.AtomicLong;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.vertex.MeshData;
+import top.ceroxe.mcvulkanrt.terrain.TerrainFaceRanges;
 
 /** An owned CPU copy; no MeshData, native memory or GPU resource escapes compilation. */
 public final class TerrainMesh {
@@ -28,6 +29,8 @@ public final class TerrainMesh {
     private final int vertexStride;
     private final long uniformPackedLight;
     private final TerrainVertexFrames frames;
+    private TerrainFaceRanges faceRanges;
+    public TerrainFaceRanges faceRanges() { return faceRanges; }
     /** Negative filter only: matching values always require an exact comparison. */
     public final int shadowFingerprint;
     private TerrainRoughness roughness;
@@ -286,6 +289,9 @@ public final class TerrainMesh {
         captured.cutoutHasAlpha=alpha;
         captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
+        if (positions != null && mesh.indexBuffer() == null && !layer.translucent()) {
+            captured.faceRanges = TerrainFaceRanges.capture(positions);
+        }
         // The native SOLID export uses opaque materials. Custom indices can leave holes in an apparent quad.
         if (stride == 16 && indices == null && (emissive == null || emissive.isEmpty())) {
             captured.sealedCells = SealedSectionCells.fromOpaqueQuads(positions);

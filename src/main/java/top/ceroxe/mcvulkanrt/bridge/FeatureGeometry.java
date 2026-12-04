@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.MeshData;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.renderer.rendertype.OutputTarget;
+import net.minecraft.client.particle.SingleQuadParticle;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
@@ -17,7 +18,12 @@ import top.ceroxe.mcvulkanrt.mixin.TextureBindingAccess;
 
 /** One world-frame scope. Copy the final animated CPU vertices before Minecraft frees them. */
 public final class FeatureGeometry {
-    public record Material(Identifier texture, boolean doubleSided, boolean blended) {}
+    public record Material(Identifier texture, boolean doubleSided, PipelineSurface surface) {
+        public Material(Identifier texture, boolean doubleSided, boolean blended) {
+            this(texture, doubleSided, new PipelineSurface(blended ? top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.TRANSLUCENT
+                    : top.ceroxe.rt.renderer.api.MaterialAsset.BlendMode.MASKED, .1f));
+        }
+    }
     public record Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform,Object identity) {
         public Part(Material material, FeatureVertices vertices, int visibilityMask, AffineTransform transform) {
             this(material,vertices,visibilityMask,transform,null);
@@ -67,10 +73,15 @@ public final class FeatureGeometry {
         var depth=type.pipeline().getDepthStencilState();
         if (type.isOutline() || depth==null || !depth.writeDepth() || type.outputTarget()!=OutputTarget.MAIN_TARGET)
             return null;
+        return drawMaterial(type);
+    }
+    private static Material drawMaterial(RenderType type) {
+        var surface = PipelineSurface.of(type.pipeline());
+        if (surface == null) return null;
         var setup=((RenderTypeAccess)type).mcvulkanrt$setup();
         var binding=((RenderSetupAccess)(Object)setup).mcvulkanrt$textures().get("Sampler0");
         Identifier texture=binding instanceof TextureBindingAccess access ? access.mcvulkanrt$location() : null;
-        return new Material(texture,!type.pipeline().isCull(),type.hasBlending());
+        return new Material(texture,!type.pipeline().isCull(),surface);
     }
     static boolean add(Part part) {
         if (!active || !complete || !captureEnabled()) return false;
@@ -86,6 +97,20 @@ public final class FeatureGeometry {
     public static void capture(RenderType type, MeshData mesh) {
         captureShadow(type, mesh, FeatureCaptureSources.spans());
     }
+
+    public static void captureParticles(SingleQuadParticle.Layer layer, MeshData mesh) {
+        if (!active || !complete || !captureEnabled()) return;
+        var pipeline = layer.pipeline();
+        var depth = pipeline.getDepthStencilState();
+        var surface = PipelineSurface.of(pipeline);
+        if (depth == null || !depth.writeDepth() || surface == null) return;
+        var draw = mesh.drawState();
+        int count = draw.vertexCount();
+        if (draw.primitiveTopology() != PrimitiveTopology.QUADS || count == 0) return;
+        if (count * 58L > BUDGET - bytes) return;
+        var material = new Material(layer.textureAtlasLocation(), !pipeline.isCull(), surface);
+        captureShadowRange(layer, mesh, material, 0, count, layer);
+    }
     /** A native model omitted from raster visibility can still cast RT shadows. */
     static void captureShadow(RenderType type, MeshData mesh, List<RetainedFeatureCapture.Span> sources) {
         if (!active || !complete || !captureEnabled()) return;
@@ -100,9 +125,8 @@ public final class FeatureGeometry {
         if (topology != PrimitiveTopology.QUADS && topology != PrimitiveTopology.TRIANGLES) return;
         // Lines and flat screen decorations are excluded by topology and normal/UV semantics.
         if (!format.contains("Normal") || !format.contains("UV0")) return;
-        var setup = ((RenderTypeAccess)type).mcvulkanrt$setup();
-        var binding = ((RenderSetupAccess)(Object)setup).mcvulkanrt$textures().get("Sampler0");
-        Identifier texture = binding instanceof TextureBindingAccess access ? access.mcvulkanrt$location() : null;
+        var material = drawMaterial(type);
+        if (material == null) return;
         try {
             // Reject before allocating the copied attribute arrays, not after crossing the budget.
             long count = mesh.drawState().vertexCount();
@@ -113,20 +137,19 @@ public final class FeatureGeometry {
             if (estimate > BUDGET - bytes) throw new IllegalStateException("World feature geometry exceeds owned CPU budget " + BUDGET);
             RigidFeatureCapture.verify(mesh,spans);
             RetainedFeatureCapture.visitRanges(type,(int)count,topology==PrimitiveTopology.QUADS?4:3,sources,spans,
-                    (owner,first,end)->captureShadowRange(type,mesh,texture,first,end,owner));
+                    (owner,first,end)->captureShadowRange(type,mesh,material,first,end,owner));
         } catch (RuntimeException failure) {
             complete = false; parts.clear();
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature capture incomplete; keep native frame", failure);
         }
 
     }
-    private static void captureShadowRange(RenderType type, MeshData mesh, Identifier texture, int first, int end, Object owner) {
+    private static void captureShadowRange(Object stream, MeshData mesh, Material material, int first, int end, Object owner) {
         if (first == end) return;
         long started = top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
             var draw = mesh.drawState();
-            var material = new Material(texture, !type.pipeline().isCull(), type.hasBlending());
-            add(worldCapture.capture(owner, type, material, mesh.vertexBuffer(), draw.format(), draw.primitiveTopology(),
+            add(worldCapture.capture(owner, stream, material, mesh.vertexBuffer(), draw.format(), draw.primitiveTopology(),
                     first, end - first, relativeCameraX(), relativeCameraY(), relativeCameraZ(), x, y, z, SHADOW_CASTER));
         } finally {
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.fallbackDecode", started);
