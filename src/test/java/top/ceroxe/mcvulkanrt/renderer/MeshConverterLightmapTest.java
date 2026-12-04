@@ -55,6 +55,9 @@ class MeshConverterLightmapTest {
         var bytes = faces(2, 0xffff0025);
         var cutout = capture(bytes, ChunkSectionLayer.CUTOUT);
         var first = MeshConverter.convert(cutout, atlas);
+        assertEquals(bytes,cutout.vertices());
+        assertEquals(MemorySegment.ofBuffer(first.positions()),MemorySegment.ofBuffer(cutout.shadowPositions()));
+        assertEquals(0x80ffffff,first.vertexColorsRgba8().get(0));
         assertTrue(MeshConverter.sameShadowAssetInputs(first, cutout, atlas));
         assertNotEquals(first.triangleMaterialIds().get(0), first.triangleMaterialIds().get(2));
         bytes.putFloat(0, .375f);
@@ -64,6 +67,7 @@ class MeshConverterLightmapTest {
         assertNotEquals(first.positions(), second.positions());
         assertNotEquals(first.vertexColorsRgba8(), second.vertexColorsRgba8());
         assertEquals(MemorySegment.ofBuffer(first.lightmapCoordinates()), MemorySegment.ofBuffer(second.lightmapCoordinates()));
+        assertEquals(MemorySegment.ofBuffer(first.triangleIndices()), MemorySegment.ofBuffer(second.triangleIndices()));
 
         var changed = capture(faces(2, 0x002500ff), ChunkSectionLayer.CUTOUT);
         var replacement = MeshConverter.convert(changed, atlas);

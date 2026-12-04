@@ -44,6 +44,54 @@ class ViewAreaNativeSlotTest {
         setDispatcherField(dispatcher,"copyLock",new ReentrantLock());setDispatcherField(dispatcher,"chunkUberBuffers",Map.of());
         return new RotatingSectionStorage<RenderSection>(0,0,0,(index,key)->dispatcher.new RenderSection(index,key));
     }
+    record CompiledSlot(CompiledTerrain.Snapshot snapshot) implements SectionMesh,CompiledTerrain {
+        public boolean facesCanSeeEachother(Direction a,Direction b){return true;}
+        public boolean mcvulkanrt$complete(){return true;}
+        public Map<ChunkSectionLayer,TerrainMesh> mcvulkanrt$meshes(){return snapshot.meshes();}
+        public TerrainMesh[] mcvulkanrt$meshIndex(){return snapshot.meshIndex();}
+        public List<OpticalMediumMesh> mcvulkanrt$opticalMedia(){return snapshot.opticalMedia();}
+    }
+    private static CompiledTerrain.Snapshot capture(int tint,boolean includeCutout,List<OpticalMediumMesh> media){
+        var result=new SectionCompiler.Results();
+        try(var buffers=new com.mojang.blaze3d.vertex.ByteBufferBuilder(224)){
+            for(var layer:List.of(ChunkSectionLayer.SOLID,ChunkSectionLayer.CUTOUT)){
+                if(layer==ChunkSectionLayer.CUTOUT&&!includeCutout)continue;
+                long p=buffers.reserve(112);org.lwjgl.system.MemoryUtil.memSet(p,0,112);
+                org.lwjgl.system.MemoryUtil.memPutInt(p+12,layer==ChunkSectionLayer.SOLID?tint:-1);
+                result.renderedLayers.put(layer,new com.mojang.blaze3d.vertex.MeshData(buffers.build(),
+                        new com.mojang.blaze3d.vertex.MeshData.DrawState(com.mojang.blaze3d.vertex.DefaultVertexFormat.BLOCK,
+                        4,6,com.mojang.blaze3d.PrimitiveTopology.QUADS,com.mojang.blaze3d.IndexType.SHORT)));
+            }
+            try{return CompiledTerrain.capture(result,media);}finally{result.release();}
+        }
+    }
+    private static OpticalMediumMesh water(float width){
+        return new OpticalMediumMesh("water",new Medium(new Rgb(.02f,.01f,.005f),1.333f),
+                new float[]{0,0,0,width,0,0,0,1,0,0,0,1},new int[]{0,2,1,0,1,3,0,3,2,1,2,3});
+    }
+    @Test void recompilePublishesOnlyActualLayerAndBoundaryChanges()throws Exception{
+        var storage=oneSlot();var slot=storage.iterator().next();
+        var first=capture(-1,true,List.of(water(1)));
+        slot.sectionMesh.set(new CompiledSlot(first));OffscreenTerrain.own(storage,null);
+        try{
+            var before=OffscreenTerrain.residentFrame(1,true,List.of());
+            var same=capture(-1,true,List.of(water(1))).sharingUnchangedLayers(first);
+            slot.sectionMesh.set(new CompiledSlot(same));OffscreenTerrain.changed(slot);
+            var idle=OffscreenTerrain.residentFrame(2,true,List.of());
+            assertSame(before.sceneDelta(),idle.sceneDelta());assertSame(before.sections(),idle.sections());
+            assertSame(before.optics(),idle.optics());
+            var changed=capture(0xff102030,true,List.of(water(2))).sharingUnchangedLayers(same);
+            slot.sectionMesh.set(new CompiledSlot(changed));OffscreenTerrain.changed(slot);
+            var partial=OffscreenTerrain.residentFrame(3,true,List.of());
+            assertEquals(1,partial.sceneDelta().upserts().size());assertEquals(ChunkSectionLayer.SOLID,partial.sceneDelta().upserts().getFirst().mesh().layer);
+            assertEquals(1,partial.optics().upserts().size());assertNotSame(idle.optics(),partial.optics());
+            var removed=capture(0xff102030,false,List.of()).sharingUnchangedLayers(changed);
+            slot.sectionMesh.set(new CompiledSlot(removed));OffscreenTerrain.changed(slot);
+            var after=OffscreenTerrain.residentFrame(4,true,List.of());
+            assertEquals(0,after.sceneDelta().upserts().size());assertEquals(ChunkSectionLayer.CUTOUT,after.sceneDelta().removals().getFirst().layer());
+            assertEquals(List.of(0L),after.optics().removals());assertEquals(2,before.sections().size());
+        }finally{OffscreenTerrain.release(storage);}
+    }
     @Test void realSlotResetAndRotationPublishDifferentTerrainAndOpticalRemovals()throws Exception{
         var storage=oneSlot();
         var world=uninitialized(World.class);world.chunk=uninitialized(LevelChunk.class);

@@ -9,6 +9,7 @@
     "PrecompiledOpenGlShaderMixin",
     "PrecompiledVulkanShaderMixin",
     "CompiledTerrainMixin",
+    "SectionRecompileMixin",
     "TerrainSelectionMixin",
     "StagedVerticesAccess",
     "WorldFeatureUploadMixin",

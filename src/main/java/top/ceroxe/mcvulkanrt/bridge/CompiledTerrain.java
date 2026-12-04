@@ -21,6 +21,34 @@ public interface CompiledTerrain {
         @Override public TerrainMesh[] mcvulkanrt$meshIndex(){return meshIndex;}
         @Override public List<OpticalMediumMesh> mcvulkanrt$opticalMedia(){return opticalMedia;}
         @Override public boolean mcvulkanrt$complete(){return complete;}
+
+        /** Called by the compile task before publication, never under the upload lock. */
+        public Snapshot sharingUnchangedLayers(CompiledTerrain old){
+            if(!complete||!old.mcvulkanrt$complete())return this;
+            var oldLayers=old.mcvulkanrt$meshes();
+            var previousMedia=old.mcvulkanrt$opticalMedia();
+            boolean sameMedia=opticalMedia.size()==previousMedia.size();
+            for(int i=0;sameMedia&&i<opticalMedia.size();i++)sameMedia=opticalMedia.get(i).sameBoundary(previousMedia.get(i));
+            var media=sameMedia?previousMedia:opticalMedia;
+            // Layer count is bounded by the native enum. Only a mixed old/new result needs a new index.
+            int matches=0;
+            for(var layer:meshes.entrySet()){
+                var source=layer.getValue();var prior=oldLayers.get(layer.getKey());
+                if(source.sameCapturedInputs(prior))matches|=1<<layer.getKey().ordinal();
+                else source.classifyRelight(prior);
+            }
+            if(Integer.bitCount(matches)==meshes.size()&&meshes.size()==oldLayers.size())
+                return new Snapshot(oldLayers,old.mcvulkanrt$meshIndex(),media,true);
+            if(matches==0)return media==opticalMedia?this:new Snapshot(meshes,meshIndex,media,true);
+            var layers=new EnumMap<ChunkSectionLayer,TerrainMesh>(ChunkSectionLayer.class);
+            var index=meshIndex.clone();
+            for(var entry:meshes.entrySet()){
+                var layer=entry.getKey();int slot=layer.ordinal();
+                if((matches&(1<<slot))!=0)index[slot]=oldLayers.get(layer);
+                layers.put(layer,index[slot]);
+            }
+            return new Snapshot(Map.copyOf(layers),index,media,true);
+        }
     }
     /** The native compile task owns MeshData until it publishes or cancels its result. */
     static Snapshot capture(SectionCompiler.Results results){

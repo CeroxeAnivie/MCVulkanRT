@@ -12,6 +12,9 @@ final class TerrainQuadChannels {
     private final LinkedHashMap<Integer, UniformLight> lights = new LinkedHashMap<>(64, .75f, true);
     private int[] indices = new int[0];
     private long[] materials = new long[0];
+    // Immutable prefixes survive cache replacement while an admitted mesh still uses them.
+    private static final int MAX_MATERIAL_PREFIXES = 16;
+    private final LinkedHashMap<Long, long[]> materialPrefixes = new LinkedHashMap<>(16, .75f, true);
     private long lightBytes;
 
     private record UniformLight(long packed, float[] values) {
@@ -45,6 +48,21 @@ final class TerrainQuadChannels {
             return LongBuffer.wrap(grown, 0, count).asReadOnlyBuffer();
         }
         return LongBuffer.wrap(materials, 0, count).asReadOnlyBuffer();
+    }
+
+    LongBuffer materials(int count, long material) {
+        if (material == 1L) return materials(count);
+        long[] values = materialPrefixes.get(material);
+        if (values == null || values.length < count) {
+            int size = capacity((count + 1) / 2) * 2;
+            values = new long[size];
+            Arrays.fill(values, material);
+            if (size <= MAX_SHARED_QUADS * 2) {
+                materialPrefixes.put(material, values);
+                if (materialPrefixes.size() > MAX_MATERIAL_PREFIXES) materialPrefixes.pollFirstEntry();
+            }
+        }
+        return LongBuffer.wrap(values, 0, count).asReadOnlyBuffer();
     }
 
     private static int capacity(int quads) {

@@ -45,7 +45,9 @@ class ViewAreaSceneLifecycleTest {
             assertTrue(terrain.attributes().isEmpty());assertTrue(optics.attributes().isEmpty());
             boolean edited=i==7;var returned=publish(edited?2:0,view.complete());
             assertEquals(edited?2:0,returned.upserts().meshes().size());assertFalse(returned.removals().hasChanges());
-            assertEquals(edited?2:0,returned.upserts().instances().size());
+            // The edited raster mesh keeps the same binding and transform. Only
+            // the optical boundary republishes its instance on this wake.
+            assertEquals(edited?List.of(water):List.of(),returned.upserts().instances().stream().map(instance->instance.id()).toList());
             assertEquals(raster,terrain.attributes().getFirst().id());assertEquals(31,terrain.attributes().getFirst().roles());
             assertEquals(water,optics.attributes().getFirst().id());assertEquals(DIELECTRIC_BOUNDARY,optics.attributes().getFirst().roles());
             assertNotNull(terrain.lightRange());assertEquals(0,terrain.parkedBytes());assertEquals(0,optics.parkedBytes());
@@ -119,5 +121,30 @@ class ViewAreaSceneLifecycleTest {
         assertNull(leaves.wake("a",first));view.complete();assertNull(leaves.wake("a",second));
         assertEquals(1,leaves.wake("a",first));assertEquals(10,leaves.bytes());
         assertTrue(leaves.retire(false,(key,v)->assertEquals("b",key)));assertEquals(0,leaves.bytes());
+    }
+    @Test void compiledDestinationTakesOnlyItsOwnSlotsExclusiveMeshAndStartsFreshHistory()throws Exception{
+        for(boolean edited:List.of(false,true)){
+            var scene=new RetainedTerrainScene();var moves=new ViewAreaRotationFixture();
+            var start=TerrainAttributePublicationTest.mesh(0).section(0,0,0,1);
+            var end=TerrainAttributePublicationTest.mesh(edited?.25f:0).section(16,0,0,1);
+            var add=SceneTransaction.builder(1);
+            scene.synchronize(new TerrainFrame(1,true,List.of(start),new TerrainFrame.SceneDelta(owner,1,0,List.of(start),List.of())),null,add);
+            var original=add.build().upserts().instances().getFirst();
+            var leave=new TerrainFrame(2,true,List.of(),new TerrainFrame.SceneDelta(owner,2,1,List.of(),List.of(start.location()),
+                    moves.leave(start.location().sectionKey(),end.location().sectionKey())));
+            scene.synchronize(leave,null,SceneTransaction.builder(2));
+            assertEquals(0,scene.attributes().getFirst().roles());assertNull(scene.lightRange());
+            assertFalse(scene.synchronize(leave,null,SceneTransaction.builder(3)));
+            var arrive=SceneTransaction.builder(4);
+            scene.synchronize(new TerrainFrame(4,true,List.of(end),new TerrainFrame.SceneDelta(owner,3,2,List.of(end),List.of())),null,arrive);
+            var edit=arrive.build();var newLeaf=edit.upserts().instances().getFirst();
+            assertNotEquals(original.id(),newLeaf.id());assertEquals(original.id(),edit.removals().instanceIds().get(0));
+            assertEquals(original.meshAssetId(),newLeaf.meshAssetId());assertFalse(edit.removals().meshIds().hasRemaining());
+            assertEquals(edited?1:0,edit.upserts().meshes().size());assertEquals(0,scene.parkedBytes());
+            assertEquals(newLeaf.id(),scene.attributes().getFirst().id());assertEquals(31,scene.attributes().getFirst().roles());
+            var direct=new RetainedTerrainScene();
+            direct.synchronize(new TerrainFrame(4,true,List.of(end)),null,SceneTransaction.builder(4));
+            assertEquals(direct.lightRange(),scene.lightRange());
+        }
     }
 }

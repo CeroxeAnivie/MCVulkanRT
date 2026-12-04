@@ -21,6 +21,9 @@ final class ParkedLeaves<K,V> {
     }
     V wake(K key,Ticket ticket){
         if(ticket==null||!ticket.returned())return null;
+        return take(key,ticket);
+    }
+    V take(K key,Ticket ticket){
         var old=held.get(key);
         if(old==null||old.ticket!=ticket)return null;
         held.remove(key);bytes-=old.bytes;return old.leaf;

@@ -229,8 +229,16 @@ struct Bridge {
         }
         if (streamline) {
             streamline->cancelFrame();
-            if (streamline->active) drainFrameGenerationInputs();
-            streamline->setActive(false);
+            if (streamline->hasFrameGenerationResources) {
+                drainFrameGenerationInputs();
+                if (completed) check(waitFor(done.Get(), completed), "Drain copy work before releasing FG resources");
+                for (auto& slot : slots) {
+                    slot.fgFence.Reset();
+                    slot.fgValue = 0;
+                }
+                streamline->setActive(false);
+                streamline->freeFrameGenerationResources();
+            }
         }
     }
 

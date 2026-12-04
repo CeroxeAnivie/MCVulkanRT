@@ -11,11 +11,16 @@ public final class ViewAreaDepartures {
 
     public static final class Ticket {
         private final WeakReference<?> chunk;
+        private final long destination;
         private boolean announced;
         private boolean returned;
         private volatile boolean pending = true;
 
-        private Ticket(Object chunk) { this.chunk = new WeakReference<>(chunk); }
+        private Ticket(Object chunk,long destination) {
+            this.chunk = new WeakReference<>(chunk);
+            this.destination = destination;
+        }
+        public long destination() { return destination; }
         public boolean pending() { return pending; }
         public boolean returned() { return returned; }
     }
@@ -23,9 +28,9 @@ public final class ViewAreaDepartures {
     private static final int MAX_SECTIONS = 256;
     private final Map<Long, Ticket> tracked = new HashMap<>();
 
-    synchronized void moving(long node, Object publishedChunk, Object loadedChunk) {
+    synchronized void moving(long node,long destination,Object publishedChunk,Object loadedChunk) {
         if (publishedChunk == null || publishedChunk != loadedChunk || tracked.size() >= MAX_SECTIONS) return;
-        tracked.computeIfAbsent(node, ignored -> new Ticket(publishedChunk));
+        tracked.computeIfAbsent(node, ignored -> new Ticket(publishedChunk,destination));
     }
 
     synchronized void invalidate(long node) {

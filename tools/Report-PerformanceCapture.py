@@ -25,6 +25,8 @@ LIGHTING_EVENT = "mcvulkanrt.LightingFrameTiming"
 SCHEDULED_TIMESTAMPS = ("outputOffered", "displayWaitStart", "displayWaitEnd")
 COMMIT_WARNING_BYTES = 10_000_000_000
 VTUNE_TIMESTAMP_PRECISION_SECONDS = 1
+VTUNE_WINDOWS_ACCESS_VIOLATION_EXIT = -1073741819
+VTUNE_SUMMARY_TIME_PRECISION_SECONDS = 0.001
 # VTune 2026.6 dicer schema for finalized user-mode Hotspots results.
 VTUNE_DICER_SCHEMA = (9, 272)
 VTUNE_DICER_TICKS_PER_SECOND = 10_000_000_000
@@ -381,7 +383,8 @@ def route_window(log_path, marker="WATER_SWEEP_TIMING_WINDOW"):
     return start, end
 
 
-def vtune_dicer_hotspots(path, start_ms, end_ms, elapsed_seconds, target_pid, timeout_seconds):
+def vtune_dicer_hotspots(path, start_ms, end_ms, elapsed_seconds, target_pid, timeout_seconds,
+                        *, recovery_bounds_ms=None, summary_cpu_seconds=None):
     if not path.is_file():
         raise ValueError(f"Finalized VTune database is missing: {path}")
     deadline = monotonic() + timeout_seconds
@@ -402,14 +405,29 @@ def vtune_dicer_hotspots(path, start_ms, end_ms, elapsed_seconds, target_pid, ti
                 raise ValueError("Expected a single VTune collection timeline")
             origin, end = timeline[0]
             ticks = VTUNE_DICER_TICKS_PER_SECOND
+            ticks_per_ms = ticks // 1000
             if (origin != context.get("collectionStartTsc") or end <= origin
-                    or abs((end - origin) / ticks - elapsed_seconds) > 0.001):
+                    or abs((end - origin) / ticks - elapsed_seconds) > VTUNE_SUMMARY_TIME_PRECISION_SECONDS):
                 raise ValueError("VTune database timeline does not match collection summary")
-            if end_ms * (ticks // 1000) > end - origin:
+            if end_ms * ticks_per_ms > end - origin:
                 raise ValueError("VTune database timeline ends before the requested steady slice")
+            if recovery_bounds_ms is not None:
+                if db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+                    raise ValueError("VTune database failed SQLite integrity check")
+                # The summary includes buckets overlapping the collection, but not preroll.
+                first, last, duration = db.execute("""
+                    SELECT min(start_tsc), max(end_tsc), sum(duration) FROM cpu_data
+                    WHERE end_tsc > ? AND start_tsc < ?
+                """, (origin, end)).fetchone()
+                lower, upper = (origin + offset * ticks_per_ms for offset in recovery_bounds_ms)
+                if first is None or max(first, origin) > lower or min(last, end) < upper:
+                    raise ValueError("VTune CPU sample timeline does not bracket the formal window with the UTC clock guard")
+                if (duration is None or duration <= 0
+                        or abs(duration / ticks - summary_cpu_seconds) > VTUNE_SUMMARY_TIME_PRECISION_SECONDS):
+                    raise ValueError("VTune database CPU time does not match collection summary")
             rows = db.execute(VTUNE_DICER_HOTSPOTS, {
-                "begin": origin + start_ms * (ticks // 1000),
-                "end": origin + end_ms * (ticks // 1000),
+                "begin": origin + start_ms * ticks_per_ms,
+                "end": origin + end_ms * ticks_per_ms,
                 "limit": VTUNE_HOTSPOT_LIMIT,
             }).fetchall()
     except sqlite3.Error as error:
@@ -445,42 +463,79 @@ def vtune_window(capture, executable, begin, finish, timeout_seconds, capture_st
               "collectorExitCode": status.get("vtuneExitCode"), "coverageStatus": "unavailable",
               "attachRequestedUtc": status.get("vtuneAttachRequestedUtc"), "attachTrigger": status.get("vtuneAttachTrigger"),
               "formalStartUtc": begin.isoformat(), "formalEndUtc": finish.isoformat()}
-    if capture_status is not None and (result["collectorStatus"] != "completed" or result["collectorExitCode"] != 0):
-        return dict(result, reason=f"VTune collector status={result['collectorStatus']}, exit={result['collectorExitCode']}")
+    collector = (result["collectorStatus"], result["collectorExitCode"])
+    collector_failure = f"VTune collector status={result['collectorStatus']}, exit={result['collectorExitCode']}"
+    recovering = collector == ("failed", VTUNE_WINDOWS_ACCESS_VIOLATION_EXIT)
+    if capture_status is not None and collector != ("completed", 0) and not recovering:
+        return dict(result, reason=collector_failure)
+
+    def unavailable(reason):
+        return dict(result, reason=f"{collector_failure}; {reason}" if recovering else reason)
+
     output = capture / "vtune-hotspots.stdout.log"
     result_dir = capture / "vtune-hotspots"
     if not output.is_file() or not result_dir.is_dir():
-        return dict(result, reason="No VTune hotspots result")
-    text = output.read_text(encoding="utf-8", errors="replace")
-    timestamps = {}
-    for label, stamp in re.findall(r"Collection (start|stop) time:\s*(\d{2}:\d{2}:\d{2} \d{2}/\d{2}/\d{4}) UTC", text):
-        timestamps[label] = dt.datetime.strptime(stamp, "%H:%M:%S %d/%m/%Y").replace(tzinfo=dt.timezone.utc)
-    if timestamps.keys() != {"start", "stop"}:
-        return dict(result, reason="VTune UTC start/stop timestamps are missing")
-    start, stop = timestamps["start"], timestamps["stop"]
+        return unavailable("No VTune hotspots result")
+    target_pid = status.get("vtuneTargetPid")
+    recovery = {}
+    try:
+        text = output.read_text(encoding="utf-8", errors="replace")
+        if recovering:
+            if cli_report:
+                return unavailable("Recovery requires database validation; omit --vtune-cli-report")
+            if type(target_pid) is not int or target_pid <= 0:
+                return unavailable("VTune recovery requires a recorded target PID")
+            progress = (capture / "vtune-hotspots.stderr.log").read_text(encoding="utf-8", errors="replace")
+            if not re.search(r"^vtune: Executing actions\s+100 % done\s*$", progress, re.MULTILINE):
+                return unavailable("VTune finalization and summary completion were not logged")
+            if re.search(r"^vtune: Error:", progress, re.MULTILINE):
+                return unavailable("VTune logged an error; see vtune-hotspots.stderr.log")
+            if not re.search(r"^    Paused Time:[ \t]*0(?:\.0+)?s[ \t]*$", text, re.MULTILINE):
+                return unavailable("VTune summary does not confirm uninterrupted sampling")
+            summary_cpu = re.search(r"^    CPU Time:[ \t]*(\d+(?:\.\d+)?)s[ \t]*$", text, re.MULTILINE)
+            if not summary_cpu or not 0 < float(summary_cpu[1]) < math.inf:
+                return unavailable("VTune summary CPU time is missing or invalid")
+            recovery["summary_cpu_seconds"] = float(summary_cpu[1])
+    except OSError as error:
+        return unavailable(f"VTune logs: {error}")
+    timestamps = re.findall(r"Collection (start|stop) time:\s*(\d{2}:\d{2}:\d{2} \d{2}/\d{2}/\d{4}) UTC", text)
+    if [label for label, _ in timestamps] != ["start", "stop"]:
+        return unavailable("Expected one ordered pair of VTune UTC start/stop timestamps")
+    try:
+        start, stop = (dt.datetime.strptime(stamp, "%H:%M:%S %d/%m/%Y").replace(tzinfo=dt.timezone.utc)
+                       for _, stamp in timestamps)
+    except ValueError as error:
+        return unavailable(f"Invalid VTune UTC start/stop timestamps: {error}")
     if stop <= start:
-        return dict(result, reason="VTune collection UTC timestamps are out of order")
+        return unavailable("VTune collection UTC timestamps are out of order")
     overlap = max(0.0, (min(finish, stop) - max(begin, start)).total_seconds())
     missing_start = min((finish - begin).total_seconds(), max(0.0, (start - begin).total_seconds()))
     missing_end = min((finish - begin).total_seconds(), max(0.0, (finish - stop).total_seconds()))
     result.update(startUtc=start.isoformat(), stopUtc=stop.isoformat(), windowCoverageSeconds=overlap,
                   missingStartSeconds=missing_start, missingEndSeconds=missing_end)
     # VTune's summary prints timestamps with one-second precision.
-    if overlap == 0 or missing_start + missing_end > VTUNE_TIMESTAMP_PRECISION_SECONDS:
-        return dict(result, coverageStatus="partial" if overlap else "none",
-                    reason=f"VTune did not cover the formal route timing window (missing {missing_start:.3f}s at start and {missing_end:.3f}s at end)")
-    result["coverageStatus"] = "covered"
+    if overlap == 0 or missing_start + missing_end > (0 if recovering else VTUNE_TIMESTAMP_PRECISION_SECONDS):
+        result["coverageStatus"] = "partial" if overlap else "none"
+        return unavailable(f"VTune did not cover the formal route timing window (missing {missing_start:.3f}s at start and {missing_end:.3f}s at end)")
+    if not recovering:
+        result["coverageStatus"] = "covered"
     elapsed = re.search(r"^Elapsed Time:\s*(\d+(?:\.\d+)?)s\s*$", text, re.MULTILINE)
     if not elapsed:
-        return dict(result, reason="VTune collection elapsed time is missing")
+        return unavailable("VTune collection elapsed time is missing")
     elapsed_seconds = float(elapsed[1])
     # The printed UTC clock has no fractional seconds. Trim both edges so even
     # the maximum origin error cannot introduce warmup or shutdown samples.
     guard = VTUNE_TIMESTAMP_PRECISION_SECONDS
-    start_ms = max(0, math.ceil(((begin - start).total_seconds() + guard) * 1000))
+    begin_offset = (begin - start).total_seconds()
+    if recovering:
+        # Also prove coverage in the opposite direction: the sample stream must
+        # bracket the full window for any origin allowed by the printed clock.
+        recovery["recovery_bounds_ms"] = (math.floor((begin_offset - guard) * 1000),
+                                          math.ceil(((finish - start).total_seconds() + guard) * 1000))
+    start_ms = max(0, math.ceil((begin_offset + guard) * 1000))
     end_ms = math.floor(min(elapsed_seconds, (min(finish, stop) - start).total_seconds() - guard) * 1000)
     if end_ms <= start_ms:
-        return dict(result, reason="No steady VTune interval remains after guarding UTC precision")
+        return unavailable("No steady VTune interval remains after guarding UTC precision")
     result.update(reportMethod="vtune-cli" if cli_report else "dicer-sqlite",
                   clockGuardSeconds=guard, reportStartOffsetSeconds=start_ms / 1000,
                   reportEndOffsetSeconds=end_ms / 1000, reportWindowSeconds=(end_ms - start_ms) / 1000)
@@ -491,12 +546,12 @@ def vtune_window(capture, executable, begin, finish, timeout_seconds, capture_st
             if "Collector Type: User-mode sampling and tracing" not in text:
                 raise ValueError("Database export requires user-mode Hotspots sampling; use --vtune-cli-report for other collectors")
             report_csv, metrics = vtune_dicer_hotspots(result_dir / "sqlite-db" / "dicer.db", start_ms, end_ms,
-                                                       elapsed_seconds, status.get("vtuneTargetPid"), timeout_seconds)
+                                                       elapsed_seconds, target_pid, timeout_seconds, **recovery)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        return dict(result, reason=f"VTune report failed: {error}")
+        return unavailable(f"VTune report failed: {error}")
     reader = csv.DictReader(io.StringIO(report_csv.lstrip("\ufeff"), newline=""))
     if not set(VTUNE_HOTSPOT_COLUMNS).issubset(reader.fieldnames or ()):
-        return dict(result, reason="VTune report CSV is missing required columns")
+        return unavailable("VTune report CSV is missing required columns")
     rows = list(reader)
     try:
         if any(None in row or not all(isinstance(row[key], str) for key in VTUNE_HOTSPOT_COLUMNS) for row in rows):
@@ -505,8 +560,16 @@ def vtune_window(capture, executable, begin, finish, timeout_seconds, capture_st
         if not any(cpu > 0 for cpu, _ in times) or any(not math.isfinite(x) or x < 0 for row in times for x in row):
             raise ValueError("invalid or empty CPU times")
     except ValueError as error:
-        return dict(result, reason=f"VTune report CSV: {error}")
-    write_report(capture / "vtune-route-hotspots.csv", report_csv)
+        return unavailable(f"VTune report CSV: {error}")
+    try:
+        write_report(capture / "vtune-route-hotspots.csv", report_csv)
+    except OSError as error:
+        return unavailable(f"Could not write VTune report CSV: {error}")
+    if recovering:
+        result["coverageStatus"] = "covered"
+        result["collectorWarning"] = (f"{collector_failure} after the summary was written. "
+                                      "Hotspots recovered from the independently validated result database. "
+                                      "See vtune-hotspots.stderr.log for collector diagnostics.")
     return dict(result, valid=True, hotspots=rows, **metrics)
 
 
@@ -745,6 +808,8 @@ def main():
              f"- Capture limits: JFR {limits['jfrMaxSizeMiB']} MiB (retention; 0 = unlimited), VTune data-limit={limits['vtuneDataLimit']}, "
              f"native deep {limits['nativeSlowFrameLimit']} frames, process-tree memory limit {limits['jobCommitLimitBytes']} bytes (0 = unlimited).",
              f"- Process-tree commit exceeded {limits['commitWarningGB']:g} GB: {(memory or {}).get('commitExceeded10GB', 'unavailable')} (reported only)."]
+    if vtune.get("collectorWarning"):
+        lines.append(f"- {vtune['collectorWarning']}")
     if errors:
         lines.extend(["", "## Capture issues", "", *(f"- {error}" for error in errors)])
     if not all(section is not None for section in (frame, memory, jfr, deep)):

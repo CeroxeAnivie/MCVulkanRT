@@ -63,7 +63,7 @@ public final class MeshConverter {
         var roughness=tiles==null&&atlas!=null?next.roughness():null;
         var roughnessUv=roughness==null?null:FloatBuffer.wrap(roughness.textureCoordinates(next.vertexCount,atlas));
         int expectedColors=next.layer.translucent()||next.hasOpaqueColors()
-                ||next.cutout&&hasShadowAlpha(next.vertices(),next.vertexCount)?next.vertexCount:0;
+                ||!shared&&next.cutout&&hasShadowAlpha(next.vertices(),next.vertexCount)?next.vertexCount:0;
         if(previous.tangents().hasRemaining()||colors.remaining()!=expectedColors
                 ||light.remaining()!=next.vertexCount*2
                 ||(opaqueAppearance||next.textured()?uv.remaining()!=next.vertexCount*2
@@ -84,7 +84,7 @@ public final class MeshConverter {
                 int expectedColor=shared||next.layer.translucent()?packedColor:packedColor|0x00ffffff;
                 if(colors.get(vertex)!=expectedColor)return false;
             }
-            if(next.textured()){
+            if(next.textured()&&!shared){
                 var tile=tiles[vertex/4];
                 float u=(vertices.getFloat(offset+16)-tile.u0)/(tile.u1-tile.u0);
                 float v=(vertices.getFloat(offset+20)-tile.v0)/(tile.v1-tile.v0);
@@ -121,7 +121,7 @@ public final class MeshConverter {
             long payloadBytes(){return key.payloadBytes();}
             int users(){return users;}
         }
-        record Changes(int uploads,int removals){boolean changed(){return uploads!=0||removals!=0;}}
+        record Changes(int uploads,int removals,long exportedBytes){boolean changed(){return uploads!=0||removals!=0;}}
         private final Map<MeshKey,Lease> contents=new HashMap<>();
         private final Map<Long,Lease> identities=new HashMap<>();
         private final LinkedHashSet<Long> pending=new LinkedHashSet<>();
@@ -171,7 +171,10 @@ public final class MeshConverter {
                 throw new IllegalStateException("Terrain mesh lease is not live");
         }
         Changes flush(top.ceroxe.rt.renderer.api.SceneTransaction.Builder transaction){
-            int uploads=0,removals=0;
+            return flush(transaction,false);
+        }
+        Changes flush(top.ceroxe.rt.renderer.api.SceneTransaction.Builder transaction,boolean measureBytes){
+            int uploads=0,removals=0;long exportedBytes=0;
             for(long id:pending){
                 var lease=identities.get(id);
                 if(lease==null)throw new IllegalStateException("Missing terrain mesh identity "+id);
@@ -181,6 +184,7 @@ public final class MeshConverter {
                     }else removals+=retire(lease,transaction);
                 }else if(lease.dirty){
                     transaction.upsert(lease.asset());lease.dirty=false;lease.published=true;uploads++;
+                    if(measureBytes)exportedBytes+=lease.payloadBytes();
                 }
             }
             pending.clear();
@@ -188,7 +192,7 @@ public final class MeshConverter {
                 var evicted=dormant.removeFirst();dormantBytes-=evicted.key.payloadBytes();
                 removals+=retire(evicted,transaction);
             }
-            return new Changes(uploads,removals);
+            return new Changes(uploads,removals,exportedBytes);
         }
         private int retire(Lease lease,top.ceroxe.rt.renderer.api.SceneTransaction.Builder transaction){
             identities.remove(lease.asset().id());contents.remove(lease.key,lease);
@@ -241,18 +245,25 @@ public final class MeshConverter {
         if(mesh.sharesOpaquePositions()){
             IntBuffer indices=shared==null?IntBuffer.allocate(mesh.indexCount()):shared.indices(mesh.indexCount());
             if(shared==null)for(int i=0;i<indices.limit();i++)indices.put(i,mesh.index(i));
-            var tiles=atlas!=null&&mesh.hasAtlasCenters()?atlas.mapping(mesh):null;
+            var tiles=mesh.cutout||atlas!=null&&mesh.hasAtlasCenters()?atlas.mapping(mesh):null;
             var roughness=tiles==null&&atlas!=null?mesh.roughness():null;
             int triangleCount=mesh.indexCount()/3;
             LongBuffer materials;
             if(tiles!=null||roughness!=null||mesh.hasEmissiveVertices()){
-                materials=LongBuffer.allocate(triangleCount);
+                long firstMaterial=1L;
+                long[] mixed=null;
                 for(int triangle=0;triangle<triangleCount;triangle++){
                     int vertex=indices.get(triangle*3);
-                    materials.put(triangle,mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
-                            :roughness==null?1:roughness.materialId(vertex,atlas));
+                    long material=mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
+                            :roughness==null?1:roughness.materialId(vertex,atlas);
+                    if(triangle==0)firstMaterial=material;
+                    if(mixed==null&&material!=firstMaterial){
+                        mixed=new long[triangleCount];
+                        Arrays.fill(mixed,0,triangle,firstMaterial);
+                    }
+                    if(mixed!=null)mixed[triangle]=material;
                 }
-                materials=materials.asReadOnlyBuffer();
+                materials=mixed==null?QUADS.materials(triangleCount,firstMaterial):LongBuffer.wrap(mixed).asReadOnlyBuffer();
             }else materials=QUADS.materials(triangleCount);
             float[] uv;
             if(tiles!=null&&mesh.hasOpaqueAppearance()){
@@ -264,7 +275,7 @@ public final class MeshConverter {
                 }
             }else uv=roughness==null?new float[0]:roughness.textureCoordinates(mesh.vertexCount,atlas);
             float[] uniformLight=shared==null?null:shared.uniformLightmap(mesh.vertexCount,mesh.uniformPackedLight());
-            return mesh.shadowAsset(residentId,shared==null?indices.asReadOnlyBuffer():indices,materials,uv,uniformLight);
+            return mesh.shadowAssetViews(residentId,shared==null?indices.asReadOnlyBuffer():indices,materials,uv,uniformLight);
         }
         var tiles=mesh.textured()?atlas.mapping(mesh):null;
         return decode(residentId,mesh.vertices(),mesh.vertexCount,mesh.indexCount(),mesh::index,1,
@@ -334,7 +345,7 @@ public final class MeshConverter {
         if(terrain!=null&&terrain.hasEmissiveVertices())for(int t=0;t<materials.length;t++)
             if(terrain.emissiveVertex(indices.get(t*3)))materials[t]=0;
         // All decoded channels were created here; the shared normal snapshot is immutable.
-        return frames.adoptMesh(id,positions,uv,light,colors,shared==null?indices.asReadOnlyBuffer():indices,
+        return frames.adoptMeshViews(id,positions,uv,light,colors,shared==null?indices.asReadOnlyBuffer():indices,
                 sharedMaterials?shared.materials(indexCount/3):LongBuffer.wrap(materials).asReadOnlyBuffer());
     }
 }
