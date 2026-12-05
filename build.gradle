@@ -91,10 +91,11 @@ loom.runs.configureEach {
                       'movementOnly', 'rtOnly', 'debugSpecularPlane', 'waterSweepTiming']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
-        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance']) {
+        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','modelGlassFixtureSlab']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
-        for (propertyName in ['dielectricStageOutput','dielectricStagePhases','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles']) {
+        for (propertyName in ['dielectricStageOutput','dielectricStagePhases','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles',
+                              'trailerMode','trailerShots','trailerOutput','trailerFps','trailerExportSave','trailerOpenSave','trailerOpticalPack','trailerFfmpeg']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         if (project.hasProperty('acceptanceSuite')) {
@@ -116,7 +117,7 @@ loom.runs.configureEach {
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
         for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
-                      'torchSupportCheck', 'stainedGlassTorchTest', 'opticalCausticTest',
+                      'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'contentBlocksTest', 'opticalCausticTest',
                       'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest',
                       'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
                       'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke']) {

@@ -106,7 +106,9 @@ public final class ClientBlockLights {
     }
 
     private static int sourceColor(BlockState state, int rgb) {
-        return (rgb & 0xffffff) | (state.is(Blocks.LAVA) ? BlockLightIndex.LAVA_PATCH : 0);
+        int support = state.getBlock() instanceof net.minecraft.world.level.block.BaseTorchBlock ? BlockLightIndex.TORCH_SUPPORT
+                : state.is(Blocks.LAVA) ? BlockLightIndex.LAVA_PATCH : 0;
+        return (rgb & 0xffffff) | support;
     }
 
     /** A sealed opaque emitting medium has no externally visible emitter support. */

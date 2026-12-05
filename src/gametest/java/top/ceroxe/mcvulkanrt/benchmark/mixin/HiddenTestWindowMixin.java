@@ -14,7 +14,9 @@ abstract class HiddenTestWindowMixin {
             target = "Lorg/lwjgl/glfw/GLFW;glfwShowWindow(J)V"))
     private void keepAutomaticTestHidden(long window) {
         if (!Boolean.getBoolean("mcvulkanrt.manualAcceptanceOnly")
-                && (Boolean.getBoolean("mcvulkanrt.visibleMotionDemo") || Boolean.getBoolean("mcvulkanrt.visibleAcceptance"))) {
+                && (Boolean.getBoolean("mcvulkanrt.visibleMotionDemo")
+                || Boolean.getBoolean("mcvulkanrt.visibleAcceptance")
+                || "realtime".equalsIgnoreCase(System.getProperty("mcvulkanrt.trailerMode")))) {
             GLFW.glfwShowWindow(window);
             return;
         }

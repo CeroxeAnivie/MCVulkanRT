@@ -8,6 +8,18 @@ import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeLightSourcesTest {
+    @Test void torchSupportSurvivesSectionScanAndReplacementWithoutChangingTheLightField(){
+        var translator=new NativeLightSources();var index=new BlockLightIndex();
+        byte[] levels=new byte[4096];int[] colors=new int[4096];levels[0]=14;colors[0]=0xffc780|BlockLightIndex.TORCH_SUPPORT;
+        index.replaceSection(0,0,0,levels,colors);
+        var torch=translator.blocks(packed(index)).getFirst();
+        assertEquals(SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1,torch.visibility());
+        assertEquals(.5f,torch.halfX());
+        assertTrue(torch.visibilityRadius()>0 && torch.visibilityRadius()+.005f<.5f);
+        index.set(0,0,0,14,0xffc780);var cube=translator.blocks(packed(index)).getFirst();
+        assertEquals(torch.withVisibility(SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1),cube);
+        index.set(0,0,0,14,colors[0]);assertEquals(torch,translator.blocks(packed(index)).getFirst());
+    }
     private static ResourceData packed(BlockLightIndex index){return new ResourceData(ByteBuffer.wrap(index.pack().bytes()).order(ByteOrder.LITTLE_ENDIAN));}
     private static SparseLightSource at(List<SparseLightSource> sources,double x){return sources.stream().filter(source->source.x()==x).findFirst().orElseThrow();}
     @Test void unchangedSnapshotReusesItsListAndOverlappingPositionKeepsItsIdentity() {

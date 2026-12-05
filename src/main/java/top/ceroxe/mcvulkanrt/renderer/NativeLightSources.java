@@ -5,9 +5,13 @@ import java.nio.ByteOrder;
 import java.util.*;
 import top.ceroxe.rt.renderer.api.*;
 import top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer;
+import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 
 /** Translate the existing exact light snapshots only when their immutable identity changes. */
 final class NativeLightSources {
+    // Leave 1/64 of a block between the self-shadow guard and the nearest adjacent
+    // face, so the ray-end bias cannot cut off that face even on a face-normal ray.
+    private static final float TORCH_VISIBILITY_RADIUS=.5f-1f/64f;
     private ResourceData previousBlocks,previousDynamic;
     private List<SparseLightSource> blocks=List.of(),dynamic=List.of();
     private record Section(int x,int y,int z) { }
@@ -45,9 +49,13 @@ final class NativeLightSources {
                     short vertex=(short)(value&4095);
                     var old=section==null?null:section.byVertex().get(vertex);
                     float level=value>>>12,red=((color>>>16)&255)/255f,green=((color>>>8)&255)/255f,blue=(color&255)/255f;
-                    if(old!=null&&old.range()==level&&old.red()==red&&old.green()==green&&old.blue()==blue)sources[i]=old;
+                    // A torch doesn't occupy the corners of its cell. Trace through them, but
+                    // keep the original attenuation box and the self-shadow guard at the torch.
+                    boolean torch=(color&BlockLightIndex.TORCH_SUPPORT)!=0;
+                    var visibility=torch?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1;
+                    if(old!=null&&old.visibility()==visibility&&old.range()==level&&old.red()==red&&old.green()==green&&old.blue()==blue)sources[i]=old;
                     else sources[i]=source(old==null?nextBlockId++:old.id(),sx*16+(value&15)+.5,
-                            sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false);
+                            sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false,visibility,torch?TORCH_VISIBILITY_RADIUS:-1);
                     byVertex.put(vertex,sources[i]);
                 }
                 var emitted=patches(packed,rgb,sources);
@@ -133,10 +141,13 @@ final class NativeLightSources {
     private static ByteBuffer bytes(ResourceData data){return data.bytes().order(ByteOrder.LITTLE_ENDIAN);}
     void reset(){previousBlocks=previousDynamic=null;blocks=dynamic=List.of();blockSections.clear();blockSectionScratch.clear();nextBlockId=0;}
     static SparseLightSource source(long id,double x,double y,double z,float radius,float level,float r,float g,float b,boolean dynamic){
+        return source(id,x,y,z,radius,level,r,g,b,dynamic,dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,-1);
+    }
+    private static SparseLightSource source(long id,double x,double y,double z,float radius,float level,float r,float g,float b,boolean dynamic,SparseLightSource.Visibility visibility,float visibilityRadius){
         return new SparseLightSource(id,SparseLightSource.Shape.BOX,x,y,z,radius,radius,radius,0,-1,0,
                 r,g,b,level/15f,level,1,1,-1,SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,0,true,
                 dynamic?SparseLightSource.Layer.DYNAMIC:SparseLightSource.Layer.STATIC,
                 SparseLightSource.Attenuation.MANHATTAN_LINEAR,
-                dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,-1);
+                visibility,visibilityRadius);
     }
 }

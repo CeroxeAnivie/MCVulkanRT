@@ -49,5 +49,8 @@ abstract class BenchmarkFrameMixin {
     @Inject(method="renderFrame",at=@At(value="INVOKE",target="Lcom/mojang/blaze3d/systems/CommandEncoder;submit()V",shift=At.Shift.AFTER))
     private void afterSubmit(CallbackInfo ci){GlFrameTimeline.mark(GlFrameTimeline.Point.AFTER_SUBMIT);}
     @Inject(method="renderFrame",at=@At("RETURN"))
-    private void endTimeline(CallbackInfo ci){GlFrameTimeline.end();}
+    private void endTimeline(CallbackInfo ci){
+        GlFrameTimeline.end();
+        top.ceroxe.mcvulkanrt.trailer.TrailerDirectorGameTest.onRenderFrameEnd();
+    }
 }

@@ -14,6 +14,8 @@ abstract class WaterSweepClockMixin {
     @Redirect(method = "prepareFrame", at = @At(value = "INVOKE",
             target = "Ltop/ceroxe/rt/renderer/api/FrameClock;system()Ltop/ceroxe/rt/renderer/api/FrameClock;"))
     private FrameClock sampleFixtureClock() {
+        var trailer = top.ceroxe.mcvulkanrt.trailer.TrailerDirectorGameTest.frameClock();
+        if (trailer != null) return trailer;
         var glass = GlassSweepGameTest.forensicClock();
         return glass == null ? WaterSweepGameTest.waveClock() : glass;
     }
