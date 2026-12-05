@@ -117,7 +117,7 @@ loom.runs.configureEach {
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
         for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
-                      'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'contentBlocksTest', 'opticalCausticTest',
+                      'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'waterfallFacesTest', 'contentBlocksTest', 'opticalCausticTest',
                       'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest',
                       'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
                       'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke']) {

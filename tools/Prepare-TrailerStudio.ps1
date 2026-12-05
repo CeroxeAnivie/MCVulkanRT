@@ -47,19 +47,21 @@ if ($output.StartsWith('D:\2', [StringComparison]::OrdinalIgnoreCase) -and (Test
         throw ("D:\2 is already using {0:N2} GB (approaching 5 GB limit). Clean older recordings before continuing." -f ($usedBytes / 1GB))
     }
 }
+
 $descriptor = Join-Path $output 'launch.json'
 $visible = ($Mode -eq 'realtime')
 
-# Resolve recording game directory: realtime uses HMCL 26.2-RT-TEST (for DLSS 2x visible playback) or isolated game dir
-$defaultHmcl = if ($ClientInstanceDirectory) {
-    Resolve-FullPath $ClientInstanceDirectory $repo
+# Resolve HMCL instance via environment variable first (ASCII-safe for both PS 5.1 and PS 7)
+$hmclDir = if ($env:MCVULKANRT_ACCEPTANCE_DIRECTORY -and (Test-Path -LiteralPath $env:MCVULKANRT_ACCEPTANCE_DIRECTORY -PathType Container)) {
+    [IO.Path]::GetFullPath($env:MCVULKANRT_ACCEPTANCE_DIRECTORY)
 } else {
-    $env:MCVULKANRT_ACCEPTANCE_DIRECTORY
+    ''
 }
+
 $runDirectory = if ($ClientInstanceDirectory) {
     Resolve-FullPath $ClientInstanceDirectory $repo
-} elseif ($visible -and $defaultHmcl) {
-    [IO.Path]::GetFullPath($defaultHmcl)
+} elseif ($visible -and $hmclDir) {
+    $hmclDir
 } else {
     Join-Path $output 'game'
 }
@@ -101,9 +103,9 @@ if (!$FfmpegPath) {
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
 
-# Default export save path: directly into HMCL saves if available during build-only, else inside output dir
-if (!$ExportSave -and $Mode -eq 'build-only' -and $defaultHmcl -and (Test-Path -LiteralPath $defaultHmcl -PathType Container)) {
-    $ExportSave = Join-Path $defaultHmcl 'saves\MCVulkanRT-Trailer-Studio'
+# Default export save path: directly into HMCL saves during build-only when MCVULKANRT_ACCEPTANCE_DIRECTORY is present
+if (!$ExportSave -and $Mode -eq 'build-only' -and $hmclDir) {
+    $ExportSave = Join-Path $hmclDir 'saves\MCVulkanRT-Trailer-Studio'
 }
 
 $gradleArgs = @(
@@ -128,6 +130,7 @@ if ($visible) {
     if ($DisableFrameGeneration) { $gradleArgs += '-PframeGeneration=false' }
 } else {
     $gradleArgs += '-PframeGeneration=false'
+    if ($Mode -eq 'build-only') { $gradleArgs += '-Pdisabled=true' }
 }
 if ($RtxptRuntime) { $gradleArgs += "-PacceptanceRtxptRuntime=$RtxptRuntime" }
 if ($ExportSave) { $gradleArgs += "-PtrailerExportSave=$(Resolve-FullPath $ExportSave $repo)" }
@@ -136,7 +139,6 @@ if ($FfmpegPath) { $gradleArgs += "-PtrailerFfmpeg=$FfmpegPath" }
 
 $patchedRtxpt = Join-Path $repo 'build\frame-generation\renderer-rtxpt-8.0.0.jar'
 if (!$env:MCVULKANRT_STREAMLINE_SDK_ROOT -and (Test-Path -LiteralPath $patchedRtxpt -PathType Leaf)) {
-    # Reuse already-built Streamline frame-delivery bundle when SDK env var is unset
     $gradleArgs += @('-x', 'buildFrameDeliveryBridge', '-x', 'bundleFrameGeneration')
 }
 
@@ -146,6 +148,7 @@ Write-Host "  Shots       : $Shots"
 Write-Host "  Resolution  : ${Width}x${Height} @ ${Fps}fps (shadowScale=$ShadowScale)"
 Write-Host "  RunDir      : $runDirectory"
 Write-Host "  OutputDir   : $output"
+if ($ExportSave) { Write-Host "  ExportSave  : $ExportSave" }
 if ($FfmpegPath) { Write-Host "  FFmpeg      : $FfmpegPath" }
 
 Push-Location $repo
@@ -166,6 +169,7 @@ $meta = [ordered]@{
     descriptor = $descriptor
     outputDirectory = $output
     runDirectory = $runDirectory
+    hmclDirectory = $hmclDir
     exportSave = $ExportSave
     ffmpegPath = $FfmpegPath
 }

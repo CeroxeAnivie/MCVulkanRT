@@ -10,11 +10,11 @@ import top.ceroxe.rt.renderer.api.MeshAsset;
 
 class WaterMediumGeometryTest {
     @Test void vanillaSlopeIsTheClosedMediumTop() {
-        var source = new WaterMediumGeometry();
-        source.occupy(4, 2, 5);
-        source.slopedTop(4, 2, 5, .5f, .5f, .875f, .875f);
-        source.markRasterTop(4, 2, 5);
-        var mesh = source.mesh();
+        WaterMediumGeometry.beginSection();
+        WaterMediumGeometry.waterCell(4,2,5,1);
+        WaterMediumGeometry.cornerHeights(4,2,5,.5f,.5f,.875f,.875f);
+        WaterMediumGeometry.rasterFace(4,5,4,6,5,6);
+        var mesh = WaterMediumGeometry.finishSection();
         assertClosed(mesh);
         assertEquals(6, mesh.rasterIndexCount());
         assertTrue(mesh.contains(4.25f, 2.50f, 5.5f));
@@ -94,9 +94,30 @@ class WaterMediumGeometryTest {
         assertEquals(20, mesh.triangleCount());
         WaterMediumGeometry.waterCell(3, 3, 3, 1f); // Fallback raster replay is outside a capture.
         WaterMediumGeometry.cornerHeights(3, 3, 3, .5f, .5f, .5f, .5f);
-        WaterMediumGeometry.rasterTop(3, 3, 3);
+        WaterMediumGeometry.rasterFace(3,3,3,4,4,4);
         WaterMediumGeometry.beginSection();
         assertNull(WaterMediumGeometry.finishSection());
+    }
+
+    @Test void exposedWallsAndUndersideDrawOnceWithoutMovingTheClosedBoundary() {
+        WaterMediumGeometry.beginSection();
+        WaterMediumGeometry.waterCell(3,2,4,1);
+        WaterMediumGeometry.rasterFace(3,4,4,4,4,5); // bottom
+        WaterMediumGeometry.rasterFace(3,4.001f,4,4.001f,4,4.001f); // north
+        WaterMediumGeometry.rasterFace(4,4.999f,3,4.999f,3,4.999f); // south
+        WaterMediumGeometry.rasterFace(3.001f,5,3.001f,4,3.001f,4); // west
+        WaterMediumGeometry.rasterFace(3.999f,4,3.999f,5,3.999f,5); // east
+        var mesh=WaterMediumGeometry.finishSection();
+        assertClosed(mesh);
+        assertEquals(12,mesh.triangleCount());assertEquals(30,mesh.rasterIndexCount());assertEquals(0,mesh.waterTopVertices());
+        var raster=java.nio.FloatBuffer.allocate(60);mesh.writeRasterPositions(raster);
+        var physical=mesh.positionView();
+        // Inset on the actual face's axis: down, north, south, west, east.
+        int[] axes={1,2,2,0,0};float[] offsets={.001f,.001f,-.001f,.001f,-.001f};
+        for(int q=0;q<5;q++)for(int v=0;v<4;v++){
+            int i=q*12+3*v+axes[q];assertEquals(physical.get(i)+offsets[q],raster.get(i),1e-6f);
+        }
+        assertTrue(mesh.contains(3.0005f,2.5f,4.5f)); // RT side did not move
     }
 
     private static void assertClosed(OpticalMediumMesh mesh) {

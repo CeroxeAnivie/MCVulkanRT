@@ -6,6 +6,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WaterSurfaceNormalsTest {
+    @Test void waterfallHasAHorizontalTangentAndContinuousVerticalTextureAcrossSections() {
+        var positions=java.nio.FloatBuffer.wrap(new float[]{0,0,1, 0,1,1, 1,1,1, 1,0,1});
+        var indices=java.nio.IntBuffer.wrap(new int[]{0,1,2,0,2,3});
+        var lowerPositions=java.nio.FloatBuffer.wrap(new float[]{0,15,1, 0,16,1, 1,16,1, 1,15,1});
+        var a=WaterSurfaceNormals.channels(lowerPositions,indices,6,-16,-16,32);
+        var b=WaterSurfaceNormals.channels(positions,indices,6,-16,0,32);
+        org.junit.jupiter.api.Assertions.assertEquals(-1f,a.normals()[2]);
+        org.junit.jupiter.api.Assertions.assertEquals(1f,a.tangents()[0]);
+        org.junit.jupiter.api.Assertions.assertEquals(-1f/WaterSurfaceNormals.PERIOD_BLOCKS,a.uv()[3]-a.uv()[1]);
+        float phase=b.uv()[1]-a.uv()[3]; // Same world position, opposite sides of Y=0.
+        org.junit.jupiter.api.Assertions.assertEquals(Math.round(phase),phase,1e-6f);
+    }
     @Test void wavesVaryBetweenChunksAndStaySmoothAtTheTextureWrap() {
         var tile = WaterSurfaceNormals.texture();
         ByteBuffer normals = tile.rgba8();

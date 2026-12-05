@@ -112,7 +112,7 @@ final class OpticalTerrainScene {
         var frames=WaterSurfaceNormals.EMPTY;
         if(source.profileId().equals("water")){
             source.assignContinuationMaterial(faceMaterials,WATER_CONTINUATION_MATERIAL);
-            frames=WaterSurfaceNormals.channels(source.positionView(),source.indexView(),source.rasterIndexCount(),section.x(),section.z());
+            frames=WaterSurfaceNormals.channels(source.positionView(),source.indexView(),source.rasterIndexCount(),section.x(),section.y(),section.z());
         }
         var mesh=MeshAsset.adoptImmutableArrays(node.mesh,source.topology(),frames.normals(),frames.tangents(),
                 frames.uv(),NO_LIGHTMAP,NO_VERTEX_COLORS,faceMaterials);

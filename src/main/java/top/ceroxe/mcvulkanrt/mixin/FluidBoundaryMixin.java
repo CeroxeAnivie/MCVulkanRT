@@ -40,9 +40,6 @@ abstract class FluidBoundaryMixin {
     @Redirect(method="tesselate",at=@At(value="INVOKE",target="Lnet/minecraft/world/level/material/FluidState;getFlow(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/phys/Vec3;"))
     private net.minecraft.world.phys.Vec3 flow(FluidState fluid,net.minecraft.world.level.BlockGetter level,BlockPos pos){
         var flow=fluid.getFlow(level,pos);var capture=LiquidBoundaryCapture.fluid();
-        // Vanilla only asks for flow in this method after the top passes its occlusion test.
-        if(WaterMediumGeometry.ENABLED&&capture.rasterOnly)
-            WaterMediumGeometry.rasterTop(pos.getX()&15,pos.getY()&15,pos.getZ()&15);
         if(capture.profile!=null){capture.flowX=(float)flow.x;capture.flowZ=(float)flow.z;}
         return flow;
     }
@@ -53,6 +50,7 @@ abstract class FluidBoundaryMixin {
             float x3,float y3,float z3,float u3,float v3,int color,int light,boolean back,CallbackInfo ci){
         var capture=LiquidBoundaryCapture.fluid();
         if(capture.rasterOnly){
+            if(WaterMediumGeometry.ENABLED) WaterMediumGeometry.rasterFace(x0,z0,x1,z1,x2,z2);
             if(builder instanceof com.mojang.blaze3d.vertex.BufferBuilder buffer)
                 ((TerrainSurfaceFlags.Writer)buffer).mcvulkanrt$rasterOnlyQuads(((BufferBuilderAccess)buffer).mcvulkanrt$vertices()/4,back?2:1);
             return;
