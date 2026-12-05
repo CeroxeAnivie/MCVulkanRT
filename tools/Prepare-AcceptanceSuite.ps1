@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
     [string[]]$FixtureMods,
     [string]$FixtureSlab='minecraft:quartz_slab',
     [string]$OutputDirectory='',
@@ -38,7 +38,7 @@ $ErrorActionPreference='Stop'
 $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
 if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
-if($VanillaWater -and $Suite -ne 'WaterSweep'){throw 'VanillaWater requires WaterSweep'}
+if($VanillaWater -and $Suite -notin @('WaterSweep','WaterfallFaces')){throw 'VanillaWater requires WaterSweep or WaterfallFaces'}
 if($DisableFrameGeneration -and !$visible){throw 'Frame generation can only be disabled for a visible suite'}
 if($WaterSweepTiming -and $Suite -ne 'WaterSweep'){throw 'WaterSweepTiming requires the hidden WaterSweep suite'}
 if($WaterSweepSteadyTimingCycles -and !$WaterSweepTiming){throw 'Steady timing cycles require WaterSweepTiming'}
@@ -121,6 +121,7 @@ switch($Suite){
     'OpticalCaustics' {$arguments+='-PopticalCausticTest'}
     'LocalCaustics' {$arguments+='-PlocalCausticTest'}
     'TorchCorners' {$arguments+='-PtorchCornerTest'}
+    'WaterfallFaces' {$arguments+=@('-PwaterfallFacesTest','-PhideHud')}
     'ModelGlass' {$arguments+=@('-PtorchCornerTest',"-PmodelGlassFixtureSlab=$FixtureSlab")}
     'ContentBlocks' {$arguments+='-PcontentBlocksTest'}
 }

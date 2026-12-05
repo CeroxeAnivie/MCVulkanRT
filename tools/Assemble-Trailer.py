@@ -9,9 +9,9 @@ Elevated SIGGRAPH / Minimalist Cinema / Tech-Keynote aesthetic:
     high-luminance white headlines locked to a strict 90% right-aligned editorial grid.
   - Precision audio slicing (--bgm-start 82.0 for "Crystal Skies (Sped Up).mp3" 82s -> 142s):
       00:00.0 - 00:05.5  Ethereal crystal intro + Monumental Opening Lockup
-      00:05.5 - 00:14.5  00:09.0 vacuum -> 00:10.0 +20dB Drop (Live RT OFF -> ON)
+      00:05.5 - 00:14.5  00:09.0 vacuum -> 00:10.0 drop (center of the aligned RTX OFF / ON wipe)
       00:14.5 - 00:45.0  Core RTXPT feature showcase (Penumbra, Water, Caustics, Rain Specular, Dynamic Lights)
-      00:45.0 - 00:53.5  DLSS 2x flight -> 00:48.0 drum cut -> live Gaussian-blurred Experimental Preview matrix
+      00:45.0 - 00:53.5  HUD-free flight -> 00:48.0 drum cut -> live Gaussian-blurred Experimental Preview matrix
       00:53.5 - 01:00.0  6.5s pure void-black outro with exact-coordinate closing brand bookend
 """
 
@@ -263,7 +263,9 @@ def make_editorial_right_overlay(
     return img.resize((w, h), Image.Resampling.LANCZOS)
 
 
-def make_experimental_spec_overlay(w: int, h: int, bilingual: bool = False) -> Image.Image:
+def make_experimental_spec_overlay(
+    w: int, h: int, bilingual: bool = False, dlss_generating: bool = False
+) -> Image.Image:
     """2x supersampled SIGGRAPH / tech-keynote Experimental Preview matrix floating over live Gaussian blur."""
     sw, sh = w * 2, h * 2
     img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
@@ -304,7 +306,7 @@ def make_experimental_spec_overlay(w: int, h: int, bilingual: bool = False) -> I
         ("PIPELINE", ["Native OpenGL", "D3D12 RTXPT", "Zero-Copy Interop"]),
         ("OPTICS & RT", ["Hardware Shadows", "Sun Penumbra", "IOR & Caustics"]),
         ("LIGHTING", ["Colored Dynamic", "Wet Specular", "Atmospheric Fog"]),
-        ("STATUS", ["Experimental WIP", "DLSS 2x Frame Gen", "Windows x64 RTX"]),
+        ("STATUS", ["Experimental WIP", "DLSS 2x Frame Gen" if dlss_generating else "Minecraft 26.2 Fabric", "Windows x64 RTX"]),
     ]
 
     margin_x = sw * 0.085
@@ -333,6 +335,35 @@ def make_experimental_spec_overlay(w: int, h: int, bilingual: bool = False) -> I
     return img.resize((w, h), Image.Resampling.LANCZOS)
 
 
+def make_comparison_label(w: int, h: int, enabled: bool) -> Image.Image:
+    """Small editorial labels, separate from the captured gameplay UI."""
+    sw, sh = w * 2, h * 2
+    img = Image.new("RGBA", (sw, sh))
+    draw = ImageDraw.Draw(img)
+    f = load_font(round(sh * 0.020), weight="semibold")
+    text = "RTX ON" if enabled else "RTX OFF"
+    color = (182, 246, 121, 255) if enabled else (247, 249, 249, 245)
+    tracking = sh * 0.003
+    tw, _ = measure_tracked_text(draw, text, f, tracking)
+    x = sw * 0.079 if enabled else sw * 0.921 - tw
+    y = sh * 0.088
+    draw_tracked_text(img, (x, y), text, f, fill=color, tracking_px=tracking,
+                      shadow_alpha=220, shadow_blur=sh * 0.003)
+    draw.line((x, y + sh * 0.034, x + tw, y + sh * 0.034), fill=(*color[:3], 185),
+              width=max(2, round(sh * 0.001)))
+    return img.resize((w, h), Image.Resampling.LANCZOS)
+
+
+def comparison_filter() -> str:
+    # Each PTS selects corresponding OFF/ON frames, not sequential takes.
+    # Sweep from 3.60–5.40s in shot 02: center hits the 10.00s musical drop.
+    edge = "st(0,clip((T-3.60)/1.80,0,1));st(1,W*ld(0)*ld(0)*(3-2*ld(0)))"
+    return "blend=" + ":".join(
+        f"c{i}_expr='{edge};if(between(T,3.60,5.40)*lt(abs(X-ld(1)),1.5),{color},if(lt(X,ld(1)),A,B))'"
+        for i, color in enumerate((210, 67, 113))
+    ) + ":shortest=1"
+
+
 def render_shot_with_overlays(
     ffmpeg: str,
     shot: dict[str, Any],
@@ -349,7 +380,7 @@ def render_shot_with_overlays(
     sid = shot["id"]
     is_rgba = shot.get("format") == "rgba" and realtime_trim is None
 
-    cmd = [ffmpeg, "-y"]
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
     if is_rgba:
         cmd += ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", str(src_path)]
     elif realtime_trim is not None:
@@ -357,6 +388,17 @@ def render_shot_with_overlays(
         cmd += ["-ss", f"{t0:.3f}", "-t", f"{max(0.5, t1 - t0):.3f}", "-i", str(src_path)]
     else:
         cmd += ["-i", str(src_path)]
+
+    off_file = shot.get("comparisonOffFile") if realtime_trim is None else None
+    if off_file:
+        if (shot.get("comparisonOffFrames") != shot.get("capturedFrames")
+                or shot.get("verifiedRtFrames") != shot.get("capturedFrames")
+                or shot.get("capturedFrames") != round(dur * fps)
+                or shot.get("hudMode") != "CLEAN_NO_HUD"):
+            raise ValueError(f"{sid}: comparison requires complete, verified, HUD-free takes")
+        if shot.get("comparisonOffFormat") == "rgba":
+            cmd += ["-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{w}x{h}", "-framerate", str(fps)]
+        cmd += ["-i", str(off_file)]
 
     overlays: list[tuple[Path, float, float]] = []
     title_en = shot.get("titleEn", "")
@@ -372,16 +414,25 @@ def render_shot_with_overlays(
         ).save(p_hero)
         overlays.append((p_hero, 0.45, max(2.2, dur - 0.55)))
     elif sid == "02_drop_rt_toggle":
-        # Stay completely clean during RT OFF -> Menu -> 00:10.0 Drop click, then reveal label at t=5.1s (video 00:10.6)
+        if off_file:
+            for enabled, start, end in ((False, 0.35, 5.05), (True, 3.98, 6.15)):
+                label = work_dir / f"comparison_{enabled}.png"
+                make_comparison_label(w, h, enabled).save(label)
+                overlays.append((label, start, end))
         p_ed = work_dir / f"{sid}_editorial.png"
         make_editorial_right_overlay(w, h, kicker_en, title_en, title_zh, bilingual=bilingual).save(p_ed)
-        overlays.append((p_ed, 5.10, max(6.2, dur - 0.45)))
+        overlays.append((p_ed, 5.55, max(6.2, dur - 0.45)))
     elif sid == "08_realtime_dlss_and_outro_glide":
         # 0.0-3.0s (video 45.0-48.0s): DLSS 2x label; 3.0-8.5s (video 48.0-53.5s): live Gaussian-blur Experimental Card
         p_dlss = work_dir / f"{sid}_dlss.png"
         p_spec = work_dir / f"{sid}_spec.png"
+        dlss_generating = realtime_trim is not None and shot.get("dlssGenerating") is True
+        if not dlss_generating:
+            kicker_en = "NATIVE OPENGL · D3D12 RTXPT"
+            title_en = "Real-Time Hardware RT"
+            title_zh = "原生 OpenGL · 实时硬件光追"
         make_editorial_right_overlay(w, h, kicker_en, title_en, title_zh, bilingual=bilingual).save(p_dlss)
-        make_experimental_spec_overlay(w, h, bilingual=bilingual).save(p_spec)
+        make_experimental_spec_overlay(w, h, bilingual=bilingual, dlss_generating=dlss_generating).save(p_spec)
         overlays.append((p_dlss, 0.25, 2.85))
         overlays.append((p_spec, 3.25, max(4.5, dur - 1.15)))
     elif title_en or kicker_en:
@@ -390,14 +441,17 @@ def render_shot_with_overlays(
         overlays.append((p_ed, 0.40, max(1.8, dur - 0.45)))
 
     for ov_path, _, _ in overlays:
-        cmd += ["-loop", "1", "-t", f"{dur:.3f}", "-i", str(ov_path)]
+        cmd += ["-loop", "1", "-framerate", str(fps), "-i", str(ov_path)]
 
     filters: list[str] = []
-    # Subtle cinema polish: crisp lanczos scaling + whisper-gentle optical vignette (PI/5.2)
-    prep = f"scale={w}:{h}:flags=lanczos,fps={fps},vignette=PI/5.2:eval=init,format=rgba"
-    if is_rgba:
-        prep = "vflip," + prep
-    filters.append(f"[0:v]{prep}[v0]")
+    prep = f"scale={w}:{h}:flags=lanczos,fps={fps},setsar=1,setpts=PTS-STARTPTS"
+    on_prep = ("vflip," if is_rgba else "") + prep
+    if off_file:
+        off_prep = ("vflip," if shot.get("comparisonOffFormat") == "rgba" else "") + prep
+        filters += [f"[0:v]{on_prep},format=yuv444p[on]", f"[1:v]{off_prep},format=yuv444p[off]",
+                    f"[on][off]{comparison_filter()},vignette=PI/5.2:eval=init,format=rgba[v0]"]
+    else:
+        filters.append(f"[0:v]{on_prep},vignette=PI/5.2:eval=init,format=rgba[v0]")
     cur = "[v0]"
 
     # Shot 01: gentle 0.8s fade-in from pure void black
@@ -414,7 +468,7 @@ def render_shot_with_overlays(
         filters.append(f"[vsharp][vblur]overlay=0:0:shortest=1[vbg]")
         cur = "[vbg]"
 
-    for idx, (_, t_in, t_out) in enumerate(overlays, start=1):
+    for idx, (_, t_in, t_out) in enumerate(overlays, start=2 if off_file else 1):
         fade_d = min(0.45, max(0.18, (t_out - t_in) * 0.22))
         ov_lbl = f"[ov{idx}]"
         out_lbl = f"[vc{idx}]"
@@ -432,11 +486,15 @@ def render_shot_with_overlays(
     else:
         filters.append(f"{cur}format=yuv420p[vout]")
 
+    frames = round(dur * fps)
+    # Filters with frame synchronization can end a frame early. Keep edit points on the 60 fps grid.
+    filters.append(f"[vout]tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},settb=1/{fps},setpts=N[cut]")
     cmd += [
         "-filter_complex", ";".join(filters),
-        "-map", "[vout]",
-        "-t", f"{dur:.3f}",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p",
+        "-map", "[cut]",
+        "-frames:v", str(frames),
+        "-r", str(fps), "-fps_mode", "cfr",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
         str(dst_path),
     ]
     subprocess.run(cmd, check=True)
@@ -469,16 +527,17 @@ def render_minimalist_outro(
     filters = [
         f"color=c=black:s={w}x{h}:r={fps}:d={duration:.2f},format=rgba[bg]",
         f"[1:v]format=rgba,fade=t=in:st=0.70:d=0.60:alpha=1,fade=t=out:st={max(2.0, duration - 2.20):.2f}:d=0.65:alpha=1[brand]",
-        "[bg][brand]overlay=0:0:shortest=1,format=yuv420p[vout]",
+        f"[bg][brand]overlay=0:0:shortest=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=1,trim=end_frame={round(duration * fps)},settb=1/{fps},setpts=N[vout]",
     ]
     cmd = [
-        ffmpeg, "-y",
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:r={fps}:d={duration:.2f}",
-        "-loop", "1", "-t", f"{duration:.2f}", "-i", str(p_brand),
+        "-loop", "1", "-framerate", str(fps), "-i", str(p_brand),
         "-filter_complex", ";".join(filters),
         "-map", "[vout]",
         "-t", f"{duration:.2f}",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p",
+        "-r", str(fps), "-fps_mode", "cfr",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
         str(dst_path),
     ]
     subprocess.run(cmd, check=True)
@@ -488,6 +547,7 @@ def render_minimalist_outro(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Assemble 60s MCVulkanRT Experimental RTXPT Trailer.")
     parser.add_argument("--manifest", required=True, help="Path to trailer-manifest.json")
+    parser.add_argument("--replace-manifest", help="Replace matching shots with retakes from this manifest")
     parser.add_argument("--output", required=True, help="Output master MP4 path")
     parser.add_argument("--realtime-capture", default=None, help="Single OBS/FFmpeg capture MP4 (for realtime mode)")
     parser.add_argument("--bgm", default=None, help="Background music audio file (MP3/WAV/FLAC)")
@@ -507,11 +567,31 @@ def main() -> None:
     h = int(manifest["height"])
     fps = int(manifest["fps"])
     shots = manifest["shots"]
+    if args.replace_manifest:
+        if args.realtime_capture:
+            parser.error("--replace-manifest requires individual internal captures")
+        replacement_path = Path(args.replace_manifest).resolve()
+        replacement = json.loads(replacement_path.read_text(encoding="utf-8"))
+        if any(manifest[k] != replacement[k] for k in ("width", "height", "fps", "mode")):
+            raise ValueError("Replacement capture format does not match the original timeline")
+        others = {shot["id"]: shot for shot in replacement["shots"]}
+        ids = {shot["id"] for shot in shots}
+        if not others or not others.keys() <= ids:
+            raise ValueError("Replacement manifest contains no retakes, or has unknown shot IDs")
+        for original in shots:
+            retake = others.get(original["id"])
+            if retake:
+                if retake["durationSeconds"] != original["durationSeconds"]:
+                    raise ValueError(f"{original['id']}: retake changes the timeline")
+                retake = {**retake, "file": str(replacement_path.parent / retake["file"])}
+                if retake.get("comparisonOffFile"):
+                    retake["comparisonOffFile"] = str(replacement_path.parent / retake["comparisonOffFile"])
+                original.update(retake)
 
     out_path = Path(args.output).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="mcv_trailer_60s_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mcv_trailer_60s_", dir=out_path.parent) as tmp:
         work = Path(tmp)
         segments: list[Path] = []
         total_sec = 0.0
@@ -527,6 +607,8 @@ def main() -> None:
                     raise RuntimeError(f"Shot {shot['id']} has no 'file' entry; pass --realtime-capture for realtime mode.")
                 src = (manifest_dir / rel).resolve()
                 trim = None
+            if shot.get("comparisonOffFile") and trim is None:
+                shot = {**shot, "comparisonOffFile": str((manifest_dir / shot["comparisonOffFile"]).resolve())}
             dur = render_shot_with_overlays(ffmpeg, shot, src, seg_out, work, w, h, fps, args.bilingual, trim)
             segments.append(seg_out)
             total_sec += dur
@@ -544,7 +626,7 @@ def main() -> None:
         )
         video_only = work / "master_video.mp4"
         subprocess.run(
-            [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(video_only)],
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(video_only)],
             check=True,
         )
 
@@ -553,7 +635,7 @@ def main() -> None:
             fade_out_start = max(0.0, total_sec - 3.8)
             subprocess.run(
                 [
-                    ffmpeg, "-y",
+                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                     "-i", str(video_only),
                     "-ss", f"{args.bgm_start:.3f}",
                     "-t", f"{total_sec:.3f}",
@@ -562,7 +644,6 @@ def main() -> None:
                     "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "320k",
                     "-af", f"afade=t=in:st=0:d=0.60,afade=t=out:st={fade_out_start:.2f}:d=3.80",
-                    "-shortest",
                     "-movflags", "+faststart",
                     str(out_path),
                 ],

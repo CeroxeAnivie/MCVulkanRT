@@ -108,24 +108,30 @@ final class WaterSurfaceNormals {
     }
 
     static Channels channels(FloatBuffer positions, IntBuffer indices, int surfaceIndices,
-                       int originX, int originZ) {
+                       int originX, int originY, int originZ) {
         if (surfaceIndices == 0) return EMPTY;
         int count = positions.limit() / 3;
         float[] normals = new float[count * 3], tangents = new float[count * 4], uv = new float[count * 2];
-        int phaseX = Math.floorMod(originX, PERIOD_BLOCKS), phaseZ = Math.floorMod(originZ, PERIOD_BLOCKS);
+        int phaseX = Math.floorMod(originX, PERIOD_BLOCKS), phaseY = Math.floorMod(originY, PERIOD_BLOCKS), phaseZ = Math.floorMod(originZ, PERIOD_BLOCKS);
         for (int i = 0; i < surfaceIndices; i += 3) {
             int a = indices.get(i) * 3, b = indices.get(i + 1) * 3, c = indices.get(i + 2) * 3;
             float ax = positions.get(a), ay = positions.get(a + 1), az = positions.get(a + 2);
             float bx = positions.get(b) - ax, by = positions.get(b + 1) - ay, bz = positions.get(b + 2) - az;
             float cx = positions.get(c) - ax, cy = positions.get(c + 1) - ay, cz = positions.get(c + 2) - az;
             float nx = by * cz - bz * cy, ny = bz * cx - bx * cz, nz = bx * cy - by * cx;
+            // At a waterfall the second texture axis follows gravity, not the world Z axis.
+            // A face owns its four vertices, including at the lip where the tangent frame changes.
+            boolean wall=Math.abs(ny)<.001f*Math.max(Math.abs(nx),Math.abs(nz));
+            boolean alongZ=wall && Math.abs(nx)>Math.abs(nz);
+            float tx=wall?(alongZ?0:-Math.signum(nz)):1, tz=alongZ?Math.signum(nx):0;
             for (int j = i; j < i + 3; j++) {
                 int vertex = indices.get(j), p = vertex * 3;
                 normals[p] += nx; normals[p + 1] += ny; normals[p + 2] += nz;
-                tangents[vertex * 4] = 1;
-                tangents[vertex * 4 + 3] = -1;
-                uv[vertex * 2] = (phaseX + positions.get(p)) / PERIOD_BLOCKS;
-                uv[vertex * 2 + 1] = (phaseZ + positions.get(p + 2)) / PERIOD_BLOCKS;
+                tangents[vertex * 4] = tx;
+                tangents[vertex * 4 + 2] = tz;
+                tangents[vertex * 4 + 3] = wall||ny<0?1:-1;
+                uv[vertex * 2] = (alongZ?tz*(phaseZ+positions.get(p+2)):tx*(phaseX+positions.get(p))) / PERIOD_BLOCKS;
+                uv[vertex * 2 + 1] = (wall?-(phaseY+positions.get(p+1)):phaseZ+positions.get(p+2)) / PERIOD_BLOCKS;
             }
         }
         for (int v = 0; v < count; v++) {

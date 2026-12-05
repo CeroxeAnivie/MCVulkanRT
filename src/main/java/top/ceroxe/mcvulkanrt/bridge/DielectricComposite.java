@@ -68,7 +68,7 @@ final class DielectricComposite implements AutoCloseable {
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
 
     private static final class Section {
-        int x, y, z, waterSlot;
+        int x, y, z, waterSlot, waterTopVertices;
         List<OpticalMediumMesh> media;
     }
 
@@ -88,7 +88,7 @@ final class DielectricComposite implements AutoCloseable {
             int vertexBytes = vertices.remaining() * Float.BYTES;
             var upload = MemoryUtil.memAlloc(Math.max(vertexBytes, indexCount * Integer.BYTES));
             try {
-                upload.asFloatBuffer().put(vertices);
+                source.writeRasterPositions(upload.asFloatBuffer());
                 upload.limit(vertexBytes);
                 positions = device.createBuffer(() -> "Dielectric interface positions", GpuBuffer.USAGE_VERTEX,
                         upload);
@@ -171,6 +171,7 @@ final class DielectricComposite implements AutoCloseable {
             for (var source : section.media) {
                 if (source.hasWaterSurfaceRange() && source.rasterIndexCount() != 0) {
                     section.waterSlot = slots++;
+                    section.waterTopVertices = source.waterTopVertices();
                     break;
                 }
             }
@@ -233,7 +234,7 @@ final class DielectricComposite implements AutoCloseable {
         offsets.position(slot * ALIGNMENT);
         offsets.putFloat((float) (section.x - cameraWorld.m30())).putFloat((float) (section.y - cameraWorld.m31()))
                 .putFloat((float) (section.z - cameraWorld.m32())).putFloat(renderOffset);
-        offsets.putInt(section.x).putInt(section.y).putInt(section.z).putInt(0);
+        offsets.putInt(section.x).putInt(section.y).putInt(section.z).putInt(renderOffset==0?0:section.waterTopVertices);
     }
 
     void expire(long frame) {

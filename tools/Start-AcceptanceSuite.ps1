@@ -52,7 +52,7 @@ if($PSCmdlet.ParameterSetName -eq 'Host'){
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','AtmosphericFog','NativeTests')){throw 'Unknown acceptance suite'}
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog','NativeTests')){throw 'Unknown acceptance suite'}
 if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
 $visible=$manifest.suite -in @('WindowedManual','WindowedCombinedStress')
 if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suite'}
@@ -173,6 +173,10 @@ if($clientExit -eq 0 -and $manifest.suite -eq 'AtmosphericFog' -and
     throw 'AtmosphericFog client exited without completing the air, rain, and submerged views'
 }
 if($clientExit -eq 0 -and $manifest.suite -eq 'TorchCorners' -and !(Select-String -LiteralPath $log -SimpleMatch 'TORCH_CORNERS_PASS' -Quiet)) {throw 'Missing final torch corner verification'}
+if($clientExit -eq 0 -and $manifest.suite -eq 'WaterfallFaces'){
+    $mode=if($flags -contains '-Dmcvulkanrt.vanillaWater=true'){'vanilla'}else{'effect'}
+    if(!(Select-String -LiteralPath $log -SimpleMatch "WATERFALL_FACES_PASS mode=$mode" -Quiet)){throw "Missing WaterfallFaces verification for $mode"}
+}
 if($clientExit -eq 0 -and $manifest.suite -eq 'ModelGlass' -and !(Select-String -LiteralPath $log -SimpleMatch 'MODEL_GLASS_PASS' -Quiet)) {throw 'Missing glass transmission verification'}
 if($clientExit -eq 0 -and $manifest.suite -eq 'ContentBlocks' -and !(Select-String -LiteralPath $log -SimpleMatch 'CONTENT_BLOCKS_PASS' -Quiet)) {throw 'Missing content block verification'}
 exit $clientExit

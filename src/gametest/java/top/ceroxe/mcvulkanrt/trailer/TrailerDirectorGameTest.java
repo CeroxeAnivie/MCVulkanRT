@@ -17,24 +17,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
-import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.TextureFilteringMethod;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.CycleButton;
-import net.minecraft.client.gui.components.events.ContainerEventHandler;
-import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
-import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ParticleStatus;
 import net.minecraft.world.entity.player.ChatVisiblity;
@@ -42,18 +33,14 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import org.lwjgl.glfw.GLFW;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
-import top.ceroxe.mcvulkanrt.RenderOptionsScreen;
 import top.ceroxe.mcvulkanrt.RenderSettings;
 import top.ceroxe.mcvulkanrt.RenderStatus;
-import top.ceroxe.mcvulkanrt.benchmark.mixin.TrailerStatusHudAccessor;
 import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 import top.ceroxe.mcvulkanrt.trailer.TrailerCamera.Pose;
 import top.ceroxe.mcvulkanrt.trailer.TrailerTimeline.ActorCue;
-import top.ceroxe.mcvulkanrt.trailer.TrailerTimeline.HudMode;
 import top.ceroxe.mcvulkanrt.trailer.TrailerTimeline.Shot;
-import top.ceroxe.rt.renderer.api.FrameClock;
 
 /**
  * Automated, zero-core-invasion trailer studio director for MCVulkanRT.
@@ -67,22 +54,24 @@ public final class TrailerDirectorGameTest {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().create();
     private static final int CHUNK_WAIT_TICKS = 2400;
     private static final int RT_STARTUP_WAIT_TICKS = 4800;
+    /** Base loopback TCP port for externally launched per-shot FFmpeg sinks. */
+    private static final int FIRST_SINK_PORT = 19311;
 
     // Active render-thread state for internal capture hook (called from BenchmarkFrameMixin after renderFrame)
     private static volatile ActiveCapture activeCapture;
-    private static volatile boolean deterministicClockActive;
-    private static volatile long deterministicWaveNanos;
 
     private static final class ActiveCapture {
         final Shot shot;
+        final boolean rtEnabled;
         final TrailerFrameRecorder recorder;
         final int targetFrames;
         final int fps;
         volatile boolean finished;
         volatile IOException failure;
 
-        ActiveCapture(Shot shot, TrailerFrameRecorder recorder, int targetFrames, int fps) {
+        ActiveCapture(Shot shot, TrailerFrameRecorder recorder, int targetFrames, int fps, boolean rtEnabled) {
             this.shot = shot;
+            this.rtEnabled = rtEnabled;
             this.recorder = recorder;
             this.targetFrames = targetFrames;
             this.fps = fps;
@@ -91,9 +80,53 @@ public final class TrailerDirectorGameTest {
 
     private TrailerDirectorGameTest() {}
 
-    /** Deterministic 60Hz wave clock during internal offline capture; null outside trailer capture. */
-    public static FrameClock frameClock() {
-        return deterministicClockActive ? FrameClock.of(deterministicWaveNanos, 0) : null;
+    /**
+     * Writes {@code trailer-plan.json} before the world is built so the external capture driver can
+     * pre-launch one listening FFmpeg sink per shot. The RTXPT native host forbids child process
+     * creation, so FFmpeg must be started outside the game process and fed over loopback TCP.
+     */
+    private static void writeTrailerPlan(Path outputRoot, String mode, int fps, List<Shot> shots)
+            throws IOException {
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("schema", 1);
+        plan.put("mode", mode);
+        plan.put("fps", fps);
+        plan.put("firstSinkPort", FIRST_SINK_PORT);
+        List<Map<String, Object>> entries = new ArrayList<>();
+        for (int index = 0; index < shots.size(); index++) {
+            Shot shot = shots.get(index);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("id", shot.id());
+            entry.put("sinkPort", FIRST_SINK_PORT + index);
+            entry.put("frameCount", shot.frameCount(fps));
+            entry.put("durationSeconds", shot.durationSeconds());
+            entries.add(entry);
+            if (mode.equals("internal") && shot.actorCue() == ActorCue.RT_COMPARISON) {
+                var off = new LinkedHashMap<>(entry);
+                off.put("id", shot.id() + "_off");
+                off.put("sinkPort", FIRST_SINK_PORT + shots.size() + index);
+                entries.add(off);
+            }
+        }
+        plan.put("shots", entries);
+        Path planPath = outputRoot.resolve("trailer-plan.json");
+        Files.writeString(planPath, JSON.toJson(plan) + "\n", StandardCharsets.UTF_8);
+        MCVulkanRTClient.LOG.info("TRAILER_PLAN_WRITTEN: {} ({} shots, firstPort={})", planPath, shots.size(),
+                FIRST_SINK_PORT);
+    }
+
+    /**
+     * Runs {@code action} on the integrated server thread and blocks until it completes.
+     *
+     * <p>Under Fabric's client-gametest threading model the server thread is parked inside
+     * {@code MinecraftServerMixin.postRunTasks} on {@code SERVER_SEMAPHORE} and <em>only</em> executes
+     * tasks handed over through {@code ThreadingImpl.runOnServer}. The server's own
+     * {@code submit}/{@code execute} queue is never drained while the gametest thread is parked, so
+     * {@code server.submit(...).join()} deadlocks forever and {@code server.execute(...)} is silently
+     * dropped. Every server-side mutation in this director must therefore go through this helper.
+     */
+    private static void runOnServerThread(Runnable action) {
+        net.fabricmc.fabric.impl.client.gametest.threading.ThreadingImpl.runOnServer(action::run);
     }
 
     /** Called on the render thread at the end of Minecraft.renderFrame (after GUI/HUD composition). */
@@ -111,9 +144,19 @@ public final class TrailerDirectorGameTest {
             return;
         }
         try {
+            var status = RenderStatus.current();
+            if (status.mode() == RenderStatus.Mode.FALLBACK) {
+                throw new IOException("RTXPT fallback during " + cap.shot.id() + " at frame " + frameIndex);
+            }
+            if (!client.gui.hud.isHidden() || client.gui.screen() != null) {
+                throw new IOException("Unexpected UI during " + cap.shot.id() + " at frame " + frameIndex);
+            }
+            if (cap.rtEnabled
+                    ? !TerrainBridge.worldPresented() || status.mode() != RenderStatus.Mode.ACTIVE
+                    : RenderSettings.RT.enabled() || TerrainBridge.worldPresented()
+                            || status.mode() != RenderStatus.Mode.DISABLED) return;
             cap.recorder.captureFrame(color);
             int next = cap.recorder.capturedFrames();
-            deterministicWaveNanos = next * 1_000_000_000L / cap.fps;
             if (next < cap.targetFrames) {
                 double u = cap.targetFrames <= 1 ? 0.0 : (double) next / (cap.targetFrames - 1);
                 TrailerCamera.setPose(TrailerCamera.evaluate(cap.shot.rail(), u, cap.shot.easing()));
@@ -145,6 +188,7 @@ public final class TrailerDirectorGameTest {
 
         try {
             Files.createDirectories(outputRoot);
+            writeTrailerPlan(outputRoot, normalizedMode, fps, shots);
             configureClientOptions(context, normalizedMode.equals("realtime"));
 
             // Optionally install and enable the companion sapphire-crystal optical resource pack.
@@ -167,14 +211,7 @@ public final class TrailerDirectorGameTest {
             throw new UncheckedIOException("Trailer studio failed", failure);
         } finally {
             activeCapture = null;
-            deterministicClockActive = false;
             TrailerCamera.clear();
-            context.runOnClient(client -> {
-                TrailerStatusHudAccessor.mcvulkanrt$setVisible(true);
-                if (client.gui.screen() instanceof RenderOptionsScreen) {
-                    client.gui.setScreen(null);
-                }
-            });
         }
     }
 
@@ -227,7 +264,13 @@ public final class TrailerDirectorGameTest {
             }
         } finally {
             var server = context.computeOnClient(Minecraft::getSingleplayerServer);
-            if (server != null) server.submit(() -> server.halt(false)).join();
+            if (server != null) {
+                try {
+                    runOnServerThread(() -> server.halt(false));
+                } catch (RuntimeException ignored) {
+                    // Server may already be shutting down; nothing left to halt.
+                }
+            }
         }
     }
 
@@ -244,10 +287,14 @@ public final class TrailerDirectorGameTest {
         int height = context.computeOnClient(client -> client.gameRenderer.mainRenderTarget().height);
         long sessionStartNanos = System.nanoTime();
         var manifestShots = new ArrayList<Map<String, Object>>();
+        boolean useExternalSinks = mode.equals("internal")
+                && Boolean.parseBoolean(System.getProperty("mcvulkanrt.trailerExternalSinks", "true"));
 
-        for (Shot shot : shots) {
-            MCVulkanRTClient.LOG.info("TRAILER_SHOT_PREPARE: id={}, act={}, duration={}s, mode={}",
-                    shot.id(), shot.act(), shot.durationSeconds(), mode);
+        for (int shotIndex = 0; shotIndex < shots.size(); shotIndex++) {
+            Shot shot = shots.get(shotIndex);
+            int sinkPort = useExternalSinks ? FIRST_SINK_PORT + shotIndex : 0;
+            MCVulkanRTClient.LOG.info("TRAILER_SHOT_PREPARE: id={}, act={}, duration={}s, mode={}, sinkPort={}",
+                    shot.id(), shot.act(), shot.durationSeconds(), mode, sinkPort);
 
             // Apply optional per-shot shadowScale override via native command path
             if (shot.shadowScaleOverride() > 0) {
@@ -257,15 +304,6 @@ public final class TrailerDirectorGameTest {
                     }
                 });
             }
-            // For the Drop RT-toggle shot, start cleanly with RT OFF so 00:10.0 Drop triggers vanilla -> RTXPT reveal!
-            if (shot.actorCue() == ActorCue.OPTIONS_RT_TOGGLE) {
-                context.runOnClient(client -> {
-                    if (RenderSettings.RT.enabled() && client.getConnection() != null) {
-                        client.getConnection().sendCommand("mcvulkanrt rt off");
-                    }
-                });
-            }
-
             // Configure FOV, initial camera pose, weather, time, and teleport player to load chunks
             Pose startPose = TrailerCamera.evaluate(shot.rail(), 0.0, shot.easing());
             context.runOnClient(client -> {
@@ -274,10 +312,11 @@ public final class TrailerDirectorGameTest {
             });
             prepareShotEnvironment(server, shot, startPose);
             waitForShotChunksAndWeather(context, shot, startPose);
-            applyShotHudMode(context, shot.hudMode());
 
             // Let RT scene stabilize for 20 ticks before starting capture
             context.waitTicks(20);
+
+            awaitRtReady(context);
 
             long wallStartNanos = System.nanoTime();
             double wallStartSec = (wallStartNanos - sessionStartNanos) / 1e9;
@@ -292,11 +331,28 @@ public final class TrailerDirectorGameTest {
             record.put("titleZh", shot.titleZh());
             record.put("durationSeconds", shot.durationSeconds());
             record.put("fps", fps);
-            record.put("hudMode", shot.hudMode().name());
+            record.put("hudMode", "CLEAN_NO_HUD");
             record.put("wallStartSeconds", Math.round(wallStartSec * 1000.0) / 1000.0);
 
             if (mode.equals("internal")) {
-                captureShotInternal(context, server, shot, shotsDir, width, height, fps, record);
+                captureShotInternal(context, server, shot, shotsDir, width, height, fps, sinkPort, true, record);
+                if (shot.actorCue() == ActorCue.RT_COMPARISON) {
+                    var off = new LinkedHashMap<String, Object>();
+                    try {
+                        setRtEnabled(context, false);
+                        prepareShotEnvironment(server, shot, startPose);
+                        context.runOnClient(client -> TrailerCamera.setPose(startPose));
+                        waitForShotChunksAndWeather(context, shot, startPose);
+                        context.waitTicks(20);
+                        int offPort = useExternalSinks ? FIRST_SINK_PORT + shots.size() + shotIndex : 0;
+                        captureShotInternal(context, server, shot, shotsDir, width, height, fps, offPort, false, off);
+                    } finally {
+                        setRtEnabled(context, true);
+                    }
+                    record.put("comparisonOffFile", off.get("file"));
+                    record.put("comparisonOffFormat", off.get("format"));
+                    record.put("comparisonOffFrames", off.get("capturedFrames"));
+                }
             } else {
                 playShotRealtime(context, server, shot, fps, record);
             }
@@ -311,7 +367,7 @@ public final class TrailerDirectorGameTest {
                     String.format(java.util.Locale.ROOT, "%.3f", wallEndSec),
                     String.format(java.util.Locale.ROOT, "%.3f", (wallEndNanos - wallStartNanos) / 1e9));
 
-            cleanupShotActors(context, server, shot);
+            cleanupShotActors(server);
         }
 
         // Write machine-readable trailer manifest for tools/Assemble-Trailer.py
@@ -331,29 +387,39 @@ public final class TrailerDirectorGameTest {
 
     /** Mode A: Deterministic frame-by-frame lossless/CRF-14 OpenGL capture. */
     private static void captureShotInternal(ClientGameTestContext context, MinecraftServer server, Shot shot,
-                                            Path shotsDir, int width, int height, int fps,
+                                            Path shotsDir, int width, int height, int fps, int sinkPort, boolean rtEnabled,
                                             Map<String, Object> record) throws IOException {
         int targetFrames = shot.frameCount(fps);
-        try (var recorder = new TrailerFrameRecorder(shotsDir, shot.id(), width, height, fps)) {
-            var cap = new ActiveCapture(shot, recorder, targetFrames, fps);
-            deterministicWaveNanos = 0L;
-            deterministicClockActive = true;
+        String takeId = rtEnabled ? shot.id() : shot.id() + "_off";
+        try (var recorder = new TrailerFrameRecorder(shotsDir, takeId, width, height, fps, sinkPort)) {
+            var cap = new ActiveCapture(shot, recorder, targetFrames, fps, rtEnabled);
             activeCapture = cap;
 
             int lastHandledFrame = -1;
             int safetyTicks = Math.max(2400, targetFrames * 6);
-            for (int tick = 0; tick < safetyTicks && !cap.finished; tick++) {
-                int captured = recorder.capturedFrames();
-                if (captured != lastHandledFrame) {
-                    lastHandledFrame = captured;
-                    double progress = targetFrames <= 1 ? 0.0 : (double) captured / (targetFrames - 1);
-                    updateShotChoreography(context, server, shot, progress, captured, fps);
+            try {
+                for (int tick = 0; tick < safetyTicks && !cap.finished; tick++) {
+                    int captured = recorder.capturedFrames();
+                    if (captured != lastHandledFrame) {
+                        lastHandledFrame = captured;
+                        double progress = targetFrames <= 1 ? 0.0 : (double) captured / (targetFrames - 1);
+                        updateShotChoreography(server, shot, progress, captured, fps);
+                    }
+                    context.waitTicks(1);
                 }
-                context.waitTicks(1);
+            } finally {
+                activeCapture = null;
             }
-            activeCapture = null;
-            deterministicClockActive = false;
             if (cap.failure != null) throw cap.failure;
+            if (recorder.capturedFrames() != targetFrames) {
+                throw new IOException("Incomplete RTXPT capture for " + shot.id() + ": "
+                        + recorder.capturedFrames() + "/" + targetFrames + ", " + RenderStatus.current());
+            }
+            int vanillaFrames = rtEnabled ? 0 : targetFrames;
+            record.put("verifiedRtFrames", targetFrames - vanillaFrames);
+            record.put("intentionalVanillaFrames", vanillaFrames);
+            MCVulkanRTClient.LOG.info("TRAILER_RT_VERIFIED: id={}, rtFrames={}, intentionalVanillaFrames={}",
+                    takeId, targetFrames - vanillaFrames, vanillaFrames);
 
             record.put("file", shotsDir.getParent().relativize(recorder.outputPath()).toString().replace('\\', '/'));
             record.put("format", recorder.format());
@@ -364,7 +430,6 @@ public final class TrailerDirectorGameTest {
     /** Mode B: Live wall-clock playback in a visible window with DLSS 2x FG active for OBS / DXGI capture. */
     private static void playShotRealtime(ClientGameTestContext context, MinecraftServer server, Shot shot,
                                          int fps, Map<String, Object> record) {
-        deterministicClockActive = false;
         long startNanos = System.nanoTime();
         long durationNanos = (long) (shot.durationSeconds() * 1_000_000_000.0);
         int stepIndex = 0;
@@ -374,7 +439,7 @@ public final class TrailerDirectorGameTest {
             double u = Math.clamp((double) elapsed / Math.max(1L, durationNanos), 0.0, 1.0);
             Pose pose = TrailerCamera.evaluate(shot.rail(), u, shot.easing());
             context.runOnClient(client -> TrailerCamera.setPose(pose));
-            updateShotChoreography(context, server, shot, u, stepIndex++, 20);
+            updateShotChoreography(server, shot, u, stepIndex++, 20);
             if (elapsed >= durationNanos) break;
             context.waitTicks(1);
         }
@@ -385,7 +450,7 @@ public final class TrailerDirectorGameTest {
     }
 
     private static void prepareShotEnvironment(MinecraftServer server, Shot shot, Pose startPose) {
-        server.submit(() -> {
+        runOnServerThread(() -> {
             var commands = server.getCommands();
             var source = server.createCommandSourceStack();
             var player = server.getPlayerList().getPlayers().getFirst();
@@ -433,16 +498,16 @@ public final class TrailerDirectorGameTest {
                         "summon minecraft:item " + (ox + 19.5) + " " + (y + 6.3) + " " + (oz + 10.8)
                                 + " {Tags:[\"mcv_trailer\",\"mcv_roller\"],Item:{id:\"minecraft:blaze_rod\",count:1},PickupDelay:32767,Motion:[0.02d,0.06d,0.20d]}");
             }
-        }).join();
+        });
     }
 
-    /** Per-step dynamic scene choreography: sun timelapse, moving torches, lightning, live RT options toggle, HUD reveal. */
-    private static void updateShotChoreography(ClientGameTestContext context, MinecraftServer server,
+    /** Per-step dynamic scene choreography: sun timelapse, moving torches, and lightning. */
+    private static void updateShotChoreography(MinecraftServer server,
                                                Shot shot, double progress, int step, int rateHz) {
         // 1. Continuous Sun-Arc Timelapse progression
         if (shot.endDayTime() != shot.startDayTime()) {
             long targetTime = Math.round(shot.startDayTime() + (shot.endDayTime() - shot.startDayTime()) * progress);
-            server.execute(() -> server.getCommands().performPrefixedCommand(
+            runOnServerThread(() -> server.getCommands().performPrefixedCommand(
                     server.createCommandSourceStack(), "time set " + targetTime));
         }
 
@@ -453,7 +518,7 @@ public final class TrailerDirectorGameTest {
             double z = TrailerWorldBuilder.CATHEDRAL_Z + 22.0;
             double ax = cx + Math.sin(progress * Math.PI * 2.0) * 4.2;
             double bx = cx - Math.sin(progress * Math.PI * 2.0) * 4.2;
-            server.execute(() -> {
+            runOnServerThread(() -> {
                 var cmds = server.getCommands();
                 var src = server.createCommandSourceStack();
                 cmds.performPrefixedCommand(src, String.format(java.util.Locale.ROOT,
@@ -468,7 +533,7 @@ public final class TrailerDirectorGameTest {
             int interval = Math.max(1, (int) Math.round(rateHz * 1.6));
             if (step == interval) {
                 int ox = TrailerWorldBuilder.CAVERN_X, y = TrailerWorldBuilder.BASE_Y, oz = TrailerWorldBuilder.CAVERN_Z;
-                server.execute(() -> {
+                runOnServerThread(() -> {
                     var cmds = server.getCommands();
                     var src = server.createCommandSourceStack();
                     cmds.performPrefixedCommand(src, "summon minecraft:lightning_bolt "
@@ -479,58 +544,26 @@ public final class TrailerDirectorGameTest {
             }
         }
 
-        // 4. Authenticity Proof (60s Drop sync): starts RT OFF -> opens RenderOptionsScreen at 2.2s (00:07.7) ->
-        //    clicks RT ON at 4.4s (00:09.9, landing right on the 00:10.0 +20dB Drop!) -> closes menu at 5.1s (00:10.6).
-        if (shot.actorCue() == ActorCue.OPTIONS_RT_TOGGLE) {
-            double sec = progress * shot.durationSeconds();
-            context.runOnClient(client -> {
-                if (sec >= 2.2 && sec < 5.1 && !(client.gui.screen() instanceof RenderOptionsScreen)) {
-                    client.gui.setScreen(new RenderOptionsScreen(null, client.options));
-                }
-                if (client.gui.screen() instanceof RenderOptionsScreen screen) {
-                    if (sec >= 4.4 && !RenderSettings.RT.enabled()) {
-                        clickRtToggle(screen);
-                    }
-                }
-                if (sec >= 5.1 && client.gui.screen() instanceof RenderOptionsScreen screen) {
-                    screen.onClose();
-                }
-            });
-        }
-
-        // 5. Shot 08: Show StatusHud (DLSS 2x FPS) during first 3.0s (video 45.0-48.0s), then hide cleanly at 48.0s drum cut!
-        if (shot.hudMode() == HudMode.STATUS_HUD_VISIBLE && shot.id().equals("08_realtime_dlss_and_outro_glide")) {
-            double sec = progress * shot.durationSeconds();
-            boolean showHud = sec < 3.0;
-            context.runOnClient(client -> TrailerStatusHudAccessor.mcvulkanrt$setVisible(showHud));
-        }
     }
 
-    private static void cleanupShotActors(ClientGameTestContext context, MinecraftServer server, Shot shot) {
-        server.submit(() -> server.getCommands().performPrefixedCommand(
-                server.createCommandSourceStack(), "kill @e[tag=mcv_trailer]")).join();
-        context.runOnClient(client -> {
-            if (client.gui.screen() instanceof RenderOptionsScreen screen) screen.onClose();
-            if (!RenderSettings.RT.enabled() && client.getConnection() != null) {
-                client.getConnection().sendCommand("mcvulkanrt rt on");
-            }
-        });
+    private static void cleanupShotActors(MinecraftServer server) {
+        runOnServerThread(() -> server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack(), "kill @e[tag=mcv_trailer]"));
     }
 
-    private static void applyShotHudMode(ClientGameTestContext context, HudMode mode) {
-        context.runOnClient(client -> {
-            boolean wantVanillaHudHidden = (mode != HudMode.STATUS_HUD_VISIBLE);
-            if (client.gui.hud.isHidden() != wantVanillaHudHidden) {
-                // Keep vanilla hotbar/crosshair hidden on clean shots; StatusHud draws only when gui.hud is not hidden!
-                client.gui.hud.toggle();
-            }
-            TrailerStatusHudAccessor.mcvulkanrt$setVisible(mode == HudMode.STATUS_HUD_VISIBLE);
-        });
+    private static void setRtEnabled(ClientGameTestContext context, boolean enabled) {
+        context.runOnClient(client -> client.getConnection().sendCommand("mcvulkanrt rt " + (enabled ? "on" : "off")));
+        context.waitFor(client -> RenderSettings.RT.enabled() == enabled, CHUNK_WAIT_TICKS);
     }
 
     private static void waitForShotChunksAndWeather(ClientGameTestContext context, Shot shot, Pose startPose) {
         BlockPos center = BlockPos.containing(startPose.position());
+        long deadlineNanos = System.nanoTime() + CHUNK_WAIT_TICKS * 50_000_000L;
         context.waitFor(client -> {
+            if (System.nanoTime() > deadlineNanos) {
+                throw new AssertionError("Trailer shot " + shot.id() + " environment never became ready within "
+                        + CHUNK_WAIT_TICKS + " ticks (chunk/weather/section-render wait)");
+            }
             if (client.level == null) return false;
             boolean loaded = client.level.getChunk(center.getX() >> 4, center.getZ() >> 4, ChunkStatus.FULL, false) != null;
             if (!loaded) return false;
@@ -552,6 +585,7 @@ public final class TrailerDirectorGameTest {
 
     private static void configureClientOptions(ClientGameTestContext context, boolean visibleWindow) {
         context.runOnClient(client -> {
+            if (!client.gui.hud.isHidden()) client.gui.hud.toggle();
             if (visibleWindow) {
                 int w = Integer.getInteger("mcvulkanrt.benchmarkWidth", 1920);
                 int h = Integer.getInteger("mcvulkanrt.benchmarkHeight", 1080);
@@ -559,7 +593,7 @@ public final class TrailerDirectorGameTest {
                 client.getWindow().setWindowed(w, h);
                 GLFW.glfwShowWindow(client.getWindow().handle());
                 GLFW.glfwFocusWindow(client.getWindow().handle());
-                client.getWindow().setTitle("MCVulkanRT · Trailer Studio");
+                client.getWindow().setTitle("MCVulkanRT - Trailer Studio");
             }
             client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 14));
             client.options.simulationDistance().set(6);
@@ -592,27 +626,6 @@ public final class TrailerDirectorGameTest {
         });
         context.waitFor(client -> reload.isDone(), CHUNK_WAIT_TICKS);
         reload.join();
-    }
-
-    private static void clickRtToggle(Screen screen) {
-        String rtLabel = Component.translatable("mcvulkanrt.setting.rt").getString();
-        AbstractWidget widget = findWidget(screen, w -> w instanceof CycleButton<?> && w.getMessage().getString().contains(rtLabel));
-        if (widget == null) return;
-        var event = new MouseButtonEvent(widget.getX() + widget.getWidth() / 2.0,
-                widget.getY() + widget.getHeight() / 2.0, new MouseButtonInfo(0, 0));
-        screen.mouseClicked(event, false);
-        screen.mouseReleased(event);
-    }
-
-    private static AbstractWidget findWidget(GuiEventListener listener, java.util.function.Predicate<AbstractWidget> predicate) {
-        if (listener instanceof AbstractWidget w && predicate.test(w)) return w;
-        if (listener instanceof ContainerEventHandler container) {
-            for (var child : container.children()) {
-                AbstractWidget found = findWidget(child, predicate);
-                if (found != null) return found;
-            }
-        }
-        return null;
     }
 
     private static List<Shot> selectShots(String spec) {

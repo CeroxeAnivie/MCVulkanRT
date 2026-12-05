@@ -13,6 +13,8 @@
     "ReflectionCompositeMixin",
     "LiquidSmokeCaptureMixin$AfterTerrain",
     "LiquidSmokeCaptureMixin$FinishWorld",
+    "WaterfallCoverageMixin$World",
+    "WaterfallCoverageMixin$Display",
     "EntityTranslucentIndexCaptureMixin",
     "TerrainTranslucentIndexProbeMixin",
     "TerrainCrossingFacesFixtureMixin",
@@ -29,8 +31,7 @@
     "ManualInputMixin",
     "ManualWindowFocusMixin",
     "ManualInspectionShutdownMixin",
-    "TrailerCameraMixin",
-    "TrailerStatusHudAccessor"
+    "TrailerCameraMixin"
   ],
   "injectors": {
     "defaultRequire": 1

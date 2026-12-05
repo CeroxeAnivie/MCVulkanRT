@@ -15,10 +15,12 @@ public final class WaterMediumGeometry {
     private static final Medium WATER = new Medium(new Rgb(.085f, .035f, .017f), 1.333f);
     // Vanilla's summation order can differ across neighboring cells. Match subpixel corners before welding.
     private static final int HEIGHT_SCALE = 4096;
-    private static final long VISIBLE_TOP = Long.MIN_VALUE;
     private static final ThreadLocal<CompileState> SCRATCH = ThreadLocal.withInitial(CompileState::new);
     private final long[] heights = new long[16 * 16 * 16];
     private final byte[] continuations = new byte[16 * 16 * 16];
+    private final byte[] visibleFaces = new byte[16 * 16 * 16];
+    private final IntArrayList nonTopCells = new IntArrayList();
+    private int currentCell;
     private final BlockPos.MutableBlockPos neighbor = new BlockPos.MutableBlockPos();
     static final int DOWN=1, UP=2, NORTH=4, SOUTH=8, WEST=16, EAST=32;
     private final IntArrayList cells = new IntArrayList();
@@ -66,9 +68,16 @@ public final class WaterMediumGeometry {
         geometry.continuations[key(x,y,z)]=(byte)mask;
     }
 
-    public static void rasterTop(int x, int y, int z) {
+    /** The host calls addFace only after deciding visibility (also for waterlogged blocks).
+     * Its first edge runs across the top of each vertical quad in outward winding order. */
+    public static void rasterFace(float x0,float z0,float x1,float z1,float x2,float z2) {
         var state = SCRATCH.get();
-        if (state.active) state.geometry.markRasterTop(x, y, z);
+        if (!state.active) return;
+        int face;
+        if (x0==x1 && x1==x2) face=z1>z0?EAST:WEST;
+        else if (z0==z1 && z1==z2) face=x1>x0?NORTH:SOUTH;
+        else face=(z1-z0)*(x2-x0)>(x1-x0)*(z2-z0)?UP:DOWN;
+        state.geometry.markFace(state.geometry.currentCell,face);
     }
 
     public static OpticalMediumMesh finishSection() {
@@ -86,11 +95,13 @@ public final class WaterMediumGeometry {
 
     void occupy(int x, int y, int z, float fluidHeight) {
         int key = key(x, y, z);
+        currentCell=key;
         if (heights[key] == 0) {
             cells.add(key);
         }
         int height = quantize(fluidHeight);
         continuations[key] = 0;
+        visibleFaces[key] = 0;
         heights[key] = pack(height, height, height, height);
     }
 
@@ -98,14 +109,16 @@ public final class WaterMediumGeometry {
         heights[key(x, y, z)] = pack(quantize(nw), quantize(sw), quantize(se), quantize(ne));
     }
 
-    void markRasterTop(int x, int y, int z) {
-        heights[key(x, y, z)] |= VISIBLE_TOP;
+    private void markFace(int key,int face) {
+        if (face!=UP && (visibleFaces[key]&~UP)==0) nonTopCells.add(key);
+        visibleFaces[key]|=(byte)face;
     }
 
     private void clear() {
         if (cells.size() > heights.length / 4) Arrays.fill(heights, 0);
         else for (int i = 0; i < cells.size(); i++) heights[cells.getInt(i)] = 0;
         cells.clear();
+        nonTopCells.clear();
     }
 
     OpticalMediumMesh mesh() {
@@ -114,14 +127,20 @@ public final class WaterMediumGeometry {
         // connected to water above. Such cells reach the next cell's bottom plane.
         for (int i = 0; i < cells.size(); i++) {
             int key = cells.getInt(i), x = key & 15, z = key >> 4 & 15, y = key >> 8;
-            if (occupied(x, y + 1, z) || (continuations[key]&UP)!=0) heights[key] = (heights[key] & VISIBLE_TOP)
-                    | pack(HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE);
+            if (occupied(x, y + 1, z) || (continuations[key]&UP)!=0) heights[key] = pack(HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE);
         }
         var builder = new OpticalMediumMesh.Builder();
         for (int i = 0; i < cells.size(); i++) {
             int key = cells.getInt(i), x = key & 15, z = key >> 4 & 15, y = key >> 8;
             long packed = heights[key];
-            if ((packed & VISIBLE_TOP) != 0 && !occupied(x, y + 1, z)) emitTop(builder, x, y, z, packed);
+            if ((visibleFaces[key]&UP)!=0) emitTop(builder, x, y, z, packed);
+        }
+        for(int i=0;i<nonTopCells.size();i++){
+            int key=nonTopCells.getInt(i), visible=visibleFaces[key];
+            for(int face=DOWN;face<=EAST;face<<=1) if(face!=UP && (visible&face)!=0){
+                builder.waterRasterInset(face | (visible&(UP|DOWN)));
+                emitFace(builder,key,face,heights[key]);
+            }
         }
         builder.endWaterSurfaceRange();
         for (int i = 0; i < cells.size(); i++) {
@@ -131,25 +150,31 @@ public final class WaterMediumGeometry {
             boolean west = occupied(x - 1, y, z), east = occupied(x + 1, y, z);
             if (up && down && north && south && west && east) continue;
             long packed = heights[key];
-            float nw = y + height(packed, 0), sw = y + height(packed, 1);
-            float se = y + height(packed, 2), ne = y + height(packed, 3);
-            int x1 = x + 1, z1 = z + 1;
-            builder.cell(x * 3 + 1, y, z * 3 + 1);
-            int mask=continuations[key];
-            if ((mask&UP)!=0 && (packed&VISIBLE_TOP)==0) builder.markNextFaceAsContinuation();
-            if (!up && (packed & VISIBLE_TOP) == 0) emitTop(builder, x, y, z, packed);
-            if ((mask&DOWN)!=0) builder.markNextFaceAsContinuation();
-            if (!down) builder.face(x,y,z, x1,y,z, x1,y,z1, x,y,z1);
-            if ((mask&NORTH)!=0) builder.markNextFaceAsContinuation();
-            if (!north) builder.face(x,y,z, x,nw,z, x1,ne,z, x1,y,z);
-            if ((mask&SOUTH)!=0) builder.markNextFaceAsContinuation();
-            if (!south) builder.face(x,y,z1, x1,y,z1, x1,se,z1, x,sw,z1);
-            if ((mask&WEST)!=0) builder.markNextFaceAsContinuation();
-            if (!west) builder.face(x,y,z, x,y,z1, x,sw,z1, x,nw,z);
-            if ((mask&EAST)!=0) builder.markNextFaceAsContinuation();
-            if (!east) builder.face(x1,y,z, x1,ne,z, x1,se,z1, x1,y,z1);
+            int hidden=~(visibleFaces[key]|(up?UP:0)|(down?DOWN:0)|(north?NORTH:0)|(south?SOUTH:0)|(west?WEST:0)|(east?EAST:0));
+            if((hidden&UP)!=0){
+                if((continuations[key]&UP)!=0) builder.markNextFaceAsContinuation();
+                emitTop(builder,x,y,z,packed);
+            }
+            for(int face=DOWN;face<=EAST;face<<=1) if(face!=UP && (hidden&face)!=0){
+                if((continuations[key]&face)!=0) builder.markNextFaceAsContinuation();
+                emitFace(builder,key,face,packed);
+            }
         }
         return builder.build(PROFILE, WATER);
+    }
+
+    private static void emitFace(OpticalMediumMesh.Builder builder,int key,int face,long packed){
+        int x=key&15,z=key>>4&15,y=key>>8,x1=x+1,z1=z+1;
+        if(face==UP){emitTop(builder,x,y,z,packed);return;}
+        builder.cell(x*3+1,y,z*3+1);
+        switch(face){
+            case DOWN -> builder.face(x,y,z, x1,y,z, x1,y,z1, x,y,z1);
+            case NORTH -> builder.face(x,y,z, x,y+height(packed,0),z, x1,y+height(packed,3),z, x1,y,z);
+            case SOUTH -> builder.face(x,y,z1, x1,y,z1, x1,y+height(packed,2),z1, x,y+height(packed,1),z1);
+            case WEST -> builder.face(x,y,z, x,y,z1, x,y+height(packed,1),z1, x,y+height(packed,0),z);
+            case EAST -> builder.face(x1,y,z, x1,y+height(packed,3),z, x1,y+height(packed,2),z1, x1,y,z1);
+            default -> throw new AssertionError(face);
+        }
     }
 
     private static void emitTop(OpticalMediumMesh.Builder builder, int x, int y, int z, long packed) {

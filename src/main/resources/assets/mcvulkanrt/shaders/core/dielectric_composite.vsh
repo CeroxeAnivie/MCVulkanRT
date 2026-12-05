@@ -14,7 +14,7 @@ void main() {
     viewPosition = mat3(ViewRotation) * (Position + Offset.xyz);
     vec3 rasterPosition = Position;
     waterSurface = int(Offset.w != 0.0);
-    if (Offset.w != 0.0) {
+    if (gl_VertexID < TerrainOrigin.w) {
         // Match vanilla's lowered top. Allow half a 1/4096 height bin toward the camera
         // so the quantized optical mesh reaches the vanilla depth from either side.
         const float waterWeldTolerance = 0.000125;

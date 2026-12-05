@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.bytes.ByteArrayList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -16,15 +17,17 @@ public final class OpticalMediumMesh {
     private final float[] positions;
     private final int[] indices;
     private final int rasterIndexCount;
+    private static final byte[] NO_INSETS = new byte[0];
+    private final byte[] waterInsets;
     private final BitSet continuationFaces;
     private final OpticalMediumContainment containment;
     private final MeshAsset.Topology topology;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
-        this(profileId, medium, positions, indices, -1, new BitSet(), false);
+        this(profileId, medium, positions, indices, -1, NO_INSETS, new BitSet(), false);
     }
 
-    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, BitSet continuationFaces, boolean owned) {
+    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, byte[] waterInsets, BitSet continuationFaces, boolean owned) {
         if (profileId == null || profileId.isBlank() || medium == null || positions == null || indices == null
                 || positions.length % 3 != 0 || indices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid optical medium mesh");
@@ -34,6 +37,7 @@ public final class OpticalMediumMesh {
         this.positions = owned ? positions : positions.clone();
         this.indices = owned ? indices : indices.clone();
         this.rasterIndexCount = rasterIndexCount;
+        this.waterInsets = waterInsets;
         this.continuationFaces = continuationFaces;
         topology = indices.length == 0 ? null : MeshAsset.Topology.adoptImmutableArrays(this.positions, this.indices);
         // Builder-owned boundaries are finalized by the section compiler. Resolve the
@@ -55,14 +59,14 @@ public final class OpticalMediumMesh {
     public int triangleCount() { return indices.length / 3; }
     public boolean sameBoundary(OpticalMediumMesh other) {
         return this == other || (profileId.equals(other.profileId) && medium.equals(other.medium)
-                && rasterIndexCount == other.rasterIndexCount && continuationFaces.equals(other.continuationFaces)
+                && rasterIndexCount == other.rasterIndexCount && Arrays.equals(waterInsets, other.waterInsets) && continuationFaces.equals(other.continuationFaces)
                 && Arrays.equals(indices, other.indices) && Arrays.equals(positions, other.positions));
     }
     /** Source, containment index and exported mesh channels charged to a hidden boundary. */
     public long parkedPayloadBytes() {
         long source = (long) positions.length * Float.BYTES + (long) indices.length * Integer.BYTES;
         long waterFrames = profileId.equals("water") && rasterIndexCount() > 0 ? (long) positions.length * 3 * Float.BYTES : 0;
-        return 2 * source + containment.indexBytes() + continuationFaces.size() / 8L
+        return 2 * source + containment.indexBytes() + continuationFaces.size() / 8L + waterInsets.length
                 + (long) triangleCount() * Long.BYTES + waterFrames;
     }
     public void assignContinuationMaterial(long[] materials, long id) {
@@ -70,6 +74,26 @@ public final class OpticalMediumMesh {
     }
     public int rasterIndexCount() { return rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
     boolean hasWaterSurfaceRange() { return rasterIndexCount >= 0; }
+    int waterTopVertices() { return (rasterIndexCount/6-waterInsets.length)*4; }
+
+    /** Host polygon offsets affect the depth test only. The RT mesh must remain watertight. */
+    void writeRasterPositions(FloatBuffer out) {
+        if(!hasWaterSurfaceRange()){out.put(positions);return;}
+        int p=waterTopVertices()*3;
+        out.put(positions,0,p);
+        final float inset=.001f; // FluidRenderer.tesselate, in blocks
+        for(byte flags:waterInsets){
+            int side=flags&~(WaterMediumGeometry.UP|WaterMediumGeometry.DOWN);
+            float dx=side==WaterMediumGeometry.WEST?inset:side==WaterMediumGeometry.EAST?-inset:0;
+            float dz=side==WaterMediumGeometry.NORTH?inset:side==WaterMediumGeometry.SOUTH?-inset:0;
+            boolean middleTop=side==WaterMediumGeometry.NORTH||side==WaterMediumGeometry.EAST;
+            for(int v=0;v<4;v++,p+=3){
+                boolean top=side!=0&&(middleTop?(v==1||v==2):v>=2);
+                float dy=top?((flags&WaterMediumGeometry.UP)!=0?-inset:0):((flags&WaterMediumGeometry.DOWN)!=0?inset:0);
+                out.put(positions[p]+dx).put(positions[p+1]+dy).put(positions[p+2]+dz);
+            }
+        }
+    }
 
     /**
      * Tests the closed, oriented geometry in section-local coordinates without allocating.
@@ -117,6 +141,7 @@ public final class OpticalMediumMesh {
         private int vertices;
         private int indexCount;
         private int rasterIndexCount = -1;
+        private ByteArrayList waterInsets;
         private final BitSet continuationFaces = new BitSet();
         private int owner;
         void cell(int x, int y, int z) {
@@ -142,6 +167,10 @@ public final class OpticalMediumMesh {
 
         boolean isEmpty() { return indexCount == 0; }
         void endWaterSurfaceRange() { rasterIndexCount = indexCount; }
+        void waterRasterInset(int flags) {
+            if(waterInsets==null) waterInsets=new ByteArrayList();
+            waterInsets.add((byte)flags);
+        }
         void markNextFaceAsContinuation() { continuationFaces.set(indexCount / 3, indexCount / 3 + 2); }
 
         private void ensure(int vertexCount, int triangleIndices) {
@@ -159,7 +188,7 @@ public final class OpticalMediumMesh {
                 break;
             }
             return new OpticalMediumMesh(id, medium, Arrays.copyOf(positions, vertices * 3),
-                    Arrays.copyOf(indices, indexCount), rasterIndexCount, (BitSet) continuationFaces.clone(), true);
+                    Arrays.copyOf(indices, indexCount), rasterIndexCount, waterInsets==null?NO_INSETS:waterInsets.toByteArray(), (BitSet) continuationFaces.clone(), true);
         }
 
         private void separateTangencies() {

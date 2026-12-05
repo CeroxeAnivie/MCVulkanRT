@@ -18,6 +18,7 @@ import net.minecraft.server.packs.PackType;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.SlabBlock;
@@ -26,8 +27,12 @@ import net.minecraft.world.level.block.state.properties.SlabType;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 
 /**
- * Constructs the 4-theater MCVulkanRT Trailer Studio world on a deterministic flat-plus-ridge canvas.
- * Completely isolated inside src/gametest so production mod artifacts remain untouched.
+ * Constructs an architecturally detailed 4-theater MCVulkanRT Trailer Studio world
+ * engineered specifically to showcase RTXPT hardware shadows, sun penumbra, physical water
+ * refraction/absorption, stained-glass & custom-IOR caustics, rain specular reflections,
+ * colored dynamic lights, and high-speed DLSS 2x flight.
+ *
+ * Strictly isolated inside src/gametest so production mod artifacts remain untouched.
  */
 public final class TrailerWorldBuilder {
     public static final int BASE_Y = 63;
@@ -45,7 +50,7 @@ public final class TrailerWorldBuilder {
 
     private TrailerWorldBuilder() {}
 
-    /** Build all four architectural theaters and surrounding horizon ridges in the overworld. */
+    /** Build all architectural theaters and surrounding horizon ridges in the overworld. */
     public static void buildAll(MinecraftServer server) {
         long started = System.nanoTime();
         var commands = server.getCommands();
@@ -75,53 +80,59 @@ public final class TrailerWorldBuilder {
         buildDynamicLightCavern(level);
         buildScenicOverlook(level);
 
-        MCVulkanRTClient.LOG.info("TRAILER_WORLD_BUILT: elapsedMs={}, theaters=4+cavern+vista",
+        MCVulkanRTClient.LOG.info("TRAILER_WORLD_BUILT: elapsedMs={}, theaters=4+grotto+citadel",
                 (System.nanoTime() - started) / 1_000_000L);
     }
 
-    /** Create a clean grassy horizon & subtle distant stone/spruce silhouettes to eliminate flat void feel. */
+    /** Create natural mossy terrain & layered distant mountain silhouettes to frame every vista. */
     private static void prepareFoundation(ServerLevel level) {
-        fill(level, -24, BASE_Y - 10, -24, 212, BASE_Y - 1, 276, Blocks.STONE.defaultBlockState());
-        fill(level, -24, BASE_Y, -24, 212, BASE_Y, 276, Blocks.GRASS_BLOCK.defaultBlockState());
-        fill(level, -24, BASE_Y + 1, -24, 212, BASE_Y + 26, 276, Blocks.AIR.defaultBlockState());
+        fill(level, -24, BASE_Y - 10, -24, 220, BASE_Y - 1, 282, Blocks.STONE.defaultBlockState());
+        fill(level, -24, BASE_Y, -24, 220, BASE_Y, 282, Blocks.GRASS_BLOCK.defaultBlockState());
+        fill(level, -24, BASE_Y + 1, -24, 220, BASE_Y + 34, 282, Blocks.AIR.defaultBlockState());
 
-        // Distant mountain silhouette behind Courtyard & Lagoon (z = 56..86)
-        buildRidgeRange(level, -18, 170, 62, 84, 18, 13);
-        // Distant mountain silhouette along far south vista (z = 248..272)
-        buildRidgeRange(level, 68, 206, 248, 272, 24, 29);
+        // Layered mountain horizon behind Courtyard & Optical Lagoon (z = 56..90)
+        buildRidgeRange(level, -20, 178, 58, 88, 22, 13);
+        // Grand sunset mountain backdrop behind Scenic Valley & Citadel (z = 248..278)
+        buildRidgeRange(level, 66, 214, 248, 278, 28, 29);
     }
 
     private static void buildRidgeRange(ServerLevel level, int x0, int x1, int z0, int z1, int maxH, int seed) {
         int zMid = (z0 + z1) / 2;
         double zSpan = Math.max(1.0, (z1 - z0) * 0.5);
         for (int x = x0; x <= x1; x++) {
-            double wave = 0.55
-                    + 0.30 * Math.sin((x + seed) * 0.085)
-                    + 0.15 * Math.cos((x - seed * 2) * 0.19);
+            double wave = 0.52
+                    + 0.30 * Math.sin((x + seed) * 0.078)
+                    + 0.18 * Math.cos((x - seed * 2) * 0.175);
             for (int z = z0; z <= z1; z++) {
                 double zNorm = 1.0 - Math.abs(z - zMid) / zSpan;
                 if (zNorm <= 0.0) continue;
                 int h = (int) Math.round(maxH * wave * zNorm * zNorm);
                 if (h <= 0) continue;
                 for (int dy = 1; dy <= h; dy++) {
-                    BlockState state = (dy == h && h < maxH * 0.68)
-                            ? Blocks.GRASS_BLOCK.defaultBlockState()
-                            : (dy >= h - 1 && h >= maxH * 0.72)
-                            ? Blocks.STONE.defaultBlockState()
-                            : Blocks.COBBLESTONE.defaultBlockState();
+                    BlockState state;
+                    if (dy == h && h < maxH * 0.65) {
+                        state = (hash(x, dy, z) % 5 == 0)
+                                ? Blocks.MOSS_BLOCK.defaultBlockState()
+                                : Blocks.GRASS_BLOCK.defaultBlockState();
+                    } else if (dy >= h - 1 && h >= maxH * 0.72) {
+                        state = Blocks.STONE.defaultBlockState();
+                    } else {
+                        state = (hash(x, dy, z) % 4 == 0)
+                                ? Blocks.TUFF_BRICKS.defaultBlockState()
+                                : Blocks.COBBLESTONE.defaultBlockState();
+                    }
                     set(level, x, BASE_Y + dy, z, state);
                 }
-                // Scatter silhouettes of pine/oak trees along lower ridge slopes
-                if (h >= 3 && h <= maxH * 0.55 && ((x * 31 + z * 17 + seed) & 31) == 0) {
-                    buildSculptedTree(level, x, BASE_Y + h + 1, z, 5 + ((x + z) & 3), true);
+                if (h >= 3 && h <= maxH * 0.58 && ((x * 31 + z * 17 + seed) & 31) == 0) {
+                    buildSculptedTree(level, x, BASE_Y + h + 1, z, 6 + ((x + z) & 3), TreeKind.SPRUCE);
                 }
             }
         }
     }
 
     // =========================================================================
-    // THEATER 1: Colonnade Courtyard & Sun-Penumbra Grove (x=0..44, z=0..44)
-    // Used for: Main Title, RenderOptionsScreen RT off->on toggle, 10s Sun Timelapse
+    // THEATER 1: Sunlit Colonnade Sanctuary & Sun-Penumbra Grove (x=0..42, z=0..46)
+    // Used for: Shot 02 (RT OFF -> ON Drop Reveal) & Shot 03 (7s Sun Penumbra Timelapse)
     // =========================================================================
     private static void buildColonnadeCourtyard(ServerLevel level) {
         int ox = COURTYARD_X, oz = COURTYARD_Z;
@@ -129,82 +140,110 @@ public final class TrailerWorldBuilder {
         BlockState pillar = Blocks.QUARTZ_PILLAR.defaultBlockState();
         BlockState slate = Blocks.POLISHED_DEEPSLATE.defaultBlockState();
         BlockState bricks = Blocks.DEEPSLATE_BRICKS.defaultBlockState();
-        BlockState stoneBricks = Blocks.STONE_BRICKS.defaultBlockState();
-        BlockState lantern = Blocks.LANTERN.defaultBlockState();
+        BlockState tuff = Blocks.TUFF_BRICKS.defaultBlockState();
+        BlockState hangingLantern = Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true);
+        BlockState chain = Blocks.IRON_CHAIN.defaultBlockState();
 
-        // Architectural courtyard paving with geometric light-catching quartz + deepslate strips
+        // Geometric sunlit stone plaza with subtle weathering so light & penumbra read razor-sharp
         for (int x = ox; x <= ox + 40; x++) {
             for (int z = oz; z <= oz + 40; z++) {
                 int lx = x - ox, lz = z - oz;
                 boolean border = lx <= 1 || lx >= 39 || lz <= 1 || lz >= 39;
                 boolean gridLine = (lx % 6 == 0) || (lz % 6 == 0);
-                BlockState floor = border ? bricks : (gridLine ? slate : quartz);
+                BlockState floor;
+                if (border) {
+                    floor = bricks;
+                } else if (gridLine) {
+                    floor = slate;
+                } else {
+                    floor = (hash(x, 0, z) % 7 == 0) ? Blocks.QUARTZ_BLOCK.defaultBlockState() : quartz;
+                }
                 set(level, x, BASE_Y, z, floor);
             }
         }
 
-        // Shallow central reflecting water mirror (8x20) framed by polished deepslate curb
-        fill(level, ox + 16, BASE_Y - 2, oz + 10, ox + 24, BASE_Y - 2, oz + 30, slate);
-        fill(level, ox + 17, BASE_Y - 1, oz + 11, ox + 23, BASE_Y - 1, oz + 29, Blocks.PRISMARINE_BRICKS.defaultBlockState());
-        fill(level, ox + 17, BASE_Y, oz + 11, ox + 23, BASE_Y, oz + 29, Blocks.WATER.defaultBlockState());
-        for (int z = oz + 10; z <= oz + 30; z++) {
+        // Shallow central reflecting mirror pool (8x22) with glowing underwater prismarine strip
+        fill(level, ox + 16, BASE_Y - 2, oz + 9, ox + 24, BASE_Y - 2, oz + 31, slate);
+        fill(level, ox + 17, BASE_Y - 1, oz + 10, ox + 23, BASE_Y - 1, oz + 30, Blocks.PRISMARINE_BRICKS.defaultBlockState());
+        for (int z = oz + 12; z <= oz + 28; z += 4) {
+            set(level, ox + 20, BASE_Y - 1, z, Blocks.SEA_LANTERN.defaultBlockState());
+        }
+        fill(level, ox + 17, BASE_Y, oz + 10, ox + 23, BASE_Y, oz + 30, Blocks.WATER.defaultBlockState());
+        for (int z = oz + 9; z <= oz + 31; z++) {
             set(level, ox + 16, BASE_Y, z, slate);
             set(level, ox + 24, BASE_Y, z, slate);
         }
         for (int x = ox + 16; x <= ox + 24; x++) {
-            set(level, x, BASE_Y, oz + 10, slate);
-            set(level, x, BASE_Y, oz + 30, slate);
+            set(level, x, BASE_Y, oz + 9, slate);
+            set(level, x, BASE_Y, oz + 31, slate);
         }
 
-        // Twin tall colonnades along west (x=8) & east (x=32) casting crisp sun-penumbra beams
+        // Twin grand colonnades (x=8 & x=32) with stepped bases, capitals, and suspended lanterns
         for (int sideX : new int[]{ox + 8, ox + 32}) {
+            int inward = (sideX == ox + 8) ? 1 : -1;
             for (int z = oz + 6; z <= oz + 34; z += 4) {
                 set(level, sideX, BASE_Y + 1, z, slate);
+                set(level, sideX - inward, BASE_Y + 1, z, tuff);
                 for (int y = BASE_Y + 2; y <= BASE_Y + 10; y++) {
                     set(level, sideX, y, z, pillar);
                 }
                 set(level, sideX, BASE_Y + 11, z, slate);
-                // Subtle warm accent lantern on alternating inner bases
-                int inward = (sideX == ox + 8) ? 1 : -1;
+                set(level, sideX + inward, BASE_Y + 11, z, quartz);
                 if ((z - oz) % 8 == 6) {
+                    // Low garden planter & hanging chain lantern
                     set(level, sideX + inward, BASE_Y + 1, z, slate);
-                    set(level, sideX + inward, BASE_Y + 2, z, lantern);
+                    set(level, sideX + inward, BASE_Y + 2, z, Blocks.LANTERN.defaultBlockState());
+                } else {
+                    set(level, sideX + inward, BASE_Y + 10, z, chain);
+                    set(level, sideX + inward, BASE_Y + 9, z, hangingLantern);
                 }
             }
-            // Top entablature beam
             fill(level, sideX, BASE_Y + 11, oz + 6, sideX, BASE_Y + 11, oz + 34, slate);
             fill(level, sideX, BASE_Y + 12, oz + 6, sideX, BASE_Y + 12, oz + 34, quartz);
         }
 
-        // Overhead rhythmic pergola ribs spanning colonnade -> dramatic moving shadow bars during sun timelapse!
+        // Overhead rhythmic pergola ribs + triumphal arched crossbeams -> hypnotic sweeping sun-penumbra bars!
         for (int z = oz + 8; z <= oz + 32; z += 3) {
-            fill(level, ox + 8, BASE_Y + 12, z, ox + 15, BASE_Y + 12, z, stoneBricks);
-            fill(level, ox + 25, BASE_Y + 12, z, ox + 32, BASE_Y + 12, z, stoneBricks);
+            BlockState rib = weatheredStone(z);
+            fill(level, ox + 8, BASE_Y + 12, z, ox + 15, BASE_Y + 12, z, rib);
+            fill(level, ox + 25, BASE_Y + 12, z, ox + 32, BASE_Y + 12, z, rib);
             if ((z - oz) % 6 == 2) {
-                // Full-span triumphal arch rib over the reflecting pool
                 fill(level, ox + 15, BASE_Y + 13, z, ox + 25, BASE_Y + 13, z, quartz);
+                set(level, ox + 16, BASE_Y + 12, z, slate);
+                set(level, ox + 24, BASE_Y + 12, z, slate);
             }
         }
 
-        // Rear monumental framed portal wall at z=38 with three open sunlit archways
-        fill(level, ox + 4, BASE_Y + 1, oz + 38, ox + 36, BASE_Y + 13, oz + 39, bricks);
+        // Rear monumental triple-arched sanctuary wall (z = 38..39) with stained-glass transoms
+        fill(level, ox + 4, BASE_Y + 1, oz + 38, ox + 36, BASE_Y + 14, oz + 39, bricks);
+        fill(level, ox + 3, BASE_Y + 15, oz + 38, ox + 37, BASE_Y + 15, oz + 39, quartz);
         for (int archX : new int[]{ox + 10, ox + 20, ox + 30}) {
             fill(level, archX - 2, BASE_Y + 1, oz + 38, archX + 2, BASE_Y + 8, oz + 39, Blocks.AIR.defaultBlockState());
             fill(level, archX - 1, BASE_Y + 9, oz + 38, archX + 1, BASE_Y + 10, oz + 39, Blocks.AIR.defaultBlockState());
+            set(level, archX, BASE_Y + 11, oz + 38, Blocks.STAINED_GLASS.pick(DyeColor.LIGHT_BLUE).defaultBlockState());
+            set(level, archX, BASE_Y + 11, oz + 39, Blocks.STAINED_GLASS.pick(DyeColor.LIGHT_BLUE).defaultBlockState());
         }
 
-        // Hand-sculpted leafy oak trees flanking the courtyard for organic cutout leaf shadows
-        buildSculptedTree(level, ox + 3, BASE_Y + 1, oz + 12, 7, false);
-        buildSculptedTree(level, ox + 37, BASE_Y + 1, oz + 14, 8, false);
-        buildSculptedTree(level, ox + 4, BASE_Y + 1, oz + 28, 8, false);
-        buildSculptedTree(level, ox + 36, BASE_Y + 1, oz + 30, 7, false);
-        buildSculptedTree(level, ox + 12, BASE_Y + 1, oz + 45, 9, false);
-        buildSculptedTree(level, ox + 28, BASE_Y + 1, oz + 46, 8, false);
+        // Sculpted oak & cherry blossom trees flanking the sanctuary for delicate cutout foliage shadows
+        buildSculptedTree(level, ox + 3, BASE_Y + 1, oz + 12, 7, TreeKind.OAK);
+        buildSculptedTree(level, ox + 37, BASE_Y + 1, oz + 14, 8, TreeKind.CHERRY);
+        buildSculptedTree(level, ox + 4, BASE_Y + 1, oz + 28, 8, TreeKind.CHERRY);
+        buildSculptedTree(level, ox + 36, BASE_Y + 1, oz + 30, 7, TreeKind.OAK);
+        buildSculptedTree(level, ox + 12, BASE_Y + 1, oz + 46, 9, TreeKind.OAK);
+        buildSculptedTree(level, ox + 28, BASE_Y + 1, oz + 47, 8, TreeKind.CHERRY);
+
+        // Low flowering azalea & moss planters along outer terrace edges
+        for (int z = oz + 8; z <= oz + 32; z += 8) {
+            set(level, ox + 4, BASE_Y, z, Blocks.MOSS_BLOCK.defaultBlockState());
+            set(level, ox + 4, BASE_Y + 1, z, Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true));
+            set(level, ox + 36, BASE_Y, z + 2, Blocks.MOSS_BLOCK.defaultBlockState());
+            set(level, ox + 36, BASE_Y + 1, z + 2, Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true));
+        }
     }
 
     // =========================================================================
-    // THEATER 2: Terraced Optical Lagoon & Sloped Cascade (x=96..156, z=0..56)
-    // Used for: High-Key Water Optics, Refraction, Beer-Lambert Absorption, Underwater Dive
+    // THEATER 2: Sunken Temple Optical Lagoon & Cascade (x=96..158, z=0..56)
+    // Used for: Shot 04 (Physical Water Optics, Snell Refraction, Beer-Lambert Depth, Dive)
     // =========================================================================
     private static void buildOpticalLagoon(ServerLevel level) {
         int ox = LAGOON_X, oz = LAGOON_Z;
@@ -214,14 +253,14 @@ public final class TrailerWorldBuilder {
         BlockState darkPris = Blocks.DARK_PRISMARINE.defaultBlockState();
         BlockState water = Blocks.WATER.defaultBlockState();
         BlockState seaLantern = Blocks.SEA_LANTERN.defaultBlockState();
+        BlockState quartzPillar = Blocks.QUARTZ_PILLAR.defaultBlockState();
 
-        // Carve stepped optical lagoon: shallow shelf (depth 1-2) -> mid terrace (depth 4) -> deep pool (depth 8)
+        // Carve stepped coastal cove: shallow golden sand (depth 1-2) -> mid turquoise (depth 4) -> deep teal (depth 8)
         for (int x = ox + 2; x <= ox + 48; x++) {
             for (int z = oz + 4; z <= oz + 44; z++) {
                 int lx = x - ox, lz = z - oz;
-                // Natural elliptical coastal silhouette
-                double nx = (lx - 25.0) / 22.0;
-                double nz = (lz - 24.0) / 19.0;
+                double nx = (lx - 25.0) / 22.5;
+                double nz = (lz - 24.0) / 19.5;
                 double r2 = nx * nx + nz * nz;
                 if (r2 > 1.0) continue;
 
@@ -230,12 +269,10 @@ public final class TrailerWorldBuilder {
                 else if (lx < 26) depth = 4;
                 else if (lx < 36) depth = 6;
                 else depth = 8;
-                // Smooth radial shoaling near shoreline
-                int edgeDepth = Math.max(1, (int) Math.round((1.0 - Math.sqrt(r2)) * 9.0));
+                int edgeDepth = Math.max(1, (int) Math.round((1.0 - Math.sqrt(r2)) * 9.5));
                 depth = Math.min(depth, edgeDepth);
 
                 int floorY = BASE_Y - depth;
-                // High-contrast underwater checkerboard/mosaic pattern so refraction & caustics pop!
                 boolean checker = ((x >> 1) + (z >> 1)) % 2 == 0;
                 BlockState floor = (depth <= 2)
                         ? (checker ? sand : cutSand)
@@ -245,14 +282,33 @@ public final class TrailerWorldBuilder {
                 for (int y = floorY + 1; y <= BASE_Y; y++) {
                     set(level, x, y, z, water);
                 }
-                // Subtle sunken sea lanterns in deep zone for luminous underwater depth cues
                 if (depth >= 6 && lx % 8 == 0 && lz % 8 == 0) {
                     set(level, x, floorY, z, seaLantern);
                 }
             }
         }
 
-        // Sandy sunlit boardwalk / beach lip around west shore + waterlogged stair/slab edge
+        // Sunken Ancient Temple Ruins submerged underwater (x=ox+29..ox+39, z=oz+18..oz+30)!
+        // Creates dramatic refracted geometry from above and a magical underwater temple upon diving!
+        for (int[] col : new int[][]{
+                {ox + 30, oz + 20, 4}, {ox + 30, oz + 28, 5},
+                {ox + 36, oz + 20, 6}, {ox + 36, oz + 28, 6},
+                {ox + 40, oz + 22, 5}, {ox + 40, oz + 26, 4}
+        }) {
+            int cx = col[0], cz = col[1], h = col[2];
+            int baseY = BASE_Y - 7;
+            set(level, cx, baseY, cz, Blocks.SMOOTH_QUARTZ.defaultBlockState());
+            for (int dy = 1; dy <= h; dy++) {
+                set(level, cx, baseY + dy, cz, quartzPillar);
+            }
+        }
+        // Submerged temple architrave lintel + glowing underwater sea-lantern altar
+        fill(level, ox + 36, BASE_Y - 1, oz + 20, ox + 36, BASE_Y - 1, oz + 28, Blocks.SMOOTH_QUARTZ.defaultBlockState());
+        set(level, ox + 34, BASE_Y - 6, oz + 24, Blocks.DARK_PRISMARINE.defaultBlockState());
+        set(level, ox + 34, BASE_Y - 5, oz + 24, seaLantern);
+        set(level, ox + 38, BASE_Y - 7, oz + 24, seaLantern);
+
+        // Sunlit sandstone boardwalk + waterlogged step along west shore
         for (int z = oz + 12; z <= oz + 36; z++) {
             set(level, ox + 5, BASE_Y, z, sand);
             set(level, ox + 6, BASE_Y, z, Blocks.SMOOTH_SANDSTONE_SLAB.defaultBlockState()
@@ -260,13 +316,13 @@ public final class TrailerWorldBuilder {
                     .setValue(SlabBlock.WATERLOGGED, true));
         }
 
-        // Graceful arched stone footbridge spanning the lagoon at x = ox+22..25
+        // Graceful arched sandstone footbridge spanning the lagoon at x = ox+21..24
         for (int z = oz + 4; z <= oz + 44; z++) {
             double t = (z - (oz + 24.0)) / 18.0;
             int archY = BASE_Y + 1 + (int) Math.round(Math.max(0.0, 1.0 - t * t) * 4.5);
-            for (int bx = ox + 22; bx <= ox + 25; bx++) {
+            for (int bx = ox + 21; bx <= ox + 24; bx++) {
                 set(level, bx, archY, z, cutSand);
-                if (bx == ox + 22 || bx == ox + 25) {
+                if (bx == ox + 21 || bx == ox + 24) {
                     if (z % 4 == 0) {
                         set(level, bx, archY + 1, z, Blocks.SANDSTONE_WALL.defaultBlockState());
                         if (z % 8 == 0) set(level, bx, archY + 2, z, Blocks.LANTERN.defaultBlockState());
@@ -275,14 +331,22 @@ public final class TrailerWorldBuilder {
             }
         }
 
-        // Elevated rock bluff on east shore (x=ox+44..54) with a sloped flowing water cascade!
-        fill(level, ox + 44, BASE_Y + 1, oz + 14, ox + 54, BASE_Y + 9, oz + 34, Blocks.STONE.defaultBlockState());
-        fill(level, ox + 44, BASE_Y + 10, oz + 14, ox + 54, BASE_Y + 10, oz + 34, Blocks.GRASS_BLOCK.defaultBlockState());
-        // Carve waterfall channel descending in terraced slopes into the lagoon
-        fill(level, ox + 43, BASE_Y + 7, oz + 21, ox + 48, BASE_Y + 10, oz + 27, Blocks.AIR.defaultBlockState());
-        fill(level, ox + 43, BASE_Y + 6, oz + 22, ox + 47, BASE_Y + 6, oz + 26, Blocks.STONE_BRICKS.defaultBlockState());
-        fill(level, ox + 45, BASE_Y + 7, oz + 22, ox + 47, BASE_Y + 7, oz + 26, water);
-        // Sloped flowing water lip & cascade sheet
+        // Elevated cliff bluff on east shore (x=ox+44..55) with multi-tiered sloped waterfall cascade
+        for (int x = ox + 44; x <= ox + 55; x++) {
+            for (int z = oz + 13; z <= oz + 35; z++) {
+                int cliffH = 8 + (int) Math.round(2.5 * Math.sin((z - oz) * 0.22));
+                for (int dy = 1; dy <= cliffH; dy++) {
+                    BlockState s = (dy == cliffH)
+                            ? Blocks.GRASS_BLOCK.defaultBlockState()
+                            : (hash(x, dy, z) % 4 == 0 ? Blocks.MOSSY_STONE_BRICKS.defaultBlockState() : Blocks.STONE.defaultBlockState());
+                    set(level, x, BASE_Y + dy, z, s);
+                }
+            }
+        }
+        // Waterfall channel & sloped flowing cascade sheet
+        fill(level, ox + 43, BASE_Y + 7, oz + 21, ox + 49, BASE_Y + 12, oz + 27, Blocks.AIR.defaultBlockState());
+        fill(level, ox + 43, BASE_Y + 6, oz + 22, ox + 48, BASE_Y + 6, oz + 26, Blocks.MOSSY_STONE_BRICKS.defaultBlockState());
+        fill(level, ox + 45, BASE_Y + 7, oz + 22, ox + 48, BASE_Y + 7, oz + 26, water);
         for (int z = oz + 22; z <= oz + 26; z++) {
             set(level, ox + 44, BASE_Y + 7, z, water.setValue(LiquidBlock.LEVEL, 2));
             set(level, ox + 43, BASE_Y + 7, z, water.setValue(LiquidBlock.LEVEL, 4));
@@ -290,53 +354,77 @@ public final class TrailerWorldBuilder {
                 set(level, ox + 43, y, z, water.setValue(LiquidBlock.LEVEL, 8));
             }
         }
-        // Tropical-style coastal trees framing the cliff
-        buildSculptedTree(level, ox + 49, BASE_Y + 11, oz + 17, 6, false);
-        buildSculptedTree(level, ox + 50, BASE_Y + 11, oz + 31, 7, false);
-        buildSculptedTree(level, ox + 4, BASE_Y + 1, oz + 8, 6, false);
+
+        // Coastal greenery & cherry/oak silhouettes
+        buildSculptedTree(level, ox + 49, BASE_Y + 10, oz + 17, 6, TreeKind.OAK);
+        buildSculptedTree(level, ox + 50, BASE_Y + 10, oz + 31, 7, TreeKind.CHERRY);
+        buildSculptedTree(level, ox + 4, BASE_Y + 1, oz + 8, 6, TreeKind.OAK);
+        buildSculptedTree(level, ox + 5, BASE_Y + 1, oz + 39, 7, TreeKind.CHERRY);
     }
 
     // =========================================================================
     // THEATER 3: Chiaroscuro Cathedral of Optics (x=0..34, z=112..156)
-    // Used for: Dark-to-Bright Optical Media, Stained Glass Caustics, Ice/Honey/Custom Crystal
+    // Used for: Shot 01 (Ethereal Intro) & Shot 05 (Stained Glass + Custom IOR Caustics)
     // =========================================================================
     private static void buildChiaroscuroCathedral(ServerLevel level) {
         int ox = CATHEDRAL_X, oz = CATHEDRAL_Z;
-        int w = 34, l = 44, h = 19;
+        int w = 34, l = 44, h = 21;
         BlockState darkBrick = Blocks.DEEPSLATE_BRICKS.defaultBlockState();
         BlockState darkPolished = Blocks.POLISHED_DEEPSLATE.defaultBlockState();
-        BlockState blackstone = Blocks.POLISHED_BLACKSTONE.defaultBlockState();
+        BlockState blackstone = Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState();
         BlockState lightAisle = Blocks.SMOOTH_QUARTZ.defaultBlockState();
         BlockState air = Blocks.AIR.defaultBlockState();
+        BlockState chain = Blocks.IRON_CHAIN.defaultBlockState();
+        BlockState hangingLantern = Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true);
 
-        // Solid dark outer shell (zero stray sky leaks -> deep Caravaggio shadow floor)
+        // Sealed dark Gothic shell (zero stray sky leaks -> dramatic Caravaggio shadow floor)
         fill(level, ox, BASE_Y, oz, ox + w, BASE_Y + h, oz + l, darkBrick);
         fill(level, ox + 1, BASE_Y + 1, oz + 1, ox + w - 1, BASE_Y + h - 1, oz + l - 1, air);
 
-        // Dark polished floor with pale central caustic-receiving aisle (x = ox+11..ox+23)
+        // Dark polished floor + pale central caustic-receiving marble nave (x = ox+10..ox+24)
         for (int x = ox + 1; x <= ox + w - 1; x++) {
             for (int z = oz + 1; z <= oz + l - 1; z++) {
-                boolean aisle = (x >= ox + 11 && x <= ox + 23 && z >= oz + 6 && z <= oz + l - 6);
-                boolean strip = aisle && ((x == ox + 11 || x == ox + 23) || (z % 6 == 0));
-                set(level, x, BASE_Y, z, aisle ? (strip ? blackstone : lightAisle) : darkPolished);
+                boolean aisle = (x >= ox + 10 && x <= ox + 24 && z >= oz + 5 && z <= oz + l - 5);
+                boolean border = aisle && (x == ox + 10 || x == ox + 24 || z % 6 == 0);
+                set(level, x, BASE_Y, z, aisle ? (border ? blackstone : lightAisle) : darkPolished);
             }
         }
 
-        // Ribbed gothic nave columns & ceiling vault arches every 6 blocks
+        // Ribbed Gothic nave pillars, pointed ceiling vault ribs & suspended wrought-iron chandeliers
+        int cx = ox + w / 2;
         for (int z = oz + 6; z <= oz + l - 6; z += 6) {
             for (int y = BASE_Y + 1; y <= BASE_Y + h - 2; y++) {
                 set(level, ox + 7, y, z, blackstone);
                 set(level, ox + w - 7, y, z, blackstone);
             }
-            // Vaulted ceiling rib
+            // Stepped plinths & capitals
+            set(level, ox + 8, BASE_Y + 1, z, darkPolished);
+            set(level, ox + w - 8, BASE_Y + 1, z, darkPolished);
+            set(level, ox + 8, BASE_Y + h - 5, z, darkPolished);
+            set(level, ox + w - 8, BASE_Y + h - 5, z, darkPolished);
+
+            // Pointed Gothic vault arch across nave
             for (int x = ox + 7; x <= ox + w - 7; x++) {
-                int dist = Math.abs(x - (ox + w / 2));
-                int ribY = BASE_Y + h - 1 - (dist * dist) / 36;
-                set(level, x, Math.max(BASE_Y + 12, ribY), z, darkPolished);
+                int dist = Math.abs(x - cx);
+                int ribY = BASE_Y + h - 1 - (dist * dist) / 28;
+                set(level, x, Math.max(BASE_Y + 13, ribY), z, darkPolished);
+            }
+
+            // Delicate hanging chain chandelier on alternating bays
+            if ((z - oz) % 12 == 6) {
+                for (int y = BASE_Y + h - 2; y >= BASE_Y + 12; y--) {
+                    set(level, cx, y, z, chain);
+                }
+                set(level, cx, BASE_Y + 11, z, Blocks.IRON_BARS.defaultBlockState());
+                set(level, cx - 1, BASE_Y + 11, z, Blocks.IRON_BARS.defaultBlockState());
+                set(level, cx + 1, BASE_Y + 11, z, Blocks.IRON_BARS.defaultBlockState());
+                set(level, cx - 1, BASE_Y + 10, z, hangingLantern);
+                set(level, cx + 1, BASE_Y + 10, z, hangingLantern);
             }
         }
 
-        // Tall multi-color stained glass lancet windows along BOTH East and West clerestories!
+        // Tall multi-color stained glass lancet windows on BOTH East and West clerestories!
+        // At dayTime 9600..10600 (elevation 36->21 deg), sun blasts directly through West windows onto the quartz aisle!
         DyeColor[] palette = {
                 DyeColor.RED, DyeColor.ORANGE, DyeColor.YELLOW,
                 DyeColor.CYAN, DyeColor.LIGHT_BLUE, DyeColor.MAGENTA
@@ -346,43 +434,51 @@ public final class TrailerWorldBuilder {
             DyeColor color = palette[windowIdx % palette.length];
             BlockState stained = Blocks.STAINED_GLASS.pick(color).defaultBlockState();
             for (int wx : new int[]{ox, ox + w}) {
-                // Lancet window 3 wide × 9 tall
-                fill(level, wx, BASE_Y + 4, z, wx, BASE_Y + 12, z + 2, stained);
-                set(level, wx, BASE_Y + 13, z + 1, stained);
+                fill(level, wx, BASE_Y + 4, z, wx, BASE_Y + 13, z + 2, stained);
+                set(level, wx, BASE_Y + 14, z + 1, stained);
             }
             windowIdx++;
         }
 
-        // Grand South Rose Window (z = oz + l) — iconic kaleidoscope backdrop!
-        int cx = ox + w / 2, cy = BASE_Y + 10;
-        for (int dx = -6; dx <= 6; dx++) {
-            for (int dy = -6; dy <= 6; dy++) {
+        // Grand South Kaleidoscope Rose Window (15x15 diameter at z = oz + l)
+        int cy = BASE_Y + 11;
+        for (int dx = -7; dx <= 7; dx++) {
+            for (int dy = -7; dy <= 7; dy++) {
                 double r = Math.hypot(dx, dy);
-                if (r <= 6.2) {
+                if (r <= 7.2) {
                     DyeColor ringColor;
                     if (r < 1.8) ringColor = DyeColor.YELLOW;
-                    else if (r < 3.4) ringColor = ((dx + dy) & 1) == 0 ? DyeColor.ORANGE : DyeColor.RED;
-                    else if (r < 4.9) ringColor = ((dx * dy) >= 0) ? DyeColor.CYAN : DyeColor.LIGHT_BLUE;
+                    else if (r < 3.6) ringColor = ((dx + dy) & 1) == 0 ? DyeColor.ORANGE : DyeColor.RED;
+                    else if (r < 5.4) ringColor = ((dx * dy) >= 0) ? DyeColor.CYAN : DyeColor.LIGHT_BLUE;
                     else ringColor = DyeColor.PURPLE;
                     set(level, cx + dx, cy + dy, oz + l, Blocks.STAINED_GLASS.pick(ringColor).defaultBlockState());
                 }
             }
         }
 
-        // Narrow ceiling skylight oculus slots filled with clear/dyed glass directly over optical pedestals
+        // Overhead glass oculi directly over optical sculptures so noon/afternoon shafts illuminate them from above
         fill(level, cx - 2, BASE_Y + h, oz + 16, cx + 2, BASE_Y + h, oz + 18, Blocks.GLASS.defaultBlockState());
         fill(level, cx - 2, BASE_Y + h, oz + 24, cx + 2, BASE_Y + h, oz + 26, Blocks.STAINED_GLASS.pick(DyeColor.CYAN).defaultBlockState());
-        fill(level, cx - 2, BASE_Y + h, oz + 32, cx + 2, BASE_Y + h, oz + 34, Blocks.STAINED_GLASS.pick(DyeColor.ORANGE).defaultBlockState());
+        fill(level, cx - 2, BASE_Y + h, oz + 30, cx + 2, BASE_Y + h, oz + 34, Blocks.STAINED_GLASS.pick(DyeColor.LIGHT_BLUE).defaultBlockState());
 
-        // Central Optical Media Pedestal Gallery along the nave (Clear Glass, Ice, Honey, Slime, Custom Crystal)
-        placePedestal(level, cx - 4, oz + 17, Blocks.GLASS.defaultBlockState(), 3);
-        placePedestal(level, cx + 4, oz + 17, Blocks.ICE.defaultBlockState(), 3);
-        placePedestal(level, cx - 4, oz + 25, Blocks.HONEY_BLOCK.defaultBlockState(), 2);
-        placePedestal(level, cx + 4, oz + 25, Blocks.SLIME_BLOCK.defaultBlockState(), 2);
-        // Custom optical resource-pack crystal monolith (minecraft:polished_diorite)
-        placePedestal(level, cx, oz + 31, Blocks.POLISHED_DIORITE.defaultBlockState(), 3);
+        // Hero Optical Sculptures along the cathedral nave:
+        // 1. Clear glass & glacial ice twin prism obelisks
+        placePedestal(level, cx - 4, oz + 17, Blocks.GLASS.defaultBlockState(), 4);
+        placePedestal(level, cx + 4, oz + 17, Blocks.ICE.defaultBlockState(), 4);
+        // 2. Golden honey & emerald slime dielectric blocks
+        placePedestal(level, cx - 4, oz + 25, Blocks.HONEY_BLOCK.defaultBlockState(), 3);
+        placePedestal(level, cx + 4, oz + 25, Blocks.SLIME_BLOCK.defaultBlockState(), 3);
+        // 3. Monumental floating faceted Sapphire Crystal Prism (minecraft:polished_diorite, custom pack IOR = 1.65!)
+        //    suspended above a dark reflecting water basin right in front of the Rose Window!
+        fill(level, cx - 3, BASE_Y, oz + 29, cx + 3, BASE_Y, oz + 35, blackstone);
+        fill(level, cx - 2, BASE_Y, oz + 30, cx + 2, BASE_Y, oz + 34, Blocks.WATER.defaultBlockState());
+        BlockState sapphire = Blocks.POLISHED_DIORITE.defaultBlockState();
+        // Faceted octahedron-like 3x3x3 sapphire crystal floating at y = BASE_Y + 3..5
+        set(level, cx, BASE_Y + 2, oz + 32, sapphire);
+        fill(level, cx - 1, BASE_Y + 3, oz + 31, cx + 1, BASE_Y + 4, oz + 33, sapphire);
+        set(level, cx, BASE_Y + 5, oz + 32, sapphire);
 
-        // Stained-glass caustic screen standing right in front of the moving torch rail (z = oz+21)
+        // Stained-glass rainbow caustic prism screen standing in front of the sweeping dual torches (z = oz+21)
         for (int dx = -4; dx <= 4; dx++) {
             DyeColor col = switch (Math.floorMod(dx + 4, 4)) {
                 case 0 -> DyeColor.RED;
@@ -390,14 +486,14 @@ public final class TrailerWorldBuilder {
                 case 2 -> DyeColor.CYAN;
                 default -> DyeColor.LIGHT_BLUE;
             };
-            for (int dy = 1; dy <= 4; dy++) {
+            for (int dy = 1; dy <= 5; dy++) {
                 set(level, cx + dx, BASE_Y + dy, oz + 21, Blocks.STAINED_GLASS.pick(col).defaultBlockState());
             }
         }
     }
 
     private static void placePedestal(ServerLevel level, int x, int z, BlockState medium, int height) {
-        BlockState base = Blocks.POLISHED_BLACKSTONE.defaultBlockState();
+        BlockState base = Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState();
         fill(level, x - 1, BASE_Y + 1, z - 1, x + 1, BASE_Y + 1, z + 1, base);
         for (int dy = 2; dy < 2 + height; dy++) {
             set(level, x, BASE_Y + dy, z, medium);
@@ -405,46 +501,67 @@ public final class TrailerWorldBuilder {
     }
 
     // =========================================================================
-    // THEATER 4A: Rain-Slicked Lantern Street (x=96..136, z=112..166)
-    // Used for: Cold Rain Specular Reflections, Warm Lantern vs Cool Fog Contrast
+    // THEATER 4A: Rain-Slicked Lantern Boulevard & Clocktower (x=96..136, z=112..172)
+    // Used for: Shot 06 (Wet Surface Directional Specular + Orange-Teal Rain Fog)
     // =========================================================================
     private static void buildRainStreet(ServerLevel level) {
         int ox = STREET_X, oz = STREET_Z;
         BlockState road = Blocks.POLISHED_DEEPSLATE.defaultBlockState();
+        BlockState puddleTile = Blocks.POLISHED_BLACKSTONE.defaultBlockState();
         BlockState cobble = Blocks.DEEPSLATE_TILES.defaultBlockState();
         BlockState curb = Blocks.STONE_BRICKS.defaultBlockState();
         BlockState timber = Blocks.SPRUCE_PLANKS.defaultBlockState();
         BlockState log = Blocks.DARK_OAK_LOG.defaultBlockState();
-        BlockState roof = Blocks.DEEPSLATE_TILE_STAIRS.defaultBlockState();
+        BlockState chain = Blocks.IRON_CHAIN.defaultBlockState();
 
-        // Wet-reflective central boulevard (x = ox+10..ox+26, z = oz..oz+52)
+        // Rain-slicked boulevard with subtle dark puddle pools that maximize wet directional specular shimmer
         for (int x = ox + 10; x <= ox + 26; x++) {
-            for (int z = oz; z <= oz + 52; z++) {
+            for (int z = oz; z <= oz + 58; z++) {
                 boolean centerStrip = (x >= ox + 13 && x <= ox + 23);
-                boolean puddlePattern = ((x * 7 + z * 11) % 5 != 0);
-                set(level, x, BASE_Y, z, centerStrip ? (puddlePattern ? road : cobble) : curb);
+                int h = hash(x, 1, z) % 7;
+                BlockState s = !centerStrip ? curb : (h <= 2 ? road : (h <= 4 ? puddleTile : cobble));
+                set(level, x, BASE_Y, z, s);
             }
         }
 
-        // Two rows of atmospheric medieval facades with warm lanterns & soul lanterns
+        // Layered medieval half-timber facades with warm amber windows & alternating warm/soul lanterns
         for (int z = oz + 4; z <= oz + 44; z += 10) {
             buildStreetFacade(level, ox + 1, z, 9, 8, 9 + (z % 3), timber, log, curb, true);
             buildStreetFacade(level, ox + 27, z, 9, 8, 10 + ((z + 1) % 3), timber, log, curb, false);
 
-            // Overhanging lamp posts projecting pools of warm light onto the rain-slicked road
             boolean soul = (z - oz) % 20 == 14;
-            BlockState lamp = soul ? Blocks.SOUL_LANTERN.defaultBlockState() : Blocks.LANTERN.defaultBlockState();
+            BlockState lamp = (soul ? Blocks.SOUL_LANTERN : Blocks.LANTERN).defaultBlockState()
+                    .setValue(LanternBlock.HANGING, true);
             for (int postX : new int[]{ox + 11, ox + 25}) {
                 int arm = (postX == ox + 11) ? 1 : -1;
                 for (int y = BASE_Y + 1; y <= BASE_Y + 5; y++) set(level, postX, y, z + 3, Blocks.SPRUCE_FENCE.defaultBlockState());
                 set(level, postX + arm, BASE_Y + 5, z + 3, Blocks.SPRUCE_FENCE.defaultBlockState());
                 set(level, postX + arm, BASE_Y + 4, z + 3, lamp);
             }
+            // Overhead lantern festoon chain spanning street on alternate bays
+            if ((z - oz) % 20 == 4) {
+                for (int x = ox + 12; x <= ox + 24; x++) {
+                    set(level, x, BASE_Y + 7, z + 6, chain);
+                }
+                set(level, ox + 18, BASE_Y + 6, z + 6, Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true));
+            }
         }
-        // Subtle street-end stone archway framing the atmospheric rainy distance
-        fill(level, ox + 10, BASE_Y + 1, oz + 51, ox + 26, BASE_Y + 10, oz + 52, curb);
+
+        // Street-end stone archway (z = oz+51..52)
+        fill(level, ox + 10, BASE_Y + 1, oz + 51, ox + 26, BASE_Y + 11, oz + 52, curb);
         fill(level, ox + 14, BASE_Y + 1, oz + 51, ox + 22, BASE_Y + 7, oz + 52, Blocks.AIR.defaultBlockState());
-        set(level, ox + 18, BASE_Y + 7, oz + 51, Blocks.LANTERN.defaultBlockState());
+        fill(level, ox + 15, BASE_Y + 8, oz + 51, ox + 21, BASE_Y + 8, oz + 52, Blocks.AIR.defaultBlockState());
+        set(level, ox + 18, BASE_Y + 7, oz + 51, Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true));
+
+        // Monumental Gothic Clocktower rising in the misty rainy distance (z = oz+60..66)
+        int tx = ox + 18, tz = oz + 63;
+        fill(level, tx - 3, BASE_Y + 1, tz - 3, tx + 3, BASE_Y + 22, tz + 3, Blocks.DEEPSLATE_BRICKS.defaultBlockState());
+        fill(level, tx - 2, BASE_Y + 1, tz - 2, tx + 2, BASE_Y + 21, tz + 2, Blocks.AIR.defaultBlockState());
+        // Glowing warm clock face facing down the rainy boulevard
+        fill(level, tx - 1, BASE_Y + 16, tz - 3, tx + 1, BASE_Y + 18, tz - 3, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
+        fill(level, tx - 2, BASE_Y + 23, tz - 2, tx + 2, BASE_Y + 26, tz + 2, Blocks.POLISHED_DEEPSLATE.defaultBlockState());
+        fill(level, tx - 1, BASE_Y + 27, tz - 1, tx + 1, BASE_Y + 29, tz + 1, Blocks.POLISHED_DEEPSLATE.defaultBlockState());
+        set(level, tx, BASE_Y + 30, tz, Blocks.SEA_LANTERN.defaultBlockState());
     }
 
     private static void buildStreetFacade(ServerLevel level, int x0, int z0, int w, int d, int h,
@@ -452,63 +569,87 @@ public final class TrailerWorldBuilder {
         fill(level, x0, BASE_Y + 1, z0, x0 + w - 1, BASE_Y + 3, z0 + d - 1, stone);
         fill(level, x0, BASE_Y + 4, z0, x0 + w - 1, BASE_Y + h, z0 + d - 1, wall);
         fill(level, x0 + 1, BASE_Y + 1, z0 + 1, x0 + w - 2, BASE_Y + h - 1, z0 + d - 2, Blocks.AIR.defaultBlockState());
-        // Corner timber beams
         for (int y = BASE_Y + 1; y <= BASE_Y + h; y++) {
             set(level, x0, y, z0, frame);
             set(level, x0 + w - 1, y, z0, frame);
             set(level, x0, y, z0 + d - 1, frame);
             set(level, x0 + w - 1, y, z0 + d - 1, frame);
         }
-        // Warm glowing shopfront windows facing the street
         int frontX = faceEast ? x0 + w - 1 : x0;
         int interiorX = faceEast ? frontX - 1 : frontX + 1;
         for (int dz : new int[]{2, 5}) {
             fill(level, frontX, BASE_Y + 2, z0 + dz, frontX, BASE_Y + 3, z0 + dz + 1, Blocks.GLASS.defaultBlockState());
-            set(level, interiorX, BASE_Y + 2, z0 + dz, Blocks.SHROOMLIGHT.defaultBlockState());
+            set(level, interiorX, BASE_Y + 2, z0 + dz, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
             fill(level, frontX, BASE_Y + 6, z0 + dz, frontX, BASE_Y + 7, z0 + dz + 1,
                     Blocks.STAINED_GLASS.pick(DyeColor.ORANGE).defaultBlockState());
-            set(level, interiorX, BASE_Y + 6, z0 + dz, Blocks.GLOWSTONE.defaultBlockState());
+            set(level, interiorX, BASE_Y + 6, z0 + dz, Blocks.SHROOMLIGHT.defaultBlockState());
         }
-        // Pitched deepslate roof overhang
+        // Timber belt course & pitched deepslate roof overhang
+        for (int z = z0; z <= z0 + d - 1; z++) set(level, frontX, BASE_Y + 4, z, frame);
         fill(level, x0 - 1, BASE_Y + h + 1, z0 - 1, x0 + w, BASE_Y + h + 1, z0 + d, Blocks.DEEPSLATE_BRICKS.defaultBlockState());
         fill(level, x0 + 1, BASE_Y + h + 2, z0, x0 + w - 2, BASE_Y + h + 2, z0 + d - 1, Blocks.DEEPSLATE_BRICKS.defaultBlockState());
     }
 
     // =========================================================================
-    // THEATER 4B: Dynamic Light Amphitheater Cavern (x=148..184, z=112..156)
-    // Used for: Colored Dynamic Lights, Rolling Items, Beams, Mobs, Particles, Entity Shadows
+    // THEATER 4B: Amethyst & Basalt Dynamic Light Grotto (x=148..184, z=112..154)
+    // Used for: Shot 07 (Colored Dynamic Lights, Rolling Items, Beams, Mobs, Lightning)
     // =========================================================================
     private static void buildDynamicLightCavern(ServerLevel level) {
         int ox = CAVERN_X, oz = CAVERN_Z;
-        int w = 36, l = 42, h = 16;
-        BlockState dark = Blocks.DEEPSLATE.defaultBlockState();
-        BlockState stone = Blocks.POLISHED_DEEPSLATE.defaultBlockState();
-        BlockState slate = Blocks.DEEPSLATE_BRICKS.defaultBlockState();
+        int w = 36, l = 42, h = 17;
+        BlockState dark = Blocks.SMOOTH_BASALT.defaultBlockState();
+        BlockState floorStone = Blocks.POLISHED_DEEPSLATE.defaultBlockState();
+        BlockState slate = Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState();
+        BlockState amethyst = Blocks.AMETHYST_BLOCK.defaultBlockState();
 
-        // Dark enclosed cavern hall with central open-air lightning shaft at far end
         fill(level, ox, BASE_Y, oz, ox + w, BASE_Y + h, oz + l, dark);
         fill(level, ox + 1, BASE_Y + 1, oz + 1, ox + w - 1, BASE_Y + h - 1, oz + l - 1, Blocks.AIR.defaultBlockState());
-        fill(level, ox + 1, BASE_Y, oz + 1, ox + w - 1, BASE_Y, oz + l - 1, stone);
+        fill(level, ox + 1, BASE_Y, oz + 1, ox + w - 1, BASE_Y, oz + l - 1, floorStone);
 
-        // Stepped stone stage stairs descending from z = oz+14 to z = oz+22 for rolling glowing items
+        // Stepped blackstone amphitheater stairs for rolling luminous items (z = oz+10..14)
         for (int step = 0; step < 5; step++) {
             fill(level, ox + 12, BASE_Y + 1, oz + 10 + step, ox + 24, BASE_Y + 5 - step, oz + 10 + step, slate);
         }
 
-        // Dramatic shadow-catching pillars along both sides of the cavern stage
+        // Dramatic amethyst-inlaid shadow pillars + stalactites catching colored dynamic rays
         for (int z = oz + 14; z <= oz + 34; z += 5) {
             for (int y = BASE_Y + 1; y <= BASE_Y + h - 1; y++) {
-                set(level, ox + 10, y, z, slate);
-                set(level, ox + 26, y, z, slate);
+                BlockState p = (y % 4 == 0) ? amethyst : slate;
+                set(level, ox + 10, y, z, p);
+                set(level, ox + 26, y, z, p);
             }
+            // Amethyst ceiling crystal clusters
+            fill(level, ox + 13, BASE_Y + h - 2, z, ox + 14, BASE_Y + h - 1, z, amethyst);
+            fill(level, ox + 22, BASE_Y + h - 2, z, ox + 23, BASE_Y + h - 1, z, amethyst);
         }
 
-        // Twin colored beacon bases (blue & crimson) at back corners with narrow sky shafts
+        // Twin colored beacon bases (cyan & crimson) at back corners with narrow sky shafts
         buildColoredBeacon(level, ox + 12, oz + 34, DyeColor.CYAN, h);
         buildColoredBeacon(level, ox + 24, oz + 34, DyeColor.RED, h);
 
         // Open lightning oculus over center rear stage (x=ox+18, z=oz+32)
         fill(level, ox + 16, BASE_Y + h, oz + 30, ox + 20, BASE_Y + h, oz + 34, Blocks.AIR.defaultBlockState());
+
+        // Ambient key-light rig: keeps the cavern readable from frame 0 so the colored dynamic
+        // lights read as accents against a visible stage instead of an almost black frame.
+        // Sea lanterns (cool cyan) under the amphitheater lip + warm froglights on the pillars.
+        for (int x = ox + 13; x <= ox + 23; x += 2) {
+            set(level, x, BASE_Y + 1, oz + 9, Blocks.SEA_LANTERN.defaultBlockState());
+        }
+        for (int z = oz + 14; z <= oz + 34; z += 5) {
+            set(level, ox + 11, BASE_Y + 6, z, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
+            set(level, ox + 25, BASE_Y + 6, z, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
+        }
+        // Amethyst + glowstone accents along the near floor edge facing the camera rail
+        for (int x = ox + 12; x <= ox + 24; x += 3) {
+            set(level, x, BASE_Y + 1, oz + 6, Blocks.AMETHYST_BLOCK.defaultBlockState());
+            set(level, x, BASE_Y + 1, oz + 5, Blocks.GLOWSTONE.defaultBlockState());
+        }
+        // Low-power ceiling wash so the stalactites silhouette against a lit vault
+        for (int x = ox + 10; x <= ox + 26; x += 4) {
+            set(level, x, BASE_Y + h - 1, oz + 12, Blocks.GLOWSTONE.defaultBlockState());
+            set(level, x, BASE_Y + h - 1, oz + 24, Blocks.GLOWSTONE.defaultBlockState());
+        }
     }
 
     private static void buildColoredBeacon(ServerLevel level, int bx, int bz, DyeColor dye, int roofH) {
@@ -519,71 +660,110 @@ public final class TrailerWorldBuilder {
     }
 
     // =========================================================================
-    // THEATER 4C: Scenic Valley, Watchtowers & Aqueduct (x=96..196, z=188..244)
-    // Used for: High-Speed Flight + DLSS 2x StatusHud & Act V Blurred Warm Outro Cruise
+    // THEATER 4C: Golden-Hour Roman Aqueduct & Hilltop Citadel (x=96..204, z=188..248)
+    // Used for: Shot 08 (DLSS 2x Flight with StatusHud -> Live Gaussian-Blur Experimental Card)
     // =========================================================================
     private static void buildScenicOverlook(ServerLevel level) {
         int ox = VISTA_X, oz = VISTA_Z;
-        BlockState bricks = Blocks.STONE_BRICKS.defaultBlockState();
         BlockState quartz = Blocks.SMOOTH_QUARTZ.defaultBlockState();
         BlockState slate = Blocks.DEEPSLATE_BRICKS.defaultBlockState();
 
-        // Grand arched stone aqueduct spanning x = ox+4..ox+92 at z = oz+24
-        for (int x = ox + 4; x <= ox + 92; x++) {
+        // True semicircular arched Roman Aqueduct spanning x = ox+4..ox+96 at z = oz+24
+        for (int x = ox + 4; x <= ox + 96; x++) {
             int lx = x - ox;
-            boolean pier = (lx % 12 == 0);
-            if (pier) {
-                fill(level, x - 1, BASE_Y + 1, oz + 23, x + 1, BASE_Y + 13, oz + 25, bricks);
+            int bayOffset = Math.floorMod(lx, 12);
+            int distFromCenter = Math.abs(bayOffset - 6);
+            // Pier at bayOffset == 0,1,11; semicircular stone arch opening from y = BASE_Y+1..11
+            int archClearTop = (distFromCenter <= 4)
+                    ? (BASE_Y + 7 + (int) Math.round(Math.sqrt(Math.max(0.0, 20.0 - distFromCenter * distFromCenter))))
+                    : BASE_Y;
+            for (int y = BASE_Y + 1; y <= BASE_Y + 13; y++) {
+                if (distFromCenter <= 4 && y <= archClearTop) continue;
+                BlockState masonry = weatheredStone(x + y * 3);
+                fill(level, x, y, oz + 23, x, y, oz + 25, masonry);
             }
-            // Top aqueduct channel with flowing water catching sunset highlights
-            fill(level, x, BASE_Y + 12, oz + 23, x, BASE_Y + 13, oz + 25, bricks);
+            // Top aqueduct water channel catching golden sunset specular highlights
+            fill(level, x, BASE_Y + 12, oz + 23, x, BASE_Y + 13, oz + 25, weatheredStone(x));
             set(level, x, BASE_Y + 13, oz + 24, Blocks.WATER.defaultBlockState());
             set(level, x, BASE_Y + 14, oz + 23, slate);
             set(level, x, BASE_Y + 14, oz + 25, slate);
-            if (lx % 12 == 6) {
+            if (bayOffset == 6) {
                 set(level, x, BASE_Y + 15, oz + 23, Blocks.LANTERN.defaultBlockState());
                 set(level, x, BASE_Y + 15, oz + 25, Blocks.LANTERN.defaultBlockState());
             }
         }
 
         // Twin landmark watchtowers framing the flight corridor
-        buildWatchtower(level, ox + 24, oz + 12, 20, bricks, quartz, slate);
-        buildWatchtower(level, ox + 72, oz + 36, 22, bricks, quartz, slate);
+        buildWatchtower(level, ox + 24, oz + 12, 20, quartz, slate);
+        buildWatchtower(level, ox + 72, oz + 36, 23, quartz, slate);
 
-        // Rolling forested parklands below the flight path for rich shadow/foliage parallax
-        for (int x = ox + 6; x <= ox + 90; x += 9) {
+        // Tiered Golden-Hour Citadel crowning the far right horizon (x = ox+92..110, z = oz+44..60)
+        int cx = ox + 100, cz = oz + 52;
+        fill(level, cx - 8, BASE_Y + 1, cz - 8, cx + 8, BASE_Y + 10, cz + 8, Blocks.STONE_BRICKS.defaultBlockState());
+        fill(level, cx - 6, BASE_Y + 11, cz - 6, cx + 6, BASE_Y + 18, cz + 6, quartz);
+        fill(level, cx - 3, BASE_Y + 19, cz - 3, cx + 3, BASE_Y + 26, cz + 3, slate);
+        set(level, cx, BASE_Y + 27, cz, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
+        for (int dx : new int[]{-8, 8}) {
+            for (int dz : new int[]{-8, 8}) {
+                fill(level, cx + dx - 1, BASE_Y + 1, cz + dz - 1, cx + dx + 1, BASE_Y + 16, cz + dz + 1, slate);
+                set(level, cx + dx, BASE_Y + 17, cz + dz, Blocks.LANTERN.defaultBlockState());
+            }
+        }
+
+        // Lush mixed oak, spruce, and cherry forest parklands beneath the flight path
+        for (int x = ox + 6; x <= ox + 92; x += 9) {
             for (int z = oz + 4; z <= oz + 46; z += 11) {
                 if (Math.abs(z - (oz + 24)) < 5) continue;
                 if (Math.hypot(x - (ox + 24), z - (oz + 12)) < 9) continue;
                 if (Math.hypot(x - (ox + 72), z - (oz + 36)) < 9) continue;
-                buildSculptedTree(level, x, BASE_Y + 1, z, 6 + ((x + z) & 3), ((x + z) & 1) == 0);
+                TreeKind kind = switch (Math.floorMod(x + z, 3)) {
+                    case 0 -> TreeKind.SPRUCE;
+                    case 1 -> TreeKind.CHERRY;
+                    default -> TreeKind.OAK;
+                };
+                buildSculptedTree(level, x, BASE_Y + 1, z, 6 + ((x + z) & 3), kind);
             }
         }
     }
 
-    private static void buildWatchtower(ServerLevel level, int cx, int cz, int h,
-                                        BlockState bricks, BlockState trim, BlockState roof) {
-        fill(level, cx - 4, BASE_Y + 1, cz - 4, cx + 4, BASE_Y + h, cz + 4, bricks);
-        fill(level, cx - 3, BASE_Y + 1, cz - 3, cx + 3, BASE_Y + h - 1, cz + 3, Blocks.AIR.defaultBlockState());
+    private static void buildWatchtower(ServerLevel level, int cx, int cz, int h, BlockState trim, BlockState roof) {
+        for (int x = cx - 4; x <= cx + 4; x++) {
+            for (int z = cz - 4; z <= cz + 4; z++) {
+                boolean shell = (x == cx - 4 || x == cx + 4 || z == cz - 4 || z == cz + 4);
+                if (!shell) continue;
+                for (int y = BASE_Y + 1; y <= BASE_Y + h; y++) {
+                    set(level, x, y, z, weatheredStone(x + y + z));
+                }
+            }
+        }
         for (int y = BASE_Y + 4; y <= BASE_Y + h - 4; y += 5) {
             set(level, cx, y, cz - 4, Blocks.GLASS.defaultBlockState());
             set(level, cx, y, cz + 4, Blocks.GLASS.defaultBlockState());
             set(level, cx - 4, y, cz, Blocks.GLASS.defaultBlockState());
             set(level, cx + 4, y, cz, Blocks.GLASS.defaultBlockState());
-            set(level, cx, y, cz, Blocks.GLOWSTONE.defaultBlockState());
+            set(level, cx, y, cz, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
         }
-        // Crown crenellations & glowing beacon spire
         fill(level, cx - 5, BASE_Y + h + 1, cz - 5, cx + 5, BASE_Y + h + 1, cz + 5, trim);
         fill(level, cx - 3, BASE_Y + h + 2, cz - 3, cx + 3, BASE_Y + h + 4, cz + 3, roof);
         set(level, cx, BASE_Y + h + 5, cz, Blocks.SEA_LANTERN.defaultBlockState());
     }
 
-    private static void buildSculptedTree(ServerLevel level, int x, int y0, int z, int height, boolean spruce) {
-        BlockState log = spruce ? Blocks.SPRUCE_LOG.defaultBlockState() : Blocks.OAK_LOG.defaultBlockState();
-        BlockState leaves = (spruce ? Blocks.SPRUCE_LEAVES : Blocks.OAK_LEAVES).defaultBlockState()
-                .setValue(LeavesBlock.PERSISTENT, true);
+    private enum TreeKind { OAK, SPRUCE, CHERRY }
+
+    private static void buildSculptedTree(ServerLevel level, int x, int y0, int z, int height, TreeKind kind) {
+        BlockState log = switch (kind) {
+            case SPRUCE -> Blocks.SPRUCE_LOG.defaultBlockState();
+            case CHERRY -> Blocks.CHERRY_LOG.defaultBlockState();
+            case OAK -> Blocks.OAK_LOG.defaultBlockState();
+        };
+        BlockState leaves = (switch (kind) {
+            case SPRUCE -> Blocks.SPRUCE_LEAVES;
+            case CHERRY -> Blocks.CHERRY_LEAVES;
+            case OAK -> Blocks.OAK_LEAVES;
+        }).defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+
         for (int dy = 0; dy < height; dy++) set(level, x, y0 + dy, z, log);
-        if (spruce) {
+        if (kind == TreeKind.SPRUCE) {
             for (int dy = 2; dy <= height + 2; dy++) {
                 int r = Math.max(0, (height + 3 - dy) / 2);
                 for (int dx = -r; dx <= r; dx++) {
@@ -608,6 +788,20 @@ public final class TrailerWorldBuilder {
                 }
             }
         }
+    }
+
+    private static BlockState weatheredStone(int seed) {
+        return switch (Math.floorMod(seed * 2654435761L, 7)) {
+            case 0 -> Blocks.MOSSY_STONE_BRICKS.defaultBlockState();
+            case 1 -> Blocks.CRACKED_STONE_BRICKS.defaultBlockState();
+            default -> Blocks.STONE_BRICKS.defaultBlockState();
+        };
+    }
+
+    private static int hash(int x, int y, int z) {
+        int h = x * 374761393 + y * 668265263 + z * 2147483647;
+        h = (h ^ (h >>> 13)) * 1274126177;
+        return Math.abs(h ^ (h >>> 16));
     }
 
     /**
