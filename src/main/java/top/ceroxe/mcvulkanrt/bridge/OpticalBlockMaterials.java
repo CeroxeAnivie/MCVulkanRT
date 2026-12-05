@@ -46,6 +46,9 @@ public final class OpticalBlockMaterials {
     }
 
     static Profile authoredBlock(Block block) {
+        // Extended pane states can move or replace parts at mesh emission time. Their emitted
+        // quads still cast shadows; a second boundary built from four vanilla arms would be wrong.
+        if (block instanceof IronBarsBlock && !VANILLA_PANE_PROPERTIES.containsAll(block.getStateDefinition().getProperties())) return null;
         if (block == Blocks.GLASS || block == Blocks.GLASS_PANE) return GLASS;
         if (block == Blocks.ICE || block == Blocks.FROSTED_ICE) return ICE;
         if (block == Blocks.HONEY_BLOCK) return HONEY;
@@ -67,6 +70,9 @@ public final class OpticalBlockMaterials {
     private static final class Defaults {
         private static final Snapshot SNAPSHOT = buildSnapshot(Map.of(), Map.of());
     }
+
+    private static final java.util.Set<net.minecraft.world.level.block.state.properties.Property<?>> VANILLA_PANE_PROPERTIES = java.util.Set.of(
+            IronBarsBlock.NORTH, IronBarsBlock.SOUTH, IronBarsBlock.EAST, IronBarsBlock.WEST, IronBarsBlock.WATERLOGGED);
 
     static void publish(Snapshot next) { active = next; }
 

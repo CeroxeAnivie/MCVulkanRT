@@ -177,8 +177,7 @@ public final class AtlasReader implements AutoCloseable {
             if(old!=null)selection.release(meshUsedTiles.get(old));
             var used=meshUsedTiles.computeIfAbsent(mesh,value->new LinkedHashSet<>(Arrays.asList(mapping(value))).toArray(Tile[]::new));
             selection.retain(used);for(var tile:used){
-                if(tile.clearGlass)require(tile,TRANSMISSIVE_VARIANT);
-                else if(tile.torchFlame)select(tile,false);
+                if(tile.torchFlame)select(tile,false);
                 else if(!tile.blocksLight)selectSurface(tile,mesh.layer);
             }
         }
@@ -283,8 +282,8 @@ public final class AtlasReader implements AutoCloseable {
                 }
                 if((missing&TRANSMISSIVE_VARIANT)!=0){
                     float ior=TerrainOptics.indexOfRefraction(tile.spriteName);
-                    var material=MaterialAsset.builder(tile.transmissiveMaterialId())
-                        .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(.1f)
+                    var coverage=PipelineSurface.of(ChunkSectionLayer.TRANSLUCENT.pipeline());
+                    var material=coverage.apply(MaterialAsset.builder(tile.transmissiveMaterialId()))
                         .transmission(1f).indexOfRefraction(ior)
                         .roughness(tile.roughness).doubleSided(true);
                     material.baseColorTextureId(tile.transmissionTextureId());
@@ -354,7 +353,7 @@ public final class AtlasReader implements AutoCloseable {
             }
         }
         if(tile.rgbCaptured&&(variants&TRANSMISSIVE_VARIANT)!=0){
-            byte[] transmission=tile.glass?glassTransmissionPixels(tile):tile.rgba;
+            byte[] transmission=tile.rgba;
             transaction.upsert(TextureAsset.builder(tile.transmissionTextureId(),tile.width,tile.height).pixelsRgba8(transmission)
                 .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.SRGB).build());
             ComponentTiming.count("atlas.uploadBytes",transmission.length);
@@ -367,16 +366,6 @@ public final class AtlasReader implements AutoCloseable {
                 .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.LINEAR).colorSpace(TextureAsset.ColorSpace.SRGB).build());
             ComponentTiming.count("atlas.uploadBytes",opaque.length);
         }
-    }
-    private static byte[] glassTransmissionPixels(Tile tile){
-        // The alpha of a glass sprite is for drawing decoration, not a hole in the block model.
-        byte[] rgba=tile.rgba;
-        for(int i=3;i<rgba.length;i+=4)if(rgba[i]==0){
-            if(rgba==tile.rgba)rgba=rgba.clone();
-            if(tile.clearGlass)rgba[i-3]=rgba[i-2]=rgba[i-1]=(byte)255;
-            rgba[i]=(byte)255;
-        }
-        return rgba;
     }
     private static int representativeAlbedo(Tile tile){
         var image=tile.pixels==null?null:tile.pixels.mcvulkanrt$image();
@@ -417,7 +406,7 @@ public final class AtlasReader implements AutoCloseable {
         public final long id;public final float u0,v0,u1,v1;
         private final int width,height;private final SpritePixels pixels;private byte[] rgba;
         private final Identifier spriteName;
-        private final boolean glass,clearGlass,blocksLight,torchFlame;
+        private final boolean glass,blocksLight,torchFlame;
         private Map<FeatureGeometry.Material,Long> surfaces;
         private long cutoutSurfaceId=-1, translucentSurfaceId=-1;
         private int publishedSurfaces;
@@ -433,7 +422,7 @@ public final class AtlasReader implements AutoCloseable {
         Tile(long id,float u0,float v0,float u1,float v1,int width,int height,SpritePixels pixels,Identifier spriteName){
             this.id=id;this.u0=u0;this.v0=v0;this.u1=u1;this.v1=v1;this.width=width;this.height=height;this.pixels=pixels;
             this.spriteName=spriteName;glass=TerrainOptics.isGlassSprite(spriteName);
-            clearGlass=TerrainOptics.isClearGlass(spriteName);blocksLight=TerrainOptics.blocksLight(spriteName);
+            blocksLight=TerrainOptics.isOpaqueFluidSprite(spriteName);
             torchFlame=TorchFlameEmission.matches(spriteName);
         }
         public long terrainMaterial(boolean cutout,boolean translucent){
@@ -442,7 +431,7 @@ public final class AtlasReader implements AutoCloseable {
             // Its ray material is still masked emission, not a refractive volume.
             if(torchFlame)return id;
             if(blocksLight)return 1;
-            if(clearGlass || translucent && authoredOptical())return transmissiveMaterialId();
+            if(translucent && authoredOptical())return transmissiveMaterialId();
             if(translucent){
                 if(translucentSurfaceId<0)translucentSurfaceId=surfaceMaterial(terrainSurface(ChunkSectionLayer.TRANSLUCENT));
                 return translucentSurfaceId;

@@ -28,11 +28,6 @@ public final class TerrainOptics {
                 ||path.endsWith("/lava_still")||path.endsWith("/lava_flow");
     }
 
-    static boolean isClearGlass(Identifier sprite) {
-        return sprite!=null&&sprite.getNamespace().equals("minecraft")
-                &&(sprite.getPath().equals("block/glass")||sprite.getPath().equals("block/glass_pane_top"));
-    }
-
     static boolean isGlassSprite(Identifier sprite){
         if(sprite==null || !sprite.getNamespace().equals("minecraft"))return false;
         String path=sprite.getPath();
@@ -40,11 +35,5 @@ public final class TerrainOptics {
         return name.equals("glass")||name.equals("glass_pane_top")||name.endsWith("_stained_glass")
                 ||name.endsWith("_stained_glass_pane_top");
     }
-
-    static boolean blocksLight(Identifier sprite) {
-        return isOpaqueFluidSprite(sprite)||sprite!=null&&sprite.getNamespace().equals("minecraft")
-                &&sprite.getPath().equals("block/tinted_glass");
-    }
-
 
 }

@@ -1,6 +1,8 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','VanillaWaterSmoke','WaterSweep','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
+    [string[]]$FixtureMods,
+    [string]$FixtureSlab='minecraft:quartz_slab',
     [string]$OutputDirectory='',
     [ValidateRange(640,7680)][int]$Width=2560,
     [ValidateRange(480,4320)][int]$Height=1600,
@@ -118,6 +120,9 @@ switch($Suite){
     'AtmosphericFog' {$arguments+='-PatmosphericFogTest'}
     'OpticalCaustics' {$arguments+='-PopticalCausticTest'}
     'LocalCaustics' {$arguments+='-PlocalCausticTest'}
+    'TorchCorners' {$arguments+='-PtorchCornerTest'}
+    'ModelGlass' {$arguments+=@('-PtorchCornerTest',"-PmodelGlassFixtureSlab=$FixtureSlab")}
+    'ContentBlocks' {$arguments+='-PcontentBlocksTest'}
 }
 if($RainShadows){
     if($Suite -ne 'WindowedManual'){throw 'RainShadows requires WindowedManual'}
@@ -146,10 +151,12 @@ $plan=[ordered]@{schema=1;suite=$Suite;descriptor=$descriptor;directory=$output;
     reports=$reports;releaseFile=$release;width=$Width;height=$Height;renderDistance=$RenderDistance;shadowScale=$ShadowScale;
     windowVisible=$visible;clientStarted=$false;heap=$Heap;gradleArguments=$arguments}
 if($PlanOnly){[pscustomobject]$plan;return}
+$fixtureJars=@(foreach($mod in $FixtureMods){(Get-Item -LiteralPath $mod -ErrorAction Stop).FullName})
 . (Join-Path $PSScriptRoot 'AcceptancePreparation.ps1')
 Invoke-AcceptancePreparation -Plan $plan -Repository $repo -GradleExecutable $GradleExecutable `
     -MemoryLimitGB 0 -MemoryLogPath (Join-Path $output 'prepare-memory.csv')
 $utf8=[Text.UTF8Encoding]::new($false)
+foreach($jar in $fixtureJars){Copy-Item -LiteralPath $jar -Destination (Join-Path $output 'mods') -ErrorAction Stop}
 if($CombinedStressSave){
     $fixtureWorld=Join-Path $runDirectory 'saves/combined-stress-fixture'
     & robocopy.exe $CombinedStressSave $fixtureWorld /E /XF session.lock /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null

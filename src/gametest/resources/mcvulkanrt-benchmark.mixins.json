@@ -28,7 +28,9 @@
     "HiddenTestWindowMixin",
     "ManualInputMixin",
     "ManualWindowFocusMixin",
-    "ManualInspectionShutdownMixin"
+    "ManualInspectionShutdownMixin",
+    "TrailerCameraMixin",
+    "TrailerStatusHudAccessor"
   ],
   "injectors": {
     "defaultRequire": 1
