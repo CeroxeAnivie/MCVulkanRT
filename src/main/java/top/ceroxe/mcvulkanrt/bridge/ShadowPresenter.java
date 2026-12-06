@@ -39,25 +39,30 @@ public final class ShadowPresenter implements AutoCloseable {
     public static final boolean SUPPORTS_OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
     private static final RenderPipeline[] PIPELINES=compositePipelines();
     private static RenderPipeline[] compositePipelines(){
-        var pipelines=new RenderPipeline[16];
+        var pipelines=new RenderPipeline[32];
         for(int key=0;key<pipelines.length;key++){
             boolean specular=(key&1)!=0,penumbra=(key&2)!=0,opticalDiffuse=(key&4)!=0;
             boolean reconstruction=(key&8)!=0;
+            boolean mineralOnly=(key&16)!=0;
+            if(mineralOnly && (opticalDiffuse || SPECULAR_DIAGNOSTIC)) continue;
             if(!opticalDiffuse||(SUPPORTS_OPTICAL_DIFFUSE&&!reconstruction))
-                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse,reconstruction);
+                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse,reconstruction,mineralOnly);
         }
         return pipelines;
     }
-    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction){
+    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction,boolean mineralOnly){
         var bindings=BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler")
                 .withUniform("Fog", UniformType.UNIFORM_BUFFER).withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER);
         if(reconstruction)bindings.withSampler("ReconstructionSampler");
         if(specular)bindings.withSampler("SpecularSampler");
         if(penumbra)bindings.withSampler("PenumbraSampler");
-        if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler").withSampler("ReceiverMaterialSampler");
-        return RenderPipeline.builder()
+        if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler");
+        if(opticalDiffuse || mineralOnly)bindings.withSampler("ReceiverMaterialSampler");
+        var pipeline=RenderPipeline.builder();
+        if(mineralOnly)pipeline.withShaderDefine("MINERAL_RECEIVER");
+        return pipeline
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"+(specular?"_specular":"")
-                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")+(reconstruction?"_reconstructed":"")))
+                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")+(reconstruction?"_reconstructed":"")+(mineralOnly?"_mineral":"")))
             .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
             .withShaderDefine("DEBUG_SPECULAR",SPECULAR_DIAGNOSTIC?1:0)
@@ -366,7 +371,8 @@ public final class ShadowPresenter implements AutoCloseable {
             boolean useSpecular, GpuTextureView opticalDiffuse, GpuBufferSlice cameraUniform) {
         try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain lighting", output, Optional.empty())) {
             boolean reconstruction=useReconstruction&&opticalDiffuse==null;
-            pass.setPipeline(PIPELINES[(useSpecular?1:0)|(penumbraValid?2:0)|(opticalDiffuse!=null?4:0)|(reconstruction?8:0)]);
+            boolean mineralOnly=!SPECULAR_DIAGNOSTIC && opticalDiffuse==null && TerrainDiffuseReceiver.needsMineralReceiver() && TerrainDiffuseReceiver.current()!=null;
+            pass.setPipeline(PIPELINES[(useSpecular?1:0)|(penumbraValid?2:0)|(opticalDiffuse!=null?4:0)|(reconstruction?8:0)|(mineralOnly?16:0)]);
             pass.setUniform("Fog", RenderSystem.getShaderFog());
             pass.setUniform("OpticalFrame", cameraUniform);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
@@ -379,8 +385,8 @@ public final class ShadowPresenter implements AutoCloseable {
             if(opticalDiffuse!=null){
                 pass.bindTexture("IndirectSampler",opticalDiffuse,sampler);
                 pass.bindTexture("ReceiverPlaneSampler",opticalReconstruction.planes(),sampler);
-                pass.bindTexture("ReceiverMaterialSampler",TerrainDiffuseReceiver.current(),sampler);
             }
+            if(opticalDiffuse!=null || mineralOnly)pass.bindTexture("ReceiverMaterialSampler",TerrainDiffuseReceiver.current(),sampler);
             pass.draw(3, 1, 0, 0);
         }
     }

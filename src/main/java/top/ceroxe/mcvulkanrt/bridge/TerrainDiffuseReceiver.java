@@ -20,16 +20,21 @@ import org.joml.Vector4fc;
 /** Captures the appearance of the exact raster receiver during the existing opaque draw. */
 public final class TerrainDiffuseReceiver {
     private static final Identifier SHADER = id("core/terrain_diffuse_receiver");
-    private static final RenderPipeline SOLID = variant(RenderPipelines.SOLID_TERRAIN, false);
-    private static final RenderPipeline CUTOUT = variant(RenderPipelines.CUTOUT_TERRAIN, true);
+    private static final RenderPipeline SOLID = variant(RenderPipelines.SOLID_TERRAIN, false, false,true), CUTOUT = variant(RenderPipelines.CUTOUT_TERRAIN, true, false,true);
+    private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
+    private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
+    private static GpuTextureView detail;
+    private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder());
+    private static com.mojang.blaze3d.buffers.GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
     private static GpuTextureView view;
     private static boolean active;
+    private static boolean mineralReceiver;
 
     private TerrainDiffuseReceiver() {}
 
-    public static void beginFrame() { active = false; }
+    public static void beginFrame() { active = false; mineralReceiver=false; detail=null; illumination=null; }
 
     public static RenderPass beginOpaque(CommandEncoder encoder, Supplier<String> label, GpuTextureView color,
             Optional<Vector4fc> clear, GpuTextureView depth, OptionalDouble clearDepth) {
@@ -47,28 +52,63 @@ public final class TerrainDiffuseReceiver {
                 .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
     }
 
+    public static void prepareDetail(CommandEncoder encoder) {
+        boolean air=WorldAtmosphere.airView();
+        boolean ores=top.ceroxe.mcvulkanrt.RenderSettings.ORE_GLOW.enabled() && WorldAtmosphere.dryMineralView();
+        detail=(air || ores) && top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE ? DrySurfaceAtlas.ready():null;
+        mineralReceiver = ores && detail != null;
+        if(detail!=null) {
+            var mc=net.minecraft.client.Minecraft.getInstance(); var level=mc.gameRenderer.gameRenderState().levelRenderState;
+            var state=level.skyRenderState;var eye=level.cameraRenderState.pos;float y=(float)Math.cos(state.sunAngle);
+            double t=(level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))*.05;
+            sky.clear();sky.putFloat(-(float)Math.sin(state.sunAngle)).putFloat(y).putFloat(0).putFloat(Math.clamp(y*3,0,1)*state.rainBrightness)
+                    .putFloat((float)(eye.x%64)).putFloat((float)(eye.z%64)).putFloat((float)(t*.91%(2*Math.PI))).putFloat((float)(t*1.37%(2*Math.PI)));
+            // The world origin repeats every 512 m; sky-light at the receiver rejects roofs.
+            float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled() && mc.level.isRaining()
+                    && mc.level.getPrecipitationAt(level.cameraRenderState.blockPos)==net.minecraft.world.level.biome.Biome.Precipitation.RAIN
+                    ? mc.level.getRainLevel(1) : 0;
+            sky.putFloat((float)(eye.x%512)).putFloat((float)(eye.z%512)).putFloat(rain).putFloat((float)(t%256))
+                    .putFloat(ores?1:0).putFloat(air?1:0).putFloat(0).putFloat(0).flip();
+            illumination=encoder.transientMemory().uploadGpu(sky,256,com.mojang.blaze3d.buffers.GpuBuffer.USAGE_UNIFORM);
+        }
+    }
+
     public static RenderPipeline pipeline(RenderPipeline original) {
-        if (!active) return original;
-        if (original == RenderPipelines.SOLID_TERRAIN) return SOLID;
-        if (original == RenderPipelines.CUTOUT_TERRAIN) return CUTOUT;
+        if (!active) {
+            if(detail!=null && original==RenderPipelines.SOLID_TERRAIN) return DRY_ONLY;
+            if(detail!=null && original==RenderPipelines.CUTOUT_TERRAIN) return FOLIAGE_ONLY;
+            return original;
+        }
+        if (original == RenderPipelines.SOLID_TERRAIN) return detail!=null ? DRY:SOLID;
+        if (original == RenderPipelines.CUTOUT_TERRAIN) return detail!=null ? FOLIAGE:CUTOUT;
         return original;
     }
 
-    private static RenderPipeline variant(RenderPipeline original, boolean cutout) {
-        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (cutout ? "cutout" : "solid")))
+    public static void bindDetail(RenderPass pass,RenderPipeline selected) {
+        if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY)return;
+        pass.setUniform("DrySurfaceFrame",illumination);
+        pass.bindTexture("HistorySampler",detail,RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
+    }
+    private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
+        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")))
                 .withVertexShader(SHADER).withFragmentShader(SHADER)
                 .withPrimitiveTopology(original.getPrimitiveTopology()).withCull(original.isCull())
                 .withDepthStencilState(original.getDepthStencilState())
                 .withColorTargetState(original.getColorTargetState())
-                .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
                 .withVertexBinding(0, original.getVertexFormatBinding(0));
+        if(receiver) builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL));
+        else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
+        if(detail) builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
+                .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build());
         if (cutout) builder.withShaderDefine("ALPHA_CUTOUT", .5f);
         return builder.build();
     }
 
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
     static GpuTextureView current() { return active ? view : null; }
+    public static boolean needsMineralReceiver() { return mineralReceiver; }
+    public static boolean dryDetailActive() { return detail != null; }
 
     public static void close() {
         active = false;

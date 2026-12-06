@@ -22,6 +22,8 @@ $run = "build/acceptance/lighting-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
 - HiddenRainShadows：在隐藏窗口生成雨天、晴天和夜间截图。需要单看反射信号时，准备阶段加 `-DebugSpecularPlane`。
 - WindowedManual：人工验收用，默认 1600×900。采样后停止自动移动并交还键鼠。H 显隐 HUD。创建本轮 `inspection-finished` 文件可结束验收。
 - LightingCorrectness：在隐藏窗口逐个检查静态光源是否重复增亮，以及手持和掉落物能否正常照亮地面。通过时日志输出 `LIGHT_BRIGHTNESS_ACCEPTANCE_OK`。
+- ChunkBuild：在隐藏窗口检查 RT 开关前后的区块网格更新。玩家离开后确认旧灯已移除，在服务端改一块金块；返回时客户端必须看到金块、跨界火把光恢复到 13，且相邻两区块全部 512 列的天光源高度与原版相同。通过时日志输出 `CHUNK_BUILD_SMOKE_PASS` 和 `LOCAL_CHUNK_ROUND_TRIP_PASS`。
+- LampFaces：从 `MCVULKANRT_ACCEPTANCE_DIRECTORY/saves/1122` 复制独立存档，默认以 1280×960 隐藏运行。在 F3 机位 `-1042.915 -1.8 164.346 33.3 53.5` 检查海晶灯和南瓜灯顶面，再从下方检查底面。每个机位拍 6 帧静止和 8 帧横移，并拍摄关闭局部光源和 RT 等对照图。需要 Python、NumPy 和 Pillow；通过时输出 `LAMP_FACES_PASS`，照片在本轮 `game/screenshots/`，逐面数值在 `lamp-face-metrics.json`。
 - OpticalCaustics、LocalCaustics：隐藏窗口介质焦散检查，分别覆盖透光介质和局部光源。
 - VanillaWaterSmoke：隐藏窗口验证原版水面和近处烟雾的遮挡关系，分别覆盖普通和改进透明度两种设置。
 - WaterSweep：复制指定的 1122 存档后隐藏运行，原存档不参与游戏启动。`-WaterSweepRoute` 可选 `ocean`、`ocean-up`、`ocean-floor`、`ocean-top`（真实海景），或 `pool-top`、`pool-top-open`、`pool-flow`、`pool-up`、`pool-up-night`、`pool-floor`、`pool-reload`、`pool-waterlogged`、`pool-side`（在副本内创建固定标记池；`pool-top-open` 在池顶标记板中心开天窗，用于区分遮光与有天光的池底照明；`pool-flow` 打开池壁让水流出，再冻结流体形状做重复采样；`pool-reload` 将相机传送离开以卸载池区块，再返回重载后采样；`pool-waterlogged` 在池内加入水浸木台阶，并沿 Z 轴穿过 z=240 的 section 边界采样；`pool-side` 从池内水平看向池外标记，并横穿水体所在的 section 边界，逐帧验证射线没有被内部封口挡住）。

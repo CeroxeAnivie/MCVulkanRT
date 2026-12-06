@@ -17,8 +17,10 @@ import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BlockItemStateProperties;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.Blocks;
 import top.ceroxe.mcvulkanrt.bridge.BlockAtlas;
 import top.ceroxe.mcvulkanrt.mixin.ItemEmissionAccess;
+import top.ceroxe.mcvulkanrt.RenderSettings;
 
 /** Source intensity is authored state/model data; color is a cached texture-derived approximation. */
 public final class EmissionMaterials {
@@ -32,13 +34,17 @@ public final class EmissionMaterials {
     private static final RandomSource MODEL_RANDOM = RandomSource.create(MODEL_VARIANT_SEED);
     private static final ItemStackRenderState ITEM_MODEL = new ItemStackRenderState();
     private static Object atlas;
+    private static boolean decorativeLights;
+    private static final int DECORATIVE_GLOW_LEVEL=5;
 
     private EmissionMaterials() {}
 
     public static boolean pollReload() {
         var texture = BlockAtlas.get(Minecraft.getInstance()).getTexture();
-        if (texture == atlas) return false;
+        boolean decorative=RenderSettings.CINEMATIC_ATMOSPHERE.enabled();
+        if (texture == atlas && decorative == decorativeLights) return false;
         atlas = texture;
+        decorativeLights=decorative;
         BLOCK_EMISSIONS.clear();
         EmissionColors.clear();
         return true;
@@ -73,6 +79,8 @@ public final class EmissionMaterials {
                 }
             }
         }
+        if (level == 0 && decorativeLights && decorative(state))
+            return new Emission(DECORATIVE_GLOW_LEVEL, EmissionColors.sprite(model.particleMaterial().sprite()));
         if (level == 0) return NONE;
         int color = EmissionColors.sprite(emissionSprite != null ? emissionSprite : model.particleMaterial().sprite());
         var fluid = state.getFluidState();
@@ -81,6 +89,11 @@ public final class EmissionMaterials {
             color = EmissionColors.sprite(fluidModel.stillMaterial().sprite());
         }
         return new Emission(level, color);
+    }
+
+    private static boolean decorative(BlockState state) {
+        var block=state.getBlock();
+        return block==Blocks.LAPIS_BLOCK || block==Blocks.EMERALD_BLOCK || block==Blocks.REDSTONE_BLOCK || block==Blocks.AMETHYST_BLOCK;
     }
 
     public static Emission item(ItemStack stack, Entity owner) {

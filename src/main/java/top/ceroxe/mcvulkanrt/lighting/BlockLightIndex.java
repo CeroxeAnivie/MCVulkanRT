@@ -20,6 +20,12 @@ public final class BlockLightIndex {
     public record Section(int x, int y, int z) {}
     /** Inclusive source-section range; receiver geometry supplies the bounds, not the camera. */
     public record SectionRange(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
+        public boolean containsPosition(double x, double y, double z) {
+            return x >= minX * 16.0 && x < (maxX + 1.0) * 16
+                    && y >= minY * 16.0 && y < (maxY + 1.0) * 16
+                    && z >= minZ * 16.0 && z < (maxZ + 1.0) * 16;
+        }
+
         public boolean contains(Section section) {
             return section.x >= minX && section.x <= maxX && section.y >= minY && section.y <= maxY
                     && section.z >= minZ && section.z <= maxZ;
@@ -79,16 +85,14 @@ public final class BlockLightIndex {
         revision++;
     }
 
-    public void removeChunk(int x, int z) {
-        var iterator = sections.entrySet().iterator();
-        boolean changed = false;
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            if (entry.getKey().x == x && entry.getKey().z == z) {
-                sources -= entry.getValue().size(); iterator.remove(); changed = true;
-            }
+    public void removeChunk(int x, int z, int minSectionY, int sectionCount) {
+        if (sections.isEmpty()) return;
+        int before = sources;
+        for (int i = 0; i < sectionCount; i++) {
+            var removed = sections.remove(new Section(x, minSectionY + i, z));
+            if (removed != null) sources -= removed.size();
         }
-        if (changed) revision++;
+        if (sources != before) revision++;
     }
 
     public void clear() {

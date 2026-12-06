@@ -52,7 +52,7 @@ if($PSCmdlet.ParameterSetName -eq 'Host'){
 $path=[IO.Path]::GetFullPath($Descriptor,$repo)
 $directory=Split-Path -Parent $path
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'suite.json') -Raw -Encoding UTF8|ConvertFrom-Json
-if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog','NativeTests')){throw 'Unknown acceptance suite'}
+if($manifest.schema -ne 1 -or $manifest.suite -notin @('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','ChunkBuild','OpticalCaustics','LocalCaustics','TorchCorners','LampFaces','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog','CinematicAtmosphere','OreVeins','NativeTests')){throw 'Unknown acceptance suite'}
 if([IO.Path]::GetFullPath([string]$manifest.descriptor) -ne $path){throw 'The descriptor does not belong to this suite manifest'}
 $visible=$manifest.suite -in @('WindowedManual','WindowedCombinedStress')
 if($visible -and !$ShowWindow){throw 'Pass -ShowWindow to open this visible suite'}
@@ -138,7 +138,7 @@ $referenceEligible=($null -eq $gpuReadFailure) -and $gpuSamples.Count -ge 3 -and
 $referenceMode=if($referenceEligible){'performance-reference'}else{'internal-work-only'}
 $referencePolicy=[ordered]@{schema=1;recordedUtc=[DateTime]::UtcNow.ToString('o');thresholdPercent=10;mode=$referenceMode;latencyAndFpsReferenceEligible=$referenceEligible;gpuReadFailure=$gpuReadFailure;samples=$gpuSamples}
 [IO.File]::WriteAllText((Join-Path $directory 'reference-policy.json'),($referencePolicy|ConvertTo-Json -Depth 6)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
-if($gpuSamples.Count -gt 0){$gpuSamples|Export-Csv -LiteralPath (Join-Path $directory 'gpu-before.csv') -NoTypeInformation -Encoding utf8}
+if($gpuSamples.Count -gt 0){$gpuSamples|Export-Csv -LiteralPath (Join-Path $directory 'gpu-before.csv') -Encoding utf8}
 Write-Output ('BENCHMARK_REFERENCE_MODE: '+$referenceMode+'; pre-launch GPU >10% or unavailable means internal work only; samples='+($gpuSamples.utilizationPercent -join ','))
 $env:RTR_RTXPT_BACKGROUND_WINDOW='1'
 $env:RTR_RTXPT_REQUIRE_PRECOMPILED='1'
@@ -173,6 +173,21 @@ if($clientExit -eq 0 -and $manifest.suite -eq 'AtmosphericFog' -and
     throw 'AtmosphericFog client exited without completing the air, rain, and submerged views'
 }
 if($clientExit -eq 0 -and $manifest.suite -eq 'TorchCorners' -and !(Select-String -LiteralPath $log -SimpleMatch 'TORCH_CORNERS_PASS' -Quiet)) {throw 'Missing final torch corner verification'}
+if($clientExit -eq 0 -and $manifest.suite -eq 'LightingCorrectness' -and !(Select-String -LiteralPath $log -SimpleMatch 'LIGHT_BRIGHTNESS_ACCEPTANCE_OK' -Quiet)) {throw 'Missing final static and dynamic lighting verification'}
+if($clientExit -eq 0 -and $manifest.suite -eq 'ChunkBuild' -and
+    (!(Select-String -LiteralPath $log -SimpleMatch 'CHUNK_BUILD_SMOKE_PASS' -Quiet) -or
+     !(Select-String -LiteralPath $log -SimpleMatch 'LOCAL_CHUNK_ROUND_TRIP_PASS' -Quiet))){throw 'Missing chunk mesh or unload/reload verification'}
+if($clientExit -eq 0 -and $manifest.suite -eq 'LampFaces'){
+    & python (Join-Path $PSScriptRoot 'Verify-LampFaces.py') $directory
+    if($LASTEXITCODE -ne 0){throw 'Lamp face image verification failed'}
+}
+if($clientExit -eq 0 -and $manifest.suite -eq 'OreVeins' -and !(Select-String -LiteralPath $log -SimpleMatch 'ORE_VEIN_ROOM_PASS' -Quiet)){throw 'Missing diamond ore dark-room verification'}
+if($clientExit -eq 0 -and $manifest.suite -eq 'CinematicAtmosphere'){
+    if(!(Select-String -LiteralPath $log -SimpleMatch 'CINEMATIC_ATMOSPHERE_GAME_PASS' -Quiet) -or
+       @(Select-String -LiteralPath $log -SimpleMatch 'ATMOSPHERE_TIMING enabled=').Count -ne 4){
+        throw 'Missing atmosphere views or one of the four steady frame windows'
+    }
+}
 if($clientExit -eq 0 -and $manifest.suite -eq 'WaterfallFaces'){
     $mode=if($flags -contains '-Dmcvulkanrt.vanillaWater=true'){'vanilla'}else{'effect'}
     if(!(Select-String -LiteralPath $log -SimpleMatch "WATERFALL_FACES_PASS mode=$mode" -Quiet)){throw "Missing WaterfallFaces verification for $mode"}

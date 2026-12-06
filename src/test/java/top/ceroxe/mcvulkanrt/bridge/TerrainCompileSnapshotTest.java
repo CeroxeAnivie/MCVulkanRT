@@ -24,12 +24,17 @@ class TerrainCompileSnapshotTest {
             results.renderedLayers.put(ChunkSectionLayer.SOLID,new MeshData(buffer.build(),new MeshData.DrawState(
                     DefaultVertexFormat.BLOCK,4,6,PrimitiveTopology.QUADS,IndexType.SHORT)));
             snapshot=CompiledTerrain.capture(results);
+            // Capture must never move the vertices which vanilla will upload for rasterization.
+            assertEquals(1f, MemoryUtil.memGetFloat(pointer + 28));
             results.release();
         }
         assertTrue(snapshot.mcvulkanrt$complete());
         var mesh=snapshot.mcvulkanrt$meshes().get(ChunkSectionLayer.SOLID);
-        assertNotNull(mesh);assertEquals(4,mesh.vertexCount);assertEquals(1,mesh.maxX);
-        assertEquals(1,mesh.vertices().getFloat(16));
+        assertNotNull(mesh);assertEquals(4,mesh.vertexCount);
+        float edge = mesh.vertices().getFloat(16);
+        assertTrue(edge > 1 && edge < 1.001f);
+        assertEquals(edge, mesh.maxX);
+        assertEquals(0f, mesh.shadowPositions().get(5)); // The face stays in its original plane.
         assertThrows(UnsupportedOperationException.class,()->snapshot.mcvulkanrt$meshes().clear());
     }
 }

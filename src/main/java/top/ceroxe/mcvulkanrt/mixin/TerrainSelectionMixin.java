@@ -86,6 +86,7 @@ abstract class TerrainSelectionMixin {
             Matrix4fc view, GpuBufferSlice fog, Vector4f color, boolean sky, CallbackInfo ci) {
         mcvulkanrt$preparedChunks = null;
         TerrainBridge.beginWorld(); TerrainBridge.camera(camera); TerrainBridge.lighting(levelRenderState);
+        top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere.begin(sky);
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.begin(camera);
         top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta);
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.begin(camera);
@@ -125,7 +126,7 @@ abstract class TerrainSelectionMixin {
 
     @Inject(method="render",at=@At("RETURN"))
     private void endWorld(CallbackInfo ci){
-        try{LiquidMedia.composite();}finally{LiquidMedia.endFrame();OpticalFallbackDraw.end();}
+        try{LiquidMedia.composite(); top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere.finish();}finally{LiquidMedia.endFrame();OpticalFallbackDraw.end();}
         mcvulkanrt$fogOcclusion = null;
         mcvulkanrt$faceCullingEye = null;
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end();

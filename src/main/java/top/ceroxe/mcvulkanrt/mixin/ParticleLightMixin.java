@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt.mixin;
 
 import net.minecraft.client.particle.Particle;
+import net.minecraft.client.particle.FireworkParticles;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -28,14 +29,20 @@ abstract class ParticleLightMixin implements ParticleEmitter {
             BlockParticleSource.suppressedParticle();
             return;
         }
-        int color = 0xffffff;
-        float halfSize=bbWidth*.5f,alpha=1;
-        if ((Object)this instanceof ParticleColorAccess colored) {
-            color = colored.mcvulkanrt$emissionColor();
-            halfSize=colored.mcvulkanrt$emissionHalfSize(partialTick); alpha=colored.mcvulkanrt$emissionAlpha();
+        ParticleColorAccess colored=(Object)this instanceof ParticleColorAccess quad ? quad : null;
+        // The firework flash is a four-tick explosion. Its billboard inherits the scene lightmap;
+        // its emission must not vanish in a dark room or depend on its billboard being extracted.
+        float power;
+        if((Object)this instanceof FireworkParticles.OverlayParticle)power=ParticleEmission.burstPower(age,lifetime,partialTick);
+        else {
+            int light=getLightCoords(partialTick);
+            if(ParticleEmission.blockLevel(light)==0)return;
+            float halfSize=colored==null?bbWidth*.5f:colored.mcvulkanrt$emissionHalfSize(partialTick);
+            float alpha=colored==null?1:colored.mcvulkanrt$emissionAlpha();
+            power=ParticleEmission.power(light,halfSize,alpha,age,lifetime,partialTick);
         }
-        float power=ParticleEmission.power(getLightCoords(partialTick),halfSize,alpha,age,lifetime,partialTick);
         if(power<=0) return;
+        int color=colored==null?0xffffff:colored.mcvulkanrt$emissionColor();
         target.addObserved(this, xo+(x-xo)*partialTick, yo+(y-yo)*partialTick, zo+(z-zo)*partialTick, 15, color, .03f,power);
     }
 }

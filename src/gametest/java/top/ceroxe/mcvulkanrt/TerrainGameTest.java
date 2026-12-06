@@ -71,9 +71,12 @@ public final class TerrainGameTest implements FabricClientGameTest {
         if (Boolean.getBoolean("mcvulkanrt.entityOcclusionSmoke")) { EntityOcclusionGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.chunkBuildSmoke")) { ChunkBuildGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.torchCornerTest")) { TorchCornerGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.lampFaceTest")) { LampFaceGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.waterfallFacesTest")) { WaterfallFacesGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.contentBlocksTest")) { ContentBlocksGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.atmosphericFogTest")) { AtmosphericFogGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.cinematicAtmosphereTest")) { CinematicAtmosphereGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.oreVeinTest")) { OreVeinGameTest.run(context); return; }
         String startupRoute = System.getProperty("mcvulkanrt.startupRoute");
         if (startupRoute != null) { StartupWarmupGameTest.run(context, startupRoute); return; }
         String waterRoute = System.getProperty("mcvulkanrt.waterSweepRoute");

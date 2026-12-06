@@ -27,17 +27,18 @@ class RetainedTerrainSceneTest {
             assertEquals(tile.transmissiveMaterialId(),material.id());
             assertEquals(material.id(),update.meshes().getFirst().triangleMaterialIds().get(0));
             assertEquals(MaterialAsset.BlendMode.MASKED,material.blendMode());
+            assertEquals(MaterialAsset.AlphaTestSource.COLOR_TEXTURE,material.alphaTestSource());
             assertEquals(1.5f,material.indexOfRefraction());
             assertEquals(1f,material.transmission());
             assertEquals(texture.id(),material.baseColorTextureId());
             assertEquals(TextureAsset.ColorSpace.SRGB,texture.colorSpace());
             byte[] published=new byte[rgba.length];texture.rgba8().get(published);
-            assertArrayEquals(rgba,published);
+            assertArrayEquals(new byte[]{(byte)251,(byte)143,(byte)141,(byte)255},published);
             atlas.accepted();assertFalse(atlas.publish(SceneTransaction.builder(2)));
         }finally{scene.reset();}
     }
 
-    @Test void vanillaCutoutGlassUsesClearDielectricInsteadOfCoverage()throws Exception{
+    @Test void cutoutGlassSpriteUsesDrawCoverageRatherThanAddingADuplicateDielectric()throws Exception{
         try(var atlas=new AtlasReader()){
             byte[] rgba={(byte)255,0,0,(byte)255};
             var tile=AtlasTestAccess.stage(atlas,40,1,rgba,rgba,sprite("glass"),null).left();
@@ -50,11 +51,14 @@ class RetainedTerrainSceneTest {
                     "The cutout terrain pipeline culls camera backfaces without culling shadows");
             var update=transaction.build().upserts();var material=update.materials().getFirst();
             var texture=update.textures().getFirst();
-            assertEquals(tile.transmissiveMaterialId(),MeshConverter.convert(mesh,atlas).triangleMaterialIds().get(0));
+            assertNotEquals(tile.transmissiveMaterialId(),material.id());
+            assertEquals(material.id(),MeshConverter.convert(mesh,atlas).triangleMaterialIds().get(0));
             assertEquals(texture.id(),material.baseColorTextureId());
             assertEquals(TextureAsset.ColorSpace.SRGB,texture.colorSpace());
             byte[] actual=new byte[rgba.length];texture.rgba8().get(actual);assertArrayEquals(rgba,actual);
-            assertEquals(1f,material.transmission());
+            assertEquals(MaterialAsset.BlendMode.MASKED,material.blendMode());
+            assertEquals(PipelineSurface.of(ChunkSectionLayer.CUTOUT.pipeline()).cutoff(),material.alphaCutoff());
+            assertEquals(0f,material.transmission());
         }
     }
 
@@ -80,27 +84,53 @@ class RetainedTerrainSceneTest {
         }
     }
 
-    @Test void transparentGlassTexelsRemainDielectricAndStainedGlassKeepsItsFilterColor()throws Exception{
-        byte[] source={(byte)128,(byte)128,(byte)128,0};
-        byte[] clearExpected={(byte)255,(byte)255,(byte)255,(byte)255};
-        byte[] stainedExpected={(byte)128,(byte)128,(byte)128,(byte)255};
-        for(var sample:List.of(new OpticalSample("glass",clearExpected),
-                new OpticalSample("red_stained_glass",stainedExpected))){
+    @Test void stainedGlassShadowsPreserveAllFourDyesAtEveryRasterAlpha()throws Exception{
+        for(var sample:List.of(new OpticalSample("red_stained_glass",153,51,51),
+                new OpticalSample("lime_stained_glass",127,204,25),
+                new OpticalSample("blue_stained_glass",51,76,178),
+                new OpticalSample("yellow_stained_glass",229,229,51),
+                new OpticalSample("red_stained_glass_pane_top",146,48,48))){
             try(var atlas=new AtlasReader()){
-                AtlasTestAccess.stage(atlas,80,1,source,source,sprite(sample.name()),null);
-                var mesh=TerrainAttributePublicationTest.quad(ChunkSectionLayer.TRANSLUCENT,
-                        new float[]{-1,-1,0,1,-1,0,1,1,0,-1,1,0},.25f,.5f);
-                AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1))));
+                byte[] source=new byte[16];
+                int[] alphas={0,102,155,163};
+                for(int i=0;i<alphas.length;i++){
+                    source[i*4]=(byte)sample.red();
+                    source[i*4+1]=(byte)sample.green();
+                    source[i*4+2]=(byte)sample.blue();
+                    source[i*4+3]=(byte)alphas[i];
+                }
+                var tile=AtlasTestAccess.stage(atlas,80,2,source,source,sprite(sample.name()),null).left();
+                var glass=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.TRANSLUCENT);
+                var cutout=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.CUTOUT);
+                AtlasTestAccess.selectTerrain(atlas,new TerrainFrame(1,true,List.of(glass.section(0,0,0,1),cutout.section(0,0,0,1))));
                 var transaction=SceneTransaction.builder(1);assertTrue(atlas.publish(transaction));
-                var updates=transaction.build().upserts();var texture=updates.textures().getFirst();
-                byte[] published=new byte[sample.expected().length];texture.rgba8().get(published);
-                assertArrayEquals(sample.expected(),published,sample.name());
-                assertEquals(updates.materials().getFirst().baseColorTextureId(),texture.id());
+                var updates=transaction.build().upserts();
+                var filter=updates.materials().stream().filter(m->m.id()==tile.transmissiveMaterialId()).findFirst().orElseThrow();
+                assertEquals(1f,filter.transmission());
+                assertEquals(MaterialAsset.BlendMode.MASKED,filter.blendMode());
+                assertEquals(MaterialAsset.AlphaTestSource.COLOR_TEXTURE,filter.alphaTestSource());
+                var mask=updates.materials().stream().filter(m->m.id()==tile.terrainMaterial(true,false)).findFirst().orElseThrow();
+                assertEquals(MaterialAsset.BlendMode.MASKED,mask.blendMode());
+                byte[] published=new byte[source.length];
+                updates.textures().stream().filter(texture->texture.id()==filter.baseColorTextureId()).findFirst().orElseThrow().rgba8().get(published);
+                for (int i=0;i<published.length;i+=4) {
+                    assertEquals(255,published[i+3]&255);
+                    for(int channel=0;channel<3;channel++) {
+                        double face=linear(published[i+channel]);
+                        assertEquals(.07+.86*linear(source[i+channel]),face*face,.009,sample.name());
+                    }
+                }
+                updates.textures().stream().filter(texture->texture.id()==mask.baseColorTextureId()).findFirst().orElseThrow().rgba8().get(published);
+                assertArrayEquals(source,published,sample.name());
             }
         }
     }
 
-    private record OpticalSample(String name,byte[] expected){}
+    private record OpticalSample(String name,int red,int green,int blue){}
+    private static double linear(byte encoded) {
+        double s=(encoded&255)/255.;
+        return s<=.04045?s/12.92:Math.pow((s+.055)/1.055,2.4);
+    }
 
     @Test void equivalentRecompilesAndCameraOrderKeepGeometryAndInstanceIdentities()throws Exception{
         var scene=new RetainedTerrainScene();var a=TerrainAttributePublicationTest.mesh(0);

@@ -281,6 +281,13 @@ public final class TerrainMesh {
                     indices[i] = state.indexType().bytes == 2 ? Short.toUnsignedInt(ib.getShort()) : ib.getInt();
             }
         }
+        var ranges = positions != null && mesh.indexBuffer() == null && !layer.translucent()
+                ? TerrainFaceRanges.capture(positions) : null;
+        // Certificates and raster-facing ranges use the authored geometry. Only the
+        // RT copy receives overlap, so separate opaque faces cannot leak along a shared edge.
+        var sealed = stride == 16 && indices == null && (emissive == null || emissive.isEmpty())
+                ? SealedSectionCells.fromOpaqueQuads(positions) : null;
+        if (stride == 16 && indices == null) TerrainRayEdges.overlapUnitFaces(positions);
         var normals=mesh instanceof TerrainVertexFrames.Mesh normal?normal.mcvulkanrt$takeNormals():null;
         var captured=positions!=null?new TerrainMesh(positions,firstLight,light,indices,count,normals,layer)
                 :new TerrainMesh(vertices,indices,count,layer,normals,stride);
@@ -289,13 +296,8 @@ public final class TerrainMesh {
         captured.cutoutHasAlpha=alpha;
         captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
-        if (positions != null && mesh.indexBuffer() == null && !layer.translucent()) {
-            captured.faceRanges = TerrainFaceRanges.capture(positions);
-        }
-        // The native SOLID export uses opaque materials. Custom indices can leave holes in an apparent quad.
-        if (stride == 16 && indices == null && (emissive == null || emissive.isEmpty())) {
-            captured.sealedCells = SealedSectionCells.fromOpaqueQuads(positions);
-        }
+        captured.faceRanges = ranges;
+        captured.sealedCells = sealed;
         return captured;
     }
 

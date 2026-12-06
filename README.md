@@ -26,7 +26,7 @@ HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显
 .\gradlew.bat --no-daemon build
 ```
 
-模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.7.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
+模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.9.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
 
 ```powershell
 .\gradlew.bat test

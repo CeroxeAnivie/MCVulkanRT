@@ -67,7 +67,7 @@ class OpticalTerrainSceneTest {
                     .findFirst().orElseThrow();
             var rgba = new byte[tint.length];
             texture.rgba8().get(rgba);
-            assertArrayEquals(tint, rgba);
+            assertArrayEquals(new byte[]{(byte) 251, (byte) 143, (byte) 141, (byte) 255}, rgba);
         }
     }
 

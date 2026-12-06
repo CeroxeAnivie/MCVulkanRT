@@ -22,6 +22,7 @@ abstract class BenchmarkFrameMixin {
             mcvulkanrt$startupLoop.begin();
         }
         top.ceroxe.mcvulkanrt.GlassSweepGameTest.beforeFrame();
+        top.ceroxe.mcvulkanrt.LampFaceGameTest.beforeFrame();
         top.ceroxe.mcvulkanrt.benchmark.ShadowPathComparison.startFrame();
         top.ceroxe.mcvulkanrt.TerrainGameTest.updateCameraShake(net.minecraft.client.Minecraft.getInstance());
     }

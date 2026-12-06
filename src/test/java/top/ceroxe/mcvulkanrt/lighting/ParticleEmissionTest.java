@@ -8,6 +8,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ParticleEmissionTest {
+    @Test void fireworkFlashStartsBrightAndIsGoneAtTheEndOfItsFourTicks() {
+        assertEquals(1f, ParticleEmission.burstPower(0,4,0));
+        assertEquals(.25f, ParticleEmission.burstPower(2,4,0));
+        assertTrue(ParticleEmission.burstPower(2,4,.5f)<ParticleEmission.burstPower(2,4,0));
+        assertEquals(0f, ParticleEmission.burstPower(3,4,1));
+        assertEquals(0f, ParticleEmission.burstPower(0,0,0));
+    }
     @Test void emissiveLayersRetainContinuousIntensityWithoutIntegerStepsOrMinimumFlash() {
         assertEquals(0, EmissionLayer.Emission.alpha(0, 0xffffff).power());
         assertEquals(.001f, EmissionLayer.Emission.alpha(.001f, 0xffffff).power(), .000001);

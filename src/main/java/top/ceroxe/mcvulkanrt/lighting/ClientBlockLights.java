@@ -1,8 +1,8 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
@@ -25,7 +25,8 @@ public final class ClientBlockLights {
     private static final BlockLightIndex INDEX = new BlockLightIndex();
     private static final Map<ChunkPos, LevelChunk> chunks = new HashMap<>();
     private static final Map<ChunkPos, List<BlockEntity>> beaconChunks = new HashMap<>();
-    private static final ArrayDeque<Scan> pending = new ArrayDeque<>();
+    // Receiving the same column again restarts it in place, even when vanilla reuses its LevelChunk.
+    private static final LinkedHashMap<ChunkPos, Scan> pending = new LinkedHashMap<>();
     private static final long SCAN_BUDGET_NANOS = 2_000_000L;
     private static final int MAX_SECTIONS_PER_TICK = 64;
     // scanPending runs on the client thread. replaceSection consumes both arrays synchronously.
@@ -63,19 +64,33 @@ public final class ClientBlockLights {
 
     public static void register() {
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
+            top.ceroxe.mcvulkanrt.bridge.WorldBounceField.invalidateColumn(level,chunk.getPos().x(),chunk.getPos().z());
             if (level != world) { reset(); world = level; }
             chunks.put(chunk.getPos(), chunk);
             refreshBeacons(chunk);
-            INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
-            pending.addLast(new Scan(chunk));
+            INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z(), chunk.getMinSectionY(), chunk.getSections().length);
+            pending.put(chunk.getPos(), new Scan(chunk));
         });
         ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
-            if (level != world || !chunks.remove(chunk.getPos(), chunk)) return;
-            beaconChunks.remove(chunk.getPos());
-            INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z());
+            if (level == world && chunks.remove(chunk.getPos(), chunk)) retireColumn(level,chunk);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> reset());
         ClientTickEvents.END_CLIENT_TICK.register(client -> scanPending());
+    }
+
+    /** Forget packets can arrive after the column has left the vanilla cache's coordinate window. */
+    public static void forgetColumn(ClientLevel level, ChunkPos position) {
+        if (level != world) return;
+        var chunk = chunks.remove(position);
+        if (chunk != null) retireColumn(level,chunk);
+    }
+
+    private static void retireColumn(ClientLevel level, LevelChunk chunk) {
+        var pos = chunk.getPos();
+        pending.remove(pos);
+        top.ceroxe.mcvulkanrt.bridge.WorldBounceField.invalidateColumn(level,pos.x(),pos.z());
+        beaconChunks.remove(pos);
+        INDEX.removeChunk(pos.x(),pos.z(),chunk.getMinSectionY(),chunk.getSections().length);
     }
 
     public static void refreshAfterBlockChange(ClientLevel level, BlockPos position) {
@@ -98,7 +113,7 @@ public final class ClientBlockLights {
     }
 
     private static void refreshEmission(BlockPos position, BlockPos.MutableBlockPos neighbor) {
-        if (!world.hasChunk(position.getX() >> 4, position.getZ() >> 4)) return;
+        if (!world.getChunkSource().hasChunk(position.getX() >> 4, position.getZ() >> 4)) return;
         var state = world.getBlockState(position);
         var emission = EmissionMaterials.block(state);
         int level = emission.level() > 0 && buriedMedium(position, state, neighbor) ? 0 : emission.level();
@@ -119,7 +134,7 @@ public final class ClientBlockLights {
         if (profile == null || !profile.emissive()) return false;
         for (var direction : FACES) {
             neighborPos.setWithOffset(position, direction);
-            if (!world.hasChunk(neighborPos.getX() >> 4, neighborPos.getZ() >> 4)) return false;
+            if (!world.getChunkSource().hasChunk(neighborPos.getX() >> 4, neighborPos.getZ() >> 4)) return false;
             var neighbor = world.getBlockState(neighborPos);
             var neighborFluid = neighbor.getFluidState();
             if (!neighborFluid.isEmpty() && neighborFluid.getType().isSame(fluid.getType())) continue;
@@ -131,8 +146,8 @@ public final class ClientBlockLights {
     private static void scanPending() {
         if(world==null) return;
         if (EmissionMaterials.pollReload()) {
-            INDEX.clear(); pending.clear();
-            for (var chunk : chunks.values()) pending.addLast(new Scan(chunk));
+            pending.clear();
+            for (var chunk : chunks.values()) pending.put(chunk.getPos(), new Scan(chunk));
         }
         if (pending.isEmpty()) return;
         try (var phase = RenderPhaseEvent.start("light-capture")) {
@@ -140,9 +155,9 @@ public final class ClientBlockLights {
             int scanned = 0;
             var position=new BlockPos.MutableBlockPos();
             var neighbor=new BlockPos.MutableBlockPos();
+            var jobs = pending.values().iterator();
+            var job = jobs.next();
             do {
-                var job = pending.peekFirst();
-                if (chunks.get(job.chunk.getPos()) != job.chunk) { pending.removeFirst(); continue; }
                 var section = job.chunk.getSection(job.section);
                 byte[] levels = null;
                 int[] colors = null;
@@ -164,8 +179,12 @@ public final class ClientBlockLights {
                     }
                 }
                 INDEX.replaceSection(job.chunk.getPos().x(), job.chunk.getSectionYFromSectionIndex(job.section), job.chunk.getPos().z(), levels,colors);
-                if (++job.section == job.chunk.getSections().length) pending.removeFirst();
-            } while (!pending.isEmpty() && ++scanned < MAX_SECTIONS_PER_TICK && System.nanoTime() < deadline);
+                if (++job.section == job.chunk.getSections().length) {
+                    jobs.remove();
+                    if (!jobs.hasNext()) break;
+                    job = jobs.next();
+                }
+            } while (++scanned < MAX_SECTIONS_PER_TICK && System.nanoTime() < deadline);
         }
     }
 

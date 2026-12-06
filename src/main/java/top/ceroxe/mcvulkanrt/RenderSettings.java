@@ -14,6 +14,22 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 /** User overrides are published together after the config file is saved. */
 public enum RenderSettings {
     RT("rt", "disabled"),
+    CINEMATIC_ATMOSPHERE("cinematicAtmosphere", "disableCinematicAtmosphere"),
+    LOCAL_DIFFUSE_FILL("localDiffuseFill", "disableLocalDiffuseFill"),
+    RAIN_SURFACE_FILM("rainSurfaceFilm", "disableRainSurfaceFilm"),
+    ORE_GLOW("oreGlow", "disableOreGlow"),
+    PHOTO_LENS("photoLens", "photoLens", 0, 7, 0),
+    PHOTO_FOCUS("photoFocus", "photoFocus", 0, 7, 0),
+    PHOTO_APERTURE("photoAperture", "photoAperture", 0, 7, 4),
+    PHOTO_EXPOSURE("photoExposure", "photoExposure", 0, 4, 0),
+    PHOTO_SHUTTER("photoShutter", "photoShutter", 0, 10, 3),
+    PHOTO_ISO("photoIso", "photoIso", 0, 6, 0),
+    PHOTO_COMPENSATION("photoCompensation", "photoCompensation", 0, 12, 6),
+    PHOTO_METERING("photoMetering", "photoMetering", 0, 2, 0),
+    PHOTO_TRAILS("photoTrails", "photoTrails", 0, 1, 0, true),
+    PHOTO_COLOR("photoColor", "photoColor", 0, RenderSettings.PRINT_COLOR, RenderSettings.PRINT_COLOR),
+    PHOTO_DETAIL("photoDetail", "photoDetail", 0, 3, 0),
+    PHOTO_RECORDING("photoRecording", "photoRecording", 0, 4, 0),
     CHUNK_BUILD_THREADS("chunkBuildThreads", "chunkBuildThreads", 0, 64, 0),
     CHUNK_UPDATE_LATENCY("chunkUpdateLatency", "chunkUpdateLatency", 0, 3, 0),
     ENTITY_OCCLUSION("entityOcclusion", "entityOcclusion", 0, 1, 0, true),
@@ -40,6 +56,7 @@ public enum RenderSettings {
     private static volatile Map<RenderSettings, Integer> overrides = Map.of();
     private static long revision;
     private static Path file;
+    public static final int PRINT_COLOR = 8;
     private final String key;
     private final String property;
     private final int min, max, defaultValue;
@@ -136,7 +153,14 @@ public enum RenderSettings {
             try (var writer = Files.newBufferedWriter(temporary)) {
                 properties.store(writer, "MCVulkanRT render settings");
             }
-            Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING);
+            for(int attempt=0;;attempt++) {
+                try { Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING); break; }
+                catch(java.nio.file.AccessDeniedException busy) {
+                    // A short-lived Windows file handle can forbid replacement of the old configuration.
+                    if(attempt==3 || Thread.currentThread().isInterrupted())throw busy;
+                    java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L << attempt);
+                }
+            }
             overrides = Map.copyOf(next);
             revision++;
         } finally {

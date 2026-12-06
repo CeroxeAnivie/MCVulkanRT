@@ -18,7 +18,7 @@ public final class AtlasReader implements AutoCloseable {
     private static final AtomicLong NEXT_ID=new AtomicLong(2);
     private static final int SURFACE_TEXTURE_OFFSET=7;
     private static final int MASKED_VARIANTS=3, OPAQUE_VARIANT=4, TRANSMISSIVE_VARIANT=8, OPAQUE_COLOR_VARIANT=16;
-    private static final int SURFACE_TEXTURE=32, TILE_ID_STRIDE=8;
+    private static final int SURFACE_TEXTURE=32, TILE_ID_STRIDE=9;
     private final Set<Tile> pendingSurfaces=new LinkedHashSet<>();
     private final Map<Identifier,AtlasLayout> featureAtlases=new HashMap<>();
     private GpuTexture source;
@@ -282,13 +282,23 @@ public final class AtlasReader implements AutoCloseable {
                 }
                 if((missing&TRANSMISSIVE_VARIANT)!=0){
                     float ior=TerrainOptics.indexOfRefraction(tile.spriteName);
-                    var coverage=PipelineSurface.of(ChunkSectionLayer.TRANSLUCENT.pipeline());
-                    var material=coverage.apply(MaterialAsset.builder(tile.transmissiveMaterialId()))
+                    var material=MaterialAsset.builder(tile.transmissiveMaterialId())
                         .transmission(1f).indexOfRefraction(ior)
-                        .roughness(tile.roughness).doubleSided(true);
-                    material.baseColorTextureId(tile.transmissionTextureId());
+                        .roughness(tile.roughness).doubleSided(true).baseColorTextureId(tile.transmissionTextureId());
+                    // Stained glass is a full interface on its submitted faces. Blending by the
+                    // raster alpha admits unfiltered light and projects the painted borders onto receivers.
+                    if (tile.stainedGlass) {
+                        material.blendMode(MaterialAsset.BlendMode.MASKED)
+                                .alphaTestSource(MaterialAsset.AlphaTestSource.COLOR_TEXTURE);
+                    } else {
+                        PipelineSurface.of(ChunkSectionLayer.TRANSLUCENT.pipeline()).apply(material);
+                    }
                     transaction.upsert(material.build());
-                    ComponentTiming.count("atlas.transmissiveMaterialsPublished",1);
+                    if(tile.stainedGlass)transaction.upsert(MaterialAsset.builder(tile.paneFilterId())
+                            .transmission(1).indexOfRefraction(ior).roughness(tile.roughness).doubleSided(true)
+                            .baseColorTextureId(tile.paneFilterId()).blendMode(MaterialAsset.BlendMode.MASKED)
+                            .alphaTestSource(MaterialAsset.AlphaTestSource.COLOR_TEXTURE).build());
+                    ComponentTiming.count("atlas.transmissiveMaterialsPublished",tile.stainedGlass?2:1);
                 }
                 for(int side=0;side<2;side++)if((missing&(1<<side))!=0){
                     var material=MaterialAsset.builder(tile.materialId(side!=0)).baseColorTextureId(tile.id).doubleSided(side!=0)
@@ -353,10 +363,17 @@ public final class AtlasReader implements AutoCloseable {
             }
         }
         if(tile.rgbCaptured&&(variants&TRANSMISSIVE_VARIANT)!=0){
-            byte[] transmission=tile.rgba;
+            // Keep the RGB stain, including pack replacements, in a separate texture from raster alpha.
+            byte[] transmission=tile.stainedGlass?TerrainOptics.stainedFacePixels(tile.rgba,false):tile.rgba;
             transaction.upsert(TextureAsset.builder(tile.transmissionTextureId(),tile.width,tile.height).pixelsRgba8(transmission)
                 .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.SRGB).build());
             ComponentTiming.count("atlas.uploadBytes",transmission.length);
+            if(tile.stainedGlass){
+                var pane=TerrainOptics.stainedFacePixels(tile.rgba,true);
+                transaction.upsert(TextureAsset.builder(tile.paneFilterId(),tile.width,tile.height).pixelsRgba8(pane)
+                        .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.SRGB).build());
+                ComponentTiming.count("atlas.uploadBytes",pane.length);
+            }
         }
         if(tile.rgbCaptured&&(variants&OPAQUE_COLOR_VARIANT)!=0){
             byte[] opaque=PipelineSurface.opaquePixels(tile.rgba);
@@ -406,7 +423,7 @@ public final class AtlasReader implements AutoCloseable {
         public final long id;public final float u0,v0,u1,v1;
         private final int width,height;private final SpritePixels pixels;private byte[] rgba;
         private final Identifier spriteName;
-        private final boolean glass,blocksLight,torchFlame;
+        private final boolean glass,stainedGlass,blocksLight,torchFlame;
         private Map<FeatureGeometry.Material,Long> surfaces;
         private long cutoutSurfaceId=-1, translucentSurfaceId=-1;
         private int publishedSurfaces;
@@ -422,6 +439,7 @@ public final class AtlasReader implements AutoCloseable {
         Tile(long id,float u0,float v0,float u1,float v1,int width,int height,SpritePixels pixels,Identifier spriteName){
             this.id=id;this.u0=u0;this.v0=v0;this.u1=u1;this.v1=v1;this.width=width;this.height=height;this.pixels=pixels;
             this.spriteName=spriteName;glass=TerrainOptics.isGlassSprite(spriteName);
+            stainedGlass=TerrainOptics.isStainedGlassSprite(spriteName);
             blocksLight=TerrainOptics.isOpaqueFluidSprite(spriteName);
             torchFlame=TorchFlameEmission.matches(spriteName);
         }
@@ -458,6 +476,21 @@ public final class AtlasReader implements AutoCloseable {
         public long materialId(boolean doubleSided){return id+(doubleSided?1:0);}
         public long opaqueMaterialId(){return id+2;}
         public long transmissiveMaterialId(){return id+3;}
+        public boolean fullGlassFace(){return glass&&!blocksLight;}
+        private long paneFilterId(){return id+8;}
+        /** Vanilla panes reuse the block sprite. Identify their broad faces by the actual emitted plane. */
+        public long translucentShadowMaterial(ByteBuffer vertices,int quad){
+            if(stainedGlass){
+                int base=quad*4*28;
+                for(int axis=0;axis<=2;axis+=2){
+                    int offset=base+axis*4;
+                    float plane=vertices.getFloat(offset), fraction=plane-(float)Math.floor(plane);
+                    if((fraction==7f/16 || fraction==9f/16) && vertices.getFloat(offset+28)==plane
+                            && vertices.getFloat(offset+56)==plane && vertices.getFloat(offset+84)==plane)return paneFilterId();
+                }
+            }
+            return terrainMaterial(false,true);
+        }
         private long transmissionTextureId(){return id+4;}
         private long opaqueColorTextureId(){return id+5;}
         private long emissionTextureId(){return id+6;}

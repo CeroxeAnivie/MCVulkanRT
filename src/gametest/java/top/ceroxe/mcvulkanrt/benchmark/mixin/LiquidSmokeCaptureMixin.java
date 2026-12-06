@@ -27,6 +27,7 @@ final class LiquidSmokeCaptureMixin {
             LiquidSmokeChecks.captureColor();
             top.ceroxe.mcvulkanrt.GlassSweepGameTest.captureWorld();
             top.ceroxe.mcvulkanrt.WaterSweepGameTest.captureWorld();
+            top.ceroxe.mcvulkanrt.LampFaceGameTest.captureWorld();
         }
     }
 }

@@ -73,6 +73,7 @@ public final class TrailerWorldBuilder {
 
         ServerLevel level = server.overworld();
         prepareFoundation(level);
+        buildTerrain(level);
         buildColonnadeCourtyard(level);
         buildOpticalLagoon(level);
         buildChiaroscuroCathedral(level);
@@ -84,50 +85,286 @@ public final class TrailerWorldBuilder {
                 (System.nanoTime() - started) / 1_000_000L);
     }
 
-    /** Create natural mossy terrain & layered distant mountain silhouettes to frame every vista. */
+    /** Create the studio ground slab; the surrounding alpine ring is sculpted separately in buildTerrain. */
     private static void prepareFoundation(ServerLevel level) {
         fill(level, -24, BASE_Y - 10, -24, 220, BASE_Y - 1, 282, Blocks.STONE.defaultBlockState());
         fill(level, -24, BASE_Y, -24, 220, BASE_Y, 282, Blocks.GRASS_BLOCK.defaultBlockState());
         fill(level, -24, BASE_Y + 1, -24, 220, BASE_Y + 34, 282, Blocks.AIR.defaultBlockState());
 
-        // Layered mountain horizon behind Courtyard & Optical Lagoon (z = 56..90)
-        buildRidgeRange(level, -20, 178, 58, 88, 22, 13);
-        // Grand sunset mountain backdrop behind Scenic Valley & Citadel (z = 248..278)
-        buildRidgeRange(level, 66, 214, 248, 278, 28, 29);
+        // Sanity probe: the infinite superflat ground must sit exactly on BASE_Y outside the studio slab,
+        // otherwise every theater would float above a visible void edge again.
+        int probeX = TERRAIN_X1 + 40;
+        int probeZ = TERRAIN_Z1 + 40;
+        String ground = level.getBlockState(new BlockPos(probeX, BASE_Y, probeZ)).getBlock().getName().getString();
+        String above = level.getBlockState(new BlockPos(probeX, BASE_Y + 1, probeZ)).getBlock().getName().getString();
+        MCVulkanRTClient.LOG.info("TRAILER_GROUND_PROBE: at=({},{}) baseY={} ground={} above={}",
+                probeX, probeZ, BASE_Y, ground, above);
     }
 
-    private static void buildRidgeRange(ServerLevel level, int x0, int x1, int z0, int z1, int maxH, int seed) {
-        int zMid = (z0 + z1) / 2;
-        double zSpan = Math.max(1.0, (z1 - z0) * 0.5);
-        for (int x = x0; x <= x1; x++) {
-            double wave = 0.52
-                    + 0.30 * Math.sin((x + seed) * 0.078)
-                    + 0.18 * Math.cos((x - seed * 2) * 0.175);
-            for (int z = z0; z <= z1; z++) {
-                double zNorm = 1.0 - Math.abs(z - zMid) / zSpan;
-                if (zNorm <= 0.0) continue;
-                int h = (int) Math.round(maxH * wave * zNorm * zNorm);
-                if (h <= 0) continue;
-                for (int dy = 1; dy <= h; dy++) {
-                    BlockState state;
-                    if (dy == h && h < maxH * 0.65) {
-                        state = (hash(x, dy, z) % 5 == 0)
-                                ? Blocks.MOSS_BLOCK.defaultBlockState()
-                                : Blocks.GRASS_BLOCK.defaultBlockState();
-                    } else if (dy >= h - 1 && h >= maxH * 0.72) {
-                        state = Blocks.STONE.defaultBlockState();
-                    } else {
-                        state = (hash(x, dy, z) % 4 == 0)
-                                ? Blocks.TUFF_BRICKS.defaultBlockState()
-                                : Blocks.COBBLESTONE.defaultBlockState();
-                    }
-                    set(level, x, BASE_Y + dy, z, state);
+    // =========================================================================
+    // SURROUNDING ALPINE TERRAIN
+    // A distance-driven heightfield rings the studio: meadows and rolling foothills hug the theaters,
+    // layered mountains close every horizon, and the sun corridors along the X axis stay low so the
+    // staged sun angles (12.8 deg morning, 6.8 deg evening) still reach the courtyard, cathedral and street.
+    // =========================================================================
+
+    /** Theater footprints that stay perfectly flat on BASE_Y; terrain never intrudes. */
+    private static final int[][] STUDIO_RECTS = {
+            {-10, -10, 52, 58},     // Colonnade courtyard + sanctuary trees
+            {90, -10, 160, 54},     // Optical lagoon, cliff bluff and cascade
+            {-10, 104, 44, 164},    // Chiaroscuro cathedral
+            {92, 104, 138, 184},    // Rain street + clocktower
+            {142, 104, 190, 160},   // Dynamic light cavern
+            {88, 180, 216, 258},    // Scenic overlook, aqueduct and citadel
+    };
+
+    private static final int TERRAIN_X0 = -100, TERRAIN_X1 = 400, TERRAIN_Z0 = -160, TERRAIN_Z1 = 460;
+    private static final int LAKE_X = 172, LAKE_Z = 306, LAKE_RX = 34, LAKE_RZ = 22, LAKE_LEVEL = 4;
+
+    private static void buildTerrain(ServerLevel level) {
+        int w = TERRAIN_X1 - TERRAIN_X0 + 1;
+        int d = TERRAIN_Z1 - TERRAIN_Z0 + 1;
+        int[][] h = new int[w][d];
+        boolean[][] lake = new boolean[w][d];
+        for (int ix = 0; ix < w; ix++) {
+            for (int iz = 0; iz < d; iz++) {
+                h[ix][iz] = terrainHeight(TERRAIN_X0 + ix, TERRAIN_Z0 + iz);
+            }
+        }
+        carveValleyLake(h, lake);
+
+        for (int ix = 0; ix < w; ix++) {
+            int x = TERRAIN_X0 + ix;
+            for (int iz = 0; iz < d; iz++) {
+                int z = TERRAIN_Z0 + iz;
+                int hh = h[ix][iz];
+                if (hh <= 0 && !lake[ix][iz]) continue;
+                int slope = slopeAt(h, ix, iz);
+                for (int dy = 1; dy <= hh; dy++) {
+                    set(level, x, BASE_Y + dy, z, terrainBlock(x, z, dy, hh, slope));
                 }
-                if (h >= 3 && h <= maxH * 0.58 && ((x * 31 + z * 17 + seed) & 31) == 0) {
-                    buildSculptedTree(level, x, BASE_Y + h + 1, z, 6 + ((x + z) & 3), TreeKind.SPRUCE);
+                if (lake[ix][iz]) {
+                    for (int dy = hh + 1; dy <= LAKE_LEVEL; dy++) {
+                        set(level, x, BASE_Y + dy, z, Blocks.WATER.defaultBlockState());
+                    }
                 }
             }
         }
+
+        decorateTerrain(level, h, lake);
+        buildMegalithCircle(level, h, 186, 62, 11);
+        buildWatchtower(level, 238, 210, 16, Blocks.SMOOTH_QUARTZ.defaultBlockState(),
+                Blocks.DEEPSLATE_BRICKS.defaultBlockState(), BASE_Y + heightAt(h, 238, 210));
+        MCVulkanRTClient.LOG.info("TRAILER_TERRAIN_BUILT: region=[{},{}]x[{},{}]", TERRAIN_X0, TERRAIN_X1, TERRAIN_Z0, TERRAIN_Z1);
+    }
+
+    /** Distance from the nearest studio footprint; 0 inside the protected rectangles. */
+    private static double studioDistance(int x, int z) {
+        double best = Double.MAX_VALUE;
+        for (int[] r : STUDIO_RECTS) {
+            double dx = Math.max(Math.max(r[0] - x, 0), x - r[2]);
+            double dz = Math.max(Math.max(r[1] - z, 0), z - r[3]);
+            double dist = Math.hypot(dx, dz);
+            if (dist < best) best = dist;
+        }
+        return best;
+    }
+
+    private static int terrainHeight(int x, int z) {
+        double d = studioDistance(x, z);
+        if (d <= 0.0) return 0;
+        double profile;
+        if (d < 36.0) {
+            profile = 7.0 * smooth(d / 36.0);
+        } else if (d < 100.0) {
+            profile = 7.0 + 26.0 * smooth((d - 36.0) / 64.0);
+        } else {
+            profile = 33.0 + 50.0 * smooth(Math.min(1.0, (d - 100.0) / 150.0));
+        }
+        double ridge = 1.0 - Math.abs(2.0 * valueNoise(x * 0.017, z * 0.017, 11) - 1.0);
+        double mid = valueNoise(x * 0.045, z * 0.045, 23);
+        double fine = valueNoise(x * 0.12, z * 0.12, 37);
+        double shape = 0.30 + 0.80 * ridge * ridge + 0.30 * mid + 0.10 * fine;
+        double height = Math.min(profile * shape, 92.0);
+        height = Math.min(height, sunCorridorCap(x, z));
+        return (int) Math.round(Math.max(0.0, height));
+    }
+
+    /**
+     * The sun travels strictly in the X-Y plane, so only terrain at the same Z can shadow a theater.
+     * Cap those corridors so the staged sun elevations still light the courtyard, cathedral and street.
+     */
+    private static double sunCorridorCap(int x, int z) {
+        if (z >= -16 && z <= 66) {
+            // Courtyard + lagoon band: shot 03 starts at a 12.8 deg eastern sun, shot 02 at 34.5 deg.
+            if (x > 46) return 0.16 * (x - 20) + 3.0;
+            if (x < -8) return 0.08 * (-8 - x) + 3.0;
+        } else if (z >= 98 && z <= 186) {
+            // Cathedral + street band: shot 06 ends on a 6.8 deg western sun.
+            if (x < 92) return 0.08 * (92 - x) + 3.0;
+        }
+        return Double.MAX_VALUE;
+    }
+
+    private static void carveValleyLake(int[][] h, boolean[][] lake) {
+        for (int ix = 0; ix < h.length; ix++) {
+            int x = TERRAIN_X0 + ix;
+            for (int iz = 0; iz < h[ix].length; iz++) {
+                int z = TERRAIN_Z0 + iz;
+                double ex = (x - LAKE_X) / (double) LAKE_RX;
+                double ez = (z - LAKE_Z) / (double) LAKE_RZ;
+                double r = Math.hypot(ex, ez);
+                if (r > 1.5 || studioDistance(x, z) <= 0.0) continue;
+                if (r <= 1.0) {
+                    int floor = (int) Math.round(1.0 + 2.0 * (1.0 - r * r));
+                    h[ix][iz] = Math.max(1, Math.min(h[ix][iz], floor));
+                    lake[ix][iz] = true;
+                } else {
+                    h[ix][iz] = Math.max(h[ix][iz], LAKE_LEVEL + 2 + (int) Math.round((1.5 - r) * 6.0));
+                }
+            }
+        }
+    }
+
+    private static BlockState terrainBlock(int x, int z, int dy, int height, int slope) {
+        int roll = hash(x, dy, z);
+        if (dy == height) {
+            if (height >= 56) return Blocks.SNOW_BLOCK.defaultBlockState();
+            if (slope >= 3) return (roll % 3 == 0)
+                    ? Blocks.ANDESITE.defaultBlockState()
+                    : Blocks.STONE.defaultBlockState();
+            return (roll % 6 == 0)
+                    ? Blocks.MOSS_BLOCK.defaultBlockState()
+                    : Blocks.GRASS_BLOCK.defaultBlockState();
+        }
+        if (dy >= height - 2 && slope < 3 && height < 56) {
+            return Blocks.DIRT.defaultBlockState();
+        }
+        return switch (roll % 14) {
+            case 0, 1 -> Blocks.ANDESITE.defaultBlockState();
+            case 2 -> Blocks.COBBLESTONE.defaultBlockState();
+            case 3 -> Blocks.TUFF.defaultBlockState();
+            case 4 -> Blocks.GRAVEL.defaultBlockState();
+            default -> Blocks.STONE.defaultBlockState();
+        };
+    }
+
+    private static void decorateTerrain(ServerLevel level, int[][] h, boolean[][] lake) {
+        // Jittered-grid forests: spruce on the slopes, cherry and oak in the foothills.
+        for (int gx = TERRAIN_X0; gx <= TERRAIN_X1; gx += 7) {
+            for (int gz = TERRAIN_Z0; gz <= TERRAIN_Z1; gz += 7) {
+                int x = gx + Math.floorMod(hash(gx, 3, gz), 6);
+                int z = gz + Math.floorMod(hash(gx, 5, gz), 6);
+                if (x < TERRAIN_X0 || x > TERRAIN_X1 || z < TERRAIN_Z0 || z > TERRAIN_Z1) continue;
+                int ix = x - TERRAIN_X0, iz = z - TERRAIN_Z0;
+                if (lake[ix][iz]) continue;
+                int hh = h[ix][iz];
+                if (hh <= 0 || hh > 46 || slopeAt(h, ix, iz) >= 3) continue;
+                if (valueNoise(x * 0.028, z * 0.028, 51) < 0.40) continue;
+                int pick = Math.floorMod(hash(x, 9, z), 6);
+                TreeKind kind = hh > 20
+                        ? TreeKind.SPRUCE
+                        : switch (pick) {
+                            case 0 -> TreeKind.CHERRY;
+                            case 1, 2 -> TreeKind.SPRUCE;
+                            default -> TreeKind.OAK;
+                        };
+                buildSculptedTree(level, x, BASE_Y + hh + 1, z, 6 + Math.floorMod(hash(x, 11, z), 4), kind);
+            }
+        }
+        // Meadow flowers, tall grass and mossy boulders so the foothills never read as a bare plane.
+        for (int x = TERRAIN_X0; x <= TERRAIN_X1; x++) {
+            for (int z = TERRAIN_Z0; z <= TERRAIN_Z1; z++) {
+                int ix = x - TERRAIN_X0, iz = z - TERRAIN_Z0;
+                int hh = h[ix][iz];
+                if (hh <= 0 || hh > 12 || lake[ix][iz]) continue;
+                int top = BASE_Y + hh + 1;
+                int roll = Math.floorMod(hash(x, 13, z), 23);
+                if (roll <= 2) {
+                    set(level, x, top, z, switch (roll) {
+                        case 0 -> Blocks.POPPY.defaultBlockState();
+                        case 1 -> Blocks.DANDELION.defaultBlockState();
+                        default -> Blocks.SHORT_GRASS.defaultBlockState();
+                    });
+                } else if (roll == 3 && hh >= 1 && hh <= 24) {
+                    set(level, x, top, z, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+                    set(level, x + 1, top, z, Blocks.COBBLESTONE.defaultBlockState());
+                    set(level, x, top, z + 1, Blocks.ANDESITE.defaultBlockState());
+                }
+            }
+        }
+    }
+
+    private static void buildMegalithCircle(ServerLevel level, int[][] h, int cx, int cz, int radius) {
+        int[] px = new int[9];
+        int[] pz = new int[9];
+        int[] ph = new int[9];
+        for (int i = 0; i < 9; i++) {
+            double a = i * (Math.PI * 2.0 / 9.0);
+            px[i] = cx + (int) Math.round(Math.cos(a) * radius);
+            pz[i] = cz + (int) Math.round(Math.sin(a) * radius);
+            ph[i] = 5 + (i % 3);
+            int base = heightAt(h, px[i], pz[i]);
+            if (base <= 0) continue;
+            for (int dy = 1; dy <= ph[i]; dy++) {
+                set(level, px[i], BASE_Y + base + dy, pz[i],
+                        dy == ph[i] ? Blocks.MOSSY_STONE_BRICKS.defaultBlockState() : weatheredStone(px[i] + dy + pz[i]));
+            }
+        }
+        // Trilithon lintels across every third pair of uprights.
+        for (int i = 0; i < 9; i += 3) {
+            int j = (i + 1) % 9;
+            int base = Math.max(heightAt(h, px[i], pz[i]), heightAt(h, px[j], pz[j]));
+            if (base <= 0) continue;
+            int y = BASE_Y + base + Math.max(ph[i], ph[j]) + 1;
+            int steps = Math.max(Math.abs(px[j] - px[i]), Math.abs(pz[j] - pz[i]));
+            for (int s = 0; s <= steps; s++) {
+                int x = px[i] + (px[j] - px[i]) * s / Math.max(1, steps);
+                int z = pz[i] + (pz[j] - pz[i]) * s / Math.max(1, steps);
+                set(level, x, y, z, Blocks.STONE_BRICKS.defaultBlockState());
+            }
+        }
+        int altar = heightAt(h, cx, cz);
+        if (altar > 0) {
+            fill(level, cx - 1, BASE_Y + altar + 1, cz - 1, cx + 1, BASE_Y + altar + 1, cz + 1,
+                    Blocks.POLISHED_DEEPSLATE.defaultBlockState());
+            set(level, cx, BASE_Y + altar + 2, cz, Blocks.LANTERN.defaultBlockState());
+        }
+    }
+
+    private static int heightAt(int[][] h, int x, int z) {
+        int ix = x - TERRAIN_X0, iz = z - TERRAIN_Z0;
+        if (ix < 0 || iz < 0 || ix >= h.length || iz >= h[ix].length) return 0;
+        return h[ix][iz];
+    }
+
+    private static int slopeAt(int[][] h, int ix, int iz) {
+        int c = h[ix][iz];
+        int best = 0;
+        if (ix > 0) best = Math.max(best, Math.abs(h[ix - 1][iz] - c));
+        if (ix < h.length - 1) best = Math.max(best, Math.abs(h[ix + 1][iz] - c));
+        if (iz > 0) best = Math.max(best, Math.abs(h[ix][iz - 1] - c));
+        if (iz < h[ix].length - 1) best = Math.max(best, Math.abs(h[ix][iz + 1] - c));
+        return best;
+    }
+
+    private static double smooth(double t) {
+        double c = Math.max(0.0, Math.min(1.0, t));
+        return c * c * (3.0 - 2.0 * c);
+    }
+
+    private static double valueNoise(double x, double z, int seed) {
+        int x0 = (int) Math.floor(x), z0 = (int) Math.floor(z);
+        double fx = x - x0, fz = z - z0;
+        double u = fx * fx * (3.0 - 2.0 * fx);
+        double v = fz * fz * (3.0 - 2.0 * fz);
+        double a = unitHash(x0, z0, seed), b = unitHash(x0 + 1, z0, seed);
+        double c = unitHash(x0, z0 + 1, seed), d = unitHash(x0 + 1, z0 + 1, seed);
+        return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    }
+
+    private static double unitHash(int x, int z, int seed) {
+        return (hash(x, seed, z) % 100000) / 100000.0;
     }
 
     // =========================================================================
@@ -694,8 +931,8 @@ public final class TrailerWorldBuilder {
         }
 
         // Twin landmark watchtowers framing the flight corridor
-        buildWatchtower(level, ox + 24, oz + 12, 20, quartz, slate);
-        buildWatchtower(level, ox + 72, oz + 36, 23, quartz, slate);
+        buildWatchtower(level, ox + 24, oz + 12, 20, quartz, slate, BASE_Y);
+        buildWatchtower(level, ox + 72, oz + 36, 23, quartz, slate, BASE_Y);
 
         // Tiered Golden-Hour Citadel crowning the far right horizon (x = ox+92..110, z = oz+44..60)
         int cx = ox + 100, cz = oz + 52;
@@ -726,26 +963,26 @@ public final class TrailerWorldBuilder {
         }
     }
 
-    private static void buildWatchtower(ServerLevel level, int cx, int cz, int h, BlockState trim, BlockState roof) {
+    private static void buildWatchtower(ServerLevel level, int cx, int cz, int h, BlockState trim, BlockState roof, int baseY) {
         for (int x = cx - 4; x <= cx + 4; x++) {
             for (int z = cz - 4; z <= cz + 4; z++) {
                 boolean shell = (x == cx - 4 || x == cx + 4 || z == cz - 4 || z == cz + 4);
                 if (!shell) continue;
-                for (int y = BASE_Y + 1; y <= BASE_Y + h; y++) {
+                for (int y = baseY + 1; y <= baseY + h; y++) {
                     set(level, x, y, z, weatheredStone(x + y + z));
                 }
             }
         }
-        for (int y = BASE_Y + 4; y <= BASE_Y + h - 4; y += 5) {
+        for (int y = baseY + 4; y <= baseY + h - 4; y += 5) {
             set(level, cx, y, cz - 4, Blocks.GLASS.defaultBlockState());
             set(level, cx, y, cz + 4, Blocks.GLASS.defaultBlockState());
             set(level, cx - 4, y, cz, Blocks.GLASS.defaultBlockState());
             set(level, cx + 4, y, cz, Blocks.GLASS.defaultBlockState());
             set(level, cx, y, cz, Blocks.OCHRE_FROGLIGHT.defaultBlockState());
         }
-        fill(level, cx - 5, BASE_Y + h + 1, cz - 5, cx + 5, BASE_Y + h + 1, cz + 5, trim);
-        fill(level, cx - 3, BASE_Y + h + 2, cz - 3, cx + 3, BASE_Y + h + 4, cz + 3, roof);
-        set(level, cx, BASE_Y + h + 5, cz, Blocks.SEA_LANTERN.defaultBlockState());
+        fill(level, cx - 5, baseY + h + 1, cz - 5, cx + 5, baseY + h + 1, cz + 5, trim);
+        fill(level, cx - 3, baseY + h + 2, cz - 3, cx + 3, baseY + h + 4, cz + 3, roof);
+        set(level, cx, baseY + h + 5, cz, Blocks.SEA_LANTERN.defaultBlockState());
     }
 
     private enum TreeKind { OAK, SPRUCE, CHERRY }

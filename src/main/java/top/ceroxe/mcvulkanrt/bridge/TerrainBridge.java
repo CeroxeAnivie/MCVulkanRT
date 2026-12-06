@@ -32,6 +32,7 @@ public final class TerrainBridge {
     private static long missedAfterTakeover;
     private static boolean resourceReloading;
     public static boolean worldPresented(){return worldPresented;}
+    public static void afterOpaqueFeatures() { WorldAtmosphere.atmosphere(finalProjection); }
     /** Number of unlit world frames after an initial take-over, excluding normal startup. */
     public static long missedAfterTakeover(){return missedAfterTakeover;}
     public static void beginWorld(){worldPresented=false;opaqueReached=false;TerrainDiffuseReceiver.beginFrame();}
@@ -210,6 +211,7 @@ public final class TerrainBridge {
         fog = DistanceFogState.disabled();
         underwaterExterior = false;
         TerrainDiffuseReceiver.close();
+        WorldBounceField.close();
         LiquidMedia.close();
         if (sink != null) sink.resetWorld();
         frame = null; camera = null; finalProjection = null; world = null; selected.clear();
@@ -219,6 +221,7 @@ public final class TerrainBridge {
     public static void close() { TerrainDiffuseReceiver.close(); LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }
     public static void shutdown() {
         clientStarted = false;
+        DrySurfaceAtlas.close();
         Throwable failure=null;
         try{LiquidMedia.close();}catch(RuntimeException|Error e){failure=e;}
         var active=sink;sink=null;

@@ -1,0 +1,13 @@
+#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)
+uniform sampler2D HistorySampler;
+layout(std140) uniform DrySurfaceFrame { vec4 DrySun; vec4 WindEye; vec4 RainEye; vec4 DryMaterial; };
+vec2 stalkOffset(vec3 pos,vec2 uv) {
+    float nearWeight=1.-smoothstep(14.,28.,length(pos));
+    if(nearWeight<=0. || DryMaterial.y==0.)return vec2(0.);
+    vec4 tile=textureLod(HistorySampler,uv,0.);
+    if(tile.b<.999)return vec2(0.);
+    vec2 world=WindEye.xy+pos.xz;
+    float wave=sin(dot(world,vec2(.19634954,.09817477))+WindEye.z)+.32*sin(dot(world,vec2(-.29452431,.39269908))+WindEye.w);
+    return vec2(.024,.011)*wave*nearWeight*tile.a*tile.a;
+}
+#endif
