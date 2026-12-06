@@ -19,6 +19,8 @@ public final class ClientDynamicLights {
     private static Object world;
     private static int entities, items, particles, layers, beams;
     private static float moonX, moonY, moonZ, moonIntensity;
+    private static double handX,handY,handZ;
+    private static int handLevel,handColor;
     private static final EquipmentSlot[] EQUIPMENT = EquipmentSlot.values();
     private static final int INTRINSIC_SLOT=0, SPECIAL_SLOT=1, ITEM_SLOT_BASE=2, LAYER_SLOT_BASE=32;
     private ClientDynamicLights() {}
@@ -40,7 +42,7 @@ public final class ClientDynamicLights {
     public static DynamicLightBuffer capture(BlockLightIndex.SectionRange range) {
         var client = Minecraft.getInstance();
         synchronizeWorld(client.level);
-        buffer.begin(); entities=items=particles=layers=beams=0;
+        buffer.begin(); entities=items=particles=layers=beams=handLevel=0;
         if (client.level == null || !RenderSettings.LOCAL_LIGHTS.enabled()
                 || !RenderSettings.DYNAMIC_LIGHTS.enabled()) return buffer;
         buffer.moon(moonX,moonY,moonZ,moonIntensity);
@@ -131,6 +133,18 @@ public final class ClientDynamicLights {
     private static void addItem(ItemStack stack, Entity owner, EquipmentSlot slot, double x, double y, double z) {
         var emission=EmissionMaterials.item(stack,owner);
         if(emission.level()==0) return;
+        if(emission.level()>handLevel && owner==Minecraft.getInstance().getCameraEntity()
+                && (slot==EquipmentSlot.MAINHAND || slot==EquipmentSlot.OFFHAND)) {
+            handX=x;handY=y;handZ=z;handLevel=emission.level();handColor=emission.rgb();
+        }
         if (buffer.addKeyedObservation(owner,ITEM_SLOT_BASE+slot.ordinal(),x,y,z,emission.level(),emission.rgb(),.08f)) items++;
+    }
+
+    /** Reuse the admitted camera equipment sample for the short air path around the eye. */
+    public static void writeHandScattering(java.nio.ByteBuffer out, net.minecraft.world.phys.Vec3 eye) {
+        double dx=handX-eye.x,dy=handY-eye.y,dz=handZ-eye.z;
+        boolean near=handLevel>0 && dx*dx+dy*dy+dz*dz<4;
+        out.putFloat(near?(float)dx:0).putFloat(near?(float)dy:0).putFloat(near?(float)dz:0).putFloat(near?handLevel/15f:0);
+        out.putFloat((handColor>>16&255)/255f).putFloat((handColor>>8&255)/255f).putFloat((handColor&255)/255f);
     }
 }

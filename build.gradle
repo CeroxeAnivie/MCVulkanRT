@@ -49,7 +49,7 @@ def launchToggle = { String propertyName ->
     }
 }
 loom.runs.configureEach {
-    for (flag in ['disabled', 'hideHud', 'dynamicLightsDisabled', 'localLightsDisabled',
+    for (flag in ['disabled', 'hideHud', 'dynamicLightsDisabled', 'localLightsDisabled', 'disableCinematicAtmosphere',
                   'disableDirectionalSpecular', 'disableSunPenumbra', 'disableOpticalDiffuse', 'disableDielectricRadiance',
                   'disableDielectricRefinement', 'disableLiquidMedia', 'disableLiquidBatching',
                   'disableLiquidSurface', 'disableShadowMotion', 'disableShadowReconstruction',
@@ -117,13 +117,16 @@ loom.runs.configureEach {
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
         for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
-                      'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'waterfallFacesTest', 'contentBlocksTest', 'opticalCausticTest',
-                      'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest',
-                      'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
+                      'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'lampFaceTest', 'waterfallFacesTest', 'contentBlocksTest', 'opticalCausticTest',
+                      'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest', 'cinematicAtmosphereTest',
+                      'oreVeinTest', 'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
                       'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
+        // GraalVM 25 can crash in JVMCI compiling Fabric's RenderRegionCache mixin. Both halves of this
+        // hidden comparison use HotSpot's C2 instead; this does not change the player's VM or release settings.
+        if (project.hasProperty('cinematicAtmosphereTest') || project.hasProperty('oreVeinTest')) vmArgs '-XX:+UnlockExperimentalVMOptions', '-XX:-UseJVMCICompiler'
         if (project.hasProperty('vanillaWaterSmoke')) vmArg '-Dmcvulkanrt.vanillaWaterSmoke=true'
         if (project.hasProperty('dielectricPerformanceScene')) {
             vmArg '-Dmcvulkanrt.dielectricPerformance=true'

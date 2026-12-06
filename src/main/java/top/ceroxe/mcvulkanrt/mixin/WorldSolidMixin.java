@@ -15,6 +15,10 @@ import net.minecraft.client.renderer.feature.phase.FeatureRenderPhase;
 @Mixin(FeatureRenderDispatcher.PreparedFrame.class)
 abstract class WorldSolidMixin {
     @Shadow private void executePhase(FeatureRenderPhase<?> phase, FeatureFrameContext context) { throw new AssertionError(); }
+    @Inject(method = "executeSolid", at = @At("RETURN"))
+    private void lightAirBeforeTransparentSurfaces(CallbackInfo ci) {
+        if (FeatureGeometry.worldFrame()) TerrainBridge.afterOpaqueFeatures();
+    }
     @Inject(method = "executeSolid", at = @At("HEAD"))
     private void compositeTerrainBeforeFeatures(CallbackInfo ci) {
         // LevelRenderer has drawn opaque terrain, and the RT gain describes those

@@ -22,6 +22,8 @@ uniform sampler2D PenumbraSampler;
 #if OPTICAL_DIFFUSE
 uniform sampler2D IndirectSampler;
 uniform sampler2D ReceiverPlaneSampler;
+#endif
+#if OPTICAL_DIFFUSE || defined(MINERAL_RECEIVER)
 uniform sampler2D ReceiverMaterialSampler;
 #endif
 in vec2 texCoord;
@@ -98,9 +100,12 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
 }
 #endif
 vec3 addedRadiance(vec3 specular, vec3 indirect) {
-#if OPTICAL_DIFFUSE
-    vec3 encodedMaterial = texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0).rgb;
-    indirect *= encodedMaterial * encodedMaterial;
+#if OPTICAL_DIFFUSE || defined(MINERAL_RECEIVER)
+    vec4 material = texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0);
+    vec3 albedo = material.rgb * material.rgb;
+    // Emission belongs to this raster texel, not to the downsampled incident light or its gain.
+    const float MINERAL_RADIANCE = .24;
+    indirect = albedo * (indirect + MINERAL_RADIANCE * material.a);
 #endif
 #if DIRECTIONAL_SPECULAR
     const float MAX_LINEAR_REFLECTION=.12;

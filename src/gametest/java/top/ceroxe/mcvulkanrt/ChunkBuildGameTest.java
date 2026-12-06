@@ -13,17 +13,25 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.lighting.ChunkSkyLightSources;
 import top.ceroxe.mcvulkanrt.bridge.CompiledTerrain;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
+import top.ceroxe.mcvulkanrt.lighting.ClientBlockLights;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
 
 public final class ChunkBuildGameTest {
     private static final BlockPos MARKER = new BlockPos(4, -59, 9);
     private static final BlockPos EMPTY_SECTION_MARKER = new BlockPos(4, -47, 9);
+    private static final BlockPos BORDER_SOURCE = new BlockPos(15,-59,9);
+    private static final BlockPos BORDER_RECEIVER = BORDER_SOURCE.east();
+    private static final BlockPos BORDER_ROOF = BORDER_RECEIVER.above(50);
+    private static final BlockPos RELOAD_MARKER = new BlockPos(8, -58, 9);
     private static int frame;
     private static DeadlineCheck deadlineCheck;
 
@@ -62,6 +70,7 @@ public final class ChunkBuildGameTest {
                 command(context, "chunkUpdateLatency soon");
                 verifyDeadline(context, world, EMPTY_SECTION_MARKER, "stone", ChunkUpdateLatency.SOON, false);
                 verifyDeadline(context, world, EMPTY_SECTION_MARKER, "air", ChunkUpdateLatency.SOON, true);
+                verifyChunkRoundTrip(context,world);
 
                 command(context, "rt off");
                 context.waitFor(client -> RenderStatus.current().mode() == RenderStatus.Mode.DISABLED, 100);
@@ -74,6 +83,55 @@ public final class ChunkBuildGameTest {
                 world.getServer().runOnServer(server -> server.halt(false));
             }
         }
+    }
+
+    private static void verifyChunkRoundTrip(ClientGameTestContext context,TestSingleplayerContext world) {
+        world.getServer().runCommand("setblock 15 -60 9 minecraft:stone");
+        world.getServer().runCommand("setblock 15 -59 9 minecraft:torch");
+        world.getServer().runCommand("setblock 16 -9 9 minecraft:stone");
+        context.waitFor(ChunkBuildGameTest::hasBorderLight,600);
+        context.runOnClient(c -> {
+            if (!c.level.getBlockState(RELOAD_MARKER).isAir()) throw new AssertionError("Reload marker must initially be air");
+        });
+
+        world.getServer().runCommand("tp @a 244.5 -56 2.5 0 25");
+        context.waitFor(c -> c.level.getChunkSource().hasChunk(15,0) && !c.level.getChunkSource().hasChunk(0,0),400);
+        context.waitFor(c -> ClientBlockLights.index().level(15,-59,9)==0,200);
+        world.getServer().runOnServer(server -> {
+            var level = server.overworld();
+            level.getChunkAt(RELOAD_MARKER);
+            if (!level.setBlockAndUpdate(RELOAD_MARKER, Blocks.GOLD_BLOCK.defaultBlockState()))
+                throw new AssertionError("Failed to update the absent column on the server");
+        });
+        context.runOnClient(c -> {
+            if (c.level.getChunkSource().hasChunk(0, 0)) throw new AssertionError("Column already visible before return");
+        });
+        world.getServer().runCommand("tp @a 4.5 -56 2.5 0 25");
+        context.waitFor(ChunkBuildGameTest::hasBorderLight,1200);
+        world.getConnection().waitForChunksRender(false,1200);
+        context.runOnClient(c -> {
+            if (!c.level.getBlockState(RELOAD_MARKER).is(Blocks.GOLD_BLOCK))
+                throw new AssertionError("Updated server block missing after return");
+            for(int chunkX=0;chunkX<=1;chunkX++) {
+                var chunk=c.level.getChunk(chunkX,0);
+                var expected=new ChunkSkyLightSources(chunk);
+                expected.fillFrom(chunk);
+                var actual=chunk.getSkyLightSources();
+                for(int z=0;z<16;z++)for(int x=0;x<16;x++) {
+                    int want=expected.getLowestSourceY(x,z),seen=actual.getLowestSourceY(x,z);
+                    if(want!=seen)throw new AssertionError("Sky edge after reload at "+chunkX+" / "+x+","+z+": "+seen+" != "+want);
+                }
+            }
+        });
+        MCVulkanRTClient.LOG.info("LOCAL_CHUNK_ROUND_TRIP_PASS skyColumns=512 blockLight=13 reloadedMarker=gold_block");
+    }
+
+    private static boolean hasBorderLight(Minecraft client) {
+        return client.level.getChunkSource().hasChunk(0,0) && client.level.getChunkSource().hasChunk(1,0)
+                && client.level.getBlockState(BORDER_SOURCE).is(Blocks.TORCH)
+                && client.level.getBlockState(BORDER_ROOF).is(Blocks.STONE)
+                && client.level.getBrightness(LightLayer.BLOCK,BORDER_RECEIVER)==13
+                && ClientBlockLights.index().level(15,-59,9)==14;
     }
 
     private static void updateAndVerify(ClientGameTestContext context, TestSingleplayerContext world, String block,

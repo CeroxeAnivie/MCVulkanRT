@@ -112,11 +112,13 @@ try {
     Write-Host "  Work : $($launch.directory)"
     Write-Host "  Log  : $clientLog"
 
+    $windowOptions = @{}
+    if (!$meta.visible) { $windowOptions.WindowStyle = 'Hidden' }
     $proc = Start-Process -FilePath $launch.host `
         -WorkingDirectory $launch.directory `
         -RedirectStandardOutput $clientLog `
         -RedirectStandardError $clientErr `
-        -PassThru
+        -PassThru @windowOptions
 
     # Wait for the director's plan, then start one listening FFmpeg sink per shot.
     if ($meta.mode -eq 'internal') {

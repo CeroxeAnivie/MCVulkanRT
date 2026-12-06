@@ -15,7 +15,7 @@ public final class DisplayShaderLayout {
             "ReconstructionSampler", "SpecularSampler", "PenumbraSampler", "HistorySampler", "SceneSampler",
             "OpticalDepthSampler", "LightSampler", "DielectricRefinementSampler", "ParticleDepthSampler");
     public static final List<String> BLOCKS = List.of("ShadowMotion", "LiquidFrame", "LiquidSection",
-            "Globals", "Projection", "Fog", "DielectricFrame", "DielectricSection", "ChunkSection", "OpticalFrame");
+            "Globals", "Projection", "Fog", "DielectricFrame", "DielectricSection", "ChunkSection", "OpticalFrame", "AtmosphereFrame", "SensorFrame", "PhotoOpticsFrame", "DrySurfaceFrame", "BounceFrame");
 
     private DisplayShaderLayout() { }
 

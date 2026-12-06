@@ -23,13 +23,17 @@ import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.TextureFilteringMethod;
+import net.minecraft.client.gui.screens.worldselection.PresetEditor;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ParticleStatus;
 import net.minecraft.world.entity.player.ChatVisiblity;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.flat.FlatLayerInfo;
+import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import org.lwjgl.glfw.GLFW;
 import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
@@ -222,6 +226,22 @@ public final class TrailerDirectorGameTest {
             var flat = creator.getSettings().worldgenLoadContext()
                     .lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.FLAT);
             creator.setWorldType(new WorldCreationUiState.WorldTypeEntry(flat));
+            // Raise the whole infinite superflat ground to BASE_Y so no theater ever floats above a
+            // void edge: the horizon is a continuous plain that the studio terrain sculpts on top of.
+            var loadContext = creator.getSettings().worldgenLoadContext();
+            var flatSettings = FlatLevelGeneratorSettings.getDefault(
+                    loadContext.lookupOrThrow(Registries.BIOME),
+                    loadContext.lookupOrThrow(Registries.STRUCTURE_SET),
+                    loadContext.lookupOrThrow(Registries.PLACED_FEATURE));
+            // 1 bedrock + 124 stone + 2 dirt + 1 grass = 128 layers, so the grass top lands exactly on
+            // BASE_Y (min build height -64 + index 127 = 63).
+            flatSettings.getLayersInfo().clear();
+            flatSettings.getLayersInfo().add(new FlatLayerInfo(1, Blocks.BEDROCK));
+            flatSettings.getLayersInfo().add(new FlatLayerInfo(TrailerWorldBuilder.BASE_Y + 64 - 3, Blocks.STONE));
+            flatSettings.getLayersInfo().add(new FlatLayerInfo(2, Blocks.DIRT));
+            flatSettings.getLayersInfo().add(new FlatLayerInfo(1, Blocks.GRASS_BLOCK));
+            flatSettings.updateLayers();
+            creator.updateDimensions(PresetEditor.flatWorldConfigurator(flatSettings));
             creator.setName("MCVulkanRT Trailer Studio");
             creator.setAllowCommands(true);
             creator.setGenerateStructures(false);

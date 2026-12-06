@@ -25,6 +25,7 @@ public final class RenderOptionsScreen extends OptionsSubScreen {
             RenderSettings.TERRAIN_TRANSLUCENT_SORTING,
             RenderSettings.FOG_OCCLUSION, RenderSettings.BLOCK_FACE_CULLING,
             RenderSettings.VISIBLE_TEXTURE_ANIMATIONS);
+    private static final java.util.EnumSet<RenderSettings> PHOTOGRAPHY = java.util.EnumSet.range(RenderSettings.PHOTO_LENS, RenderSettings.PHOTO_RECORDING);
     private @Nullable Component saveError;
 
     public RenderOptionsScreen(Screen parent, Options options) {
@@ -38,8 +39,10 @@ public final class RenderOptionsScreen extends OptionsSubScreen {
         OPTIMIZATIONS.forEach(this::addSetting);
         list.addHeader(Component.translatable("mcvulkanrt.options.ray_tracing"));
         for (var setting : RenderSettings.values()) {
-            if (!OPTIMIZATIONS.contains(setting)) addSetting(setting);
+            if (!OPTIMIZATIONS.contains(setting) && !PHOTOGRAPHY.contains(setting)) addSetting(setting);
         }
+        list.addHeader(Component.translatable("mcvulkanrt.options.camera"));
+        PHOTOGRAPHY.forEach(this::addSetting);
     }
 
     private void addSetting(RenderSettings setting) {
@@ -96,6 +99,13 @@ public final class RenderOptionsScreen extends OptionsSubScreen {
 
     private static Component valueLabel(RenderSettings setting, int value) {
         if (setting.isToggle()) return value == 0 ? CommonComponents.OPTION_OFF : CommonComponents.OPTION_ON;
+        if (PHOTOGRAPHY.contains(setting)) return switch(setting) {
+            case PHOTO_APERTURE -> Component.literal("f/" + top.ceroxe.mcvulkanrt.bridge.CameraExposure.aperture(value));
+            case PHOTO_SHUTTER -> Component.literal(value==10 ? "1 s" : "1/" + top.ceroxe.mcvulkanrt.bridge.CameraExposure.shutterDenominator(value) + " s");
+            case PHOTO_ISO -> Component.literal("ISO " + top.ceroxe.mcvulkanrt.bridge.CameraExposure.iso(value));
+            case PHOTO_COMPENSATION -> Component.literal(top.ceroxe.mcvulkanrt.bridge.CameraExposure.compensation(value) + " EV");
+            default -> Component.translatable("mcvulkanrt.camera." + setting.key() + "." + value);
+        };
         if (setting == RenderSettings.CHUNK_UPDATE_LATENCY) {
             return Component.translatable("mcvulkanrt.latency." + ChunkUpdateLatency.fromId(value).key());
         }

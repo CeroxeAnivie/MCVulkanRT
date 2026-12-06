@@ -9,6 +9,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Share;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.llamalad7.mixinextras.sugar.ref.LocalRef;
+import com.llamalad7.mixinextras.sugar.ref.LocalIntRef;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -35,6 +37,7 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.mcvulkanrt.bridge.TerrainCompileSnapshot;
 import top.ceroxe.mcvulkanrt.bridge.TerrainRoughness;
 import top.ceroxe.mcvulkanrt.bridge.TerrainSectionSnapshot;
+import top.ceroxe.mcvulkanrt.bridge.TerrainSurfaceFlags;
 import top.ceroxe.mcvulkanrt.bridge.WaterMediumGeometry;
 import top.ceroxe.mcvulkanrt.terrain.TerrainFaceSplit;
 import top.ceroxe.mcvulkanrt.terrain.TerrainTranslucency;
@@ -75,6 +78,28 @@ abstract class TerrainSectionCompilerMixin {
     private void captureMaterial(BufferBuilder writer,float x,float y,float z,BakedQuad quad,QuadInstance instance,Operation<Void> put){
         ((TerrainRoughness.Writer)writer).mcvulkanrt$roughnessQuad(quad.materialInfo().sprite());
         put.call(writer,x,y,z,quad,instance);
+    }
+
+    @Unique private static final String MODEL_DRAW = "Lnet/minecraft/client/renderer/block/ModelBlockRenderer;tesselateBlock(Lnet/minecraft/client/renderer/block/BlockQuadOutput;FFFLnet/minecraft/client/renderer/block/BlockAndTintGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V";
+
+    // Only the emitting block owns this receiver. A pumpkin shares its cap texture with unlit
+    // pumpkins, and expanding the light box would also exempt neighboring receivers from shadows.
+    @Inject(method="compile",at=@At(value="INVOKE",target=MODEL_DRAW))
+    private void beginLampModel(CallbackInfoReturnable<SectionCompiler.Results> ci, @Local BlockState state,
+            @Local Map<ChunkSectionLayer,BufferBuilder> layers, @Share("lampStart") LocalIntRef first) {
+        if (!state.is(Blocks.SEA_LANTERN) && !state.is(Blocks.JACK_O_LANTERN)) { first.set(-1); return; }
+        var writer = layers.get(ChunkSectionLayer.SOLID);
+        first.set(writer == null ? 0 : ((BufferBuilderAccess)writer).mcvulkanrt$vertices());
+    }
+
+    @Inject(method="compile",at=@At(value="INVOKE",target=MODEL_DRAW,shift=At.Shift.AFTER))
+    private void endLampModel(CallbackInfoReturnable<SectionCompiler.Results> ci,
+            @Local Map<ChunkSectionLayer,BufferBuilder> layers, @Share("lampStart") LocalIntRef first) {
+        if (first.get()<0) return;
+        var writer = layers.get(ChunkSectionLayer.SOLID);
+        if (writer==null) return;
+        int count=((BufferBuilderAccess)writer).mcvulkanrt$vertices()-first.get();
+        if (count>0) ((TerrainSurfaceFlags.Writer)writer).mcvulkanrt$emissiveVertices(first.get(),count);
     }
     @Inject(method="compile",at=@At("HEAD"))
     private void beginLiquids(SectionPos section,RenderSectionRegion region,VertexSorting sorting,

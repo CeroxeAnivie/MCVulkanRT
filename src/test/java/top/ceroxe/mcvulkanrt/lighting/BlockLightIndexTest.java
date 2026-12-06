@@ -55,7 +55,12 @@ class BlockLightIndexTest {
         assertEquals(0, index.sourceCount());
         assertEquals(0, index.sectionCount());
         index.set(0, 20, 0, 15); index.set(16, 20, 0, 15);
-        index.removeChunk(0, 0);
+        index.set(0,-64,0,15); index.set(0,319,0,15);
+        revision=index.revision();
+        index.removeChunk(0, 0,-4,24);
+        assertEquals(revision+1,index.revision());
+        index.removeChunk(0, 0,-4,24);
+        assertEquals(revision+1,index.revision());
         assertEquals(Map.of("16,20,0", 15), unpack(index.pack()));
         index.clear();
         assertTrue(unpack(index.pack()).isEmpty());

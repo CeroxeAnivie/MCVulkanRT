@@ -39,6 +39,29 @@ class RenderSettingsTest {
         assertEquals(3, RenderSettings.SHADOW_SCALE.value());
     }
 
+    @Test void atmosphereDefaultsOnAndItsOverrideSurvivesRestart() throws IOException {
+        Path file=directory.resolve("atmosphere.properties");
+        RenderSettings.load(file);
+        assertTrue(RenderSettings.CINEMATIC_ATMOSPHERE.enabled());
+        RenderSettings.CINEMATIC_ATMOSPHERE.save(0);
+        RenderSettings.load(file); assertFalse(RenderSettings.CINEMATIC_ATMOSPHERE.enabled());
+        RenderSettings.CINEMATIC_ATMOSPHERE.save(null);
+        RenderSettings.load(file); assertTrue(RenderSettings.CINEMATIC_ATMOSPHERE.enabled());
+    }
+
+    @Test void freshInstallUsesCinemaColorWithoutCameraSampling() throws IOException {
+        Path file=directory.resolve("camera.properties");
+        RenderSettings.load(file);
+        assertEquals(RenderSettings.PRINT_COLOR, RenderSettings.PHOTO_COLOR.value());
+        for (var tool : new RenderSettings[]{RenderSettings.PHOTO_EXPOSURE, RenderSettings.PHOTO_LENS,
+                RenderSettings.PHOTO_TRAILS, RenderSettings.PHOTO_DETAIL, RenderSettings.PHOTO_RECORDING}) assertFalse(tool.enabled());
+        RenderSettings.PHOTO_COLOR.save(0);
+        RenderSettings.load(file);
+        assertEquals(0, RenderSettings.PHOTO_COLOR.value());
+        RenderSettings.PHOTO_COLOR.save(null);
+        assertEquals(RenderSettings.PRINT_COLOR, RenderSettings.PHOTO_COLOR.value());
+    }
+
     @Test void failedWriteKeepsTheActiveSetting() throws IOException {
         Path blockedParent = Files.createFile(directory.resolve("file-not-a-directory"));
         RenderSettings.load(blockedParent.resolve("render.properties"));

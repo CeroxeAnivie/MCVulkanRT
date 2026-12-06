@@ -11,6 +11,17 @@ import org.lwjgl.system.MemoryUtil;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainMeshTest {
+    @Test void partialOrSkewedFacesRetainTheirActualGaps() {
+        for (float[] face : new float[][]{
+                {0,0,0, 0,.5f,0, 1,.5f,0, 1,0,0},
+                {0,0,0, 0,1,0, 1,1,0, 1,0,.0625f},
+                {0,0,0, 1,1,0, 1,1,0, 1,0,0}}) {
+            float[] before = face.clone();
+            TerrainRayEdges.overlapUnitFace(face, 0);
+            assertArrayEquals(before, face);
+        }
+    }
+
     @Test void rasterOnlyWaterQuadsAreOmittedWithoutChangingOtherSurfaces() {
         int stride = 28;
         var source = java.nio.ByteBuffer.allocate(16 * stride).order(java.nio.ByteOrder.LITTLE_ENDIAN);

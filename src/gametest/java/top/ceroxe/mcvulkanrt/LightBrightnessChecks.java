@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.Vec3;
 import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.lighting.*;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
@@ -36,8 +37,16 @@ public final class LightBrightnessChecks {
     private static final FloorPatch FLOOR = new FloorPatch(.20, .62, .65, .86);
     // Keep the hand-held comparison on the floor, away from the crosshair, HUD, and item model.
     private static final FloorPatch HELD_ITEM_FLOOR = new FloorPatch(.34, .62, .66, .79);
-    // Level-three candle light reaches the floor just in front of the emitter, not the foreground.
-    private static final FloorPatch CANDLE_FLOOR = new FloorPatch(.45, .51, .55, .57);
+    // Sample an inset of the white block directly north of the candle, never its flame or pedestal.
+    private static FloorPatch candleFloor(net.minecraft.client.Minecraft client, BlockPos candle) {
+        var near=client.gameRenderer.projectPointToScreen(new Vec3(candle.getX()+.1,candle.getY(),candle.getZ()-.9));
+        var far=client.gameRenderer.projectPointToScreen(new Vec3(candle.getX()+.9,candle.getY(),candle.getZ()-.1));
+        var patch=new FloorPatch((1+Math.min(near.x,far.x))*.5,(1-Math.max(near.y,far.y))*.5,
+                (1+Math.max(near.x,far.x))*.5,(1-Math.min(near.y,far.y))*.5);
+        if(!(patch.left>=0 && patch.left<patch.right && patch.right<=1 && patch.top>=0 && patch.top<patch.bottom && patch.bottom<=1))
+            throw new AssertionError("Candle receiver not in the fixed test view: "+patch);
+        return patch;
+    }
 
     private enum Comparison { TRACED_SOURCE, STATIC_REPLACEMENT, DYNAMIC_SOURCE }
 
@@ -83,6 +92,7 @@ public final class LightBrightnessChecks {
                 context.waitFor(client -> ClientBlockLights.pendingChunks()==0 && TerrainBridge.environment().sunIntensity()==0,600);
                 StartupWarmupGameTest.awaitRendererReady(context);
                 context.runOnClient(client -> client.options.setCameraType(CameraType.FIRST_PERSON));
+                if(!context.computeOnClient(c -> c.gui.hud.isHidden())) context.getInput().pressKey(o -> o.keyToggleGui);
                 var emitter = new BlockPos(x,y,z+4);
                 var floorLightProbe = emitter.north(2);
                 var states = new net.minecraft.world.level.block.state.BlockState[]{Blocks.TORCH.defaultBlockState(),
@@ -130,7 +140,7 @@ public final class LightBrightnessChecks {
                     world.getConnection().waitForChunksRender(false, 400);
                     ready(context);
                     Path bakedAndTraced = context.takeScreenshot("brightness-" + names[i] + "-baked-and-traced");
-                    var floor = state.is(Blocks.CANDLE) ? CANDLE_FLOOR : FLOOR;
+                    var floor = state.is(Blocks.CANDLE) ? context.computeOnClient(c -> candleFloor(c,emitter)) : FLOOR;
                     measure(dark, tracedOnly, names[i], Comparison.TRACED_SOURCE, floor);
                     measure(tracedOnly, bakedAndTraced, names[i], Comparison.STATIC_REPLACEMENT, floor);
                     context.runOnClient(client -> MCVulkanRTClient.LOG.info("BRIGHTNESS_SOURCE: type={}, nativeLevel={}, observed={}",state,state.getLightEmission(),EmissionMaterials.block(state)));

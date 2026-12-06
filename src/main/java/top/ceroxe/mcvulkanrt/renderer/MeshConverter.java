@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import top.ceroxe.mcvulkanrt.bridge.TerrainMesh;
+import top.ceroxe.mcvulkanrt.bridge.TerrainRayEdges;
 import top.ceroxe.mcvulkanrt.bridge.AtlasReader;
 import top.ceroxe.mcvulkanrt.bridge.TerrainVertexFrames;
 import top.ceroxe.rt.renderer.api.MeshAsset;
@@ -71,10 +72,22 @@ public final class MeshConverter {
                 ||normals.remaining()!=(frames.hasAuthoredNormals()?next.vertexCount*3:0))return false;
         if(shared&&MemorySegment.ofBuffer(positions).mismatch(MemorySegment.ofBuffer(next.shadowPositions()))!=-1)return false;
         var vertices=shared?null:next.vertices();
+        float[] glassFace = null;
+        boolean overlapGlass = false;
         for(int vertex=0;vertex<next.vertexCount;vertex++){
             int offset=vertex*next.vertexStride();
+            if ((vertex & 3) == 0 && !shared && next.layer.translucent()) {
+                overlapGlass = tiles[vertex / 4].fullGlassFace();
+                if (overlapGlass) {
+                    if (glassFace == null) glassFace = new float[12];
+                    for (int corner = 0; corner < 4; corner++) for (int axis = 0; axis < 3; axis++)
+                        glassFace[corner * 3 + axis] = vertices.getFloat(offset + corner * next.vertexStride() + axis * 4);
+                    TerrainRayEdges.overlapUnitFace(glassFace, 0);
+                }
+            }
             if(!shared)for(int axis=0;axis<3;axis++)
-                if(Float.floatToRawIntBits(positions.get(vertex*3+axis))!=vertices.getInt(offset+axis*4))return false;
+                if(Float.floatToRawIntBits(positions.get(vertex*3+axis)) != (overlapGlass
+                        ? Float.floatToRawIntBits(glassFace[(vertex & 3) * 3 + axis]) : vertices.getInt(offset+axis*4))) return false;
             for(int axis=0;axis<2;axis++){
                 float value=shared?next.shadowLight(vertex,axis):Math.clamp(Short.toUnsignedInt(vertices.getShort(offset+next.lightOffset()+axis*2))/240f,0f,1f);
                 if(Float.floatToRawIntBits(light.get(vertex*2+axis))!=Float.floatToRawIntBits(value))return false;
@@ -104,7 +117,7 @@ public final class MeshConverter {
         for(int triangle=0;triangle<previous.triangleCount();triangle++){
             int vertex=next.index(triangle*3);
             long material=tiles==null?(roughness==null?1:roughness.materialId(vertex,atlas))
-                :terrainMaterial(next,tiles[vertex/4]);
+                :next.layer.translucent()?tiles[vertex/4].translucentShadowMaterial(vertices,vertex/4):terrainMaterial(next,tiles[vertex/4]);
             if(materials.get(triangle)!=(next.emissiveVertex(vertex)?0:material))return false;
         }
         return true;
@@ -334,13 +347,20 @@ public final class MeshConverter {
                 light[i * 2 + 1] = Math.clamp(Short.toUnsignedInt(v.getShort(p + stride - 2)) / 240f, 0f, 1f);
             }
         }
+        if (terrain != null && terrain.layer.translucent() && tiles != null) {
+            // Sorted terrain has its own index buffer; positions still arrive in groups of four.
+            for (int quad = 0; quad < tiles.length; quad++) {
+                if (tiles[quad].fullGlassFace()) TerrainRayEdges.overlapUnitFace(positions, quad * 12);
+            }
+        }
         if(shared==null)for (int i = 0; i < indexCount; i++) indices.put(i,index.applyAsInt(i));
         if (tiles != null) for (int t = 0; t < materials.length; t++) {
             int quad = indices.get(t * 3) / 4;
             if (indices.get(t * 3 + 1) / 4 != quad || indices.get(t * 3 + 2) / 4 != quad) {
                 throw new IllegalArgumentException("Cutout triangle crosses native sprite quads");
             }
-            materials[t]=terrain==null?tiles[quad].id:terrainMaterial(terrain,tiles[quad]);
+            materials[t]=terrain==null?tiles[quad].id:terrain.layer.translucent()
+                    ?tiles[quad].translucentShadowMaterial(v,quad):terrainMaterial(terrain,tiles[quad]);
         }
         if(terrain!=null&&terrain.hasEmissiveVertices())for(int t=0;t<materials.length;t++)
             if(terrain.emissiveVertex(indices.get(t*3)))materials[t]=0;

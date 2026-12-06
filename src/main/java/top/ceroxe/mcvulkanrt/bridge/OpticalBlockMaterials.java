@@ -117,8 +117,6 @@ public final class OpticalBlockMaterials {
 
     private static float glassExtinction(int color) {
         // A strongly colored unit block remains transmissive. A pane uses the same bulk material.
-        float srgb = color / 255f;
-        double linear = srgb <= .04045f ? srgb / 12.92f : Math.pow((srgb + .055f) / 1.055f, 2.4);
-        return (float) -Math.log(.07 + .86 * linear);
+        return (float) -Math.log(TerrainOptics.stainedUnitTransmission(color));
     }
 }

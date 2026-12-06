@@ -120,9 +120,9 @@ class ShadowShadersTest {
             }
 
             double[] clear = gains[0], filtered = gains[1], blocked = gains[4];
-            assertEquals(clear[0],gains[2][0],.01,"Index-matched interface must not reflect red light");
+            assertEquals(Math.sqrt(.93),(gains[2][0]-1)/(clear[0]-1),.015,"Index matching removes reflection but not dye absorption");
             double retainedHighIndex=(gains[3][0]-1)/(gains[2][0]-1);
-            assertTrue(retainedHighIndex>.84&&retainedHighIndex<.97,"Fresnel reflection is weighted by sprite coverage: "+retainedHighIndex);
+            assertTrue(retainedHighIndex>.70&&retainedHighIndex<.85,"Fresnel reflection applies across the glass face: "+retainedHighIndex);
             String[] channels = {"red", "green", "blue"};
             for (int channel = 0; channel < channels.length; channel++) {
                 String color = channels[channel];
@@ -130,7 +130,8 @@ class ShadowShadersTest {
                 assertEquals(1, blocked[channel], .01, "Opaque blocker must fully shadow " + color);
                 double retained = (filtered[channel] - 1) / (clear[channel] - 1);
                 if (channel == 0) assertTrue(retained > .85, "Red texture must retain red illumination: " + retained);
-                else assertEquals(1-102/255.0,retained,.06,"Uncovered fraction must transmit " + color);
+                else assertEquals(Math.sqrt(.07)*((filtered[0]-1)/(clear[0]-1))/Math.sqrt(.93),retained,.02,
+                        "The glass must filter " + color + " across the whole face");
             }
         }
     }

@@ -1,6 +1,6 @@
 <# Prepare a fresh launch. Start-AcceptanceSuite.ps1 starts it after the build exits. #>
 param(
-    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','OpticalCaustics','LocalCaustics','TorchCorners','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog')][string]$Suite='HiddenCombinedStress',
+    [ValidateSet('HiddenCombinedStress','WindowedCombinedStress','HiddenFastFlight','HiddenRainShadows','WindowedManual','LightingCorrectness','ChunkBuild','OpticalCaustics','LocalCaustics','TorchCorners','LampFaces','ModelGlass','ContentBlocks','VanillaWaterSmoke','WaterSweep','WaterfallFaces','AtmosphericFog','CinematicAtmosphere','OreVeins')][string]$Suite='HiddenCombinedStress',
     [string[]]$FixtureMods,
     [string]$FixtureSlab='minecraft:quartz_slab',
     [string]$OutputDirectory='',
@@ -37,6 +37,10 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $visible=$Suite -in @('WindowedManual','WindowedCombinedStress')
 if($DebugSpecularPlane -and $visible){throw 'The reflection diagnostic is only available in hidden suites'}
+if($Suite -eq 'LampFaces'){
+    if(!$PSBoundParameters.ContainsKey('Width')){$Width=1280}
+    if(!$PSBoundParameters.ContainsKey('Height')){$Height=960}
+}
 if($DielectricProbeScene -and $visible){throw 'The fixed dielectric probe is only available in hidden suites'}
 if($VanillaWater -and $Suite -notin @('WaterSweep','WaterfallFaces')){throw 'VanillaWater requires WaterSweep or WaterfallFaces'}
 if($DisableFrameGeneration -and !$visible){throw 'Frame generation can only be disabled for a visible suite'}
@@ -59,7 +63,8 @@ if($CombinedStressSave){
     if(!(Test-Path -LiteralPath (Join-Path $CombinedStressSave 'level.dat') -PathType Leaf)){throw 'CombinedStressSave must contain level.dat'}
 }
 $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
-$output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$Suite.ToLowerInvariant()+'-'+$stamp)}
+$runPrefix=if($Suite -eq 'LampFaces'){'lamp-face'}else{$Suite.ToLowerInvariant()}
+$output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory,$repo)}else{Join-Path $repo ('build/acceptance/'+$runPrefix+'-'+$stamp)}
 $descriptor=Join-Path $output 'launch.json'
 $manualDirectory=$env:MCVULKANRT_ACCEPTANCE_DIRECTORY
 if($manualDirectory){
@@ -117,10 +122,14 @@ switch($Suite){
     'HiddenRainShadows' {$arguments+=@('-PrainShadowsAcceptance','-PnormalTerrain')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PmanualAcceptanceOnly','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
+    'ChunkBuild' {$arguments+=@('-PchunkBuildSmoke','-Pdisabled=true','-PhideHud=true')}
     'AtmosphericFog' {$arguments+='-PatmosphericFogTest'}
+    'CinematicAtmosphere' {$arguments+='-PcinematicAtmosphereTest'}
+    'OreVeins' {$arguments+='-PoreVeinTest'}
     'OpticalCaustics' {$arguments+='-PopticalCausticTest'}
     'LocalCaustics' {$arguments+='-PlocalCausticTest'}
     'TorchCorners' {$arguments+='-PtorchCornerTest'}
+    'LampFaces' {$arguments+='-PlampFaceTest'}
     'WaterfallFaces' {$arguments+=@('-PwaterfallFacesTest','-PhideHud')}
     'ModelGlass' {$arguments+=@('-PtorchCornerTest',"-PmodelGlassFixtureSlab=$FixtureSlab")}
     'ContentBlocks' {$arguments+='-PcontentBlocksTest'}
@@ -200,6 +209,13 @@ if($Suite -eq 'WaterSweep'){
     [IO.File]::WriteAllText((Join-Path $output 'water-fixture.json'),($fixture|ConvertTo-Json)+[Environment]::NewLine,$utf8)
 }
 $optionsPath=Join-Path $runDirectory 'options.txt'
+if($Suite -in @('CinematicAtmosphere','LampFaces','OreVeins')){
+    $source=Join-Path $manualDirectory 'saves/1122'
+    if(!(Test-Path -LiteralPath (Join-Path $source 'level.dat'))){throw "$Suite requires the 1122 acceptance save"}
+    $saveName=if($Suite -eq 'LampFaces'){'lamp-face-1122'}else{'atmosphere-fixture'}
+    & robocopy.exe $source (Join-Path $runDirectory "saves/$saveName") /E /XF session.lock /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null
+    if($LASTEXITCODE -ge 8){throw "Could not copy 1122 (robocopy exit $LASTEXITCODE)"}
+}
 $optionsLines=if(Test-Path -LiteralPath $optionsPath -PathType Leaf){[IO.File]::ReadAllLines($optionsPath,[Text.Encoding]::UTF8)}else{@()}
 $anisotropyEntries=@($optionsLines|Where-Object {$_ -match '^maxAnisotropyBit:'})
 $anisotropyValue=1

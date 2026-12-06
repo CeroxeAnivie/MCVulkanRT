@@ -13,5 +13,6 @@ abstract class OffscreenDirtyTrackerMixin {
     @Inject(method="setDirty",at=@At("RETURN"))
     private void dirty(int x,int y,int z,boolean player,CallbackInfo ci) {
         OffscreenTerrain.sourceChanged((SectionUpdateTracker)(Object)this,x,y,z);
+        top.ceroxe.mcvulkanrt.bridge.WorldBounceField.invalidate(x,y,z);
     }
 }

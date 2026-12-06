@@ -56,7 +56,24 @@ def load_font(size: int, weight: str = "regular", cjk: bool = False) -> ImageFon
             win_fonts / "simhei.ttf",
         ]
     else:
-        if weight == "bold":
+        if weight.startswith("var"):
+            # Variable Segoe UI: "var<weight>_<optical size>", e.g. "var300_36" (Light Display).
+            try:
+                wght, opsz = (int(part) for part in weight[3:].split("_"))
+                font = ImageFont.truetype(str(win_fonts / "SegUIVar.ttf"), size)
+                font.set_variation_by_axes([wght, opsz])
+                return font
+            except (OSError, AttributeError, ValueError):
+                candidates = [win_fonts / "segoeuil.ttf", win_fonts / "segoeui.ttf", win_fonts / "arial.ttf"]
+        elif weight == "comparison":
+            try:
+                font = ImageFont.truetype(str(win_fonts / "SegUIVar.ttf"), size)
+                # At trailer size, 680 gives stems about 30% thinner than Segoe UI Black.
+                font.set_variation_by_axes([680, 16])
+                return font
+            except (OSError, AttributeError, ValueError):
+                candidates = [win_fonts / "segoeuib.ttf", win_fonts / "arialbd.ttf"]
+        elif weight == "bold":
             candidates = [win_fonts / "seguisb.ttf", win_fonts / "segoeuib.ttf", win_fonts / "arialbd.ttf"]
         elif weight == "semibold":
             candidates = [win_fonts / "seguisb.ttf", win_fonts / "segoeui.ttf", win_fonts / "arial.ttf"]
@@ -143,9 +160,12 @@ def make_monumental_lockup(
     if show_experimental_pill:
         pill_text = "EXPERIMENTAL BUILD · RTXPT"
         track = sh * 0.0045
-        pw, ph = measure_tracked_text(draw, pill_text, f_pill, track)
+        pw, _ = measure_tracked_text(draw, pill_text, f_pill, track)
+        glyph_bounds = [draw.textbbox((0, 0), char, font=f_pill) for char in pill_text if not char.isspace()]
+        ink_top = min(bounds[1] for bounds in glyph_bounds)
+        ink_bottom = max(bounds[3] for bounds in glyph_bounds)
         pad_x, pad_y = sh * 0.022, sh * 0.011
-        box_w, box_h = pw + pad_x * 2, ph + pad_y * 2
+        box_w, box_h = pw + pad_x * 2, ink_bottom - ink_top + pad_y * 2
         bx = (sw - box_w) / 2.0
         by = sh * (y_center_ratio - 0.115) - box_h / 2.0
         draw.rounded_rectangle(
@@ -156,7 +176,7 @@ def make_monumental_lockup(
             width=max(2, sh // 900),
         )
         draw_tracked_text(
-            img, (bx + pad_x, by + pad_y * 0.85), pill_text, f_pill,
+            img, (bx + pad_x, by + pad_y - ink_top), pill_text, f_pill,
             fill=(232, 244, 255, 235), tracking_px=track, shadow_alpha=0,
         )
 
@@ -335,32 +355,141 @@ def make_experimental_spec_overlay(
     return img.resize((w, h), Image.Resampling.LANCZOS)
 
 
+def _tracked_ink(draw: ImageDraw.ImageDraw, text: str, font: Any, track: float) -> tuple[float, float, float]:
+    """Ink left/right offsets from the text origin plus the tracked advance width.
+
+    Measured from a real rasterization (not FreeType metrics), so the hairline and the mirrored
+    right-hand tag lock to the true first/last visible pixel.
+    """
+    pad = int(font.size * 0.5)
+    layer = Image.new("L", (int(font.size * (len(text) + 1) * 1.4) + pad * 2, int(font.size * 2.4)), 0)
+    ldraw = ImageDraw.Draw(layer)
+    baseline = font.size * 1.6
+    x = float(pad)
+    for ch in text:
+        ldraw.text((x, baseline), ch, font=font, anchor="ls", fill=255)
+        x += ldraw.textlength(ch, font=font) + track
+    advance = x - track - pad
+    cols = np.nonzero(np.asarray(layer).max(axis=0) > 28)[0]
+    return float(cols.min() - pad), float(cols.max() - pad), advance
+
+
+def _cap_height(font: Any) -> float:
+    """Rasterized cap height of the font, so rows stack on true ink, not on font metrics."""
+    layer = Image.new("L", (int(font.size * 2), int(font.size * 2)), 0)
+    baseline = font.size * 1.5
+    ImageDraw.Draw(layer).text((font.size * 0.3, baseline), "R", font=font, anchor="ls", fill=255)
+    rows = np.nonzero(np.asarray(layer).max(axis=1) > 28)[0]
+    return float(baseline - rows.min())
+
+
+def _draw_baseline_tracked(
+    draw: ImageDraw.ImageDraw, x: float, baseline: float, text: str, font: Any,
+    fill: tuple[int, int, int, int], track: float,
+) -> None:
+    for ch in text:
+        draw.text((x, baseline), ch, font=font, anchor="ls", fill=fill)
+        x += draw.textlength(ch, font=font) + track
+
+
 def make_comparison_label(w: int, h: int, enabled: bool) -> Image.Image:
-    """Small editorial labels, separate from the captured gameplay UI."""
+    """
+    Minimal corner state tag for the RTX comparison, separate from the captured gameplay UI.
+
+    Composition (2x supersampled, mirrored across the frame for ON/OFF):
+      row 1  live dot (filled mint for ON, hollow ring for OFF) + wide-tracked micro kicker
+      row 2  "RTX ON" / "RTX OFF" in Light Display weight - airy, editorial, never blocky
+      row 3  hairline across the exact ink width of row 2, with a short accent tick at the outer edge
+    """
     sw, sh = w * 2, h * 2
-    img = Image.new("RGBA", (sw, sh))
+    img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    f = load_font(round(sh * 0.020), weight="semibold")
-    text = "RTX ON" if enabled else "RTX OFF"
-    color = (182, 246, 121, 255) if enabled else (247, 249, 249, 245)
-    tracking = sh * 0.003
-    tw, _ = measure_tracked_text(draw, text, f, tracking)
-    x = sw * 0.079 if enabled else sw * 0.921 - tw
-    y = sh * 0.088
-    draw_tracked_text(img, (x, y), text, f, fill=color, tracking_px=tracking,
-                      shadow_alpha=220, shadow_blur=sh * 0.003)
-    draw.line((x, y + sh * 0.034, x + tw, y + sh * 0.034), fill=(*color[:3], 185),
-              width=max(2, round(sh * 0.001)))
+
+    state = "ON" if enabled else "OFF"
+    main_text = f"RTX {state}"
+    kicker_text = "RAY TRACING"
+    accent = (146, 244, 176) if enabled else (226, 234, 243)
+    ink = (250, 252, 255)
+
+    f_kicker = load_font(4 * round(sh * 0.0048), weight="var600_20")
+    f_main = load_font(4 * round(sh * 0.0172), weight="var300_36")
+    kicker_track = f_kicker.size * 0.34
+    main_track = f_main.size * 0.035
+
+    k_left, k_right, _ = _tracked_ink(draw, kicker_text, f_kicker, kicker_track)
+    m_left, m_right, _ = _tracked_ink(draw, main_text, f_main, main_track)
+    k_cap_h, m_cap_h = _cap_height(f_kicker), _cap_height(f_main)
+    ink_w = m_right - m_left
+
+    # Grid anchors: left tag ink starts at 7.9% width, right tag ink ends at 92.1% width.
+    if enabled:
+        x0 = sw * 0.079
+        main_x = x0 - m_left
+        rule_x0, rule_x1 = x0, x0 + ink_w
+    else:
+        x1 = sw * 0.921
+        main_x = x1 - m_right
+        rule_x0, rule_x1 = x1 - ink_w, x1
+
+    top = sh * 0.078
+    k_base = top + k_cap_h
+    m_top = top + k_cap_h + sh * 0.021
+    m_base = m_top + m_cap_h
+    rule_y = m_base + sh * 0.023
+
+    # Row 1: live dot + micro kicker, mirrored so the dot always sits on the outer edge.
+    dot_d = sh * 0.0090
+    dot_gap = sh * 0.0095
+    dot_cy = top + k_cap_h / 2.0
+    if enabled:
+        dot_x = x0
+        kicker_x = dot_x + dot_d + dot_gap - k_left
+    else:
+        dot_x = x1 - dot_d
+        kicker_x = dot_x - dot_gap - k_right
+    dot_box = [dot_x, dot_cy - dot_d / 2.0, dot_x + dot_d, dot_cy + dot_d / 2.0]
+
+    # Soft optical shadow so pure-white type survives bright sky and water.
+    shadow = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    _draw_baseline_tracked(sdraw, kicker_x, k_base + sh * 0.002, kicker_text, f_kicker,
+                           (0, 0, 0, 170), kicker_track)
+    _draw_baseline_tracked(sdraw, main_x, m_base + sh * 0.004, main_text, f_main,
+                           (0, 0, 0, 190), main_track)
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(radius=sh * 0.0055)))
+
+    if enabled:
+        draw.ellipse(dot_box, fill=(*accent, 255))
+    else:
+        draw.ellipse(dot_box, outline=(*accent, 215), width=max(2, round(sh * 0.0013)))
+    _draw_baseline_tracked(draw, kicker_x, k_base, kicker_text, f_kicker, (*ink, 222), kicker_track)
+    _draw_baseline_tracked(draw, main_x, m_base, main_text, f_main, (*ink, 255), main_track)
+
+    # Row 3: hairline over the exact ink width, accent tick at the outer edge.
+    hair_w = max(2, round(sh * 0.0009))
+    tick = ink_w * 0.17
+    draw.line((rule_x0, rule_y, rule_x1, rule_y), fill=(240, 246, 252, 96), width=hair_w)
+    if enabled:
+        draw.line((rule_x0, rule_y, rule_x0 + tick, rule_y), fill=(*accent, 240), width=hair_w)
+    else:
+        draw.line((rule_x1 - tick, rule_y, rule_x1, rule_y), fill=(*accent, 200), width=hair_w)
+
     return img.resize((w, h), Image.Resampling.LANCZOS)
 
 
 def comparison_filter() -> str:
     # Each PTS selects corresponding OFF/ON frames, not sequential takes.
-    # Sweep from 3.60–5.40s in shot 02: center hits the 10.00s musical drop.
-    edge = "st(0,clip((T-3.60)/1.80,0,1));st(1,W*ld(0)*ld(0)*(3-2*ld(0)))"
+    # Sweep from 3.60-5.40s in shot 02: center hits the 10.00s musical drop.
+    # The top leads the bottom by 24% of picture height. Sweep beyond both edges.
+    # The seam is a single cool-white hairline with a soft exponential glow - no colored bar.
+    sweep = "st(0,clip((T-3.60)/1.80,0,1))"
+    edge = "st(1,(W+0.24*H+4)*ld(0)*ld(0)*(3-2*ld(0))-0.12*H-2+0.24*(H/2-Y))"
+    dist = "abs(X-ld(1))"
+    seam = f"st(2,if(between(T,3.60,5.40),if(lt({dist},1.3),1,pow(clip(1-({dist}-1.3)/24,0,1),2)*0.38),0))"
     return "blend=" + ":".join(
-        f"c{i}_expr='{edge};if(between(T,3.60,5.40)*lt(abs(X-ld(1)),1.5),{color},if(lt(X,ld(1)),A,B))'"
-        for i, color in enumerate((210, 67, 113))
+        # gbrp plane order is G, B, R: keep the seam a neutral cool white in every channel.
+        f"c{i}_expr='{sweep};{edge};{seam};if(lt(X,ld(1)),A,B)*(1-ld(2))+{tone}*ld(2)'"
+        for i, tone in enumerate((246, 255, 238))
     ) + ":shortest=1"
 
 
@@ -415,7 +544,7 @@ def render_shot_with_overlays(
         overlays.append((p_hero, 0.45, max(2.2, dur - 0.55)))
     elif sid == "02_drop_rt_toggle":
         if off_file:
-            for enabled, start, end in ((False, 0.35, 5.05), (True, 3.98, 6.15)):
+            for enabled, start, end in ((False, 0.35, 4.72), (True, 4.15, 6.15)):
                 label = work_dir / f"comparison_{enabled}.png"
                 make_comparison_label(w, h, enabled).save(label)
                 overlays.append((label, start, end))
@@ -448,7 +577,7 @@ def render_shot_with_overlays(
     on_prep = ("vflip," if is_rgba else "") + prep
     if off_file:
         off_prep = ("vflip," if shot.get("comparisonOffFormat") == "rgba" else "") + prep
-        filters += [f"[0:v]{on_prep},format=yuv444p[on]", f"[1:v]{off_prep},format=yuv444p[off]",
+        filters += [f"[0:v]{on_prep},format=gbrp[on]", f"[1:v]{off_prep},format=gbrp[off]",
                     f"[on][off]{comparison_filter()},vignette=PI/5.2:eval=init,format=rgba[v0]"]
     else:
         filters.append(f"[0:v]{on_prep},vignette=PI/5.2:eval=init,format=rgba[v0]")
@@ -552,12 +681,15 @@ def main() -> None:
     parser.add_argument("--realtime-capture", default=None, help="Single OBS/FFmpeg capture MP4 (for realtime mode)")
     parser.add_argument("--bgm", default=None, help="Background music audio file (MP3/WAV/FLAC)")
     parser.add_argument("--bgm-start", type=float, default=82.0, help="Audio start offset in seconds (default 82.0 for Crystal Skies)")
+    parser.add_argument("--bgm-volume", type=float, default=1.0, help="Linear audio amplitude multiplier, e.g. 0.5 for -6.02 dB")
     parser.add_argument("--bilingual", action="store_true", help="Include understated Chinese bilingual captions")
     parser.add_argument("--outro-sub", default="EXPERIMENTAL RTXPT · REAL-TIME RAY TRACING", help="Outro subtitle")
     parser.add_argument("--outro-foot", default="Minecraft 26.2 Fabric · Work in Progress", help="Outro footer line")
     parser.add_argument("--outro-duration", type=float, default=6.5, help="Pure-black outro duration in seconds")
     parser.add_argument("--ffmpeg", default=None, help="Explicit path to ffmpeg executable")
     args = parser.parse_args()
+    if not math.isfinite(args.bgm_volume) or args.bgm_volume < 0:
+        parser.error("--bgm-volume must be finite and nonnegative")
 
     ffmpeg = find_ffmpeg(args.ffmpeg)
     manifest_path = Path(args.manifest).resolve()
@@ -643,7 +775,7 @@ def main() -> None:
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "320k",
-                    "-af", f"afade=t=in:st=0:d=0.60,afade=t=out:st={fade_out_start:.2f}:d=3.80",
+                    "-af", f"volume={args.bgm_volume},afade=t=in:st=0:d=0.60,afade=t=out:st={fade_out_start:.2f}:d=3.80",
                     "-movflags", "+faststart",
                     str(out_path),
                 ],
