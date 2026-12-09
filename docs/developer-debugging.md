@@ -33,9 +33,9 @@ Gradle 的 `runClient` 和 `runClientGameTest` 接收同名项目属性。例如
 
 水体对照使用 `-Dmcvulkanrt.vanillaWater=true` 恢复原版水面。Gradle 启动可用 `-PvanillaWater`，准备 WaterSweep 时可用 `-VanillaWater`。
 
-旧启动命令中的 `liquidShowNormals` 和 `liquidFreezeTime` 可以删掉。需要分别检查液面合成和 RT 介质信号时，使用 `disableLiquidSurface` 和 `disableDielectricRadiance`。
+需要分别检查液面合成和 RT 介质信号时，使用 `disableLiquidSurface` 和 `disableDielectricRadiance`。
 
-用 `-Dmcvulkanrt.scheduledLighting=false` 可以关闭 RTXPT 结果的调度交接，比较直接交接路径。调度交接默认开启，首帧完成后，OpenGL 和帧生成路径都可以提前接收本帧光照，两者都在呈现前确认原生提交成功。Gradle 启动可传 `-PscheduledLighting=false`。客户端固定使用顶点光照响应，旧启动命令中的 `-Dmcvulkanrt.legacyHostResponse` 和 `-PlegacyHostResponse` 可以删掉。
+用 `-Dmcvulkanrt.scheduledLighting=false` 可以关闭 RTXPT 结果的调度交接，比较直接交接路径。调度交接默认开启，首帧完成后，OpenGL 和帧生成路径都可以提前接收本帧光照，两者都在呈现前确认原生提交成功。Gradle 启动可传 `-PscheduledLighting=false`。客户端固定使用顶点光照响应。
 
 ## 调整采样和等待
 

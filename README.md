@@ -4,13 +4,15 @@ MCVulkanRT 是面向 Minecraft 26.2 的 Fabric 客户端模组。它通过 RTRen
 
 ## 安装和启动
 
-运行需要 Windows x64、Java 25、Fabric Loader 0.20.1、Fabric API 0.161.0+26.2，以及支持 D3D12 光追的 NVIDIA 显卡。Minecraft 使用 OpenGL 绘制，光追由 D3D12 桥接层执行。
+运行需要 Windows x64、Java 25 和支持 D3D12 光追的 NVIDIA 显卡。Minecraft 26.2 的最低依赖组合是 Fabric Loader 0.18.4 和 Fabric API 0.152.1+26.2。已安装适配 26.2 的更高版本无需降级；如果新版 Fabric API 要求更高的 Loader，请按它的要求安装。Minecraft 使用 OpenGL 绘制，光追由 D3D12 桥接层执行。
 
 1. 关闭游戏，把 MCVulkanRT JAR 放入实例的 `mods` 目录，并移除旧版本。
 2. 以 OpenGL 启动 Minecraft 26.2。
 3. 进入世界。左上角 HUD 显示接管状态；出现“接管成功”后，RT 场景已开始呈现。
 
 RTRendererAPI 8.0.0 和 RTXPT 模块已嵌入模组，不要另装旧版 API 实现。双显卡设备应在 Windows 图形设置中将启动游戏的 Java 设为高性能，让 OpenGL 与 D3D12 使用同一块显卡。
+
+当前版本在 Fabric 元数据中声明与 Indium、Iris 不兼容；光影包兼容仍属于后续验收目标。
 
 ## 帧生成
 
@@ -26,7 +28,7 @@ HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显
 .\gradlew.bat --no-daemon build
 ```
 
-模组 JAR 输出到 `build/libs/mcvulkanrt-fabric-26.2-v1.0.9.jar`，文件名随 Minecraft 版本和模组版本更新。运行单元测试：
+发布 `build/libs/mcvulkanrt-fabric-26.2-v1.0.9.jar` 即可。构建需要带 `Rtr-Player-Shader-Layout: 1` 标记的 renderer-rtxpt；玩家不需要安装 SDK、DXC 或测试启动器。`build` 会递归检查成品及其内嵌归档，防止把开发用可执行文件、脚本或原生着色器源文件带进玩家包。运行单元测试：
 
 ```powershell
 .\gradlew.bat test
@@ -40,6 +42,7 @@ GPU 验收和性能采样使用独立准备与启动流程，见[验收套件说
 - [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定折射率和吸收系数。
 - [开发调试开关](docs/developer-debugging.md)：逐项关闭默认效果，定位兼容和渲染问题。
 - [验收套件](docs/acceptance-suites.md)：准备游戏实例、运行 GPU 验收和采集性能数据。
+- [宣传片场景工具](docs/trailer-studio.md)：生成隔离的演示地图、录制镜头并合成视频。
 - [单 JAR 渲染功能验收](docs/renderer-parity.md)：区块与实体渲染、RT 关闭与接管时的优化，以及 Iris 光影包兼容目标。
 
 ## 许可

@@ -8,7 +8,7 @@ layout(std140) uniform AtmosphereFrame {
     vec4 SkyTint;   // zenith color, retaining biome and weather palette
     vec4 HandLight; // camera-relative position, power
     vec4 HandColor; // light color, eye height above mean terrain water level
-    vec4 Finish;    // image finish mode
+    vec4 Finish;    // detail mode, daylight, gameplay print gain
 };
 const float tile = 2048.0;
 const float thickness = 44.0;
@@ -23,3 +23,11 @@ float baseDensity(vec3 bands) {
 }
 // Keep the midday source close to neutral; only low sun gains an amber tint.
 vec3 sunlight() { return mix(vec3(1.,.982,.948), vec3(1.,.72,.48), CloudTint.w); }
+// Clear daylight has a deeper antisolar side. Share the angular response between the
+// sky and its cloud layer, so a pale cloud cannot flatten the entire background again.
+vec3 daylightSkyResponse(vec3 ray){
+    float back=1.-smoothstep(-.10,.78,dot(ray,Sun.xyz));
+    float clear=Sun.w*smoothstep(.09,.38,Sun.y);
+    float elevation=smoothstep(.025,.42,ray.y);
+    return mix(vec3(1.),mix(vec3(.76,.81,.86),vec3(.46,.60,.76),elevation),clear*back);
+}

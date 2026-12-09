@@ -24,7 +24,9 @@ public final class TerrainDiffuseReceiver {
     private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
     private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
     private static GpuTextureView detail;
-    private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder());
+    private static final RainExposure rainExposure=new RainExposure();
+    private static com.mojang.blaze3d.buffers.GpuBuffer rainColumns;
+    private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(80).order(java.nio.ByteOrder.nativeOrder());
     private static com.mojang.blaze3d.buffers.GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
@@ -40,7 +42,7 @@ public final class TerrainDiffuseReceiver {
             Optional<Vector4fc> clear, GpuTextureView depth, OptionalDouble clearDepth) {
         int width = color.getWidth(0), height = color.getHeight(0);
         if (view == null || view.getWidth(0) != width || view.getHeight(0) != height) {
-            close();
+            releaseTarget();
             var device = RenderSystem.getDevice();
             texture = device.createTexture(() -> "MCVulkanRT raster diffuse receiver", GpuTexture.USAGE_RENDER_ATTACHMENT
                     | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
@@ -63,12 +65,15 @@ public final class TerrainDiffuseReceiver {
             double t=(level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))*.05;
             sky.clear();sky.putFloat(-(float)Math.sin(state.sunAngle)).putFloat(y).putFloat(0).putFloat(Math.clamp(y*3,0,1)*state.rainBrightness)
                     .putFloat((float)(eye.x%64)).putFloat((float)(eye.z%64)).putFloat((float)(t*.91%(2*Math.PI))).putFloat((float)(t*1.37%(2*Math.PI)));
-            // The world origin repeats every 512 m; sky-light at the receiver rejects roofs.
-            float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled() && mc.level.isRaining()
-                    && mc.level.getPrecipitationAt(level.cameraRenderState.blockPos)==net.minecraft.world.level.biome.Biome.Precipitation.RAIN
-                    ? mc.level.getRainLevel(1) : 0;
+            float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled() ? mc.level.getRainLevel(1) : 0;
+            rainColumns=rainExposure.prepare(encoder,mc.level,level.cameraRenderState.blockPos,rain>.01f);
             sky.putFloat((float)(eye.x%512)).putFloat((float)(eye.z%512)).putFloat(rain).putFloat((float)(t%256))
-                    .putFloat(ores?1:0).putFloat(air?1:0).putFloat(0).putFloat(0).flip();
+                    .putFloat(ores?1:0).putFloat(air?1:0).putFloat(OreVeins.VEIN_RADIANCE).putFloat(OreVeins.SPRITE_RADIANCE);
+            // Transform only nocturnal skylight, not light from lamps or a camera vision effect.
+            var light=mc.gameRenderer.gameRenderState().lightmapRenderState;
+            float moon=air?Math.clamp(-y*4,0,1)*(1-light.nightVisionEffectIntensity):0;
+            int zenith=state.skyColor;
+            sky.putFloat(moon).putFloat((zenith>>16&255)/255f).putFloat((zenith>>8&255)/255f).putFloat((zenith&255)/255f).flip();
             illumination=encoder.transientMemory().uploadGpu(sky,256,com.mojang.blaze3d.buffers.GpuBuffer.USAGE_UNIFORM);
         }
     }
@@ -87,6 +92,7 @@ public final class TerrainDiffuseReceiver {
     public static void bindDetail(RenderPass pass,RenderPipeline selected) {
         if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY)return;
         pass.setUniform("DrySurfaceFrame",illumination);
+        if(selected==DRY || selected==DRY_ONLY)pass.setUniform("RainColumns",rainColumns);
         pass.bindTexture("HistorySampler",detail,RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
     }
     private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
@@ -99,8 +105,10 @@ public final class TerrainDiffuseReceiver {
         if(receiver) builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL));
         else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
-        if(detail) builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
-                .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build());
+        if(detail){var bindings=com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
+                .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
+            if(!cutout)bindings.withUniform("RainColumns",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
+            builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(bindings.build());}
         if (cutout) builder.withShaderDefine("ALPHA_CUTOUT", .5f);
         return builder.build();
     }
@@ -111,6 +119,9 @@ public final class TerrainDiffuseReceiver {
     public static boolean dryDetailActive() { return detail != null; }
 
     public static void close() {
+        releaseTarget();rainExposure.close();rainColumns=null;
+    }
+    private static void releaseTarget() {
         active = false;
         if (view != null) { view.close(); view = null; }
         if (texture != null) { texture.close(); texture = null; }

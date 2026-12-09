@@ -83,6 +83,11 @@ public final class EmissionMaterials {
             return new Emission(DECORATIVE_GLOW_LEVEL, EmissionColors.sprite(model.particleMaterial().sprite()));
         if (level == 0) return NONE;
         int color = EmissionColors.sprite(emissionSprite != null ? emissionSprite : model.particleMaterial().sprite());
+        if(decorativeLights && state.is(Blocks.GLOW_LICHEN)){
+            // The neutral fibre in the colour atlas is its body, not the spectrum of its luminous coating.
+            int r=color>>16&255,g=color>>8&255,b=color&255;
+            color=(r*82/255<<16)|(g<<8)|Math.min(255,b+g/6);
+        }
         var fluid = state.getFluidState();
         if (!fluid.isEmpty()) {
             var fluidModel = models.getFluidStateModelSet().get(fluid);

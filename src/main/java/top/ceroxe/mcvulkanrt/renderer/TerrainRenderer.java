@@ -273,7 +273,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var signals=java.util.EnumSet.of(NativeLightingPlan.Signal.DIRECT_GAIN);
         if(RenderSettings.DIRECTIONAL_SPECULAR.enabled())signals.add(NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR);
         if(RenderSettings.SHADOW_RECONSTRUCTION.enabled()&&RenderSettings.SUN_PENUMBRA.enabled())
-            signals.add(NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA);
+            signals.add(NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS);
         if(cameraMaySeeOptics&&RenderSettings.DIELECTRIC_RADIANCE.enabled()){
             signals.add(NativeLightingPlan.Signal.DIELECTRIC_RADIANCE);
             if(RenderSettings.DIELECTRIC_REFINEMENT.enabled())signals.add(NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT);

@@ -6,7 +6,6 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -69,13 +68,17 @@ class RenderSettingsTest {
         assertTrue(RenderSettings.SHADOW_MOTION.enabled());
     }
 
-    @Test void migratesLegacyChunkDeferralAndPersistsSoon() throws IOException {
-        Path file = Files.writeString(directory.resolve("render.properties"), "deferChunkUpdates=1\n");
-        RenderSettings.load(file);
-        assertEquals(ChunkUpdateLatency.DEFERRED, RenderSettings.chunkUpdateLatency());
-        RenderSettings.CHUNK_UPDATE_LATENCY.save(ChunkUpdateLatency.SOON.id());
-        RenderSettings.load(file);
-        assertEquals(ChunkUpdateLatency.SOON, RenderSettings.chunkUpdateLatency());
-        assertFalse(Files.readString(file).contains("deferChunkUpdates"));
+    @Test void settingRevisionChangesOnlyAfterPersistedOverridesChange() throws IOException {
+        RenderSettings.load(directory.resolve("revision.properties"));
+        long initialRevision = RenderSettings.revision();
+        int selectedScale = RenderSettings.SHADOW_SCALE.value() == RenderSettings.SHADOW_SCALE.max()
+                ? RenderSettings.SHADOW_SCALE.min() : RenderSettings.SHADOW_SCALE.value() + 1;
+
+        RenderSettings.SHADOW_SCALE.save(selectedScale);
+        assertEquals(initialRevision + 1, RenderSettings.revision());
+        RenderSettings.SHADOW_SCALE.save(selectedScale);
+        assertEquals(initialRevision + 1, RenderSettings.revision());
+        RenderSettings.SHADOW_SCALE.save(null);
+        assertEquals(initialRevision + 2, RenderSettings.revision());
     }
 }

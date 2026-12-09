@@ -232,6 +232,12 @@ public final class FeatureVertices {
                 &&Float.floatToRawIntBits(previous+(origin+delta))==Float.floatToRawIntBits(current+origin);
     }
     private static float translate(float value,float delta){return delta==0?value:value+delta;}
+    /** The decoder keeps immutable channel owners on exact equality, including packed light and normals. */
+    boolean sharesDecodedSurface(FeatureVertices other){
+        return generatedIndexCount>=0&&generatedIndexCount==other.generatedIndexCount
+                &&generatedQuadWinding==other.generatedQuadWinding&&positions.length==other.positions.length
+                &&uv==other.uv&&colors==other.colors&&packedLight==other.packedLight&&packedNormals==other.packedNormals;
+    }
     private static boolean allEqual(int[] values,int expected){
         for(int value:values)if(value!=expected)return false;
         return true;

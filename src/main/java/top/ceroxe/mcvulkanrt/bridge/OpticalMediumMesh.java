@@ -15,6 +15,8 @@ public final class OpticalMediumMesh {
     private final String profileId;
     private final Medium medium;
     private final float[] positions;
+    // Only present if repairing an RT vertex fan would move or retriangulate a host quad.
+    private final float[] originalRasterQuads;
     private final int[] indices;
     private final int rasterIndexCount;
     private static final byte[] NO_INSETS = new byte[0];
@@ -24,10 +26,10 @@ public final class OpticalMediumMesh {
     private final MeshAsset.Topology topology;
 
     public OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices) {
-        this(profileId, medium, positions, indices, -1, NO_INSETS, new BitSet(), false);
+        this(profileId, medium, positions, indices, -1, NO_INSETS, new BitSet(), null, false);
     }
 
-    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, byte[] waterInsets, BitSet continuationFaces, boolean owned) {
+    private OpticalMediumMesh(String profileId, Medium medium, float[] positions, int[] indices, int rasterIndexCount, byte[] waterInsets, BitSet continuationFaces, float[] originalRasterQuads, boolean owned) {
         if (profileId == null || profileId.isBlank() || medium == null || positions == null || indices == null
                 || positions.length % 3 != 0 || indices.length % 3 != 0) {
             throw new IllegalArgumentException("Invalid optical medium mesh");
@@ -36,6 +38,7 @@ public final class OpticalMediumMesh {
         this.medium = medium;
         this.positions = owned ? positions : positions.clone();
         this.indices = owned ? indices : indices.clone();
+        this.originalRasterQuads = originalRasterQuads;
         this.rasterIndexCount = rasterIndexCount;
         this.waterInsets = waterInsets;
         this.continuationFaces = continuationFaces;
@@ -60,24 +63,35 @@ public final class OpticalMediumMesh {
     public boolean sameBoundary(OpticalMediumMesh other) {
         return this == other || (profileId.equals(other.profileId) && medium.equals(other.medium)
                 && rasterIndexCount == other.rasterIndexCount && Arrays.equals(waterInsets, other.waterInsets) && continuationFaces.equals(other.continuationFaces)
-                && Arrays.equals(indices, other.indices) && Arrays.equals(positions, other.positions));
+                && Arrays.equals(indices, other.indices) && Arrays.equals(positions, other.positions)
+                && Arrays.equals(originalRasterQuads, other.originalRasterQuads));
     }
     /** Source, containment index and exported mesh channels charged to a hidden boundary. */
     public long parkedPayloadBytes() {
         long source = (long) positions.length * Float.BYTES + (long) indices.length * Integer.BYTES;
         long waterFrames = profileId.equals("water") && rasterIndexCount() > 0 ? (long) positions.length * 3 * Float.BYTES : 0;
         return 2 * source + containment.indexBytes() + continuationFaces.size() / 8L + waterInsets.length
-                + (long) triangleCount() * Long.BYTES + waterFrames;
+                + (long) triangleCount() * Long.BYTES + waterFrames
+                + (originalRasterQuads == null ? 0L : (long) originalRasterQuads.length * Float.BYTES);
     }
     public void assignContinuationMaterial(long[] materials, long id) {
         for (int i = continuationFaces.nextSetBit(0); i >= 0; i = continuationFaces.nextSetBit(i + 1)) materials[i] = id;
     }
-    public int rasterIndexCount() { return rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
+    public int rasterIndexCount() { return originalRasterQuads != null ? originalRasterQuads.length / 12 * 6 : rasterIndexCount < 0 ? indices.length : rasterIndexCount; }
+    int rasterVertexCount() {
+        return originalRasterQuads != null ? originalRasterQuads.length / 3
+                : hasWaterSurfaceRange() ? rasterIndexCount / 6 * 4 : positions.length / 3;
+    }
+    void writeRasterIndices(IntBuffer out) {
+        if (originalRasterQuads == null) { out.put(indices, 0, rasterIndexCount()); return; }
+        for (int v=0; v<rasterVertexCount(); v+=4) out.put(v).put(v+1).put(v+2).put(v).put(v+2).put(v+3);
+    }
     boolean hasWaterSurfaceRange() { return rasterIndexCount >= 0; }
     int waterTopVertices() { return (rasterIndexCount/6-waterInsets.length)*4; }
 
     /** Host polygon offsets affect the depth test only. The RT mesh must remain watertight. */
     void writeRasterPositions(FloatBuffer out) {
+        float[] positions = originalRasterQuads != null ? originalRasterQuads : this.positions;
         if(!hasWaterSurfaceRange()){out.put(positions);return;}
         int p=waterTopVertices()*3;
         out.put(positions,0,p);
@@ -136,6 +150,13 @@ public final class OpticalMediumMesh {
         }
 
         private float[] positions = new float[96];
+        private float[] originalRasterQuads;
+        private void preserveRasterQuads() {
+            if (originalRasterQuads == null) {
+                int count=rasterIndexCount<0?vertices:rasterIndexCount/6*4;
+                originalRasterQuads=Arrays.copyOf(positions,count*3);
+            }
+        }
         private int[] indices = new int[48];
         private int[] owners = new int[8];
         private int vertices;
@@ -188,7 +209,7 @@ public final class OpticalMediumMesh {
                 break;
             }
             return new OpticalMediumMesh(id, medium, Arrays.copyOf(positions, vertices * 3),
-                    Arrays.copyOf(indices, indexCount), rasterIndexCount, waterInsets==null?NO_INSETS:waterInsets.toByteArray(), (BitSet) continuationFaces.clone(), true);
+                    Arrays.copyOf(indices, indexCount), rasterIndexCount, waterInsets==null?NO_INSETS:waterInsets.toByteArray(), (BitSet) continuationFaces.clone(), originalRasterQuads, true);
         }
 
         private void separateTangencies() {
@@ -251,6 +272,7 @@ public final class OpticalMediumMesh {
             }
             for (int i = 0; i < count; i++) {
                 if (firstFan[ids[i]] != -2) continue;
+                preserveRasterQuads();
                 int cell = owners[root(fans, i) >>> 2], p = i * 3;
                 points[p] = inset(points[p], center(cell & 63));
                 points[p + 1] = inset(points[p + 1], (cell >>> 12) + .5f);
@@ -290,6 +312,7 @@ public final class OpticalMediumMesh {
         }
 
         private void splitWedge(int head, int edge, int[] ids, int[] nextEdge, int[] midpoint) {
+            preserveRasterQuads();
             int end = nextCorner(edge) * 3, start = edge * 3, owner = owners[edge >>> 2];
             ensure(1, 0);
             int middle = vertices;

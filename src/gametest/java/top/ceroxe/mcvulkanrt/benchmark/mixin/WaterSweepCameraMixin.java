@@ -18,6 +18,10 @@ abstract class WaterSweepCameraMixin {
     @Inject(method = "update", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/Camera;alignWithEntity(F)V", shift = At.Shift.AFTER))
     private void lockWaterSweep(DeltaTracker deltaTracker, CallbackInfo ci) {
+        var stage=top.ceroxe.mcvulkanrt.WorldStageSweep.nextPosition();
+        if(stage!=null){setPosition(stage);Camera self=(Camera)(Object)this;
+            float yaw=top.ceroxe.mcvulkanrt.WorldStageSweep.yaw(self.yRot());
+            if(yaw!=self.yRot())setRotation(yaw,self.xRot());return;}
         var pose = WaterSweepGameTest.cameraPose();
         if (pose == null) return;
         setPosition(pose.position());

@@ -3,7 +3,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.jar.JarFile;
 
-/** Use the candidate's own verifier before Windows maps its host executable. */
+/** Verify and install the candidate's bundled DLLs before the external test host starts. */
 class PrepareManualRuntime {
     public static void main(String[] args) throws Exception {
         var renderer = Files.createTempFile("mcvulkanrt-manual-renderer-", ".jar");

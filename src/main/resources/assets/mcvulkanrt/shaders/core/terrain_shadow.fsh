@@ -49,8 +49,55 @@ float receiverWeight(ivec2 samplePixel, vec2 rasterNdc, float depth) {
     vec4 plane = texelFetch(ReceiverPlaneSampler, samplePixel, 0);
     if (plane.w <= 0.0) return 0.0;
     float error = abs(dot(plane.xyz, vec3(rasterNdc, 1.0)) - depth);
-    float tolerance = max(1e-8, depth * 2e-4);
+    // A grazing plane can span several percent of reverse depth per pixel. Bound
+    // the raster/RT sample-position discrepancy in subpixels, not view depth.
+    vec2 pixelNdc=2./vec2(textureSize(DepthSampler,0));
+    float tolerance = max(1e-8, depth * 2e-4 + dot(abs(plane.xy),pixelNdc)/128.);
     return 1.0 - smoothstep(tolerance * .4, tolerance, error);
+}
+// A sub-texel face at a block corner can fall between *all* RT rays. Borrow
+// only a common incident gain, never surface radiance, across a depth bracket.
+vec3 cornerGain(ivec2 base, ivec2 size, vec2 ndc, float depth) {
+    if(any(lessThan(base,ivec2(0))) || any(greaterThanEqual(base+1,size)))return vec3(1.);
+    float nearZ=0.,farZ=1.;vec3 low=vec3(1e5),high=vec3(0.),sum=vec3(0.);
+    // Require actual raster witnesses on opposite sides of the missing face.
+    // This rejects an unrelated thin foreground object in front of both taps.
+    ivec2 pixel=ivec2(gl_FragCoord.xy), extent=textureSize(DepthSampler,0);
+    if(any(lessThan(pixel,ivec2(2)))||any(greaterThanEqual(pixel+2,extent)))return vec3(1.);
+    vec2 stepNdc=2./vec2(extent);
+    vec4 raster=vec4(texelFetchOffset(DepthSampler,pixel,0,ivec2(-1,0)).r,
+                     texelFetchOffset(DepthSampler,pixel,0,ivec2(1,0)).r,
+                     texelFetchOffset(DepthSampler,pixel,0,ivec2(0,-1)).r,
+                     texelFetchOffset(DepthSampler,pixel,0,ivec2(0,1)).r);
+    // A face two raster pixels wide can still fit between adjacent coarse rays.
+    vec4 rim=vec4(texelFetchOffset(DepthSampler,pixel,0,ivec2(-2,0)).r,
+                  texelFetchOffset(DepthSampler,pixel,0,ivec2(2,0)).r,
+                  texelFetchOffset(DepthSampler,pixel,0,ivec2(0,-2)).r,
+                  texelFetchOffset(DepthSampler,pixel,0,ivec2(0,2)).r);
+    bvec4 witnessed=bvec4(false),outerWitness=bvec4(false);
+    vec4 centerView=ViewFromClip*vec4(ndc,depth,1.);
+    vec3 center=centerView.xyz/centerView.w;
+    for(int i=0;i<4;i++){
+        ivec2 p=base+ivec2(i%2,i/2);vec4 plane=texelFetch(ReceiverPlaneSampler,p,0);
+        float z=dot(plane.xyz,vec3(ndc,1));
+        if(plane.w<=0.)return vec3(1.);
+        vec2 tapNdc=(vec2(p)+.5)/vec2(size)*vec2(2.,-2.)+vec2(-1.,1.);
+        vec4 tapView=ViewFromClip*vec4(tapNdc,plane.w,1.);
+        vec3 delta=tapView.xyz/tapView.w-center;
+        if(dot(delta,delta)>1.)return vec3(1.); // at most one block in view space
+        vec4 dz=vec4(-plane.x,plane.x,-plane.y,plane.y)*stepNdc.xxyy;
+        float arithmetic=dot(abs(plane.xy),stepNdc)/128.;
+        bvec4 hit=lessThanEqual(abs(z+dz-raster),max(vec4(1e-8),raster*2e-4+arithmetic));
+        witnessed=bvec4(witnessed.x||hit.x,witnessed.y||hit.y,witnessed.z||hit.z,witnessed.w||hit.w);
+        hit=lessThanEqual(abs(z+2.*dz-rim),max(vec4(1e-8),rim*2e-4+arithmetic));
+        outerWitness=bvec4(outerWitness.x||hit.x,outerWitness.y||hit.y,outerWitness.z||hit.z,outerWitness.w||hit.w);
+        vec4 sampleGain=texelFetch(InSampler,p,0);if(sampleGain.a<.75)return vec3(1.);
+        vec3 g=decodeGain(sampleGain.rgb);low=min(low,g);high=max(high,g);sum+=g;
+        nearZ=max(nearZ,z);farZ=min(farZ,z);
+    }
+    bool bracket=all(witnessed.xy)||all(witnessed.zw)||all(outerWitness.xy)||all(outerWitness.zw);
+    if(!bracket || depth<farZ-depth*2e-4 || depth>nearZ+depth*2e-4 || any(greaterThan(high-low,.06+.12*low)))return vec3(1.);
+    return sum*.25;
 }
 #endif
 #if SUN_PENUMBRA
@@ -64,14 +111,116 @@ float penumbraDepth(ivec2 p,ivec2 size) {
     return texture(DepthSampler,vec2(uv.x,1.0-uv.y)).r;
 }
 vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,ivec2 size,ivec2 nativeSize,float depth,vec2 rasterNdc) {
+#if OPTICAL_DIFFUSE
+    if(evidence.r>=2.){
+        // A footprint belongs to its own raster pixels, never to a neighboring
+        // receiver. Decode finite normal half floats without a packing extension.
+        if(any(notEqual((nativeSize+2)/3,size)))return factor;
+        ivec2 dst=ivec2(gl_FragCoord.xy);dst.y=nativeSize.y-1-dst.y;
+        ivec2 owner=((2*dst+1)*size)/(2*nativeSize);
+        if(any(notEqual(owner,anchor)))return factor;
+        ivec2 first=(2*anchor*nativeSize+size-1)/(2*size);
+        ivec2 sub=dst-first;
+        if(any(lessThan(sub,ivec2(0)))||any(greaterThan(sub,ivec2(2))))return factor;
+        uvec4 fp=floatBitsToUint(abs(evidence));
+        uvec4 code=(((fp>>23u)-112u)<<10u)|((fp>>13u)&1023u);
+        if(evidence.g<0.){
+            code-=uvec4(0x4000u,0x400u,0x400u,0x400u);
+            uint rgb=code.x|((code.y&7u)<<13u);
+            uvec3 rows=uvec3((code.y>>3u)|((code.z&3u)<<10u),
+                (code.z>>2u)|((code.w&1u)<<11u),code.w>>1u);
+            uint index=(rows[sub.y]>>uint(4*sub.x))&15u;
+            if(index>9u)return factor;
+            float match=receiverWeight(anchor,rasterNdc,depth);
+            if(match<=0.)return factor;
+            vec3 gain;
+            if(index==9u)gain=vec3(uvec3(rgb,rgb>>5u,rgb>>11u)&uvec3(31u,63u,31u))/vec3(31.,63.,31.);
+            else gain=decodeGain(texelFetch(InSampler,anchor+ivec2(index%3u,index/3u)-1,0).rgb);
+            return mix(factor,gain,match);
+        }
+        if(evidence.r>=32768.){
+            code-=uvec4(0x7800u,0x400u,0x400u,0x400u);
+            uint secondary=code.x&7u;if(secondary>=4u)secondary++;
+            uint bit=1u<<uint(sub.x+3*sub.y);
+            if((code.w&0x2000u)!=0u){
+                uvec3 rows=uvec3((code.x>>3u)|((code.y&31u)<<7u),code.z,code.w&4095u);
+                uint v=(rows[sub.y]>>uint(4*sub.x))&15u;
+                if(v==15u)return factor;
+                ivec2 plane=anchor;
+                if(((code.y>>5u)&bit)!=0u)plane+=ivec2(secondary%3u,secondary/3u)-1;
+                return mix(factor,vec3(float(v)/14.),receiverWeight(plane,rasterNdc,depth));
+            }
+            ivec2 plane=anchor;
+            if(((code.y>>1u)&bit)!=0u)plane+=ivec2(secondary%3u,secondary/3u)-1;
+            float match=receiverWeight(plane,rasterNdc,depth);if(match<=0.)return factor;
+            uint a=(code.x>>3u)&15u,b=(code.x>>7u)|((code.y&1u)<<3u);
+            vec3 lo=decodeGain(texelFetch(InSampler,anchor+ivec2(a%3u,a/3u)-1,0).rgb);
+            vec3 hi=decodeGain(texelFetch(InSampler,anchor+ivec2(b%3u,b/3u)-1,0).rgb);
+            uvec3 rows=uvec3((code.y>>10u)|((code.z&31u)<<4u),code.z>>5u,code.w);
+            float t=float((rows[sub.y]>>uint(3*sub.x))&7u)/7.;
+            return mix(factor,mix(lo,hi,t),match);
+        }
+        if(evidence.r>=8192.){
+            code-=uvec4(0x7000u,0x400u,0x400u,0x400u);
+            uint direction=code.x|((code.y&63u)<<11u);
+            vec3 axis=vec3(uvec3(direction,direction>>6u,direction>>12u)&uvec3(63u,63u,31u))/vec3(31.,31.,15.)-1.;
+            uvec3 rows=uvec3((code.y>>6u)|((code.z&15u)<<8u),(code.z>>4u)|((code.w&3u)<<10u),code.w>>2u);
+            float weight=(float((rows[sub.y]>>uint(4*sub.x))&15u)-7.)/7.;
+            vec3 exact=max(vec3(0.),decodeGain(texelFetch(InSampler,anchor,0).rgb)+axis*weight);
+            return mix(factor,exact,receiverWeight(anchor,rasterNdc,depth));
+        }
+        if(evidence.r>=512.){
+            code-=uvec4(0x6000u,0x400u,0x400u,0x400u);
+            uvec3 rows=uvec3(code.x|((code.y&63u)<<12u),(code.y>>6u)|((code.z&1023u)<<8u),
+                (code.z>>10u)|(code.w<<4u));
+            float gain=float((rows[sub.y]>>uint(6*sub.x))&63u)/63.;
+            return mix(factor,vec3(gain),receiverWeight(anchor,rasterNdc,depth));
+        }
+        code-=uvec4(0x4000u,0x400u,0x400u,0x400u);
+        uint bit=1u<<uint(3*sub.y+sub.x);
+        vec3 exact=decodeGain(texelFetch(InSampler,anchor,0).rgb);
+        if(((code.x|code.y)&bit)!=0u){
+            uint rgb=(code.x&bit)!=0u?(code.z<<4u)|(code.x>>9u):(code.w<<4u)|(code.y>>9u);
+            exact=vec3(uvec3(rgb,rgb>>6u,rgb>>12u)&63u)/63.;
+        }
+        return mix(factor,exact,receiverWeight(anchor,rasterNdc,depth));
+    }
+#endif
+    if(evidence.g<=-8.0){
+        // Only certified per-emitter transitions carry a tap pair. Neither
+        // the edge position nor the lit side is inferred from the gain colors.
+        int pair=int(-evidence.g)-8,stepIndex=pair/9;
+        ivec2 dark=anchor+ivec2(pair%3,(pair/3)%3)-ivec2(1);
+        ivec2 step=stepIndex==0?ivec2(1,0):stepIndex==1?ivec2(-1,0):stepIndex==2?ivec2(0,1):ivec2(0,-1);
+        ivec2 lit=dark+step;
+#if OPTICAL_DIFFUSE
+        float support=min(receiverWeight(anchor,rasterNdc,depth),min(receiverWeight(dark,rasterNdc,depth),receiverWeight(lit,rasterNdc,depth)));
+        if(support<=0.0)return factor;
+#else
+        float z0=penumbraDepth(dark,size),z1=penumbraDepth(lit,size);
+        if(min(z0,z1)<=0.0||max(abs(z0-depth),abs(z1-depth))>.03*depth)return factor;
+        float support=1.0;
+#endif
+        float r=length(evidence.ba);vec2 axis=evidence.ba/r;
+        float dist=r-3.0+dot(samplePosition-vec2(anchor),axis);
+        float covered=lineCoverage(dist,abs(axis)*vec2(size)/vec2(nativeSize));
+        float radius=2.*fract(-evidence.g);
+        vec2 footprint=abs(axis)*vec2(size)/vec2(nativeSize);
+        float pixelRadius=.5*(footprint.x+footprint.y);
+        if(radius>pixelRadius)covered=mix(covered,sunDiskCoverage(dist,radius),smoothstep(pixelRadius,2.*pixelRadius,radius));
+        vec3 a=decodeGain(texelFetch(InSampler,dark,0).rgb),b=decodeGain(texelFetch(InSampler,lit,0).rgb);
+        return mix(factor,mix(a,b,covered),support);
+    }
     float encodedLength=length(evidence.ba);
-    if(evidence.g<=0.0||encodedLength<4.0-0.015)return factor;
+    if(evidence.g==0.0||encodedLength<4.0-0.015)return factor;
     vec2 axis=evidence.ba*(evidence.r/encodedLength);
     float centerDistance=evidence.r*(encodedLength-4.0);
     float distance=centerDistance+dot(samplePosition-vec2(anchor),axis);
     float pixelRadius=.5*dot(abs(axis),vec2(size)/vec2(nativeSize));
-    float radius=evidence.g;
-    if(radius<=pixelRadius||abs(distance)>=radius)return factor;
+    bool geometric=evidence.g<0.0;
+    float radius=geometric?max(0.0,-evidence.g-1.0):evidence.g;
+    if(geometric){if(abs(distance)>max(radius+pixelRadius,1.42))return factor;}
+    else if(radius<=pixelRadius||abs(distance)>=radius)return factor;
     vec2 boundary=samplePosition-axis*distance;
     ivec2 step=abs(axis.x)>=abs(axis.y)?ivec2(int(sign(axis.x)),0):ivec2(0,int(sign(axis.y)));
     ivec2 dark=ivec2(floor(boundary+.5));
@@ -90,22 +239,28 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
     vec3 darkGain=decodeGain(texelFetch(InSampler,dark,0).rgb);
     vec3 litGain=decodeGain(texelFetch(InSampler,lit,0).rgb);
     if(any(lessThan(litGain-darkGain,vec3(-.015)))||dot(litGain-darkGain,vec3(.2126,.7152,.0722))<=.003)return factor;
-    float coverage=sunDiskCoverage(distance,radius);
+    float coverage=radius>0.0?sunDiskCoverage(distance,radius):float(distance>=0.0);
     float weight=smoothstep(pixelRadius,pixelRadius+.25,radius);
-    weight*=1.0-smoothstep(max(0.0,radius-.5),radius,abs(distance));
+    if(geometric){
+        float pixelCoverage=lineCoverage(distance,abs(axis)*vec2(size)/vec2(nativeSize));
+        coverage=mix(pixelCoverage,coverage,smoothstep(pixelRadius,2.0*pixelRadius,radius));
+        weight=1.0;
+    }else weight*=1.0-smoothstep(max(0.0,radius-.5),radius,abs(distance));
 #if OPTICAL_DIFFUSE
     weight*=receiverSupport;
 #endif
     return mix(factor,mix(darkGain,litGain,coverage),weight);
 }
 #endif
-vec3 addedRadiance(vec3 specular, vec3 indirect) {
+vec3 addedRadiance(vec3 specular, vec3 indirect,out float shelter) {
+    shelter=0.;
 #if OPTICAL_DIFFUSE || defined(MINERAL_RECEIVER)
     vec4 material = texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0);
     vec3 albedo = material.rgb * material.rgb;
     // Emission belongs to this raster texel, not to the downsampled incident light or its gain.
-    const float MINERAL_RADIANCE = .24;
-    indirect = albedo * (indirect + MINERAL_RADIANCE * material.a);
+    int response=int(round(material.a*255.));
+    shelter=float(response>>4)/15.;
+    indirect = albedo * (indirect + float(response&15)/15.);
 #endif
 #if DIRECTIONAL_SPECULAR
     const float MAX_LINEAR_REFLECTION=.12;
@@ -119,12 +274,13 @@ vec3 displaySpecularDiagnostic(vec3 specular) {
     return mix(compressed*12.92,1.055*pow(compressed,vec3(1.0/2.4))-.055,greaterThan(compressed,vec3(.0031308)));
 }
 vec3 lightRasterReceiver(vec3 raster, vec3 gain, vec3 specular, vec3 indirect, vec2 ndc, float depth) {
-    vec3 added = addedRadiance(specular, indirect);
+    float shelter;
+    vec3 added = addedRadiance(specular, indirect,shelter);
     if (FogAirExtinction <= 0.0) {
         vec3 diffuse = raster * gain;
         return any(greaterThan(added, vec3(0))) ? linear_to_srgb(srgb_to_linear(diffuse) + added) : diffuse;
     }
-    if (all(equal(gain, vec3(1))) && all(equal(added, vec3(0)))) return raster;
+    if (shelter==0. && all(equal(gain, vec3(1))) && all(equal(added, vec3(0)))) return raster;
     vec4 v = ViewFromClip * vec4(ndc, depth, 1.0);
     vec3 pos = transpose(mat3(ViewRotation)) * (v.xyz / v.w);
     float edge = linear_fog_value(fog_cylindrical_distance(pos), FogRenderDistanceStart, FogRenderDistanceEnd) * FogColor.a;
@@ -138,7 +294,10 @@ vec3 lightRasterReceiver(vec3 raster, vec3 gain, vec3 specular, vec3 indirect, v
         vec3 surface = max((observed - (1.0 - t) * FogAirMedium.rgb) / t, vec3(0));
         delta += srgb_to_linear(linear_to_srgb(surface) * gain) - surface;
     }
-    return mix(linear_to_srgb(max(observed + t * delta, vec3(0))), FogColor.rgb, edge);
+    // The raster already contains the eye's air. A roofed receiver sees less sky
+    // illuminating that segment. Remove only in-scattering, never surface light or extinction.
+    vec3 shelteredAir=FogAirMedium.rgb*((1.-t)*(.93*shelter));
+    return mix(linear_to_srgb(max(observed + t * delta-shelteredAir, vec3(0))), FogColor.rgb, edge);
 }
 void main() {
     // Minecraft uses reverse depth: untouched sky has zero depth.
@@ -184,6 +343,11 @@ void main() {
     ivec2 base = ivec2(floor(samplePosition));
     vec2 fraction = fract(samplePosition);
     vec3 sum=vec3(0.0); float weights=0.0;
+#if OPTICAL_DIFFUSE && SUN_PENUMBRA
+    float bestContourWeight=0.;ivec2 receiverAnchor=sunAnchor;
+    bool hasOwner=false;
+    float foreignWeight=0.;vec3 foreignGain=vec3(0.);
+#endif
 #if !OPTICAL_DIFFUSE
     vec3 nearest=vec3(1.0); float bestDifference=1.0e20;
 #endif
@@ -203,8 +367,20 @@ void main() {
         // belong to a different surface (e.g. a cutout or a thin silhouette).
         float weight=bilinear*receiverWeight(p,rasterNdc,centerDepth);
         if(weight<=0.0) continue;
+#if SUN_PENUMBRA
+        if(all(equal(p,sunAnchor)))hasOwner=true;
+        if(weight>bestContourWeight){bestContourWeight=weight;receiverAnchor=p;}
+#endif
         indirect+=texelFetch(IndirectSampler,p,0).rgb*weight;
         vec3 factor=decodeGain(texelFetch(InSampler,p,0).rgb);
+#if SUN_PENUMBRA
+        // A cell containing distinct display samples is not a bilinear tap for
+        // adjacent cells. Exclude its gain only; indirect light, specular and
+        // receiver support still use the normal reconstruction weights.
+        if(sunEvidence.r<2.&&any(notEqual(p,sunAnchor))&&texelFetch(PenumbraSampler,p,0).r>=2.){
+            foreignWeight+=weight;foreignGain+=factor*weight;
+        }
+#endif
 #else
         vec2 uv = (vec2(p)+vec2(0.5))/vec2(maskSize);
         uv.y = 1.0-uv.y;
@@ -248,6 +424,10 @@ void main() {
     float support=smoothstep(0.0,.4,weights);
     float normalization=support/max(weights,1e-6);
     vec3 factor=vec3(1.0-support)+sum*normalization;
+#if SUN_PENUMBRA
+    if(hasOwner&&foreignWeight>0.&&weights-foreignWeight>1.e-5)
+        factor=vec3(1.0-support)+(sum-foreignGain)*(support/(weights-foreignWeight));
+#endif
     indirect*=normalization;
     // A thin silhouette can hide every coarse tap while leaving parts of
     // the surface visible. Recover direct light from the surrounding ring,
@@ -267,6 +447,8 @@ void main() {
         }
         float recovered=(1.0-support)*smoothstep(0.0,.18,outerWeight);
         factor+=(outer/max(outerWeight,1e-6)-vec3(1.0))*recovered;
+        float missing=1.-support-recovered;
+        if(missing>.001)factor+=missing*(cornerGain(base,maskSize,rasterNdc,centerDepth)-1.);
     }
 #else
     vec3 factor = weights > 1.0e-6 ? sum/weights : nearest;
@@ -280,6 +462,15 @@ void main() {
     }
 #endif
 #if SUN_PENUMBRA
+    // At a silhouette the nearest coarse ray can belong to the back wall.
+    // Re-anchor only a certified contour on the visible face; its dark and lit
+    // endpoints are checked against this raster depth inside softenSunEdge.
+#if OPTICAL_DIFFUSE
+    if(!hasOwner&&sunEvidence.r<32768.&&bestContourWeight>0.){
+        vec4 candidate=texelFetch(PenumbraSampler,receiverAnchor,0);
+        if(candidate.g<=-8.){sunAnchor=receiverAnchor;sunEvidence=candidate;}
+    }
+#endif
     factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
 #if DIRECTIONAL_SPECULAR

@@ -2,10 +2,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Descriptor,
-    [string]$VtuneExecutable='D:\VTune\vtune\2026.6\bin64\vtune.exe',
+    [string]$VtuneExecutable='',
     [ValidateRange(0,3600)][int]$SecondsAfterTakeover=0
 )
 $ErrorActionPreference='Stop'
+$vtuneCommand=if($VtuneExecutable){$null}else{Get-Command vtune.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1}
+if(!$VtuneExecutable){
+    if(!$vtuneCommand){throw 'Pass -VtuneExecutable or add vtune.exe to PATH.'}
+    $VtuneExecutable=$vtuneCommand.Source
+}
 $descriptorPath=(Resolve-Path -LiteralPath $Descriptor).Path
 $sessionDirectory=Split-Path -Parent $descriptorPath
 $launch=Get-Content -LiteralPath $descriptorPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -33,8 +38,7 @@ $java=Join-Path (Split-Path -Parent (Split-Path -Parent $launch.jvm)) 'java.exe'
 $bundle=& $java (Join-Path $PSScriptRoot 'PrepareManualRuntime.java') $candidatePath $cachePath
 if($LASTEXITCODE -ne 0 -or $bundle -notmatch '^RTXPT-[\d.]+-[a-f0-9]+$'){throw 'Could not verify the runtime embedded in the manual candidate.'}
 $bin=Join-Path $cachePath $bundle 'bin'
-$launch.host=(Get-Item -LiteralPath (Join-Path $bin 'rtrenderer_jvm_host.exe')).FullName
-$launch.hostSha256=(Get-FileHash -LiteralPath $launch.host -Algorithm SHA256).Hash.ToLowerInvariant()
+if((Get-FileHash -LiteralPath $launch.host -Algorithm SHA256).Hash -ne $launch.hostSha256){throw 'The prepared development JVM host has changed.'}
 $launch.vm=@($launch.vm | Where-Object {$_ -cnotlike '-Dtop.ceroxe.rt.rtxpt.runtime=*'}) + "-Dtop.ceroxe.rt.rtxpt.runtime=$bin"
 if($launch.environmentOverrides.RTR_RTXPT_GPU_PROFILE){
     # Reusing a launch descriptor must keep GPU queries alongside this run's JFR and VTune recording.

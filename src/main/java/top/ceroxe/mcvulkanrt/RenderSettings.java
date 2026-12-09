@@ -1,6 +1,7 @@
 package top.ceroxe.mcvulkanrt;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumMap;
@@ -54,7 +55,7 @@ public enum RenderSettings {
     FRAME_GENERATION("frameGeneration", "frameGeneration", true);
 
     private static volatile Map<RenderSettings, Integer> overrides = Map.of();
-    private static long revision;
+    private static volatile long revision;
     private static Path file;
     public static final int PRINT_COLOR = 8;
     private final String key;
@@ -102,8 +103,6 @@ public enum RenderSettings {
     public int value() {
         Integer override = overrides.get(this);
         if (override != null) return override;
-        if (this == CHUNK_UPDATE_LATENCY && System.getProperty(property) == null
-                && Boolean.getBoolean("mcvulkanrt.deferChunkUpdates")) return ChunkUpdateLatency.DEFERRED.id();
         if (isToggle()) {
             if (propertyEnables) return Boolean.parseBoolean(System.getProperty(property, Boolean.toString(defaultValue != 0))) ? 1 : 0;
             return Boolean.getBoolean(property) ? 0 : defaultValue;
@@ -115,12 +114,11 @@ public enum RenderSettings {
         file = path;
         var loaded = new EnumMap<RenderSettings, Integer>(RenderSettings.class);
         if (Files.exists(path)) {
-            try (var reader = Files.newBufferedReader(path)) {
+            try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
                 var properties = new Properties();
                 properties.load(reader);
                 for (var setting : values()) {
                     String raw = properties.getProperty(setting.key);
-                    if (raw == null && setting == CHUNK_UPDATE_LATENCY) raw = properties.getProperty("deferChunkUpdates");
                     if (raw == null) continue;
                     try {
                         int value = Integer.parseInt(raw);
@@ -150,14 +148,16 @@ public enum RenderSettings {
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), "mcvulkanrt-render-", ".tmp");
         try {
-            try (var writer = Files.newBufferedWriter(temporary)) {
+            try (var writer = Files.newBufferedWriter(temporary, StandardCharsets.UTF_8)) {
                 properties.store(writer, "MCVulkanRT render settings");
             }
-            for(int attempt=0;;attempt++) {
-                try { Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING); break; }
-                catch(java.nio.file.AccessDeniedException busy) {
+            for (int attempt = 0; ; attempt++) {
+                try {
+                    Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING);
+                    break;
+                } catch (java.nio.file.AccessDeniedException busy) {
                     // A short-lived Windows file handle can forbid replacement of the old configuration.
-                    if(attempt==3 || Thread.currentThread().isInterrupted())throw busy;
+                    if (attempt == 3 || Thread.currentThread().isInterrupted()) throw busy;
                     java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L << attempt);
                 }
             }

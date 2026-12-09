@@ -32,7 +32,7 @@ public final class TerrainBridge {
     private static long missedAfterTakeover;
     private static boolean resourceReloading;
     public static boolean worldPresented(){return worldPresented;}
-    public static void afterOpaqueFeatures() { WorldAtmosphere.atmosphere(finalProjection); }
+    public static void afterOpaqueFeatures() { WorldAtmosphere.atmosphere(); }
     /** Number of unlit world frames after an initial take-over, excluding normal startup. */
     public static long missedAfterTakeover(){return missedAfterTakeover;}
     public static void beginWorld(){worldPresented=false;opaqueReached=false;TerrainDiffuseReceiver.beginFrame();}
@@ -153,12 +153,16 @@ public final class TerrainBridge {
                 if (!sink.reportWarmup()) RenderStatus.waiting("等待完整场景");
                 return;
             }
+            WorldFrameCapture.scene("01-opaque-raster");
             worldPresented=sink.render(frame, camera);
+            WorldFrameCapture.scene("02-rt-light");
         }
         catch (RuntimeException | LinkageError failure) {
             stopFailedSink("presentation",failure);
             return;
         }
+        WorldAtmosphere.lightOpaqueTerrain(finalProjection);
+        WorldFrameCapture.scene("03-diffuse-fill");
     }
     /** Account for the final world even if the opaque pass never called the RT hook. */
     public static void endWorld() {

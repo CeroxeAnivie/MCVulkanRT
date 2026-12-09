@@ -9,6 +9,7 @@ import top.ceroxe.mcvulkanrt.bridge.ViewAreaRotationFixture;
 import top.ceroxe.rt.renderer.api.SceneTransaction;
 import static org.junit.jupiter.api.Assertions.*;
 import static top.ceroxe.rt.renderer.api.NativeLightingPublication.Instance.DIELECTRIC_BOUNDARY;
+import static top.ceroxe.rt.renderer.api.NativeLightingPublication.Instance.FULL_OPAQUE_COVERAGE;
 
 class ViewAreaSceneLifecycleTest {
     private final RetainedTerrainScene terrain=new RetainedTerrainScene();
@@ -48,7 +49,7 @@ class ViewAreaSceneLifecycleTest {
             // The edited raster mesh keeps the same binding and transform. Only
             // the optical boundary republishes its instance on this wake.
             assertEquals(edited?List.of(water):List.of(),returned.upserts().instances().stream().map(instance->instance.id()).toList());
-            assertEquals(raster,terrain.attributes().getFirst().id());assertEquals(31,terrain.attributes().getFirst().roles());
+            assertEquals(raster,terrain.attributes().getFirst().id());assertEquals(31|FULL_OPAQUE_COVERAGE,terrain.attributes().getFirst().roles());
             assertEquals(water,optics.attributes().getFirst().id());assertEquals(DIELECTRIC_BOUNDARY,optics.attributes().getFirst().roles());
             assertNotNull(terrain.lightRange());assertEquals(0,terrain.parkedBytes());assertEquals(0,optics.parkedBytes());
             assertEquals(List.of(water),optics.containingInstances(edited?2.5:.5,.5,.5));
@@ -141,7 +142,7 @@ class ViewAreaSceneLifecycleTest {
             assertNotEquals(original.id(),newLeaf.id());assertEquals(original.id(),edit.removals().instanceIds().get(0));
             assertEquals(original.meshAssetId(),newLeaf.meshAssetId());assertFalse(edit.removals().meshIds().hasRemaining());
             assertEquals(edited?1:0,edit.upserts().meshes().size());assertEquals(0,scene.parkedBytes());
-            assertEquals(newLeaf.id(),scene.attributes().getFirst().id());assertEquals(31,scene.attributes().getFirst().roles());
+            assertEquals(newLeaf.id(),scene.attributes().getFirst().id());assertEquals(31|FULL_OPAQUE_COVERAGE,scene.attributes().getFirst().roles());
             var direct=new RetainedTerrainScene();
             direct.synchronize(new TerrainFrame(4,true,List.of(end)),null,SceneTransaction.builder(4));
             assertEquals(direct.lightRange(),scene.lightRange());

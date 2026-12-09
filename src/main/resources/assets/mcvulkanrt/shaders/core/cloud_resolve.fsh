@@ -3,7 +3,6 @@
 uniform sampler2D InSampler;
 uniform sampler2D NativeSampler;
 uniform sampler2D DepthSampler;
-uniform sampler2D SceneSampler;
 in vec2 texCoord;
 out vec4 fragColor;
 
@@ -41,6 +40,9 @@ void main() {
         float height=HandColor.w+ray.y*min(lengthAir*.5,120.);
         groundHaze=.095*moisture*SunScreen.w*(1.-exp2(-lengthAir*.012))*exp2(-max(height-4.,0.)*.064);
     }
+    // Clear air still reduces distant terrain contrast. Use the receiver depth,
+    // not a blur radius: a mast against the horizon keeps its own silhouette.
+    float aerial=depth>0.?daylight*SunScreen.w*.29*smoothstep(30.,166.,dist)*(1.-.65*smoothstep(.12,.70,abs(ray.y))):0.;
     vec3 lamp=vec3(0.);
     if(HandLight.w>0.) {
         // Integral of 1/(r²+core²) along the visible camera ray, stopped by opaque scene depth.
@@ -55,25 +57,21 @@ void main() {
         // just the old square disk: a cropped patch around the disk would leave a visible seam.
         skyWeight=max(smoothstep(-.09,.08,Sun.y),smoothstep(-.18,-.08,Sun.y)*smoothstep(.89,.96,align));
         float horizon=exp2(-5.*max(ray.y,0.));
-        vec3 zenith=mix(SkyTint.rgb,vec3(.23,.42,.65),.44*Sun.w);
+        vec3 zenith=mix(SkyTint.rgb,vec3(.17,.33,.56),.64*Sun.w);
         // Low sun warms the forward horizon, not the entire sky or foliage behind the camera.
         float twilight=CloudTint.w*Sun.w;
         zenith=mix(zenith,vec3(.24,.32,.52),twilight*.68);
         vec3 dusk=mix(vec3(.63,.63,.72),vec3(.99,.59,.34),align*align);
         vec3 rim=mix(mix(vec3(.57,.63,.68),vec3(.76,.83,.87),Sun.w),dusk,twilight);
-        sky=mix(zenith,rim,horizon);
+        sky=mix(zenith,rim,horizon)*daylightSkyResponse(ray);
         float radial=length(ray-Sun.xyz);
         // Apparent radius and atmospheric glow are separate: haze must not enlarge the solid disk.
         float disk=(1.-smoothstep(.0039,.0057,radial))*smoothstep(-.035,.025,Sun.y)*Sun.w;
         sky=mix(sky,vec3(1.,.98,.89),disk)+sunlight()*(.14*exp2(-radial*8.)+.13*exp2(-radial*42.))*Sun.w;
     }
-    vec3 fill=vec3(0.);
-    if(SkyTint.w>0. && depth>0. && dist<48.) {
-        vec4 local=texture(SceneSampler,texCoord);
-        // A filtered fill from a different depth must not spill onto thin foreground geometry or sky.
-        fill=local.rgb*(1.-smoothstep(.006,.026,abs(local.a-diffuseGuide(dist))));
-    }
     vec3 haze=mix(vec3(.13,.16,.20),mix(vec3(.59,.64,.67),sunlight(),.20*align),smoothstep(-.08,.22,Sun.y));
-    vec3 color=lamp+cloud.rgb+(1.-cloud.a)*(groundHaze*haze+(1.-groundHaze)*(air*sunlight()+(1.-air)*(skyWeight*sky+fill*(1.-shadow))));
+    haze=mix(haze,vec3(.42,.50,.65),aerial/max(.0001,groundHaze+aerial));
+    groundHaze=1.-(1.-groundHaze)*(1.-aerial);
+    vec3 color=lamp+cloud.rgb+(1.-cloud.a)*(groundHaze*haze+(1.-groundHaze)*(air*sunlight()+(1.-air)*skyWeight*sky));
     fragColor=vec4(color,1.-(1.-cloud.a)*(1.-groundHaze)*(1.-air)*(1.-shadow)*(1.-skyWeight));
 }

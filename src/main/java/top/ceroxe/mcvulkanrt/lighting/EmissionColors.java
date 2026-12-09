@@ -46,15 +46,14 @@ public final class EmissionColors {
                 int p=image.getPixel(x,y); if ((p>>>24)<64) continue;
                 peak=Math.max(peak, Math.max((p>>>16)&255,Math.max((p>>>8)&255,p&255)));
             }
-            double r=0,g=0,b=0,total=0;
+        double r=0,g=0,b=0;
             for (int y=0; y<image.getHeight(); y+=step) for(int x=0; x<image.getWidth(); x+=step) {
                 int p=image.getPixel(x,y), a=p>>>24, red=(p>>>16)&255, green=(p>>>8)&255, blue=p&255;
                 int max=Math.max(red,Math.max(green,blue));
                 if(a<64 || max<peak*.7) continue;
                 double weight=a/255.0 * max/255.0;
-                r+=red*weight; g+=green*weight; b+=blue*weight; total+=weight;
+                r+=red*weight; g+=green*weight; b+=blue*weight;
             }
-            if(total==0) return 0xffffff;
             double max=Math.max(r,Math.max(g,b));
             return max<=0 ? 0xffffff : ((int)Math.round(r/max*255)<<16)|((int)Math.round(g/max*255)<<8)|(int)Math.round(b/max*255);
     }

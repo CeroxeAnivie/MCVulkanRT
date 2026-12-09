@@ -35,6 +35,7 @@ abstract class AtmosphericFogMixin {
     @Shadow protected abstract void computeFogColor(Camera camera, float partialTick, ClientLevel level,
             int distanceChunks, float darken, Vector4f color);
     @Unique private boolean mcvulkanrt$samplingAirColor;
+    @Unique private final net.minecraft.core.BlockPos.MutableBlockPos mcvulkanrt$skyCell=new net.minecraft.core.BlockPos.MutableBlockPos();
 
     @ModifyExpressionValue(method = "computeFogColor", at = @At(value = "INVOKE", target =
             "Lnet/minecraft/client/renderer/fog/FogRenderer;getFogType(Lnet/minecraft/client/Camera;)Lnet/minecraft/world/level/material/FogType;"))
@@ -68,7 +69,9 @@ abstract class AtmosphericFogMixin {
                 mcvulkanrt$samplingAirColor = false;
             }
         }
-        var medium = AtmosphericMedium.sample(air, underwater);
+        float skyAccess=!underwater && top.ceroxe.mcvulkanrt.RenderSettings.CINEMATIC_ATMOSPHERE.enabled()
+                ? AtmosphericMedium.skyAccess(level,camera.position(),mcvulkanrt$skyCell) : 1;
+        var medium = AtmosphericMedium.sample(air, underwater, skyAccess);
         if (medium != null) cameraFog.setData(AtmosphericMedium.KEY, medium);
     }
 

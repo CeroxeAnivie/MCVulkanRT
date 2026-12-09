@@ -68,7 +68,7 @@ class TerrainAttributePublicationTest {
             var full=new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1)));
             scene.synchronize(full,null,SceneTransaction.builder(1));
             var initial=(NativeLightingPublication)attributes.invoke(terrain,response);
-            assertSame(response,initial.hostResponse());assertEquals(31,initial.instances().getFirst().roles(),
+            assertSame(response,initial.hostResponse());assertEquals(31|NativeLightingPublication.Instance.FULL_OPAQUE_COVERAGE,initial.instances().getFirst().roles(),
                     "Terrain camera receivers cull backfaces; shadow rays still see both sides");
             scene.synchronize(full,null,SceneTransaction.builder(2));
             assertNull(attributes.invoke(terrain,response),"Unchanged scene publishes nothing");
@@ -76,7 +76,7 @@ class TerrainAttributePublicationTest {
             var mutation=SceneTransaction.builder(3);assertFalse(scene.synchronize(faded,null,mutation));
             assertFalse(mutation.build().hasChanges(),"Fade changes do not rebuild the scene or BLAS");
             var fade=(NativeLightingPublication)attributes.invoke(terrain,response);
-            assertEquals(.35f,fade.instances().getFirst().visibility());assertEquals(31,fade.instances().getFirst().roles());
+            assertEquals(.35f,fade.instances().getFirst().visibility());assertEquals(initial.instances().getFirst().roles(),fade.instances().getFirst().roles());
             assertNull(fade.hostResponse());
             scene.synchronize(faded,null,SceneTransaction.builder(4));
             var replacement=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);

@@ -1,21 +1,27 @@
 package top.ceroxe.mcvulkanrt.lighting;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
 import top.ceroxe.mcvulkanrt.RenderControl;
 import top.ceroxe.mcvulkanrt.RenderStatus;
 
 /** Only native states extracted for this world frame may serve the lighting query. */
 public final class EntityLightStates {
     private static final ThreadLocal<Boolean> QUERY = ThreadLocal.withInitial(() -> false);
-    private static final java.util.ArrayList<EntityLightState> captured = new java.util.ArrayList<>();
-    private static final java.util.Set<Entity> nativeEntities = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    private static final java.util.IdentityHashMap<EntityRenderState, Entity> owners = new java.util.IdentityHashMap<>();
-    private static final java.util.IdentityHashMap<Entity, LivingEntityRenderState> currentStates = new java.util.IdentityHashMap<>();
+    private static final ArrayList<EntityLightState> captured = new ArrayList<>();
+    private static final Set<Entity> nativeEntities = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static final IdentityHashMap<EntityRenderState, Entity> owners = new IdentityHashMap<>();
+    private static final IdentityHashMap<Entity, LivingEntityRenderState> currentStates = new IdentityHashMap<>();
     private static long frame;
-    private static Object world;
+    private static ClientLevel world;
     private static boolean extracting, ready, replacesGroundShadow;
 
     private EntityLightStates() {}
@@ -31,8 +37,8 @@ public final class EntityLightStates {
         extracting = ready = false;
     }
 
-    public static void beginExtraction(Object level) {
-        ClientDynamicLights.synchronizeWorld((net.minecraft.client.multiplayer.ClientLevel)level);
+    public static void beginExtraction(ClientLevel level) {
+        ClientDynamicLights.synchronizeWorld(level);
         clear();
         world = level;
         replacesGroundShadow = !RenderControl.disabled()
@@ -46,13 +52,12 @@ public final class EntityLightStates {
     }
 
     public static void capture(Object renderer, Entity entity, float partial, EntityRenderState state) {
-        if (entity.level() == world && !queryActive()) {
-            owners.put(state, entity);
-            if (state instanceof LivingEntityRenderState living) currentStates.put(entity, living);
-        }
-        if (extracting && entity.level() == world && !queryActive()) nativeEntities.add(entity);
-        if (extracting && entity.level() == world && state instanceof LivingEntityRenderState living
-                && entity instanceof EntityLightState slot && slot.mcvulkanrt$needsLightState() && !queryActive()) {
+        if (entity.level() != world || queryActive()) return;
+        owners.put(state, entity);
+        if (extracting) nativeEntities.add(entity);
+        if (!(state instanceof LivingEntityRenderState living)) return;
+        currentStates.put(entity, living);
+        if (extracting && entity instanceof EntityLightState slot && slot.mcvulkanrt$needsLightState()) {
             slot.mcvulkanrt$lightState(renderer, frame, partial, living);
             captured.add(slot);
         }
@@ -81,7 +86,7 @@ public final class EntityLightStates {
         finally { QUERY.set(previous); }
     }
 
-    public static boolean replacesGroundShadow(Object level) {
+    public static boolean replacesGroundShadow(Level level) {
         return replacesGroundShadow && extracting && world == level;
     }
 

@@ -85,13 +85,13 @@ loom.runs.configureEach {
     if (name == 'clientGameTest') {
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress', 'combinedStress1122', 'legacyCombinedStress', 'acceptanceSuite',
+        for (flag in ['combinedStress', 'combinedStress1122', 'acceptanceSuite',
                       'fastFlight', 'normalTerrain', 'creativeBenchmark', 'visibleAcceptance',
                       'manualAcceptanceOnly', 'rainShadowsAcceptance', 'lightBrightnessTest',
-                      'movementOnly', 'rtOnly', 'debugSpecularPlane', 'waterSweepTiming']) {
+                      'rtOnly', 'debugSpecularPlane', 'waterSweepTiming']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
-        for (propertyName in ['stressTicks','stressFlyingSpeed','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','modelGlassFixtureSlab']) {
+        for (propertyName in ['stressTicks','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','modelGlassFixtureSlab','captureWorldStages','capturePose','captureFrames']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         for (propertyName in ['dielectricStageOutput','dielectricStagePhases','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles',
@@ -116,7 +116,7 @@ loom.runs.configureEach {
             if (project.hasProperty('benchmarkResizeControl')) vmArg '-Dmcvulkanrt.resizeControl=true'
             if (project.hasProperty('validateResize')) vmArg '-Dmcvulkanrt.validateResize=true'
         }
-        for (flag in ['lifecycleStress', 'localLightTest', 'v4LightTest', 'buildLightGallery',
+        for (flag in ['lifecycleStress', 'localLightTest', 'coloredLightTest', 'buildLightGallery',
                       'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'lampFaceTest', 'waterfallFacesTest', 'contentBlocksTest', 'opticalCausticTest',
                       'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest', 'cinematicAtmosphereTest',
                       'oreVeinTest', 'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
@@ -153,12 +153,14 @@ dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    // Minecraft supplies LWJGL 3.4.1 (including shaderc/VMA), JOML and fastutil.
+    // The test harness uses TestSingleplayerContext.getConnection(), not needed by the shipped mod.
+    gametestImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    // Minecraft supplies LWJGL 3.4.1 at runtime. Keep the newer shader compiler isolated to shaderBuild.
     // Nest only renderer modules; never embed another copy of Minecraft's JNI libraries.
     implementation("top.ceroxe.rt:renderer-api:${rendererVersion}") { transitive = false }
     include("top.ceroxe.rt:renderer-api:${rendererVersion}") { transitive = false }
     implementation(packagedRtxpt)
-    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation platform('org.junit:junit-bom:6.1.3')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testImplementation 'org.junit.platform:junit-platform-launcher'
 }
@@ -168,17 +170,23 @@ sourceSets {
     main { java.srcDir 'src/shaderLayout/java' }
 }
 dependencies {
-    shaderBuildImplementation 'org.lwjgl:lwjgl:3.4.1'
-    shaderBuildImplementation 'org.lwjgl:lwjgl-shaderc:3.4.1'
-    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl:3.4.1:natives-windows'
-    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl-shaderc:3.4.1:natives-windows'
+    shaderBuildImplementation 'org.lwjgl:lwjgl:3.4.3'
+    shaderBuildImplementation 'org.lwjgl:lwjgl-shaderc:3.4.3'
+    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl:3.4.3:natives-windows'
+    shaderBuildRuntimeOnly 'org.lwjgl:lwjgl-shaderc:3.4.3:natives-windows'
 }
 def shaderSources = layout.projectDirectory.dir('src/main/resources/assets/mcvulkanrt/shaders/core')
+// Read 26.2's actual pipeline variants and vertex formats when building fog binaries.
+def minecraftCompileClasspath = sourceSets.main.compileClasspath
+tasks.named('compileShaderBuildJava') {
+    classpath += minecraftCompileClasspath
+}
+def shaderRuntimeMinecraftClasspath = minecraftCompileClasspath.filter { !it.name.startsWith('lwjgl-') }
 def compiledShaders = layout.buildDirectory.dir('generated/mcvulkanrt-shaders/main')
 def mcShaderInputs = configurations.compileClasspath.filter { it.name.startsWith('minecraft-merged-') && it.name.endsWith('.jar') }
 def registerShaders = { taskName, shaders, output, mode ->
     tasks.register(taskName, JavaExec) {
-        classpath = sourceSets.shaderBuild.runtimeClasspath
+        classpath = sourceSets.shaderBuild.runtimeClasspath + shaderRuntimeMinecraftClasspath
         mainClass = 'top.ceroxe.mcvulkanrt.shaders.OfflineShaders'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
@@ -214,11 +222,14 @@ tasks.withType(Jar).configureEach {
 processResources {
     inputs.property 'version', modVersion
     inputs.property 'rendererVersion', rendererVersion
+    inputs.property 'loaderMinVersion', loader_min_version
+    inputs.property 'fabricApiMinVersion', fabric_api_min_version
     filesMatching('fabric.mod.json') {
-        expand version: modVersion, rendererVersion: rendererVersion
+        expand version: modVersion, rendererVersion: rendererVersion, loaderVersion: loader_min_version,
+                fabricApiVersion: fabric_api_min_version
     }
     exclude 'assets/mcvulkanrt/shaders/core/**'
-    from(compileShaders)
+    from(compileShaders) { exclude 'fixtures/**' }
     from('LICENSE') { into 'META-INF' }
 }
 tasks.named('jar', Jar) {
@@ -233,6 +244,8 @@ tasks.named('processGametestResources') {
     from(compileBenchmarkShader)
 }
 tasks.named('processTestResources') {
+    dependsOn compileShaders
+    from(compiledShaders.map { it.dir('fixtures') })
     from('src/main/resources') { include 'assets/mcvulkanrt/shaders/core/**' }
 }
 test {
@@ -241,3 +254,4 @@ test {
     useJUnitPlatform { excludeTags 'native' }
 }
 apply from: 'tools/acceptance-launch.gradle'
+apply from: 'tools/player-archive.gradle'

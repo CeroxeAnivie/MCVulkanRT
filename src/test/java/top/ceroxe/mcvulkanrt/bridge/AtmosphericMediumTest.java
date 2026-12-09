@@ -31,6 +31,14 @@ class AtmosphericMediumTest {
         assertNull(AtmosphericMedium.sample(fog(0, Float.MAX_VALUE, 0, 0, 0), false));
     }
 
+    @Test void shelterDimsInScatteringNotVisibilityOrUnderwaterExterior() {
+        var f=fog(0,512,.62f,.75f,.9f);
+        var outside=AtmosphericMedium.sample(f,false,1);var inside=AtmosphericMedium.sample(f,false,0);
+        assertEquals(outside.extinction(),inside.extinction());
+        assertEquals(.035f,inside.blue()/outside.blue(),1e-6);
+        assertEquals(AtmosphericMedium.sample(f,true,1),AtmosphericMedium.sample(f,true,0));
+    }
+
     @Test void submergedCameraKeepsWaterRangeAndUsesOnlyAtmosphereForExterior() {
         var water = fog(-8, 32, .1f, .2f, .9f);
         var outside = AtmosphericMedium.sample(fog(10, 96, .6f, .5f, .3f), true);

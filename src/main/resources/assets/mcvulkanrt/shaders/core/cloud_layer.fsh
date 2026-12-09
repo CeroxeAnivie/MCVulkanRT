@@ -16,7 +16,7 @@ void main() {
     vec2 t = vec2(-Eye.z, thickness - Eye.z) / dy;
     float entry = max(min(t.x,t.y),0.0), exit = min(max(t.x,t.y),3800.0);
     float day = smoothstep(-.10,.23,Sun.y);
-    vec3 skyFill = mix(vec3(.067,.092,.127),mix(vec3(.54,.64,.72),vec3(.46,.49,.56),CloudTint.w),day);
+    vec3 skyFill = mix(vec3(.035,.048,.075),mix(vec3(.40,.51,.65),vec3(.44,.46,.54),CloudTint.w),day);
     // A cloud above the observer can keep direct light while the ground enters dusk.
     float sunOnCloud = smoothstep(-.08,.095,Sun.y);
     vec3 bright = mix(vec3(.17,.20,.27),sunlight(),sunOnCloud);
@@ -46,5 +46,5 @@ void main() {
         if (Eye.z>thickness+96.) { sum = mix(sum,cirrus,a); } else { sum += transmission*a*cirrus; }
         transmission *= 1.-a;
     }
-    fragColor=vec4(sum,1.0-transmission);
+    fragColor=vec4(sum*daylightSkyResponse(ray),1.0-transmission);
 }

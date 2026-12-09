@@ -21,63 +21,110 @@ import net.minecraft.world.phys.Vec3;
 
 /** Camera-local diffuse transport. Keep each world section in a stable texture slot as the eye moves. */
 public final class WorldBounceField {
-    private static final int SIDE=3, SLOTS=27, EMPTY=0, STOP=1;
+    private static final int SIDE=5, HEIGHT=3, PLANE=SIDE*SIDE, SLOTS=PLANE*HEIGHT, EMPTY=0, STOP=1;
+    // Nonzero RGB + alpha 32..47 is a lit filter block, 48..63 a thin pane.
+    // Air uses zero RGB, so its packed skylight and block light cannot collide with this tag.
+    private static final int FILTER=32;
+    private static final int PARTIAL_OCCLUDER=64;
     private static final long ABSENT=Long.MIN_VALUE;
     private static final long[] owners=new long[SLOTS];
     private static final byte[] implicitSky=new byte[16*16];
     private static final ByteBuffer brick=ByteBuffer.allocateDirect(4096*4).order(ByteOrder.LITTLE_ENDIAN);
-    private static final ByteBuffer frame=ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder());
+    private static final int HEADER=48, LIGHTS=HEADER+16*SLOTS;
+    private static final int IRRADIANCE=LIGHTS+16*PracticalLights.LIMIT;
+    private static final ByteBuffer frame=ByteBuffer.allocateDirect(IRRADIANCE+16).order(ByteOrder.nativeOrder());
+    private static final int[] ready=new int[3];
+    private static final PracticalLights[] lights=new PracticalLights[SLOTS];
+    private static final PracticalLights.Nearby nearby=new PracticalLights.Nearby();
+    private static long lightAnchor=ABSENT;
+    private static int originX,originY,originZ;
+    private static final boolean[] dirty=new boolean[SLOTS];
+    private static final EmittingPool[] pools=new EmittingPool[SLOTS];
     private static final IdentityHashMap<BlockState,Integer> colors=new IdentityHashMap<>();
     private static GpuTexture texture;
     private static GpuTextureView view;
     private static ClientLevel world;
-    private static int dirty,cursor;
-    static { Arrays.fill(owners,ABSENT); }
+    private static int cursor;
+    static { Arrays.fill(owners,ABSENT);Arrays.setAll(pools,i->new EmittingPool());Arrays.setAll(lights,i->new PracticalLights()); }
     private WorldBounceField() {}
 
     static int slot(int x,int y,int z) {
-        return Math.floorMod(x,SIDE)+SIDE*Math.floorMod(z,SIDE)+SIDE*SIDE*Math.floorMod(y,SIDE);
+        return Math.floorMod(x,SIDE)+SIDE*Math.floorMod(z,SIDE)+PLANE*Math.floorMod(y,HEIGHT);
     }
     public static void invalidate(int x,int y,int z) {
         if(world==null)return;
+        SectionIrradiance.invalidate(x,y,z);
         int i=slot(x,y,z);
-        if(owners[i]==SectionPos.asLong(x,y,z))dirty|=1<<i;
+        if(owners[i]==SectionPos.asLong(x,y,z))dirty[i]=true;
     }
     public static void invalidateColumn(ClientLevel level,int x,int z) {
         if(world!=level)return;
+        SectionIrradiance.invalidateColumn(x,z);
         for(int i=0;i<SLOTS;i++){
             long owner=owners[i];
-            if(owner!=ABSENT && SectionPos.x(owner)==x && SectionPos.z(owner)==z)dirty|=1<<i;
+            if(owner!=ABSENT && SectionPos.x(owner)==x && SectionPos.z(owner)==z)dirty[i]=true;
         }
     }
     static GpuTextureView view(){return view;}
+
+    public static int mapLight(net.minecraft.client.renderer.entity.state.ItemFrameRenderState state,int packed){
+        // ItemFrameRenderer submits before the opaque draw sets worldPresented. Use
+        // the last completed terrain state and only the field belonging to this world.
+        if(state.isGlowFrame || world==null || Minecraft.getInstance().level!=world
+                || top.ceroxe.mcvulkanrt.RenderStatus.current().mode()!=top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE
+                || !WorldAtmosphere.dryMineralView() || !top.ceroxe.mcvulkanrt.RenderSettings.LOCAL_DIFFUSE_FILL.enabled())return packed;
+        return FramedMapLight.sample(world,state,packed,nearby,originX,originY,originZ);
+    }
 
     static GpuBufferSlice prepare(CommandEncoder encoder,ClientLevel level,Vec3 eye) {
         if(level!=world){close();world=level;}
         if(texture==null){
             var device=RenderSystem.getDevice();
             texture=device.createTexture(()->"MCVulkanRT nearby diffuse transport",GpuTexture.USAGE_TEXTURE_BINDING|GpuTexture.USAGE_COPY_DST,
-                    GpuFormat.RGBA8_UNORM,16*9,256*3,1,1);
+                    GpuFormat.RGBA8_UNORM,16*PLANE,256*HEIGHT,1,1);
             view=device.createTextureView(texture);
         }
-        int x0=(int)Math.floor(eye.x/16)-1,y0=(int)Math.floor(eye.y/16)-1,z0=(int)Math.floor(eye.z/16)-1;
-        int ready=0,uploaded=0,next=cursor;
+        int x0=(int)Math.floor(eye.x/16)-SIDE/2,y0=(int)Math.floor(eye.y/16)-1,z0=(int)Math.floor(eye.z/16)-SIDE/2;
+        originX=x0*16;originY=y0*16;originZ=z0*16;
+        int uploaded=0,next=cursor;
+        Arrays.fill(ready,0);
         for(int j=0;j<SLOTS;j++){
             // Begin at the eye on a cold start; rotate thereafter so distant dirt cannot starve.
-            int k=(cursor+j+13)%SLOTS,x=x0+k%3,z=z0+k/3%3,y=y0+k/9;
-            int i=slot(x,y,z),bit=1<<i;
+            int k=(cursor+j+SLOTS/2)%SLOTS,x=x0+k%SIDE,z=z0+k/SIDE%SIDE,y=y0+k/PLANE;
+            int i=slot(x,y,z);
             long owner=SectionPos.asLong(x,y,z);
-            if(owners[i]!=owner || (dirty&bit)!=0){
+            if(owners[i]!=owner || dirty[i]){
                 if(uploaded<1){
                     writeSection(encoder,level,x,y,z,i);
-                    owners[i]=owner;dirty&=~bit;uploaded++;next=(cursor+j+1)%SLOTS;
+                    owners[i]=owner;dirty[i]=false;uploaded++;next=(cursor+j+1)%SLOTS;
                 }
             }
-            if(owners[i]==owner)ready|=bit;
+            if(owners[i]==owner)ready[i>>>5]|=1<<(i&31);
         }
         cursor=next;
         frame.clear();frame.putFloat((float)(eye.x-16.*x0)).putFloat((float)(eye.y-16.*y0)).putFloat((float)(eye.z-16.*z0)).putFloat(0);
-        frame.putInt(Math.floorMod(x0,3)).putInt(Math.floorMod(y0,3)).putInt(Math.floorMod(z0,3)).putInt(ready).flip();
+        frame.putInt(Math.floorMod(x0,SIDE)).putInt(Math.floorMod(y0,HEIGHT)).putInt(Math.floorMod(z0,SIDE)).putInt(0);
+        frame.putInt(ready[0]).putInt(ready[1]).putInt(ready[2]).putInt(0);
+        int count=0;
+        int ex=(int)Math.floor(eye.x),ey=(int)Math.floor(eye.y),ez=(int)Math.floor(eye.z);
+        long anchor=BlockPos.asLong(ex,ey,ez);boolean rebuild=uploaded!=0 || lightAnchor!=anchor;
+        if(rebuild){nearby.clear();lightAnchor=anchor;}
+        for(int i=0;i<SLOTS;i++){
+            var pool=pools[i];
+            if((ready[i>>>5]&(1<<(i&31)))==0)continue;
+            long key=owners[i];
+            if(rebuild)nearby.include(lights[i],(SectionPos.x(key)-x0)*16,(SectionPos.y(key)-y0)*16,(SectionPos.z(key)-z0)*16,
+                    ex-x0*16+.5f,ey-y0*16+.5f,ez-z0*16+.5f);
+            if(pool.area==0)continue;
+            frame.putFloat((SectionPos.x(key)-x0)*16+pool.x+.5f).putFloat((SectionPos.y(key)-y0)*16+pool.y+1.02f)
+                    .putFloat((SectionPos.z(key)-z0)*16+pool.z+.5f).putFloat(pool.area);
+            count++;
+        }
+        frame.putFloat(12,count);
+        nearby.write(frame,LIGHTS);frame.putInt(28,nearby.count);
+        SectionIrradiance.prepare(encoder,level,eye,x0+SIDE/2,y0+1,z0+SIDE/2,frame,IRRADIANCE);
+        // The binding range must cover the statically declared GLSL array even when its active prefix is empty.
+        frame.position(frame.capacity()).flip();
         return encoder.transientMemory().uploadGpu(frame,256,GpuBuffer.USAGE_UNIFORM);
     }
     private static void writeSection(CommandEncoder enc,ClientLevel level,int x,int y,int z,int slot) {
@@ -100,15 +147,36 @@ public final class WorldBounceField {
             }
         }
         brick.clear();
-        for(int iy=0;iy<16;iy++)for(int iz=0;iz<16;iz++)for(int ix=0;ix<16;ix++){
+        var pool=pools[slot];pool.reset();
+        var sources=lights[slot];sources.clear();
+        for(int iy=0;iy<16;iy++){
+        for(int iz=0;iz<16;iz++)for(int ix=0;ix<16;ix++){
             var state=hasBlocks?section.getBlockState(ix,iy,iz):null;
             int rgb=rgbFallback,light=0;
             if(state!=null && !state.isAir()){
-                if(state.isSolidRender()){
-                    var color=colors.get(state);
-                    if(color==null){color=meanSurfaceColor(state);colors.put(state,color);}
-                    rgb=color;light=state.getLightEmission();
-                } else rgb=STOP; // Unknown coverage, cutouts and media never masquerade as air or a diffuse wall.
+                var color=colors.get(state);
+                if(color==null){color=surfaceCell(state);colors.put(state,color);}
+                rgb=color&0xffffff;light=color>>>24;
+                if((light==FILTER || light==FILTER+16) && block!=null)light+=block.get(ix,iy,iz);
+                int output=state.getLightEmission();
+                if(output>=10 && !state.is(net.minecraft.world.level.block.Blocks.LAVA))
+                    sources.offer(ix,iy,iz,output,(top.ceroxe.mcvulkanrt.lighting.EmissionMaterials.block(state).rgb()&0xffffff)
+                            |(state.getBlock() instanceof net.minecraft.world.level.block.BaseTorchBlock?PracticalLights.TORCH_PAYLOAD:0),false);
+                // Only an illuminated filter touching open space can scatter light out into the room.
+                // Never register it with the native emitter list or count it as primary emission.
+                if(light>=FILTER && light<64 && (light&15)>=9 &&
+                        (ix>0 && section.getBlockState(ix-1,iy,iz).isAir() || ix<15 && section.getBlockState(ix+1,iy,iz).isAir() ||
+                         iy>0 && section.getBlockState(ix,iy-1,iz).isAir() || iy<15 && section.getBlockState(ix,iy+1,iz).isAir() ||
+                         iz>0 && section.getBlockState(ix,iy,iz-1).isAir() || iz<15 && section.getBlockState(ix,iy,iz+1).isAir() ||
+                         (ix==0 || ix==15 || iy==0 || iy==15 || iz==0 || iz==15) && hasOpenNeighbour(level,pos,x*16+ix,y*16+iy,z*16+iz))){
+                    int colour=state.getBlock() instanceof net.minecraft.world.level.block.StainedGlassPaneBlock pane?
+                            pane.getColor().getTextureDiffuseColor():((net.minecraft.world.level.block.StainedGlassBlock)state.getBlock()).getColor().getTextureDiffuseColor();
+                    sources.offer(ix,iy,iz,light&15,colour&0xffffff,true);
+                }
+                if(state.is(net.minecraft.world.level.block.Blocks.LAVA)){
+                    var above=iy<15?section.getBlockState(ix,iy+1,iz):chunk.getBlockState(pos.set(x*16+ix,y*16+16,z*16+iz));
+                    if(above.isAir())pool.add(ix,iz);
+                }
             }else if(chunk!=null){
                 // Sky data is implicit in empty sections above the last materialized light layer.
                 int skyLevel=sky!=null?sky.get(ix,iy,iz):implicitSky[iz*16+ix];
@@ -116,7 +184,42 @@ public final class WorldBounceField {
             }
             brick.putInt((rgb>>>16&255)|(rgb&0xff00)|((rgb&255)<<16)|(light<<24));
         }
-        brick.flip();enc.writeToTexture(texture,brick,0,0,slot%9*16,slot/9*256,16,256);
+        pool.finishLayer(iy);
+        }
+        brick.flip();enc.writeToTexture(texture,brick,0,0,slot%PLANE*16,slot/PLANE*256,16,256);
+    }
+    private static int surfaceCell(BlockState state) {
+        var emission=top.ceroxe.mcvulkanrt.lighting.EmissionMaterials.block(state);
+        if(emission.level()==0){
+            var block=state.getBlock();
+            var dye=block instanceof net.minecraft.world.level.block.StainedGlassBlock glass ? glass.getColor()
+                    : block instanceof net.minecraft.world.level.block.StainedGlassPaneBlock pane ? pane.getColor() : null;
+            if(dye!=null){
+                int rgb=dye.getTextureDiffuseColor();
+                double width=OpticalBlockMaterials.isPane(state)?2./16.:1.;
+                return (width==1.?FILTER:FILTER+16)<<24 | transmission(rgb>>16,width)<<16 | transmission(rgb>>8,width)<<8 | transmission(rgb,width);
+            }
+        }
+        if(state.isSolidRender())return meanSurfaceColor(state) | emission.level()<<24;
+        if(emission.level()>0)return Math.max(2,emission.rgb()) | (128+emission.level())<<24;
+        // Cache a conservative envelope for partial opaque shapes. A staircase, rail or
+        // bottom slab must not cast a solid cube's silhouette across a large luminous pool.
+        var shape=state.getOcclusionShape();
+        if(shape.isEmpty())return STOP;
+        var box=shape.bounds();
+        int lo=lowerBound(box.minX)|(lowerBound(box.minY)<<4)|(lowerBound(box.minZ)<<8);
+        int hi=upperBound(box.maxX)|(upperBound(box.maxY)<<4)|(upperBound(box.maxZ)<<8);
+        return lo==0 && hi==4095?STOP:PARTIAL_OCCLUDER<<24|lo|hi<<12;
+    }
+    private static boolean hasOpenNeighbour(ClientLevel level,BlockPos.MutableBlockPos pos,int x,int y,int z){
+        for(var dir:FACES)if(level.getBlockState(pos.set(x+dir.getStepX(),y+dir.getStepY(),z+dir.getStepZ())).isAir())return true;
+        return false;
+    }
+    private static final net.minecraft.core.Direction[] FACES=net.minecraft.core.Direction.values();
+    private static int lowerBound(double x){return (int)Math.clamp(Math.floor(x*15),0,15);}
+    private static int upperBound(double x){return (int)Math.clamp(Math.ceil(x*15),0,15);}
+    private static int transmission(int channel,double width){
+        return (int)Math.round(255*Math.pow(TerrainOptics.stainedUnitTransmission(channel&255),width));
     }
     private static int meanSurfaceColor(BlockState state) {
         var sprite=Minecraft.getInstance().getModelManager().getBlockStateModelSet().getParticleMaterial(state).sprite().contents();
@@ -132,6 +235,7 @@ public final class WorldBounceField {
     static void close(){
         if(world==null && texture==null)return;
         if(view!=null){view.close();view=null;}if(texture!=null){texture.close();texture=null;}
-        world=null;colors.clear();Arrays.fill(owners,ABSENT);dirty=cursor=0;
+        world=null;colors.clear();Arrays.fill(owners,ABSENT);Arrays.fill(dirty,false);cursor=0;lightAnchor=ABSENT;
+        nearby.clear();FramedMapLight.clear();SectionIrradiance.close();
     }
 }

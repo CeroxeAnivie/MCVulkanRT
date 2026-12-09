@@ -114,7 +114,8 @@ class PackedFeatureAttributeTest {
         float[] u = {.5f, 0, .5f, 1}, expectedLight = new float[8], expectedNormals = new float[12];
         for (int i = 0; i < 4; i++) {
             int base = start + i * stride;
-            data.putFloat(base, i).putFloat(base + uv, u[i]);
+            data.putFloat(base, i == 1 || i == 2 ? 1 : 0).putFloat(base + 4, i >= 2 ? 1 : 0);
+            data.putFloat(base + uv, u[i]);
             data.putShort(base + lm, (short)(20 * i)).putShort(base + lm + 2, (short)(240 - i));
             data.putInt(base + norm, 0x40a07f80 + i * 0x02010403);
             for (int a = 0; a < 2; a++) expectedLight[2 * i + a] = scalarLight(data, base + lm + 2 * a);

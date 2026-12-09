@@ -33,7 +33,7 @@ public final class FeatureGeometry {
         }
     }
     public record Frame(int x, int y, int z, List<Part> parts, boolean complete) {}
-    private static final int SHADOW_CASTER = 2;
+    static final int SHADOW_CASTER = 2;
     private static boolean active, complete;
     private static double cameraX, cameraY, cameraZ;
     private static int x, y, z;

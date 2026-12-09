@@ -94,6 +94,15 @@ final class AcceptanceBenchmark {
     static void run(ClientGameTestContext context) {
         String previousDisabled = System.getProperty("mcvulkanrt.disabled");
         System.setProperty("mcvulkanrt.disabled", Boolean.toString(!Boolean.getBoolean("mcvulkanrt.rtOnly")));
+        try {
+            runWithRtOverride(context);
+        } finally {
+            if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
+            else System.setProperty("mcvulkanrt.disabled", previousDisabled);
+        }
+    }
+
+    private static void runWithRtOverride(ClientGameTestContext context) {
         context.runOnClient(client -> {
             if (VISIBLE_ACCEPTANCE) {
                 int width=Integer.getInteger("mcvulkanrt.benchmarkWidth",2560);
@@ -180,9 +189,6 @@ final class AcceptanceBenchmark {
                         Integer.getInteger("mcvulkanrt.benchmarkHeight",1600),
                         top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowWidth(),top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.shadowHeight(),
                         RenderSettings.SHADOW_SCALE.value());
-        } finally {
-            if (previousDisabled == null) System.clearProperty("mcvulkanrt.disabled");
-            else System.setProperty("mcvulkanrt.disabled", previousDisabled);
         }
     }
 
@@ -704,7 +710,7 @@ final class AcceptanceBenchmark {
             stopMotion(client);
             top.ceroxe.mcvulkanrt.benchmark.ManualInputControl.activate(client);
             client.mouseHandler.releaseMouse();
-            client.getWindow().setTitle(MANUAL_ONLY ? "MCVulkanRT · " + System.getProperty("mcvulkanrt.acceptanceVersion", "r19") + " / API 5.0.0 · 纯人工验收" : "MCVulkanRT · V4/API 5.0.0 · 画面验收，已交还键鼠");
+            client.getWindow().setTitle(MANUAL_ONLY ? "MCVulkanRT 人工验收" : "MCVulkanRT 画面验收，已交还键鼠");
             RenderStatus.demonstration(MANUAL_ONLY ? "人工验收：全部操作由你控制；H 显隐 HUD" : "采样完成，点回游戏自由操作；H 显隐 HUD，看完可直接关窗口");
             if(MANUAL_ONLY){
                 org.lwjgl.glfw.GLFW.glfwShowWindow(client.getWindow().handle());

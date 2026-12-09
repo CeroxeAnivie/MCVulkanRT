@@ -14,6 +14,6 @@ abstract class BrightnessLightmapMixin {
 
     @Inject(method = "tick", at = @At("RETURN"))
     private void mcvulkanrt$stabilizeBrightnessFixture(CallbackInfo callback) {
-        if (Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")) blockLightFlicker = 0;
+        if (Boolean.getBoolean("mcvulkanrt.lightBrightnessTest") || Boolean.getBoolean("mcvulkanrt.receiverFixture")) blockLightFlicker = 0;
     }
 }

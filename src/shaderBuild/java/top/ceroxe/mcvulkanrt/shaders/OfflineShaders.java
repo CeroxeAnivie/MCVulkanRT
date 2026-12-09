@@ -73,10 +73,19 @@ public final class OfflineShaders {
                 .replace("total_fog_value(", "vanilla_total_fog_value(").replace("apply_fog(", "vanilla_apply_fog(")
                 + '\n' + Files.readString(sources.resolve("display_color.glsl"), UTF_8)
                 + '\n' + Files.readString(sources.resolve("air_fog.glsl"), UTF_8);
-        Path fogResource = output.resolve("assets/minecraft/shaders/include/fog.glsl");
+        Path fogResource = output.resolve("fixtures/assets/minecraft/shaders/include/fog.glsl");
         Files.createDirectories(fogResource.getParent());
         Files.writeString(fogResource, worldFog, UTF_8);
+        new OfflineWorldFog(this, minecraft, output, worldFog).build();
         shader("screenquad", "vsh");
+        shader("highlight_resolve", "vsh");
+        shader("terrain_fill_resolve", "fsh");
+        for (String stage : List.of("vsh","fsh")) {
+            shader("model_receiver", stage);
+            shader("model_receiver", stage, Map.of(), Set.of("NO_OVERLAY"));
+            for (var flags : List.of(Set.<String>of(),Set.of("PER_FACE_LIGHTING"),Set.of("NO_OVERLAY","PER_FACE_LIGHTING")))
+                shader("model_receiver", stage, Map.of("ALPHA_CUTOUT","0.1"), flags);
+        }
         for (String stage : List.of("cloud_layer", "cloud_resolve", "diffuse_fill", "highlight_filter", "highlight_resolve", "highlight_add", "image_finish")) shader(stage, "fsh");
         for (String stage : List.of("print_resolve", "sensor_meter", "sensor_integrate", "sensor_latch", "sensor_columns", "sensor_finish", "photo_optics")) shader(stage, "fsh");
         WeatherAtlas.write(output.resolve("assets/mcvulkanrt/textures/environment/weather.png"));
@@ -84,6 +93,9 @@ public final class OfflineShaders {
         shader("liquid_composite", "fsh");
         shader("dielectric_composite", "vsh");
         shader("dielectric_composite", "fsh");
+        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("LOCAL_FILTER"));
+        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("LOCAL_FILTER","PLANAR_WINDOW"));
+        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("TRANSMITTED_FILL"));
         shader("frame_generation_motion", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
@@ -134,6 +146,8 @@ public final class OfflineShaders {
             source = minecraftShader("core/" + file);
         } else if (name.equals("terrain_diffuse_receiver")) {
             source = diffuseTerrainShader(stage, minecraftShader("core/terrain." + stage));
+        } else if (name.equals("model_receiver")) {
+            source = modelReceiverShader(stage, minecraftShader("core/entity." + stage));
         } else {
             source = Files.readString(sources.resolve(file), UTF_8);
             processedSources.add(file);
@@ -154,6 +168,47 @@ public final class OfflineShaders {
         }
     }
 
+    private static String modelReceiverShader(String stage,String source){
+        // Dissolve draws stay native. Elide their optional mask before assigning GL sampler slots.
+        source=source.replaceAll("(?ms)^#ifdef DISSOLVE\\R.*?^#endif\\R", "");
+        if(stage.equals("vsh")){
+            source=requireReplace(source,"void main() {","""
+                    #moj_import <mcvulkanrt:weather_field.glsl>
+                    #moj_import <mcvulkanrt:bounce_field.glsl>
+                    #moj_import <mcvulkanrt:irradiance_field.glsl>
+                    #moj_import <mcvulkanrt:receiver_irradiance.glsl>
+                    #moj_import <mcvulkanrt:practical_light.glsl>
+                    out vec3 modelReturn;
+                    void main() {""");
+            return requireReplace(source,"lightMapColor = sample_lightmap(Sampler2, UV2);","""
+                    lightMapColor = sample_lightmap(Sampler2, UV2);
+                    // World model vertices are already posed relative to the camera, before ModelViewMat.
+                    modelReturn=vec3(0.);
+                    if (dot(Position,Position)<92.*92. && any(lessThan(UV2,ivec2(240)))) {
+                        vec3 n=Normal*inversesqrt(max(1.e-8,dot(Normal,Normal)));
+                        if(dot(n,Position)>0.)n=-n;
+                        vec3 start=Position+EyeInField.xyz+n*.035;
+                        vec3 incident=receiverIrradiance(start,n,voxel(ivec3(floor(start))));
+                        // Evaluate on posed vertices, not per pattern texel. Only the two strongest
+                        // candidates get visibility rays; unlit models get no additive colour.
+                        if(SectionRing.w>0 && length(Position)<32.) {
+                            vec3 direct=62.*practicalLight(start,n,2);
+                            incident+=direct/(1.+.65*max(direct.r,max(direct.g,direct.b)))*(1.-smoothstep(24.,32.,length(Position)));
+                        }
+                        modelReturn=Color.rgb*(1.-lightMapColor.rgb)*incident*(1.-smoothstep(72.,92.,length(Position)));
+                    }""");
+        }
+        source=requireReplace(source,"in vec2 texCoord0;","in vec2 texCoord0;\nin vec3 modelReturn;");
+        source=requireReplace(source,"vec4 color = texture(Sampler0, texCoord0);","vec4 texel = texture(Sampler0, texCoord0);\n    vec4 color=texel;");
+        return requireReplace(source,"color *= lightMapColor;","""
+                color *= lightMapColor;
+                vec3 reflected=texel.rgb*ColorModulator.rgb*modelReturn;
+                #ifndef NO_OVERLAY
+                reflected*=overlayColor.a;
+                #endif
+                color.rgb+=reflected;""");
+    }
+
     // Keep vanilla's texture filtering, discard and fog in the very same draw. The extra
     // target exports the linear diffuse material before vanilla bakes in its light map.
     private static String diffuseTerrainShader(String stage, String source) {
@@ -162,23 +217,55 @@ public final class OfflineShaders {
             source = requireReplace(source, "    gl_Position =", "#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)\n    pos.xz += stalkOffset(pos,UV0);\n#endif\n    gl_Position =");
             source = requireReplace(source, "out vec4 vertexColor;", "out vec4 vertexColor;\nout vec3 receiverTint;");
             source = requireReplace(source, "out vec3 receiverTint;", "out vec3 receiverTint;\n#ifdef DRY_RELIEF\nout vec3 dryPosition;\nout float drySkyLight;\n#endif");
-            return requireReplace(source, "vertexColor = Color *", "#ifdef DRY_RELIEF\n    dryPosition = pos; drySkyLight = clamp(float(UV2.y) / 240., 0., 1.);\n#endif\n    receiverTint = Color.rgb;\n    vertexColor = Color *");
+            source=requireReplace(source, "vertexColor = Color *", "#ifdef DRY_RELIEF\n    dryPosition = pos; drySkyLight = clamp(float(UV2.y) / 240., 0., 1.);\n#endif\n    receiverTint = Color.rgb;\n    vertexColor = Color *");
+            return requireReplace(source,"texCoord0 = UV0;", """
+                    #ifdef DRY_RELIEF
+                    if(NightSky.x>0. && UV2.y>0){
+                        // Same installed lightmap and receiver, with only the sky coordinate removed.
+                        // Lamp light survives a moonlit exterior; there is no night-time colour filter over the scene.
+                        vec3 lamp=Color.rgb*sample_lightmap(Sampler2,ivec2(UV2.x,0)).rgb;
+                        vec3 skyOnly=max(vertexColor.rgb-lamp,vec3(0.));
+                        float diffuse=dot(skyOnly,vec3(.213,.715,.072));
+                        vec3 moon=mix(vec3(diffuse),skyOnly,.15)*vec3(.42,.45,.50);
+                        vertexColor.rgb+=(moon-skyOnly)*NightSky.x;
+                    }
+                    // Shape only the local-light contribution before RT modulates visibility.
+                    // The lightmap already encodes the material's block and sky light levels.
+                    float practical = clamp(float(UV2.x)/240.,0.,1.);
+                    float spill = practical*practical*(1.-.84*drySkyLight*DrySun.w)*DryMaterial.y;
+                    // The raster attachment is UNORM. Spend remaining lightmap headroom,
+                    // before sampling albedo: a bright texel and its darker border must not
+                    // both saturate just because this receiver has maximum block light.
+                    vec3 lift=(vertexColor.rgb*vec3(1.85,1.32,.89)
+                             +Color.rgb*(1.-DrySun.w)*vec3(.34,.116,.034))*spill;
+                    vec3 room=max(Color.rgb-vertexColor.rgb,vec3(0.));
+                    vertexColor.rgb+=room*lift/(room+lift+vec3(.00001));
+                    #endif
+                    texCoord0 = UV0;""");
         }
         source = requireReplace(source, "in vec4 vertexColor;", "in vec4 vertexColor;\nin vec3 receiverTint;");
-        source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:dry_surface.glsl>\nvoid main() {\n#ifdef DRY_RELIEF\n    float dryLight, mineralLight; vec2 materialUv = drySurface(texCoord0, dryLight, mineralLight);\n#else\n    vec2 materialUv = texCoord0;\n#endif");
-        source = source.replace("(Sampler0, texCoord0,", "(Sampler0, materialUv,");
+        source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:dry_surface.glsl>\nvoid main() {\n#ifdef DRY_RELIEF\n    vec3 dryLight; float mineralLight,coat,phosphor; vec2 materialUv = drySurface(texCoord0, dryLight, mineralLight,coat,phosphor);\n#else\n    vec2 materialUv = texCoord0;\n#endif");
+        // Relief moves the sample within one texel; it does not change the triangle's footprint.
+        // Differentiating the displaced coordinates instead jumps mip levels at relief/mask boundaries.
+        source = requireReplace(source, "(sampler2D source, vec2 uv, vec2 pixelSize) {\n    vec2 du = dFdx(uv);\n    vec2 dv = dFdy(uv);",
+                "(sampler2D source, vec2 uv, vec2 pixelSize, vec2 du, vec2 dv) {");
+        source = requireReplace(source, "(Sampler0, texCoord0, 1.0f / TextureSize)",
+                "(Sampler0, materialUv, 1.0f / TextureSize, dFdx(texCoord0), dFdy(texCoord0))");
+        source = requireReplace(source, "pixelSize / texelScreenSize", "pixelSize / max(texelScreenSize, vec2(1.e-12))");
         source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\n#endif");
         source = requireReplace(source, "vec4 color = (UseRgss", "vec4 material = (UseRgss");
-        source = requireReplace(source, ") * vertexColor;", ");\n    vec4 color = material * vertexColor;\n#ifdef DRY_RELIEF\n    color.rgb *= dryLight;\n#ifndef ALPHA_CUTOUT\n    color.rgb = rainFilm(color.rgb);\n#endif\n#endif");
+        source = requireReplace(source, ") * vertexColor;", ");\n    vec4 color = material * vertexColor;\n#ifdef DRY_RELIEF\n    color.rgb = color.rgb*dryLight + vertexColor.rgb*coat*(1.-material.rgb*.65) + material.rgb*phosphor*vec3(.34,1.26,.92);\n#ifndef ALPHA_CUTOUT\n    color.rgb = rainFilm(color.rgb);\n#endif\n#endif");
         return requireReplace(source, "    fragColor = apply_fog", """
                     #ifndef COLOR_ONLY
                     vec3 base = mix(material.rgb / 12.92, pow((material.rgb + .055) / 1.055, vec3(2.4)), greaterThan(material.rgb, vec3(.04045)));
                     // Encode linear tint times linear texture into UNORM without losing dark tones.
-                    float glow = 0.0;
-                    #if defined(DRY_RELIEF) && !defined(ALPHA_CUTOUT)
-                    glow = mineralLight * ChunkVisibility;
+                    float response = 0.0;
+                    #ifdef DRY_RELIEF
+                    // Both values belong to this receiver, not the camera or a neighbouring depth tap.
+                    float shelter=(1.-drySkyLight*drySkyLight)*DryMaterial.y;
+                    response=(16.*round(15.*shelter*ChunkVisibility)+round(15.*mineralLight*ChunkVisibility))/255.;
                     #endif
-                    receiverMaterial = vec4(sqrt(base * receiverTint), glow);
+                    receiverMaterial = vec4(sqrt(base * receiverTint), response);
                     #endif
                     fragColor = apply_fog""");
     }
@@ -202,17 +289,24 @@ public final class OfflineShaders {
         source = VERSION.matcher(source).replaceFirst("#version 450 core\n");
         var attributes = switch (name) {
             case "terrain_diffuse_receiver" -> List.of("Position", "Color", "UV0", "UV2");
+            case "model_receiver" -> List.of("Position","Color","UV0","UV1","UV2","Normal");
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
             case "dielectric_composite" -> List.of("Position");
             default -> List.<String>of();
         };
         var varyings = switch (name) {
+            case "highlight_resolve" -> List.of("texCoord","lensKey");
+            case "model_receiver" -> List.of("sphericalVertexDistance","cylindricalVertexDistance","vertexColor","vertexPerFaceColorBack","vertexPerFaceColorFront","lightMapColor","overlayColor","texCoord0","modelReturn");
             case "terrain_diffuse_receiver" -> List.of("sphericalVertexDistance", "cylindricalVertexDistance", "vertexColor", "texCoord0", "receiverTint", "dryPosition", "drySkyLight");
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");
             case "dielectric_composite" -> List.of("viewPosition", "waterSurface");
             default -> List.of("texCoord");
         };
+        return bindOpenGl(stage, source, attributes, varyings);
+    }
+
+    static String bindOpenGl(String stage, String source, List<String> attributes, List<String> varyings) {
         source = INTERFACE.matcher(source).replaceAll(line -> {
             boolean vertex = stage.equals("vsh");
             boolean input = line.group(2).equals("in");
@@ -235,7 +329,7 @@ public final class OfflineShaders {
         return slot;
     }
 
-    private void compile(String target, String name, String stage, String source,
+    void compile(String target, String name, String stage, String source,
                          Map<String, String> defines, Set<String> flags) throws IOException {
         String resource = DisplayShaderLayout.resource(target, name, stage, defines, flags);
         int kind = switch (stage) {

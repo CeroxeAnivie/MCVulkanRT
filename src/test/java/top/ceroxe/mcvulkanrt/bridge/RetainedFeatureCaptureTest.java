@@ -124,6 +124,53 @@ class RetainedFeatureCaptureTest {
         }
     }
 
+    // Camera-relative RGB32_FLOAT input as stored by BufferBuilder. Add the camera back in
+    // decodeRange, exactly as captureShadowRange does. Corner 3 can move without changing the AABB.
+    private static ByteBuffer cameraQuad(double camera,float lastX){
+        var data=quad(0,0,0);
+        for(int i=0;i<4;i++){
+            float world=i==3?lastX:i==0?-67f:-66f;
+            data.putFloat(i*FORMAT.getVertexSize(),(float)(world-camera));
+        }
+        return data;
+    }
+    private static FeatureGeometry.Part cameraCapture(RetainedFeatureCapture cache,Object owner,double camera,ByteBuffer data){
+        int origin=(int)Math.floor(camera/16)*16;
+        cache.begin();var part=cache.capture(owner,STREAM,MATERIAL,data,FORMAT,PrimitiveTopology.QUADS,
+                0,4,camera-origin,0,0,origin,0,0,FeatureGeometry.SHADOW_CASTER);cache.end();return part;
+    }
+    @Test void cameraReadditionThatRoundsBackToThePublishedMeshReusesBothPoseAndVertices(){
+        var cache=new RetainedFeatureCapture(1<<20);var owner=new Object();
+        var first=cameraCapture(cache,owner,-64,cameraQuad(-64,-67));
+        var data=cameraQuad(-63.93,-67);
+        assertNotEquals(-2f,(float)(data.getFloat(FORMAT.getVertexSize())+(-63.93+64)),
+                "The right corner really changed in section-local floats");
+        for(int i=0;i<100;i++){
+            double camera=i%2==0?-63.93:-64;
+            var current=cameraCapture(cache,owner,camera,cameraQuad(camera,-67));
+            assertSame(first,current);assertSame(first.vertices(),current.vertices());assertSame(first.transform(),current.transform());
+        }
+        // The same rounded positions with a different vertex payload are not the old mesh.
+        int lastUv=3*FORMAT.getVertexSize()+FORMAT.getElement("UV0").offset();data.putFloat(lastUv,.375f);
+        var painted=cameraCapture(cache,owner,-63.93,data);
+        assertNotSame(first.vertices(),painted.vertices());assertEquals(.375f,painted.vertices().uv()[6]);
+    }
+    @Test void oneUlpOfRealMotionAtTheLastCornerIsNotJitterEvenWithUnchangedBounds(){
+        var cache=new RetainedFeatureCapture(1<<20);var owner=new Object();
+        var initial=cameraCapture(cache,owner,-64,cameraQuad(-64,-67));
+        var original=initial.vertices().positions().clone();float last=-67;
+        // Capture several draws without any submit acknowledgement. Every one must stand on
+        // its own: skipping an intermediate publication must not hide subpixel motion.
+        for(int i=0;i<16;i++){
+            last=Math.nextUp(last);double camera=i%2==0?-63.93:-64;
+            var current=cameraCapture(cache,owner,camera,cameraQuad(camera,last));
+            assertNotSame(initial.vertices(),current.vertices());assertSame(initial.transform(),current.transform());
+            for(int k=0;k<4;k++)assertEquals(k==3?last:k==0?-67f:-66f,
+                    current.vertices().positions()[3*k]+current.transform().element(3));
+        }
+        assertArrayEquals(original,initial.vertices().positions());
+    }
+
     @Test void newOwnerSharesUnchangedChannelsAndKeepsAnIndependentPose(){
         var cache=new RetainedFeatureCapture(1<<20);
         var firstSource=quad(1,2,3);

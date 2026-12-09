@@ -126,7 +126,7 @@ abstract class TerrainSelectionMixin {
 
     @Inject(method="render",at=@At("RETURN"))
     private void endWorld(CallbackInfo ci){
-        try{LiquidMedia.composite(); top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere.finish();}finally{LiquidMedia.endFrame();OpticalFallbackDraw.end();}
+        try{LiquidMedia.composite(); top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere.finish();}finally{top.ceroxe.mcvulkanrt.bridge.WorldFrameCapture.end();LiquidMedia.endFrame();OpticalFallbackDraw.end();}
         mcvulkanrt$fogOcclusion = null;
         mcvulkanrt$faceCullingEye = null;
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.end();

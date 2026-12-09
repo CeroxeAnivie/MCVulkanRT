@@ -4,13 +4,16 @@ param(
     [int]$TimeoutSeconds = 900,
     [switch]$RecordDesktop,
     [switch]$AssembleAfter,
-    [string]$BgmPath = 'LOCAL_ROOT\Downloads\VXLLAIN; Igres; Enxk - Crystal Skies (Sped Up).mp3',
+    [string]$BgmPath = '',
     [double]$BgmStart = 82.0,
     [switch]$Bilingual
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+if ($BgmPath -and !(Test-Path -LiteralPath $BgmPath -PathType Leaf)) {
+    throw "Background music file not found: $BgmPath"
+}
 
 $sessionDir = (Resolve-Path -LiteralPath $SessionDirectory).Path
 $metaPath = Join-Path $sessionDir 'trailer-session.json'
@@ -251,6 +254,9 @@ if (Test-Path -LiteralPath $manifest -PathType Leaf) {
         if ($LASTEXITCODE -ne 0) { throw "Assemble-Trailer.py failed with exit code $LASTEXITCODE" }
     } else {
         Write-Host "Assemble the 60s benchmark-style trailer with:"
-        Write-Host "  python tools/Assemble-Trailer.py --manifest `"$manifest`" --output `"$sessionDir\MCVulkanRT_Trailer_60s_Master.mp4`" --bgm `"$BgmPath`" --bgm-start $BgmStart --bilingual"
+        $command = "  python tools/Assemble-Trailer.py --manifest `"$manifest`" --output `"$sessionDir\MCVulkanRT_Trailer_60s_Master.mp4`""
+        if ($BgmPath) { $command += " --bgm `"$BgmPath`" --bgm-start $BgmStart" }
+        if ($Bilingual) { $command += ' --bilingual' }
+        Write-Host $command
     }
 }

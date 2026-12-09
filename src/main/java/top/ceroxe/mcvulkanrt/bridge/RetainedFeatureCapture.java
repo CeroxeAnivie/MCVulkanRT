@@ -81,27 +81,35 @@ final class RetainedFeatureCapture {
                     part==null?streamExample:part.vertices(),translation);
             float tx=x+translation.x,ty=y+translation.y,tz=z+translation.z;
             var transform=part==null?null:part.transform();
-            boolean rebased=part!=null&&vertices.positions()!=part.vertices().positions()
-                    &&rebaseOwnedPositions(vertices.positions(),tx,ty,tz,transform);
-            if(!rebased&&(transform==null||Float.floatToRawIntBits(transform.element(3))!=Float.floatToRawIntBits(tx)
+            var rebased=part!=null&&vertices.positions()!=part.vertices().positions()
+                    ?rebaseOwnedVertices(vertices,tx,ty,tz,part,mask==FeatureGeometry.SHADOW_CASTER
+                            &&part.visibilityMask()==mask&&part.material().equals(material)):null;
+            if(rebased!=null)vertices=rebased;
+            else if(transform==null||Float.floatToRawIntBits(transform.element(3))!=Float.floatToRawIntBits(tx)
                     ||Float.floatToRawIntBits(transform.element(7))!=Float.floatToRawIntBits(ty)
-                    ||Float.floatToRawIntBits(transform.element(11))!=Float.floatToRawIntBits(tz)))
+                    ||Float.floatToRawIntBits(transform.element(11))!=Float.floatToRawIntBits(tz))
                 transform=new AffineTransform(1,0,0,tx,0,1,0,ty,0,0,1,tz);
             if(part==null||part.vertices()!=vertices||part.transform()!=transform||part.visibilityMask()!=mask
                     ||!part.material().equals(material))
                 part=new FeatureGeometry.Part(material,vertices,mask,transform,identity);
             return part;
         }
-        private static boolean rebaseOwnedPositions(float[] positions,float x,float y,float z,AffineTransform previous){
-            // A real deformation has just allocated these positions; they have never been published.
-            // Keep the previous pose basis so the representation change adds no artificial rigid motion.
+        private static FeatureVertices rebaseOwnedVertices(FeatureVertices vertices,float x,float y,float z,
+                FeatureGeometry.Part previous,boolean shadowOnlyMatch){
+            var positions=vertices.positions();var transform=previous.transform();var old=previous.vertices();
+            boolean identical=shadowOnlyMatch&&vertices.sharesDecodedSurface(old);
+            // A capture is not a submission receipt. Compare against the tuple the ordinary
+            // rebase would emit now, not a moving tolerance around the last observation.
             for(int i=0;i<positions.length;i++){
-                float world=positions[i]+(i%3==0?x:i%3==1?y:z),base=previous.element(i%3*4+3);
-                if(Float.floatToRawIntBits((world-base)+base)!=Float.floatToRawIntBits(world))return false;
+                float world=positions[i]+(i%3==0?x:i%3==1?y:z),base=transform.element(i%3*4+3),local=world-base;
+                if(Float.floatToRawIntBits(local+base)!=Float.floatToRawIntBits(world))return null;
+                if(identical&&Float.floatToRawIntBits(local)!=Float.floatToRawIntBits(old.positions()[i]))identical=false;
             }
+            if(identical)return old;
+            // Only the fresh decoder-owned position array may be rewritten; never mutate the prior frame.
             for(int i=0;i<positions.length;i++)
-                positions[i]=(positions[i]+(i%3==0?x:i%3==1?y:z))-previous.element(i%3*4+3);
-            return true;
+                positions[i]=(positions[i]+(i%3==0?x:i%3==1?y:z))-transform.element(i%3*4+3);
+            return vertices;
         }
     }
 

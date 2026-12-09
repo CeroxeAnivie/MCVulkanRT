@@ -37,6 +37,7 @@ abstract class FrameDeliveryMixin {
 
     @Inject(method = "blitFromTexture", at = @At("HEAD"), cancellable = true)
     private void stageFinalColor(CommandEncoderBackend encoder, GpuTextureView color, CallbackInfo ci) {
+        top.ceroxe.mcvulkanrt.bridge.WorldFrameCapture.display(color);
         mcvulkanrt$color = null;
         mcvulkanrt$encoder = null;
         if (!FrameDeliveryProbe.available()) return;

@@ -1,6 +1,8 @@
+#ifdef DRY_RELIEF
+layout(std140) uniform DrySurfaceFrame { vec4 DrySun; vec4 WindEye; vec4 RainEye; vec4 DryMaterial; vec4 NightSky; };
+#endif
 #if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)
 uniform sampler2D HistorySampler;
-layout(std140) uniform DrySurfaceFrame { vec4 DrySun; vec4 WindEye; vec4 RainEye; vec4 DryMaterial; };
 vec2 stalkOffset(vec3 pos,vec2 uv) {
     float nearWeight=1.-smoothstep(14.,28.,length(pos));
     if(nearWeight<=0. || DryMaterial.y==0.)return vec2(0.);

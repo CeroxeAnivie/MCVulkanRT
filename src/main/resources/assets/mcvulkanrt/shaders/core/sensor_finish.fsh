@@ -21,7 +21,7 @@ vec3 sampleLight(vec2 uv) {
 }
 vec3 colorLook(vec3 c,int grade) {
     if(grade==0) return c;
-    if(grade==8) return printResponse(c,vec3(0));
+    if(grade==8) return printResponse(c,vec3(0),1.,0.);
     if(grade==7) return sampleColorLut(DepthSampler,c);
     float y=dot(c,luma), mid=4.*y*(1.-y);
     if(grade==1) return mix(vec3(y),c,1.16)+mid*vec3(.014,.004,-.012);

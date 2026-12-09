@@ -7,6 +7,19 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AtlasFeatureTest {
+    @Test void zeroThicknessSidesAreCulledBeforeSamplingButBothWindingsOfThinFacesSurvive() throws Exception {
+        try(var atlas=new AtlasReader()){
+            AtlasTestAccess.stage(atlas,20,4,null,null);
+            float[] positions={0,0,0, 1,0,0, 1,0,0, 0,0,0, 1,0,0, 0,1e-20f,0};
+            float[] uv={.0078125f,.21875f, -.1015625f,.21875f, -.1015625f,.21875f, .1f,.2f, .3f,.2f, .1f,.3f};
+            var material=new FeatureGeometry.Material(BlockAtlas.TEXTURE_LOCATION,true,false);
+            var source=new FeatureVertices(positions,uv,new float[0],new float[0],new int[6],new int[]{0,1,2,3,4,5,5,4,3});
+            var feature=atlas.feature(source,material);
+            assertEquals(IntBuffer.wrap(new int[]{0,1,2,2,1,0}),feature.asset(9).triangleIndices());
+            var collapsed=new FeatureVertices(positions,uv,new float[0],new float[0],new int[6],new int[]{0,1,2});
+            assertTrue(atlas.feature(collapsed,material).empty());
+        }
+    }
     @Test void atlasExportKeepsAbsentLightmapCoordinates() throws Exception {
         assertExport(new float[0], new float[0]);
     }

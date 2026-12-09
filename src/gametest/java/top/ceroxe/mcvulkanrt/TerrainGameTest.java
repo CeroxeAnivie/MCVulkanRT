@@ -101,7 +101,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
         if(Boolean.getBoolean("mcvulkanrt.lightBrightnessTest")){LightBrightnessChecks.run(context);return;}
         if(Boolean.getBoolean("mcvulkanrt.acceptanceSuite")){AcceptanceBenchmark.run(context);return;}
         if (Boolean.getBoolean("mcvulkanrt.buildLightGallery")) { LightGalleryGameTest.run(context); return; }
-        if (Boolean.getBoolean("mcvulkanrt.v4LightTest")) { ColoredLightGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.coloredLightTest")) { ColoredLightGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.localLightTest")) {
             LocalLightGameTest.run(context);
             return;

@@ -98,6 +98,14 @@ class OpticalMediumMeshTest {
         for (var mesh : List.of(only(edge), only(corner))) {
             assertTrue(asAsset(mesh).isClosedManifold());
             assertEquals(2, signedVolume(mesh), 1e-4);
+            var raster=java.nio.FloatBuffer.allocate(mesh.rasterVertexCount()*3);
+            mesh.writeRasterPositions(raster);
+            for (float coordinate : raster.array()) assertEquals(Math.rint(coordinate), coordinate,
+                    "A manifold repair must not move the coplanar raster face behind vanilla depth");
+            var order=IntBuffer.allocate(mesh.rasterIndexCount());
+            mesh.writeRasterIndices(order);
+            assertEquals(order.capacity(),order.position());
+            for(int index : order.array()) assertTrue(index>=0 && index<mesh.rasterVertexCount());
         }
         var joined = only(joinedCellEdge);
         assertTrue(asAsset(joined).isClosedManifold());

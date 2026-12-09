@@ -23,6 +23,7 @@
     "ParticleMaterialProbeMixin",
     "WaterSweepCameraMixin",
     "WaterSweepClockMixin",
+    "SurfaceComparisonClockMixin",
     "WaterSweepAtlasMixin",
     "ThreadingAccessor",
     "AnisotropyOptionMixin",

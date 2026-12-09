@@ -28,11 +28,6 @@ final class RenderSettingsCommand {
                     for (var mode : ChunkUpdateLatency.values()) {
                         option.then(literal(mode.key()).executes(context -> save(context.getSource(), setting, mode.id())));
                     }
-                    root.then(literal("deferChunkUpdates")
-                            .executes(context -> show(context.getSource(), setting))
-                            .then(literal("on").executes(context -> save(context.getSource(), setting, ChunkUpdateLatency.DEFERRED.id())))
-                            .then(literal("off").executes(context -> save(context.getSource(), setting, ChunkUpdateLatency.VANILLA.id())))
-                            .then(literal("reset").executes(context -> save(context.getSource(), setting, null))));
                 } else if (setting.isToggle()) {
                     option.then(literal("on").executes(context -> save(context.getSource(), setting, 1)));
                     option.then(literal("off").executes(context -> save(context.getSource(), setting, 0)));

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SpritePixelWriterTest {
@@ -103,6 +104,27 @@ class SpritePixelWriterTest {
         assertTrue(animation.writeRgba(pixels, 1, 1, true, upload));
         assertArrayEquals(rgba(85, 65, 92, 178), upload);
         assertFalse(animation.writeRgba(pixels, 1, 1, true, upload));
+    }
+
+    @Test
+    void animationCopiesAndValidatesItsFrameTable() {
+        int[] frames = {1, 0};
+        int[] durations = {4, 2};
+        var animation = new SpriteAnimation(frames, durations, 2, false, new MutableClock());
+
+        frames[0] = 9;
+        durations[0] = 0;
+        animation.frames()[1] = 9;
+        animation.durations()[1] = 0;
+
+        assertArrayEquals(new int[]{1, 0}, animation.frames());
+        assertArrayEquals(new int[]{4, 2}, animation.durations());
+        assertThrows(IllegalArgumentException.class,
+                () -> new SpriteAnimation(new int[0], new int[0], 1, false, new MutableClock()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SpriteAnimation(new int[]{0}, new int[0], 1, false, new MutableClock()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SpriteAnimation(new int[]{0}, new int[]{0}, 1, false, new MutableClock()));
     }
 
     private static byte[] rgba(int... channels) {

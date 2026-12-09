@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt.bridge;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.textures.GpuTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -255,9 +254,9 @@ public final class AtlasReader implements AutoCloseable {
                 if(tile.spriteName!=null&&!tile.roughnessResolved){
                     var baseTexture=SurfaceRoughness.spriteTexture(tile.spriteName);
                     // Each atlas tile reserves adjacent IDs for material variants.
-                    var roughness=resourceManager==null?new SurfaceRoughness.Sample(SurfaceRoughness.fallback(baseTexture),null)
+                    var roughness=resourceManager==null?SurfaceRoughness.defaults(baseTexture)
                         :SurfaceRoughness.read(resourceManager,baseTexture,tile.width,tile.height,tile.id+1,tile.pixels.mcvulkanrt$animation());
-                    tile.roughness=roughness.factor();tile.pendingRoughness=roughness.texture();
+                    tile.roughness=roughness.factor();tile.metallic=roughness.metal();tile.pendingRoughness=roughness.texture();
                     tile.incidentAlbedo=representativeAlbedo(tile);
                     if(tile.pendingRoughness!=null)tile.roughnessTextureId=tile.pendingRoughness.id();
                     if(roughness.animation()!=null){
@@ -269,7 +268,7 @@ public final class AtlasReader implements AutoCloseable {
                 if(tile.pendingRoughness!=null)transaction.upsert(tile.pendingRoughness);
                 if((missing&(OPAQUE_VARIANT|OPAQUE_COLOR_VARIANT))!=0){
                     boolean textured=(available&OPAQUE_COLOR_VARIANT)!=0;
-                    var material=MaterialAsset.builder(tile.opaqueMaterialId()).roughness(tile.roughness)
+                    var material=MaterialAsset.builder(tile.opaqueMaterialId()).roughness(tile.roughness).metallic(tile.metallic)
                             .baseColorRgba8(textured?0xffffffff:tile.incidentAlbedo);
                     if(textured){
                         material.baseColorTextureId(tile.opaqueColorTextureId());
@@ -302,7 +301,7 @@ public final class AtlasReader implements AutoCloseable {
                 }
                 for(int side=0;side<2;side++)if((missing&(1<<side))!=0){
                     var material=MaterialAsset.builder(tile.materialId(side!=0)).baseColorTextureId(tile.id).doubleSided(side!=0)
-                        .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(tile.torchFlame?TorchFlameEmission.ALPHA_CUTOFF:.1f).roughness(tile.roughness)
+                        .blendMode(MaterialAsset.BlendMode.MASKED).alphaCutoff(tile.torchFlame?TorchFlameEmission.ALPHA_CUTOFF:.1f).roughness(tile.roughness).metallic(tile.metallic)
                         .baseColorRgba8(tile.torchFlame?0xffffffff:tile.incidentAlbedo);
                     if(tile.torchFlame)applyTorchEmission(material,tile);
                     if(tile.roughnessTextureId>=0)material.metallicRoughnessTextureId(tile.roughnessTextureId);
@@ -318,7 +317,7 @@ public final class AtlasReader implements AutoCloseable {
                     if(index++<tile.publishedSurfaces)continue;
                     var key=entry.getKey();
                     var builder=key.surface().apply(MaterialAsset.builder(entry.getValue())).doubleSided(key.doubleSided())
-                            .roughness(tile.roughness).baseColorTextureId(key.surface().mode()==MaterialAsset.BlendMode.OPAQUE
+                            .roughness(tile.roughness).metallic(tile.metallic).baseColorTextureId(key.surface().mode()==MaterialAsset.BlendMode.OPAQUE
                                     ?tile.opaqueColorTextureId():tile.id+SURFACE_TEXTURE_OFFSET);
                     if(tile.hasRoughnessTexture())builder.metallicRoughnessTextureId(tile.roughnessTextureId);
                     transaction.upsert(builder.build());
@@ -415,10 +414,6 @@ public final class AtlasReader implements AutoCloseable {
         for(var animation:animatedRoughness)animation.accepted();
         dirty.clear();materialDirty.clear();
     }
-    public static byte[] rgba(NativeImage image,int width,int height){
-        byte[] out=new byte[Math.multiplyExact(Math.multiplyExact(width,height),4)];
-        SpritePixelWriter.write(image::getPixel,width,height,0,0,1,0,true,out);return out;
-    }
     public static final class Tile{
         public final long id;public final float u0,v0,u1,v1;
         private final int width,height;private final SpritePixels pixels;private byte[] rgba;
@@ -431,7 +426,7 @@ public final class AtlasReader implements AutoCloseable {
         private boolean torchPatchesDirty;
         private boolean rgbCaptured;
         private boolean roughnessResolved;
-        private float roughness=SurfaceRoughness.UNSPECIFIED;
+        private float roughness=SurfaceRoughness.UNSPECIFIED,metallic;
         private int incidentAlbedo=0xffffffff;
         private long roughnessTextureId=-1;
         private TextureAsset pendingRoughness;

@@ -41,7 +41,7 @@ MCVulkanRT 自有的 Minecraft/Fabric 代码采用限制竞品利用的[源码�
 
 ## 区块构建回归
 
-普通绘制和 RT 场景共享区块编译结果。后台调度按可用缓冲和 `chunkBuildThreads` 控制并发。`chunkUpdateLatency` 提供原版、立即、下一帧和完全后台四档。旧 `deferChunkUpdates` 值 `0` 和 `1` 分别对应原版和完全后台，旧命令的 `off`、`on` 和 `reset` 仍可使用。区块高负载与同条件性能对照待验收。
+普通绘制和 RT 场景共享区块编译结果。后台调度按可用缓冲和 `chunkBuildThreads` 控制并发。`chunkUpdateLatency` 提供原版、立即、下一帧和完全后台四档，通过 `/mcvulkanrt chunkUpdateLatency <模式>` 切换；设置保存在当前模组配置中。区块高负载与同条件性能对照待验收。
 
 给 `prepareAcceptanceClient` 增加 `-PchunkBuildSmoke -Pdisabled=true -PframeGeneration=false`，使用隔离游戏目录和 RTXPT 原生 JVM 启动器。按 [验收套件](acceptance-suites.md) 中的准备条件配置 JVM 启动器及运行库，再执行下列命令，`$hostPath` 指向原生启动器的绝对路径。
 

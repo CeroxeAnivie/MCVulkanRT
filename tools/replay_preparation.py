@@ -111,7 +111,7 @@ def prepare_replay(source, save, output, visual):
     runtime = output / "runtime"
     runtime_from_jar(jar, runtime)
     bin_dir = runtime / "bin"
-    host = bin_dir / "rtrenderer_jvm_host.exe"
+    host = Path(launch["host"]).resolve(strict=True)
     require_hash(host, fixture["jvmHostSha256"])
     require_hash(bin_dir / "rtrenderer_rtxpt.dll", fixture["rtxptDllSha256"])
     for stage in ("Deposit", "Resolve"):

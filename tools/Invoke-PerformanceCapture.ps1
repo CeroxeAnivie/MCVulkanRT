@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Capture')][string]$Descriptor,
     [Parameter(Mandatory,ParameterSetName='Analyze')][string]$AnalyzeExisting,
     [string]$Baseline,
-    [string]$VtuneExecutable='D:\VTune\vtune\2026.6\bin64\vtune.exe',
+    [string]$VtuneExecutable='',
     [ValidateRange(60,3600)][int]$VtuneReportTimeoutSeconds=900,
     [Parameter(ParameterSetName='Capture')][ValidateRange(60,43200)][int]$TimeoutSeconds=900,
     [Parameter(ParameterSetName='Capture')][ValidateRange(0,43200)][int]$AttachTimeoutSeconds=0,
@@ -23,6 +23,11 @@ function Stop-CaptureProcess([Diagnostics.Process]$Process){
 
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $analysisOnly=$PSCmdlet.ParameterSetName -eq 'Analyze'
+if(!$analysisOnly -and !$VtuneExecutable){
+    $vtuneCommand=Get-Command vtune.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if(!$vtuneCommand){throw 'Pass -VtuneExecutable or add vtune.exe to PATH.'}
+    $VtuneExecutable=$vtuneCommand.Source
+}
 $python=(Get-Command python.exe -CommandType Application -ErrorAction Stop | Where-Object {$_.Source -notmatch '\\WindowsApps\\'} | Select-Object -First 1).Source
 if(!$python){throw 'A real Python installation was not found; WindowsApps aliases are not used for analysis.'}
 $jfrExe=(Get-Command jfr.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source

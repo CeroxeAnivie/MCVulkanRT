@@ -147,7 +147,7 @@ final class LightingFrameCopy implements AutoCloseable {
                     glTextureStorageMem2DEXT(textures[i],1,wide?GL_RGBA32F:floating?GL_RGBA16F:GL_RGBA8,frame.width(),frame.height(),memory[i],0);
                     if(plane.signal()==NativeLightingPlan.Signal.DIRECT_GAIN && gain==0) gain=textures[i];
                     else if(plane.signal()==NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR && specular==0) specular=textures[i];
-                    else if(plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA && penumbra==0) penumbra=textures[i];
+                    else if((plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA||plane.signal()==NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS) && penumbra==0) penumbra=textures[i];
                     else if(dielectricPlane && dielectric==0) dielectric=textures[i];
                     else if(refinementPlane && refinement==0) refinement=textures[i];
                     else if(indirectPlane && indirect==0) indirect=textures[i];

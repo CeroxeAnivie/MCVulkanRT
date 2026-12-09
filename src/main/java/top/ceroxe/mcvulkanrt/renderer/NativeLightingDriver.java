@@ -280,7 +280,7 @@ final class NativeLightingDriver implements AutoCloseable {
             if(!startupComplete)startupStage(StartupStage.SUBMIT);
             while(true){
                 long submitBegin=slowFrames==null?0:slowFrames.beginSubmit();
-                var attempt=offer==null?renderer.trySubmit(actual):lighting.trySubmitLighting(actual,lease->{
+                var attempt=offer==null?renderer.trySubmit(actual):lighting.trySubmitLighting(actual,NativeLightingControl.ConsumerScheduling.ORDERED,lease->{
                     try {
                         var frame=lease.frame();
                         if(frame.sequence()!=actual.sequence()||frame.sceneRevision()!=actual.minimumSceneRevision()

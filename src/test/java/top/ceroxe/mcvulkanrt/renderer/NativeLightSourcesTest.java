@@ -15,8 +15,15 @@ class NativeLightSourcesTest {
         var torch=translator.blocks(packed(index)).getFirst();
         assertEquals(SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1,torch.visibility());
         assertEquals(.5f,torch.halfX());
+        assertEquals(1f/16f,torch.emitterRadius());
+        var point=torch.withEmitterRadius(0);
+        assertEquals(torch.visibilityRadius(),point.visibilityRadius());
+        assertEquals(torch.intensity(),point.intensity());
+        assertEquals(torch.attenuation(),point.attenuation());
+        assertThrows(IllegalArgumentException.class,()->torch.withEmitterRadius(.5f));
         assertTrue(torch.visibilityRadius()>0 && torch.visibilityRadius()+.005f<.5f);
         index.set(0,0,0,14,0xffc780);var cube=translator.blocks(packed(index)).getFirst();
+        assertEquals(-1f,cube.emitterRadius());
         assertEquals(torch.withVisibility(SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1),cube);
         index.set(0,0,0,14,colors[0]);assertEquals(torch,translator.blocks(packed(index)).getFirst());
     }

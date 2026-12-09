@@ -107,6 +107,20 @@ public final class PrecompiledDisplayShaders {
         return MemoryUtil.memAlloc(bytes.length).put(bytes).flip();
     }
 
+    public static com.mojang.blaze3d.vulkan.glsl.IntermediaryShaderModule vulkanModule(Identifier id, ShaderType type, ShaderDefines defines) {
+        var binary = loadVulkan(id,type,defines);
+        try {
+            // Blaze3D retains and patches this exact buffer; ownership ends at module.close().
+            return com.mojang.blaze3d.vulkan.glsl.IntermediaryShaderModule.createFromSpirv(id.toDebugFileName(),binary);
+        } catch (com.mojang.blaze3d.vulkan.glsl.ShaderCompileException e) {
+            MemoryUtil.memFree(binary);
+            throw new IllegalStateException("Invalid packaged Vulkan shader " + id,e);
+        } catch (RuntimeException | Error e) {
+            MemoryUtil.memFree(binary);
+            throw e;
+        }
+    }
+
     public static byte[] compute(String name) {
         return read(DisplayShaderLayout.resource("gl", name, "comp", java.util.Map.of(), java.util.Set.of()));
     }

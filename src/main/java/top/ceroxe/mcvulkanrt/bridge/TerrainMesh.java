@@ -24,7 +24,6 @@ public final class TerrainMesh {
     private final int[] packedLight;
     private TerrainAtlasCoordinates opaqueAtlasUv;
     private int[] opaqueColors;
-    private boolean cutoutHasAlpha;
     private final int[] indices;
     private final int vertexStride;
     private final long uniformPackedLight;
@@ -121,10 +120,9 @@ public final class TerrainMesh {
     }
     public boolean hasOpaqueAppearance(){return opaqueAtlasUv!=null;}
     public float opaqueAtlasUv(int vertex,int axis){return opaqueAtlasUv.get(vertex*2+axis);}
-    public boolean hasOpaqueColors(){return cutout?cutoutHasAlpha:opaqueColors!=null;}
+    public boolean hasOpaqueColors(){return opaqueColors!=null;}
     public int opaqueColor(int vertex){
-        int color=opaqueColors==null?-1:opaqueColors[vertex];
-        return cutout?color|0x00ffffff:color;
+        return opaqueColors==null?-1:opaqueColors[vertex];
     }
     public FloatBuffer shadowPositions(){return FloatBuffer.wrap(sharedPositions).asReadOnlyBuffer();}
     private int opaqueLight(int vertex){return packedLight==null?(int)uniformPackedLight:packedLight[vertex];}
@@ -202,12 +200,7 @@ public final class TerrainMesh {
         if(uniformLight==null)for(int vertex=0;vertex<vertexCount;vertex++){
             light[vertex*2]=shadowLight(vertex,0);light[vertex*2+1]=shadowLight(vertex,1);
         }
-        int[] colors=opaqueColors;
-        if(cutout){
-            colors=cutoutHasAlpha?new int[vertexCount]:null;
-            if(colors!=null)for(int i=0;i<colors.length;i++)colors[i]=opaqueColor(i);
-        }
-        return frames.adoptMeshViews(residentId,sharedPositions,uv,light,colors==null?new int[0]:colors,
+        return frames.adoptMeshViews(residentId,sharedPositions,uv,light,opaqueColors==null?new int[0]:opaqueColors,
                 exportedIndices,materials);
     }
 
@@ -239,7 +232,6 @@ public final class TerrainMesh {
         int[] opaqueColors=null;
         byte[] vertices=opaqueUv==null?new byte[Math.multiplyExact(count,stride)]:null;
         float[] positions=opaqueUv!=null?new float[Math.multiplyExact(count,3)]:null;
-        boolean alpha=false;
         int firstLight=positions!=null&&count>0?source.getInt(sourcePosition+24):0;
         int[] light=null;
         if(opaqueUv!=null){
@@ -253,8 +245,7 @@ public final class TerrainMesh {
                 }
                 if(light!=null)light[vertex]=packed;
                 int color=source.getInt(offset-4);
-                if(cutoutChannels)alpha|=(color>>>24)!=255;
-                else color|=0xff000000;
+                if(!cutoutChannels)color|=0xff000000;
                 if(opaqueColors==null&&color!=0xffffffff){
                     opaqueColors=new int[count];
                     Arrays.fill(opaqueColors,0,vertex,0xffffffff);
@@ -293,7 +284,6 @@ public final class TerrainMesh {
                 :new TerrainMesh(vertices,indices,count,layer,normals,stride);
         captured.opaqueAtlasUv=opaqueUv;
         captured.opaqueColors=opaqueColors;
-        captured.cutoutHasAlpha=alpha;
         captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
         captured.faceRanges = ranges;

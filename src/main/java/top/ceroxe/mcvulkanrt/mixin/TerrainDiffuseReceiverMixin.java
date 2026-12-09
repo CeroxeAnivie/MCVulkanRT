@@ -16,6 +16,7 @@ import org.joml.Vector4fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import top.ceroxe.mcvulkanrt.bridge.TerrainDiffuseReceiver;
+import top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere;
 
 @Mixin(ChunkSectionsToRender.class)
 abstract class TerrainDiffuseReceiverMixin {
@@ -24,7 +25,7 @@ abstract class TerrainDiffuseReceiverMixin {
             GpuTextureView depth, OptionalDouble clearDepth, Operation<RenderPass> draw, @Local(argsOnly=true) ChunkSectionLayerGroup group) {
         if (group == ChunkSectionLayerGroup.OPAQUE) {
             TerrainDiffuseReceiver.prepareDetail(encoder);
-            if (TerrainDiffuseReceiver.needsMineralReceiver() || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.writesDiffuseReceiver())
+            if (TerrainDiffuseReceiver.needsMineralReceiver() || WorldAtmosphere.wantsTerrainAlbedo() || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.writesDiffuseReceiver())
                 return TerrainDiffuseReceiver.beginOpaque(encoder, label, color, clear, depth, clearDepth);
         }
         return draw.call(encoder, label, color, clear, depth, clearDepth);

@@ -29,23 +29,11 @@ function Resolve-FullPath([string]$PathValue, [string]$BaseDir) {
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
-$defaultOutputBase = if (Test-Path -LiteralPath 'D:\2' -PathType Container) {
-    'D:\2\mcvulkanrt-trailer'
-} else {
-    Join-Path $repo 'build/trailer-studio'
-}
+$defaultOutputBase = Join-Path $repo 'build/trailer-studio'
 $output = if ($OutputDirectory) {
     Resolve-FullPath $OutputDirectory $repo
 } else {
     Join-Path $defaultOutputBase ($Mode + '-' + $stamp)
-}
-
-# Enforce 5 GB storage guard when writing under D:\2
-if ($output.StartsWith('D:\2', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath 'D:\2' -PathType Container)) {
-    $usedBytes = (Get-ChildItem -LiteralPath 'D:\2' -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-    if ($usedBytes -ge 4.5GB) {
-        throw ("D:\2 is already using {0:N2} GB (approaching 5 GB limit). Clean older recordings before continuing." -f ($usedBytes / 1GB))
-    }
 }
 
 $descriptor = Join-Path $output 'launch.json'

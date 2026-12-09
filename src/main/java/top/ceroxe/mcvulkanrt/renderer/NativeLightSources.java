@@ -12,6 +12,8 @@ final class NativeLightSources {
     // Leave 1/64 of a block between the self-shadow guard and the nearest adjacent
     // face, so the ray-end bias cannot cut off that face even on a face-normal ray.
     private static final float TORCH_VISIBILITY_RADIUS=.5f-1f/64f;
+    // The stock torch's emitting cap is two model texels across (x/z = 7..9).
+    private static final float TORCH_EMITTER_RADIUS=1f/16f;
     private ResourceData previousBlocks,previousDynamic;
     private List<SparseLightSource> blocks=List.of(),dynamic=List.of();
     private record Section(int x,int y,int z) { }
@@ -55,7 +57,8 @@ final class NativeLightSources {
                     var visibility=torch?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1;
                     if(old!=null&&old.visibility()==visibility&&old.range()==level&&old.red()==red&&old.green()==green&&old.blue()==blue)sources[i]=old;
                     else sources[i]=source(old==null?nextBlockId++:old.id(),sx*16+(value&15)+.5,
-                            sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false,visibility,torch?TORCH_VISIBILITY_RADIUS:-1);
+                            sy*16+((value>>>4)&15)+.5,sz*16+((value>>>8)&15)+.5,.5f,level,red,green,blue,false,visibility,
+                            torch?TORCH_VISIBILITY_RADIUS:-1,torch?TORCH_EMITTER_RADIUS:-1);
                     byVertex.put(vertex,sources[i]);
                 }
                 var emitted=patches(packed,rgb,sources);
@@ -118,7 +121,7 @@ final class NativeLightSources {
             while(w<4&&(cell&15)+w<16&&same(slots[cell+w],i,packed,rgb))w++;
             depth:while(d<4&&(cell>>>8)+d<16){for(int x=0;x<w;x++)if(!same(slots[cell+256*d+x],i,packed,rgb))break depth; d++;}
             for(int z=0;z<d;z++)Arrays.fill(slots,cell+256*z,cell+256*z+w,0);
-            var q=sources[i];out.add(w==1&&d==1?q:new SparseLightSource(q.id(),q.shape(),q.x()+(w-1)*.5,q.y(),q.z()+(d-1)*.5,w*.5f,.5f,d*.5f,0,-1,0,q.red(),q.green(),q.blue(),q.intensity(),q.range(),1,1,-1,q.composition(),q.group(),true,q.layer(),q.attenuation(),q.visibility(),q.visibilityRadius()));
+            var q=sources[i];out.add(w==1&&d==1?q:new SparseLightSource(q.id(),q.shape(),q.x()+(w-1)*.5,q.y(),q.z()+(d-1)*.5,w*.5f,.5f,d*.5f,0,-1,0,q.red(),q.green(),q.blue(),q.intensity(),q.range(),1,1,-1,q.composition(),q.group(),true,q.layer(),q.attenuation(),q.visibility(),q.visibilityRadius(),q.emitterRadius()));
         }
         return out.toArray(SparseLightSource[]::new);
     }
@@ -141,13 +144,13 @@ final class NativeLightSources {
     private static ByteBuffer bytes(ResourceData data){return data.bytes().order(ByteOrder.LITTLE_ENDIAN);}
     void reset(){previousBlocks=previousDynamic=null;blocks=dynamic=List.of();blockSections.clear();blockSectionScratch.clear();nextBlockId=0;}
     static SparseLightSource source(long id,double x,double y,double z,float radius,float level,float r,float g,float b,boolean dynamic){
-        return source(id,x,y,z,radius,level,r,g,b,dynamic,dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,-1);
+        return source(id,x,y,z,radius,level,r,g,b,dynamic,dynamic?SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1:SparseLightSource.Visibility.CENTER_BOX_SUPPORT_V1,-1,-1);
     }
-    private static SparseLightSource source(long id,double x,double y,double z,float radius,float level,float r,float g,float b,boolean dynamic,SparseLightSource.Visibility visibility,float visibilityRadius){
+    private static SparseLightSource source(long id,double x,double y,double z,float radius,float level,float r,float g,float b,boolean dynamic,SparseLightSource.Visibility visibility,float visibilityRadius,float emitterRadius){
         return new SparseLightSource(id,SparseLightSource.Shape.BOX,x,y,z,radius,radius,radius,0,-1,0,
                 r,g,b,level/15f,level,1,1,-1,SparseLightSource.Composition.VISIBLE_GROUP_CHANNEL_MAX,0,true,
                 dynamic?SparseLightSource.Layer.DYNAMIC:SparseLightSource.Layer.STATIC,
                 SparseLightSource.Attenuation.MANHATTAN_LINEAR,
-                visibility,visibilityRadius);
+                visibility,visibilityRadius,emitterRadius);
     }
 }

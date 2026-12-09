@@ -57,7 +57,7 @@ class MeshConverterLightmapTest {
         var first = MeshConverter.convert(cutout, atlas);
         assertEquals(bytes,cutout.vertices());
         assertEquals(MemorySegment.ofBuffer(first.positions()),MemorySegment.ofBuffer(cutout.shadowPositions()));
-        assertEquals(0x80ffffff,first.vertexColorsRgba8().get(0));
+        assertEquals(0x80123456,first.vertexColorsRgba8().get(0));
         assertTrue(MeshConverter.sameShadowAssetInputs(first, cutout, atlas));
         assertNotEquals(first.triangleMaterialIds().get(0), first.triangleMaterialIds().get(2));
         bytes.putFloat(0, .375f);
@@ -65,7 +65,7 @@ class MeshConverterLightmapTest {
         var second = MeshConverter.convert(translucent, atlas);
         assertTrue(MeshConverter.sameShadowAssetInputs(second, translucent, atlas));
         assertNotEquals(first.positions(), second.positions());
-        assertNotEquals(first.vertexColorsRgba8(), second.vertexColorsRgba8());
+        assertEquals(first.vertexColorsRgba8(), second.vertexColorsRgba8());
         assertEquals(MemorySegment.ofBuffer(first.lightmapCoordinates()), MemorySegment.ofBuffer(second.lightmapCoordinates()));
         assertEquals(MemorySegment.ofBuffer(first.triangleIndices()), MemorySegment.ofBuffer(second.triangleIndices()));
 
@@ -74,6 +74,22 @@ class MeshConverterLightmapTest {
         assertTrue(MeshConverter.sameShadowAssetInputs(replacement, changed, atlas));
         assertEquals(37 / 240f, first.lightmapCoordinates().get(0));
         assertEquals(1f, first.lightmapCoordinates().get(1));
+    }
+
+    @Test void opaqueAlphaDoesNotEraseCutoutTintOrReuseAStaleMesh() throws Exception {
+        var atlas=atlas();var bytes=faces(1,0x00f00040);
+        for(int i=0;i<4;i++)bytes.putInt(i*28+12,-1);
+        var untinted=capture(bytes,ChunkSectionLayer.CUTOUT);
+        var white=MeshConverter.convert(untinted,atlas);
+        assertFalse(white.vertexColorsRgba8().hasRemaining());
+        int tint=0xff358a52;bytes.putInt(12,tint);
+        var tinted=capture(bytes,ChunkSectionLayer.CUTOUT);var asset=MeshConverter.convert(tinted,atlas);
+        assertEquals(tint,asset.vertexColorsRgba8().get(0));
+        assertFalse(MeshConverter.sameShadowInputs(untinted,tinted));
+        assertFalse(MeshConverter.sameShadowAssetInputs(white,tinted,atlas));
+        var general=MeshConverter.decode(1,bytes,4,6,tinted::index,1,atlas.mapping(tinted),false);
+        assertEquals(asset.vertexColorsRgba8(),general.vertexColorsRgba8());
+        assertTrue(MeshConverter.sameShadowAssetInputs(asset,tinted,atlas));
     }
 
     @Test void oneDifferentCornerKeepsItsOwnBlockOrSkyLight() throws Exception {

@@ -352,7 +352,10 @@ final class DielectricProbe {
 
     void image(String stage, GpuTexture source) {
         if (stageOutput == null) return;
-        capture(stage, () -> {
+        capture(stage, () -> writeImage(stageOutput, stage, source));
+    }
+
+    static void writeImage(Path stageOutput, String stage, GpuTexture source) {
             if (!(source instanceof GlTexture texture)) throw new IllegalStateException("stage capture requires OpenGL");
             int width = source.getWidth(0), height = source.getHeight(0);
             var pixels = MemoryUtil.memAllocInt(Math.multiplyExact(width, height));
@@ -374,14 +377,15 @@ final class DielectricProbe {
             } finally {
                 MemoryUtil.memFree(pixels);
             }
-        });
     }
 
     // Debug-only exact values; PNG clips HDR gains and cannot represent reverse depth.
     // Layout: little-endian width, height, component count, then float32 GL rows.
     void lightingPlane(String stage, GpuTexture source, boolean depth) {
         if (stageOutput == null) return;
-        capture(stage, () -> {
+        capture(stage, () -> writePlane(stageOutput,stage,source,depth));
+    }
+    static void writePlane(Path stageOutput,String stage,GpuTexture source,boolean depth) {
             if (!(source instanceof GlTexture texture)) throw new IllegalStateException("stage capture requires OpenGL");
             int width = source.getWidth(0), height = source.getHeight(0), channels = depth ? 1 : 4;
             int bytes = Math.multiplyExact(Math.multiplyExact(width, height), channels * Float.BYTES);
@@ -405,7 +409,6 @@ final class DielectricProbe {
             } finally {
                 MemoryUtil.memFree(raw);
             }
-        });
     }
 
     private void framebuffer(String stage, String layer, RenderTarget target, GpuTextureView coverage) {

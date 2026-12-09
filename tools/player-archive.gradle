@@ -1,0 +1,36 @@
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+
+// Check the delivered archive, including Loom's nested dependencies. Stream the
+// entries: the renderer contains a large runtime ZIP inside its own JAR.
+def playerJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+def verifyPlayerArchive = tasks.register('verifyPlayerArchive') {
+    group = 'verification'
+    inputs.file(playerJar)
+    doLast {
+        Closure inspect
+        inspect = { String path, InputStream contents ->
+            String name = path.toLowerCase(Locale.ROOT)
+            if (name ==~ /.*\.(exe|bat|cmd|ps1|pdb|jfr|hlsl|hlsli|glsl|fsh|vsh|comp|vert|frag|slang)/ ||
+                    name.startsWith('fixtures/') || name.contains('/shaderdynamic/source/') ||
+                    name.endsWith('/d3d12sdklayers.dll') || name.contains('/shaderdynamic/tools/')) {
+                throw new GradleException("Development file in player archive: ${path}")
+            }
+            if (name.endsWith('.zip') || name.endsWith('.jar')) {
+                // Closing a nested ZIP must not close its parent's cursor.
+                def nested = new ZipInputStream(new FilterInputStream(contents) { void close() {} })
+                nested.withCloseable { zip ->
+                    for (def entry = zip.nextEntry; entry != null; entry = zip.nextEntry) {
+                        if (!entry.directory) inspect("${path}!/${entry.name}".toString(), zip)
+                    }
+                }
+            }
+        }
+        new ZipFile(playerJar.get().asFile).withCloseable { jar ->
+            jar.entries().each { entry ->
+                if (!entry.directory) jar.getInputStream(entry).withCloseable { inspect(entry.name, it) }
+            }
+        }
+    }
+}
+tasks.named('check') { dependsOn verifyPlayerArchive }

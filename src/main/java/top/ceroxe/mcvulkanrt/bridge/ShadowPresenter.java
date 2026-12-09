@@ -157,7 +157,7 @@ public final class ShadowPresenter implements AutoCloseable {
         boolean hasIndirect=false,hasReceiverDistance=false;
         for(var plane:frame.planes()){
             hasSpecular|=plane.signal()==NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR;
-            hasPenumbra|=plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA;
+            hasPenumbra|=plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA||plane.signal()==NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS;
             hasDielectric|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_RADIANCE;
             hasRefinement|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT;
             hasIndirect|=plane.signal()==NativeLightingPlan.Signal.INDIRECT_DIFFUSE;
@@ -273,6 +273,9 @@ public final class ShadowPresenter implements AutoCloseable {
         LiquidMedia.camera(currentCamera);
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         boolean useIndirect=indirectValid&&currentCamera.width==target.width&&currentCamera.height==target.height;
+        WorldFrameCapture.signal("01a-direct-gain",mask);
+        if(penumbraValid)WorldFrameCapture.signal("01b-contour",penumbra);
+        if(useIndirect)WorldFrameCapture.signal("01c-normal-distance",receiverDistance);
         if(useIndirect&&TerrainDiffuseReceiver.current()==null)
             throw new IllegalStateException("Optical irradiance frame lacks a full-resolution raster receiver");
         var probe=DielectricProbe.ENABLED?LiquidMedia.activeProbe(currentCamera):null;
@@ -311,7 +314,10 @@ public final class ShadowPresenter implements AutoCloseable {
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
         var cameraUniform = opticalReconstruction.cameraUniform(encoder, currentCamera);
-        if(useIndirect)opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView);
+        if(useIndirect){
+            opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView);
+            WorldFrameCapture.signal("01d-receiver-plane",opticalReconstruction.planes().texture());
+        }
         if(barrier){
             // The full-screen triangle reads NativeSampler ONLY at the pixel it writes.
             // ARB_texture_barrier permits exactly one same-texel read/write per invocation.
@@ -328,6 +334,7 @@ public final class ShadowPresenter implements AutoCloseable {
         if(stageImages){
             probe.image("lighting-raw-gain",mask);
             probe.lightingPlane("lighting-raw-gain",mask,false);
+            if(penumbraValid)probe.lightingPlane("lighting-directional-edges",penumbra,false);
             probe.lightingPlane("lighting-raster-depth",target.getDepthTexture(),true);
             if(useIndirect){
                 probe.image("lighting-raw-indirect",indirect);
@@ -390,7 +397,7 @@ public final class ShadowPresenter implements AutoCloseable {
             pass.draw(3, 1, 0, 0);
         }
     }
-    private static boolean canCompositeInPlace(GpuTexture color){
+    static boolean canCompositeInPlace(GpuTexture color){
         if(!(color instanceof GlTexture)||Boolean.getBoolean("mcvulkanrt.forceNativeColorCopy"))return false;
         var caps=org.lwjgl.opengl.GL.getCapabilities();return caps.OpenGL45||caps.GL_ARB_texture_barrier;
     }

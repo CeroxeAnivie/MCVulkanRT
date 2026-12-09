@@ -201,7 +201,8 @@ class NativeLightingDriverLifecycleTest {
                 var lease=new Lease();
                 lease.frame=new LightingFrameLease.Frame(1,actual.sequence(),actual.minimumSceneRevision(),0,
                         16,16,1,1,2,0,actual.clock(),List.of());
-                @SuppressWarnings("unchecked") var output=(Consumer<LightingFrameLease>)args[1];
+                assertSame(NativeLightingControl.ConsumerScheduling.ORDERED,args[1]);
+                @SuppressWarnings("unchecked") var output=(Consumer<LightingFrameLease>)args[2];
                 output.accept(lease);
                 assertTrue(finishSubmit.await(10,TimeUnit.SECONDS));
                 if(failure!=null)throw failure;

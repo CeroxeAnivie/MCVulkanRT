@@ -38,8 +38,4 @@ public abstract class SpriteImageAccess implements top.ceroxe.mcvulkanrt.bridge.
     public void mcvulkanrt$animation(SpriteAnimation animation) { mcvulkanrt$animation=animation; }
     public SpriteAnimation mcvulkanrt$animation() { return mcvulkanrt$animation; }
     public long mcvulkanrt$revision() { return mcvulkanrt$animation==null ? 0 : mcvulkanrt$animation.revision(); }
-    public byte[] mcvulkanrt$rgba(int width,int height) {
-        return mcvulkanrt$animation==null ? top.ceroxe.mcvulkanrt.bridge.AtlasReader.rgba(originalImage,width,height)
-                : mcvulkanrt$animation.rgba(originalImage,width,height);
-    }
 }

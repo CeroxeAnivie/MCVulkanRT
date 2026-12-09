@@ -18,7 +18,7 @@ final class RetainedTerrainScene {
         AtlasReader materialAtlas;long materialEpoch;
         TerrainMesh wakeSource;long wakeCharge;
         SlotTransfer transfer;
-        boolean hidden;
+        boolean hidden,fullOpaqueCoverage;
         MeshConverter.Residency.Lease geometry;long seen;BlockLightIndex.SectionRange bounds;boolean recyclable,emissive;
         Node(long id,TerrainFrame.Location location){this.id=id;place(location);}
         void place(TerrainFrame.Location location){
@@ -244,9 +244,13 @@ final class RetainedTerrainScene {
                 bounds.change(nextBounds,1);
             }
         }
-        if(fresh||moved||waking||node.visibility!=section.visibility()){
+        boolean fullOpaqueCoverage=source.layer==net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID
+                && !source.hasEmissiveVertices();
+        if(fresh||moved||waking||node.visibility!=section.visibility()||node.fullOpaqueCoverage!=fullOpaqueCoverage){
+            node.fullOpaqueCoverage=fullOpaqueCoverage;
             node.visibility=section.visibility();
             int roles=SHADOW|DOUBLE_SIDED_SHADOW;
+            if(fullOpaqueCoverage)roles|=NativeLightingPublication.Instance.FULL_OPAQUE_COVERAGE;
             if(!source.layer.translucent()) {
                 roles|=RECEIVER|BOUNCE;
                 // The gain is composed onto the raster receiver. A backface that

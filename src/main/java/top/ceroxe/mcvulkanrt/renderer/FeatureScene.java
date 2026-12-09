@@ -110,6 +110,7 @@ final class FeatureScene {
             if(!OffscreenTerrain.mayCast(box[0],box[1],box[2],box[3],box[4],box[5])){culled++;continue;}
             var key=part.material().texture();
             if(atlas!=null&&atlas.contains(key)){
+                if(atlas.feature(part.vertices(),part.material()).empty())continue;
                 atlasParts.add(part);select(part,transform);continue;
             }
             var image=images.get(key);
@@ -275,7 +276,7 @@ final class FeatureScene {
         if(image==null||!image.ready)throw new IllegalStateException("Incomplete caster image");
         if(material.image==image)return false;
         var builder=source.surface().apply(MaterialAsset.builder(material.id)).doubleSided(source.doubleSided())
-                .roughness(SurfaceRoughness.fallback(source.texture()));
+                .roughness(SurfaceRoughness.fallback(source.texture())).metallic(SurfaceRoughness.metallic(source.texture()));
         if(image.rgba!=null){
             var pixels=source.surface().mode()==MaterialAsset.BlendMode.OPAQUE?PipelineSurface.opaquePixels(image.rgba):image.rgba;
             transaction.upsert(TextureAsset.builder(material.id,image.width,image.height).pixelsRgba8(pixels)

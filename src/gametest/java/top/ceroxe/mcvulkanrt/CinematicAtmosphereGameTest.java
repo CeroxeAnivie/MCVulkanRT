@@ -19,13 +19,17 @@ final class CinematicAtmosphereGameTest {
         try {
             ctx.runOnClient(c -> {
                 c.options.pauseOnLostFocus=false; c.options.enableVsync().set(false);
-                c.options.framerateLimit().set(Options.UNLIMITED_FRAMERATE_CUTOFF);
+                c.options.framerateLimit().set(Integer.getInteger("mcvulkanrt.captureFpsLimit",Options.UNLIMITED_FRAMERATE_CUTOFF));
                 c.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
                 c.options.setCameraType(CameraType.FIRST_PERSON); c.options.cloudStatus().set(CloudStatus.FANCY);
                 c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",8));
                 c.createWorldOpenFlows().openWorld("atmosphere-fixture", () -> { throw new AssertionError("1122 open cancelled"); });
             });
             ctx.waitFor(c -> c.player!=null && c.level!=null && c.gui.screen()==null,2400);
+            if (Boolean.getBoolean("mcvulkanrt.captureWorldStages")) {
+                WorldStageSweep.run(ctx);
+                return;
+            }
             command(ctx,"gamemode spectator @a","gamerule minecraft:advance_time false","weather clear","time set 11900","tp @a -633 84 236 90 -12");
             if(!ctx.computeOnClient(c -> c.gui.hud.isHidden())) ctx.getInput().pressKey(o -> o.keyToggleGui);
             ctx.waitFor(c -> { if(RenderStatus.current().mode()==RenderStatus.Mode.FALLBACK) throw new AssertionError(RenderStatus.current());

@@ -3,10 +3,15 @@ package top.ceroxe.mcvulkanrt.renderer;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Random;
+import com.mojang.blaze3d.shaders.ShaderType;
+import net.minecraft.client.renderer.ShaderDefines;
+import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.*;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.*;
 import top.ceroxe.mcvulkanrt.bridge.ShadowPresenter;
+import top.ceroxe.mcvulkanrt.shaders.DisplayShaderLayout;
+import top.ceroxe.mcvulkanrt.shaders.PrecompiledDisplayShaders;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.opengl.GL33.*;
 
@@ -23,13 +28,60 @@ class NativeCompositeBarrierGpuTest {
     private static void parameters(){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
     private static void bind(int unit,int texture){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,texture);}
     private static byte[] read(int w,int h){var bytes=ByteBuffer.allocateDirect(w*h*4);glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,bytes);byte[] result=new byte[bytes.remaining()];bytes.get(result);return result;}
-    @Test void samePixelBarrierMatchesCopiedNativeColorForEveryPixel()throws Exception{
+    private static long openContext(){
         assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
         GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR,4);GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR,5);GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
         long window=GLFW.glfwCreateWindow(128,96,"MCVulkanRT composite test",0,0);assertNotEquals(0,window);
+        GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();return window;
+    }
+
+    @Test void packagedPrintPreservesEveryRgbaByteComparedToSeparateSceneColor(){
+        long window=openContext();
+        try {
+            int program=glCreateProgram();
+            for(var stage:ShaderType.values()){
+                var path=stage==ShaderType.VERTEX?"core/screenquad":"core/print_resolve";
+                var id=Identifier.fromNamespaceAndPath("mcvulkanrt",path);
+                glAttachShader(program,PrecompiledDisplayShaders.loadOpenGl(id,stage,ShaderDefines.EMPTY).getShaderId());
+            }
+            glLinkProgram(program);
+            assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
+            glUseProgram(program);glBindVertexArray(glGenVertexArrays());
+            glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
+            int ubo=glGenBuffers();glBindBuffer(GL_UNIFORM_BUFFER,ubo);
+            glBindBufferBase(GL_UNIFORM_BUFFER,DisplayShaderLayout.BLOCKS.indexOf("AtmosphereFrame"),ubo);
+            int w=71,h=39;glViewport(0,0,w,h);
+            Random rng=new Random(73201);byte[] original=new byte[w*h*4],bloom=new byte[9*5*4];
+            rng.nextBytes(original);rng.nextBytes(bloom);
+            var pixels=ByteBuffer.allocateDirect(original.length).put(original).flip();
+            int copied=texture(w,h,pixels),target=texture(w,h,pixels),lens=texture(9,5,ByteBuffer.allocateDirect(bloom.length).put(bloom).flip());
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            bind(DisplayShaderLayout.samplerSlot("InSampler"),lens);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+            assertEquals(GL_FRAMEBUFFER_COMPLETE,glCheckFramebufferStatus(GL_FRAMEBUFFER));
+            for(float daylight:new float[]{0f,.5f,1f}){
+                float[] atmosphere=new float[48];atmosphere[45]=daylight; // Finish.y in std140
+                glBufferData(GL_UNIFORM_BUFFER,atmosphere,GL_STATIC_DRAW);
+                bind(DisplayShaderLayout.samplerSlot("SceneSampler"),copied);glDrawArrays(GL_TRIANGLES,0,3);
+                byte[] expected=read(w,h);
+                bind(DisplayShaderLayout.samplerSlot("SceneSampler"),target);
+                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+                ShadowPresenter.nativeColorBarrier();glDrawArrays(GL_TRIANGLES,0,3);
+                byte[] actual=read(w,h);assertArrayEquals(expected,actual,"daylight="+daylight);
+                int changed=0;
+                for(int i=0;i<actual.length;i+=4){
+                    assertEquals(original[i+3],actual[i+3]);if(original[i]!=actual[i])changed++;
+                }
+                assertTrue(changed>w*h/2);assertEquals(GL_NO_ERROR,glGetError());
+            }
+        } finally {GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();}
+    }
+
+    @Test void samePixelBarrierMatchesCopiedNativeColorForEveryPixel()throws Exception{
+        long window=openContext();
         int program=0,vertex=0,fragment=0,vao=0,fbo=0;
         try {
-            GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();assertTrue(GL.getCapabilities().OpenGL45||GL.getCapabilities().GL_ARB_texture_barrier);
+            assertTrue(GL.getCapabilities().OpenGL45||GL.getCapabilities().GL_ARB_texture_barrier);
             vertex=shader(GL_VERTEX_SHADER,"#version 330\nout vec2 texCoord; void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);texCoord=p;gl_Position=vec4(p*2.0-1.0,0,1);}");
             String source;try(var in=getClass().getClassLoader().getResourceAsStream("assets/mcvulkanrt/shaders/core/terrain_shadow.fsh")){assertNotNull(in);source=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
             fragment=shader(GL_FRAGMENT_SHADER,WorldShaderFixture.expand(source));program=glCreateProgram();glAttachShader(program,vertex);glAttachShader(program,fragment);glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));

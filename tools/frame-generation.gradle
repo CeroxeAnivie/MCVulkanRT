@@ -4,6 +4,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.jar.Manifest
 
 def fgLibraries = ['sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlssg.dll']
 def fgRenderer = configurations.create('frameGenerationRenderer') {
@@ -45,10 +46,13 @@ def bridge = layout.buildDirectory.file('frame-generation/bridge/FrameDeliveryPr
 def buildBridge = tasks.register('buildFrameDeliveryBridge', Exec) {
     dependsOn(extractSdk)
     inputs.files('tools/FrameDeliveryProbe.cpp', 'tools/FrameDeliveryStreamline.hpp', 'tools/Build-FrameDelivery.ps1')
-    inputs.files(sdkRoot.map { new File(file(it), 'include') })
+    if (sdkRoot.present) inputs.dir(new File(sdkRoot.get(), 'include'))
     inputs.file(sdkFiles.map { it.file('sl.interposer.dll') })
     inputs.property('jdk', javaHome.map { it.absolutePath })
     outputs.file(bridge)
+    // Gradle validates Exec commandLine before doFirst; keep a valid base command
+    // configured, then replace it with the resolved SDK/JDK arguments at execution.
+    commandLine 'pwsh', '-NoProfile', '-File', file('tools/Build-FrameDelivery.ps1')
     doFirst {
         if (!sdkRoot.present) throw new GradleException('Set -PframeGenerationSdkRoot or MCVULKANRT_STREAMLINE_SDK_ROOT to the Streamline SDK root (see README).')
         commandLine 'pwsh', '-NoProfile', '-File', file('tools/Build-FrameDelivery.ps1'),
@@ -61,6 +65,19 @@ def nativeRoot = 'META-INF/native/windows-x86_64/'
 def runtimeZip = nativeRoot + 'rtxpt-runtime.zip'
 def runtimeHash = nativeRoot + 'rtxpt-runtime.sha256'
 def filesHash = nativeRoot + 'rtxpt-runtime.files.sha256'
+// This is a player distribution, not a copy of the renderer SDK. Unknown files
+// are not promoted to the mod merely because a new SDK ships them.
+def playerFiles = (fgLibraries.collect { 'bin/' + it } + [
+        'bin/rtrenderer_rtxpt.dll', 'bin/NRD.dll', 'bin/omm-lib.dll', 'bin/nvngx_dlss.dll',
+        'bin/nvngx_dlssd.dll', 'bin/sl.dlss.dll', 'bin/sl.dlss_d.dll', 'bin/D3D12/D3D12Core.dll',
+        'bin/PrecompiledShaders/index.tsv', 'bin/PrecompiledShaders/globals.txt',
+        'Assets/loading_splash.png', 'Assets/ArtLicenses.txt', 'Assets/Fonts/DroidSans/DroidSans-Mono.ttf',
+        'Assets/Fonts/DroidSans/Apache License.txt', 'Assets/StandaloneTextures/RGBANoiseMedium.png',
+        'Assets/StandaloneTextures/q2rtx_env/clouds.dds', 'Assets/StandaloneTextures/q2rtx_env/inscatter_earth.dds',
+        'Assets/StandaloneTextures/q2rtx_env/irradiance_earth.dds', 'Assets/StandaloneTextures/q2rtx_env/transmittance_earth.dds']).toSet()
+def playerEntry = { String name -> playerFiles.contains(name) || name == 'Assets/EnvironmentMaps/' ||
+        name ==~ /bin\/(AdapterShaders|ShaderPrecompiled)\/[A-Za-z0-9_.\/-]+\.bin/ ||
+        name ==~ /bin\/PrecompiledShaders\/blobs\/[0-9a-f]{64}\.bin/ }
 def patchedJar = layout.buildDirectory.file("frame-generation/renderer-rtxpt-${rendererVersion}.jar")
 def bundle = tasks.register('bundleFrameGeneration') {
     dependsOn(buildBridge)
@@ -71,7 +88,8 @@ def bundle = tasks.register('bundleFrameGeneration') {
     doLast {
         def license = new File(file(sdkRoot.get()), 'license.txt')
         def dll = bridge.get().asFile
-        def added = ['bin/FrameDeliveryProbe.dll': dll.bytes, 'licenses/MCVulkanRT-Streamline-LICENSE.txt': license.bytes]
+        def added = ['bin/FrameDeliveryProbe.dll': dll.bytes, 'licenses/MCVulkanRT-Streamline-LICENSE.txt': license.bytes,
+                     'bin/PrecompiledShaders/player-v1': '1\n'.getBytes('US-ASCII')]
         def archive = new File(temporaryDir, 'rtxpt-runtime.zip')
         def output = new File(temporaryDir, patchedJar.get().asFile.name)
         def sha256 = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
@@ -87,14 +105,22 @@ def bundle = tasks.register('bundleFrameGeneration') {
         }
         try {
             new ZipFile(fgRenderer.singleFile).withCloseable { original ->
+                def supportsPlayer = original.getInputStream(original.getEntry('META-INF/MANIFEST.MF')).withCloseable {
+                    new Manifest(it).mainAttributes.getValue('Rtr-Player-Shader-Layout') == '1'
+                }
+                if (!supportsPlayer) throw new GradleException('The resolved renderer-rtxpt lacks binary-only player runtime support. Rebuild the renderer before packaging.')
+                def retained = new LinkedHashSet<String>()
                 [runtimeZip, runtimeHash, filesHash].each {
                     if (original.getEntry(it) == null) throw new GradleException("Missing ${it} in RTXPT artifact")
                 }
                 def digest = MessageDigest.getInstance('SHA-256')
                 archive.withOutputStream { fileStream ->
                     new ZipOutputStream(new java.security.DigestOutputStream(fileStream, digest)).withCloseable { zip ->
+                        zip.setLevel(java.util.zip.Deflater.BEST_COMPRESSION)
                         new ZipInputStream(original.getInputStream(original.getEntry(runtimeZip))).withCloseable { source ->
                             for (def next = source.nextEntry; next != null; next = source.nextEntry) {
+                                if (!playerEntry(next.name)) continue
+                                if (!next.directory && !retained.add(next.name)) throw new GradleException("Duplicate runtime file: ${next.name}")
                                 def copied = entry(next.name)
                                 // RTXPT compares shader and source timestamps after extraction.
                                 if (next.lastModifiedTime != null) copied.setLastModifiedTime(next.lastModifiedTime)
@@ -106,9 +132,11 @@ def bundle = tasks.register('bundleFrameGeneration') {
                         added.each { name, bytes -> writeEntry(zip, name, bytes) }
                     }
                 }
+                if (!retained.containsAll(playerFiles)) throw new GradleException("Missing player runtime files: ${playerFiles - retained}")
                 def manifest = original.getInputStream(original.getEntry(filesHash)).withCloseable {
-                    it.getText('US-ASCII').stripTrailing() + '\n'
+                    it.readLines('US-ASCII').findAll { line -> line.size() > 66 && retained.remove(line.substring(66)) }.join('\n') + '\n'
                 }
+                if (!retained.empty) throw new GradleException("Missing upstream file hashes: ${retained}")
                 manifest += added.collect { name, bytes -> "${sha256(bytes)}  ${name}\n" }.join('')
                 def updatedHash = digest.digest().encodeHex().toString()
                 output.withOutputStream { fileStream ->

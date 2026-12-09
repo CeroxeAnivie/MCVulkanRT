@@ -23,6 +23,9 @@ param(
     [string]$DielectricStagePhases='',
     [ValidateSet('ocean','ocean-up','ocean-floor','ocean-top','ocean-far-top','pool-top','pool-top-open','pool-shadow-top','pool-flow','pool-up','pool-up-night','pool-up-angle','pool-up-critical','pool-up-critical-night','pool-up-open','pool-up-layered','pool-floor','pool-reload','pool-waterlogged','pool-side')][string]$WaterSweepRoute='ocean',
     [string]$WaterSweepSave,
+    [string]$CompositionSave,
+    [ValidatePattern('^\s*-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?){4}\s*$')][string]$CompositionPose,
+    [ValidateRange(1,120)][int]$CompositionFrames=1,
     [string]$CombinedStressSave,
     [ValidateSet('live','camera','waves','combined')][string]$WaterSweepMotion='live',
     [switch]$WaterSweepStaticOccluders,
@@ -30,7 +33,6 @@ param(
     [switch]$WaterSweepTiming,
     [ValidateRange(0,32)][int]$WaterSweepSteadyTimingCycles=0,
     [switch]$WaterSweepSkipOpticalDiffuse,
-    [switch]$LegacyCombinedStress,
     [switch]$PlanOnly
 )
 $ErrorActionPreference='Stop'
@@ -52,13 +54,17 @@ if($Suite -eq 'WindowedManual'){
     if(!$PSBoundParameters.ContainsKey('Height')){$Height=900}
 }
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+if($CompositionSave -or $CompositionPose -or $PSBoundParameters.ContainsKey('CompositionFrames')){
+    if($Suite -ne 'CinematicAtmosphere' -or !$CompositionPose -or !$CompositionSave -or !(Test-Path -LiteralPath (Join-Path $CompositionSave 'level.dat') -PathType Leaf)){throw 'Composition capture requires CinematicAtmosphere, CompositionPose and a CompositionSave with level.dat'}
+    $CompositionSave=(Resolve-Path -LiteralPath $CompositionSave).Path
+}
 if($Suite -eq 'WaterSweep'){
     if(!$WaterSweepSave){throw 'WaterSweep requires the path to the 1122 fixture save'}
     $WaterSweepSave=(Resolve-Path -LiteralPath $WaterSweepSave).Path
     if(!(Test-Path -LiteralPath (Join-Path $WaterSweepSave 'level.dat') -PathType Leaf)){throw 'WaterSweep source must be a closed fixture save with level.dat'}
 }
 if($CombinedStressSave){
-    if($Suite -ne 'HiddenCombinedStress' -or $LegacyCombinedStress){throw 'CombinedStressSave requires the hidden scripted CombinedStress route'}
+    if($Suite -ne 'HiddenCombinedStress'){throw 'CombinedStressSave requires HiddenCombinedStress'}
     $CombinedStressSave=(Resolve-Path -LiteralPath $CombinedStressSave).Path
     if(!(Test-Path -LiteralPath (Join-Path $CombinedStressSave 'level.dat') -PathType Leaf)){throw 'CombinedStressSave must contain level.dat'}
 }
@@ -108,17 +114,13 @@ $arguments=@('--offline','--no-daemon','--no-parallel','--max-workers=1','--cons
     "-PacceptanceLaunchDescriptor=$descriptor","-PacceptanceJvmHost=$JvmHost","-PbenchmarkWidth=$Width","-PbenchmarkHeight=$Height",
     "-PbenchmarkRenderDistance=$RenderDistance","-PshadowScale=$ShadowScale","-PacceptanceHeap=$Heap")
 if($InitScript){$arguments+=@('-I',[IO.Path]::GetFullPath($InitScript,$repo))}
-if($LegacyCombinedStress){
-    if($Suite -notin @('HiddenCombinedStress','WindowedCombinedStress')){throw 'Legacy route requires a combined stress suite'}
-    $arguments+='-PlegacyCombinedStress'
-}
 if($FrameDeliveryProbe){$arguments+='-PframeDeliveryProbe='+[IO.Path]::GetFullPath($FrameDeliveryProbe,$repo)}
 if($FrameGenerationSdk){$arguments+='-PframeGenerationSdk='+[IO.Path]::GetFullPath($FrameGenerationSdk,$repo)}
 if($DisableFrameGeneration){$arguments+='-PframeGeneration=false'}
 switch($Suite){
-    'HiddenCombinedStress' {$arguments+=@('-PcombinedStress','-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
+    'HiddenCombinedStress' {$arguments+=@('-PcombinedStress','-PfastFlight','-PnormalTerrain','-PcreativeBenchmark')}
     'WindowedCombinedStress' {$arguments+=@('-PcombinedStress','-PvisibleAcceptance','-PnormalTerrain','-PcreativeBenchmark')}
-    'HiddenFastFlight' {$arguments+=@('-PfastFlight','-PmovementOnly','-PnormalTerrain','-PcreativeBenchmark')}
+    'HiddenFastFlight' {$arguments+=@('-PfastFlight','-PnormalTerrain','-PcreativeBenchmark')}
     'HiddenRainShadows' {$arguments+=@('-PrainShadowsAcceptance','-PnormalTerrain')}
     'WindowedManual' {$arguments+=@('-PvisibleAcceptance','-PmanualAcceptanceOnly','-PnormalTerrain','-PcreativeBenchmark',"-PacceptanceReleaseFile=$release")}
     'LightingCorrectness' {$arguments+='-PlightBrightnessTest'}
@@ -141,6 +143,7 @@ if($RainShadows){
 if($Suite -eq 'VanillaWaterSmoke'){$arguments+=@('-PvanillaWaterSmoke','-PvanillaWater')}
 if($Suite -eq 'WaterSweep'){$arguments+="-PwaterSweepRoute=$WaterSweepRoute"}
 if($CombinedStressSave){$arguments+='-PcombinedStress1122'}
+if($CompositionSave){$arguments+=@('-PcaptureWorldStages=true',"-PcapturePose=$CompositionPose","-PcaptureFrames=$CompositionFrames")}
 if($VanillaWater){$arguments+='-PvanillaWater'}
 if($WaterSweepTiming){$arguments+='-PwaterSweepTiming'}
 if($WaterSweepSteadyTimingCycles){$arguments+="-PwaterSweepSteadyTimingCycles=$WaterSweepSteadyTimingCycles"}
@@ -210,7 +213,7 @@ if($Suite -eq 'WaterSweep'){
 }
 $optionsPath=Join-Path $runDirectory 'options.txt'
 if($Suite -in @('CinematicAtmosphere','LampFaces','OreVeins')){
-    $source=Join-Path $manualDirectory 'saves/1122'
+    $source=if($CompositionSave){$CompositionSave}else{Join-Path $manualDirectory 'saves/1122'}
     if(!(Test-Path -LiteralPath (Join-Path $source 'level.dat'))){throw "$Suite requires the 1122 acceptance save"}
     $saveName=if($Suite -eq 'LampFaces'){'lamp-face-1122'}else{'atmosphere-fixture'}
     & robocopy.exe $source (Join-Path $runDirectory "saves/$saveName") /E /XF session.lock /XJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP | Out-Null

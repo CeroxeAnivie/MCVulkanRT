@@ -35,8 +35,7 @@ public final class MeshConverter {
             for (int axis = 0; axis < 3; axis++)
                 if (a.getInt(ao + axis * 4) != b.getInt(bo + axis * 4)) return false;
             if (a.getInt(ao + previous.lightOffset()) != b.getInt(bo + next.lightOffset())) return false;
-            if(next.cutout&&a.get(ao+15)!=b.get(bo+15))return false;
-            if(next.layer.translucent()&&a.getInt(ao+12)!=b.getInt(bo+12))return false;
+            if((next.cutout||next.layer.translucent())&&a.getInt(ao+12)!=b.getInt(bo+12))return false;
             if ((next.cutout||next.layer.translucent()) && (a.getInt(ao + 16) != b.getInt(bo + 16)
                     || a.getInt(ao + 20) != b.getInt(bo + 20))) return false;
         }
@@ -64,7 +63,7 @@ public final class MeshConverter {
         var roughness=tiles==null&&atlas!=null?next.roughness():null;
         var roughnessUv=roughness==null?null:FloatBuffer.wrap(roughness.textureCoordinates(next.vertexCount,atlas));
         int expectedColors=next.layer.translucent()||next.hasOpaqueColors()
-                ||!shared&&next.cutout&&hasShadowAlpha(next.vertices(),next.vertexCount)?next.vertexCount:0;
+                ||!shared&&next.cutout&&hasVertexTint(next.vertices(),next.vertexCount,next.vertexStride())?next.vertexCount:0;
         if(previous.tangents().hasRemaining()||colors.remaining()!=expectedColors
                 ||light.remaining()!=next.vertexCount*2
                 ||(opaqueAppearance||next.textured()?uv.remaining()!=next.vertexCount*2
@@ -94,8 +93,7 @@ public final class MeshConverter {
             }
             if(colors.hasRemaining()){
                 int packedColor=shared?next.opaqueColor(vertex):vertices.getInt(offset+12);
-                int expectedColor=shared||next.layer.translucent()?packedColor:packedColor|0x00ffffff;
-                if(colors.get(vertex)!=expectedColor)return false;
+                if(colors.get(vertex)!=packedColor)return false;
             }
             if(next.textured()&&!shared){
                 var tile=tiles[vertex/4];
@@ -246,8 +244,8 @@ public final class MeshConverter {
             return materials.equals(key.materials);
         }
     }
-    private static boolean hasShadowAlpha(ByteBuffer vertices,int count){
-        for(int vertex=0;vertex<count;vertex++)if(vertices.get(vertex*28+15)!=(byte)255)return true;
+    private static boolean hasVertexTint(ByteBuffer vertices,int count,int stride){
+        for(int vertex=0;vertex<count;vertex++)if(vertices.getInt(vertex*stride+12)!=-1)return true;
         return false;
     }
     public static MeshAsset convert(TerrainMesh mesh, AtlasReader atlas) {
@@ -322,11 +320,11 @@ public final class MeshConverter {
     private static MeshAsset decode(long id, ByteBuffer v, int count, int indexCount,
             java.util.function.IntUnaryOperator index, long material, AtlasReader.Tile[] tiles, boolean fullAttributes,
             TerrainVertexFrames frames, int stride,TerrainQuadChannels shared,TerrainMesh terrain) {
-        // Cutouts only need alpha; transmissive geometry also consumes RGB tint.
+        // Secondary rays shade cutouts too: a grayscale leaf atlas needs the host biome tint.
         float[] positions = new float[count * 3], uv = new float[fullAttributes || tiles != null ? count * 2 : 0];
         float[] uniformLight = shared == null || terrain == null ? null : shared.uniformLightmap(count, terrain.uniformPackedLight());
         float[] light = uniformLight == null ? new float[count * 2] : uniformLight;
-        int[] colors = new int[fullAttributes || tiles!=null&&hasShadowAlpha(v,count) ? count : 0];
+        int[] colors = new int[fullAttributes || tiles!=null&&hasVertexTint(v,count,stride) ? count : 0];
         IntBuffer indices=shared==null?IntBuffer.allocate(indexCount):shared.indices(indexCount);
         boolean sharedMaterials=shared!=null&&tiles==null&&material==1&&(terrain==null||!terrain.hasEmissiveVertices());
         long[] materials=sharedMaterials?null:new long[indexCount/3];
@@ -335,7 +333,7 @@ public final class MeshConverter {
             int p = i * stride;
             for (int axis = 0; axis < 3; axis++) positions[i * 3 + axis] = v.getFloat(p + axis * 4);
             // API packed RGBA8 has red in the low byte, matching BLOCK's byte order.
-            if (colors.length != 0) colors[i] = fullAttributes?v.getInt(p + 12):v.getInt(p+12)|0x00ffffff;
+            if (colors.length != 0) colors[i] = v.getInt(p+12);
             if (uv.length != 0) { uv[i * 2] = v.getFloat(p + 16); uv[i * 2 + 1] = v.getFloat(p + 20); }
             if (tiles != null) {
                 var tile = tiles[i / 4];
