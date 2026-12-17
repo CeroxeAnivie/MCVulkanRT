@@ -1,0 +1,92 @@
+{
+  "schema": 1,
+  "policy": "weighted-geometric-mean-of-six-whole-frame-latencies; max-frame-weight=2; lower-is-better",
+  "anchor": {
+    "p50Ms": 21.1645,
+    "p95Ms": 42.56359,
+    "p99Ms": 74.896378,
+    "maxMs": 467.9632,
+    "varianceMs2": 571.7566416596097,
+    "stddevMs": 23.911433283256144
+  },
+  "best": {
+    "run": "new-world-latency-20261218-004500",
+    "score": 0.5389488704372029,
+    "frames": 1504,
+    "metrics": {
+      "p50Ms": 17.98735,
+      "p95Ms": 41.607435,
+      "p99Ms": 72.499451,
+      "maxMs": 139.6216,
+      "varianceMs2": 185.29689298158286,
+      "stddevMs": 13.612380136536846
+    }
+  },
+  "considered": [
+    {
+      "run": "new-world-latency-20261218-004500",
+      "score": 0.5389488704372029,
+      "frames": 1504,
+      "metrics": {
+        "p50Ms": 17.98735,
+        "p95Ms": 41.607435,
+        "p99Ms": 72.499451,
+        "maxMs": 139.6216,
+        "varianceMs2": 185.29689298158286,
+        "stddevMs": 13.612380136536846
+      }
+    },
+    {
+      "run": "new-world-latency-20261218-002500",
+      "score": 0.5599565494192171,
+      "frames": 1622,
+      "metrics": {
+        "p50Ms": 16.7653,
+        "p95Ms": 37.706655,
+        "p99Ms": 72.71866,
+        "maxMs": 185.8505,
+        "varianceMs2": 168.9467960282549,
+        "stddevMs": 12.997953532316343
+      }
+    },
+    {
+      "run": "new-world-deep-formal-20261217",
+      "score": 1.0,
+      "frames": 1323,
+      "metrics": {
+        "p50Ms": 21.1645,
+        "p95Ms": 42.56359,
+        "p99Ms": 74.896378,
+        "maxMs": 467.9632,
+        "varianceMs2": 571.7566416596097,
+        "stddevMs": 23.911433283256144
+      }
+    },
+    {
+      "run": "new-world-latency-20261217-235500",
+      "score": 1.4298937118426793,
+      "frames": 1063,
+      "metrics": {
+        "p50Ms": 26.9037,
+        "p95Ms": 57.39715,
+        "p99Ms": 107.849302,
+        "maxMs": 736.8816,
+        "varianceMs2": 906.6486125577314,
+        "stddevMs": 30.110606313352964
+      }
+    },
+    {
+      "run": "new-world-latency-20261217-234300",
+      "score": 2.533209859763101,
+      "frames": 1058,
+      "metrics": {
+        "p50Ms": 27.17355,
+        "p95Ms": 56.13999,
+        "p99Ms": 121.764039,
+        "maxMs": 1501.4582,
+        "varianceMs2": 4706.746781121493,
+        "stddevMs": 68.60573431661156
+      }
+    }
+  ]
+}
