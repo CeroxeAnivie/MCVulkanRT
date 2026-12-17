@@ -20,6 +20,7 @@ public final class WaterMediumGeometry {
     private final byte[] continuations = new byte[16 * 16 * 16];
     private final byte[] visibleFaces = new byte[16 * 16 * 16];
     private final IntArrayList nonTopCells = new IntArrayList();
+    private final OpticalMediumMesh.Builder meshScratch = new OpticalMediumMesh.Builder();
     private int currentCell;
     private final BlockPos.MutableBlockPos neighbor = new BlockPos.MutableBlockPos();
     static final int DOWN=1, UP=2, NORTH=4, SOUTH=8, WEST=16, EAST=32;
@@ -123,13 +124,17 @@ public final class WaterMediumGeometry {
 
     OpticalMediumMesh mesh() {
         if (cells.isEmpty()) return null;
+        try { return buildMesh(meshScratch); }
+        finally { meshScratch.reset(); }
+    }
+
+    private OpticalMediumMesh buildMesh(OpticalMediumMesh.Builder builder) {
         // getOwnHeight() is the exposed top height, not the filled height of a cell
         // connected to water above. Such cells reach the next cell's bottom plane.
         for (int i = 0; i < cells.size(); i++) {
             int key = cells.getInt(i), x = key & 15, z = key >> 4 & 15, y = key >> 8;
             if (occupied(x, y + 1, z) || (continuations[key]&UP)!=0) heights[key] = pack(HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE, HEIGHT_SCALE);
         }
-        var builder = new OpticalMediumMesh.Builder();
         for (int i = 0; i < cells.size(); i++) {
             int key = cells.getInt(i), x = key & 15, z = key >> 4 & 15, y = key >> 8;
             long packed = heights[key];

@@ -45,6 +45,25 @@ class OpticalDiffusePlanTest {
         assertEquals(12, DisplayShaderLayout.SAMPLERS.size());
     }
 
+    @Test void pixelAlignedLightingReservesThePlanesNativeActuallyPublishes() {
+        var plan=TerrainRenderer.directPlan(2560,1494,2560,1494,EnvironmentState.neutral(),null,0,true,true,HDR_FLOAT16);
+        assertTrue(plan.signals().contains(DIELECTRIC_RADIANCE));
+        assertFalse(plan.signals().contains(DIELECTRIC_REFINEMENT));
+        assertTrue(plan.signals().contains(INDIRECT_DIFFUSE));
+        assertTrue(plan.signals().contains(NORMAL_DISTANCE));
+    }
+
+    @Test void refinementRequiresAJobThatFitsTheAtlasAndViewportBudgets() {
+        assertTrue(ShadowSampling.canRefineDielectric(854,498,2560,1494));
+        assertTrue(ShadowSampling.canRefineDielectric(640,374,2560,1494));
+        assertTrue(ShadowSampling.canRefineDielectric(2560,747,2560,1494));
+        assertFalse(ShadowSampling.canRefineDielectric(639,374,2560,1494));
+        assertFalse(ShadowSampling.canRefineDielectric(600,747,599,1494));
+        assertFalse(ShadowSampling.canRefineDielectric(1,1,2,2));
+        assertFalse(ShadowSampling.canRefineDielectric(4,4,8,8));
+        assertTrue(ShadowSampling.canRefineDielectric(8,8,16,16));
+    }
+
     @Test void offscreenMediaDoNotRequestCameraDielectricRefinement() {
         var plan = plan(false, true, HDR_FLOAT16);
 
@@ -53,14 +72,24 @@ class OpticalDiffusePlanTest {
     }
 
     @Test void glassTransmissionKeepsRasterPixelSpacingAtEveryShadowDivisor() {
-        for (String profile : List.of("glass", "stained_glass:cyan")) {
-            var optics=optics(profile);
-            assertTrue(ShadowSampling.pixelAlignedTransmission(optics,true));
-            assertFalse(ShadowSampling.pixelAlignedTransmission(optics,false));
-            for(int divisor=1;divisor<=5;divisor++) {
-                assertEquals(961,ShadowSampling.extent(961,divisor,true));
-                assertEquals(541,ShadowSampling.extent(541,divisor,true));
+        String previous=System.getProperty("mcvulkanrt.pixelAlignedTransmission");
+        try {
+            System.clearProperty("mcvulkanrt.pixelAlignedTransmission");
+            for (String profile : List.of("glass", "stained_glass:cyan"))
+                assertFalse(ShadowSampling.pixelAlignedTransmission(optics(profile),true));
+            System.setProperty("mcvulkanrt.pixelAlignedTransmission","true");
+            for (String profile : List.of("glass", "stained_glass:cyan")) {
+                var optics=optics(profile);
+                assertTrue(ShadowSampling.pixelAlignedTransmission(optics,true));
+                assertFalse(ShadowSampling.pixelAlignedTransmission(optics,false));
+                for(int divisor=1;divisor<=5;divisor++) {
+                    assertEquals(961,ShadowSampling.extent(961,divisor,true));
+                    assertEquals(541,ShadowSampling.extent(541,divisor,true));
+                }
             }
+        } finally {
+            if(previous==null)System.clearProperty("mcvulkanrt.pixelAlignedTransmission");
+            else System.setProperty("mcvulkanrt.pixelAlignedTransmission",previous);
         }
     }
 
@@ -79,6 +108,6 @@ class OpticalDiffusePlanTest {
     }
 
     private static NativeLightingPlan plan(boolean inView, boolean present, NativeLightingPlan.Encoding encoding) {
-        return TerrainRenderer.directPlan(30, 20, EnvironmentState.builder().build(), null, 0, inView, present, encoding);
+        return TerrainRenderer.directPlan(30, 20, 90, 60, EnvironmentState.neutral(), null, 0, inView, present, encoding);
     }
 }

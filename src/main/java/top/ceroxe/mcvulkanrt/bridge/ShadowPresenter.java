@@ -38,6 +38,7 @@ public final class ShadowPresenter implements AutoCloseable {
     private static final boolean FLOAT_GAIN=LIGHTING_ENCODING==NativeLightingPlan.Encoding.HDR_FLOAT16;
     public static final boolean SUPPORTS_OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;
     private static final RenderPipeline[] PIPELINES=compositePipelines();
+    private static final RenderPipeline[] INLINE_RECEIVER_PIPELINES=inlineReceiverPipelines();
     private static RenderPipeline[] compositePipelines(){
         var pipelines=new RenderPipeline[32];
         for(int key=0;key<pipelines.length;key++){
@@ -46,24 +47,32 @@ public final class ShadowPresenter implements AutoCloseable {
             boolean mineralOnly=(key&16)!=0;
             if(mineralOnly && (opticalDiffuse || SPECULAR_DIAGNOSTIC)) continue;
             if(!opticalDiffuse||SUPPORTS_OPTICAL_DIFFUSE)
-                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse,reconstruction,mineralOnly,0);
+                pipelines[key]=compositePipeline(specular,penumbra,opticalDiffuse,reconstruction,mineralOnly,0,false);
         }
         return pipelines;
     }
-    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction,boolean mineralOnly,int trace){
+    private static RenderPipeline[] inlineReceiverPipelines(){
+        var pipelines=new RenderPipeline[4];
+        if(SUPPORTS_OPTICAL_DIFFUSE)for(int key=0;key<pipelines.length;key++)
+            pipelines[key]=compositePipeline((key&1)!=0,(key&2)!=0,true,false,false,0,true);
+        return pipelines;
+    }
+    private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction,boolean mineralOnly,int trace,boolean inlineReceiver){
         var bindings=BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler")
                 .withUniform("Fog", UniformType.UNIFORM_BUFFER).withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER);
         if(reconstruction)bindings.withSampler("ReconstructionSampler");
         if(specular)bindings.withSampler("SpecularSampler");
         if(penumbra)bindings.withSampler("PenumbraSampler");
-        if(opticalDiffuse)bindings.withSampler("IndirectSampler").withSampler("ReceiverPlaneSampler").withSampler("ReceiverMotionSampler");
+        if(opticalDiffuse)bindings.withSampler("IndirectSampler")
+                .withSampler(inlineReceiver?"ReceiverDistanceSampler":"ReceiverPlaneSampler").withSampler("ReceiverMotionSampler");
         if(opticalDiffuse || mineralOnly)bindings.withSampler("ReceiverMaterialSampler");
         var pipeline=RenderPipeline.builder();
         if(trace!=0)pipeline.withShaderDefine("RECEIVER_TRACE",trace);
         if(mineralOnly)pipeline.withShaderDefine("MINERAL_RECEIVER");
+        if(inlineReceiver)pipeline.withShaderDefine("INLINE_RECEIVER_PLANE");
         return pipeline
             .withLocation(Identifier.fromNamespaceAndPath("mcvulkanrt", "pipeline/terrain_shadow"+(specular?"_specular":"")
-                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")+(reconstruction?"_reconstructed":"")+(mineralOnly?"_mineral":"")+(trace==0?"":"_trace"+trace)))
+                    +(penumbra?"_penumbra":"")+(opticalDiffuse?"_optical_diffuse":"")+(reconstruction?"_reconstructed":"")+(mineralOnly?"_mineral":"")+(trace==0?"":"_trace"+trace)+(inlineReceiver?"_inline_receiver":"")))
             .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
             .withShaderDefine("DEBUG_SPECULAR",SPECULAR_DIAGNOSTIC?1:0)
@@ -86,6 +95,14 @@ public final class ShadowPresenter implements AutoCloseable {
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("HistorySampler").withUniform("ShadowMotion",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER).build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
+    }
+    /** Compile the steady-state GL programs while the benchmark's unmeasured warmup is active. */
+    public static void precompileSteadyPipelines() {
+        var device=RenderSystem.getDevice();
+        for(var pipeline:PIPELINES)if(pipeline!=null)device.precompilePipeline(pipeline);
+        for(var pipeline:INLINE_RECEIVER_PIPELINES)if(pipeline!=null)device.precompilePipeline(pipeline);
+        device.precompilePipeline(SPATIAL_PIPELINE);
+        device.precompilePipeline(MOTION_PIPELINE);
     }
     private GpuTexture mask;
     private GpuTextureView maskView;
@@ -254,7 +271,8 @@ public final class ShadowPresenter implements AutoCloseable {
         if (texture == null || texture.isClosed() || texture.getFormat() != GpuFormat.RGBA8_UNORM
                 || width <= 0 || height <= 0 || width > texture.getWidth(0) || height > texture.getHeight(0)
                 || target.getDepthTextureView() == null) return false;
-        boolean reconstructionEnabled=top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_RECONSTRUCTION.enabled();
+        boolean reconstructionEnabled=top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_RECONSTRUCTION.enabled()
+                && needsCoarseReconstruction(width,height,texture.getWidth(0),texture.getHeight(0));
         boolean motionEnabled=reconstructionEnabled&&top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_MOTION.enabled();
         if (mask == null || mask.getWidth(0) != width || mask.getHeight(0) != height
                 ||useReconstruction!=reconstructionEnabled||useMotion!=motionEnabled) {
@@ -279,6 +297,17 @@ public final class ShadowPresenter implements AutoCloseable {
         return true;
     }
 
+    static boolean needsCoarseReconstruction(int gridWidth,int gridHeight,int rasterWidth,int rasterHeight){
+        // terrain_shadow's sameSize branch never reads ReconstructionSampler. A switch to
+        // another extent already resets motion history, so this grid cannot feed a later fit.
+        return gridWidth!=rasterWidth||gridHeight!=rasterHeight;
+    }
+
+    private static final boolean INLINE_RECEIVER_PLANES=Boolean.getBoolean("mcvulkanrt.inlineReceiverPlanes");
+    static boolean canInlineReceiver(int gridWidth,int gridHeight,int rasterWidth,int rasterHeight,boolean enabled){
+        return enabled && !needsCoarseReconstruction(gridWidth,gridHeight,rasterWidth,rasterHeight);
+    }
+
     private boolean composite() {
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
@@ -293,6 +322,12 @@ public final class ShadowPresenter implements AutoCloseable {
             throw new IllegalStateException("Optical irradiance frame lacks a full-resolution raster receiver");
         var probe=DielectricProbe.ENABLED?LiquidMedia.activeProbe(currentCamera):null;
         boolean stageImages=probe!=null&&probe.capturesImages();
+        boolean inlineReceiver=useIndirect&&canInlineReceiver(mask.getWidth(0),mask.getHeight(0),
+                target.getDepthTextureView().getWidth(0),target.getDepthTextureView().getHeight(0),INLINE_RECEIVER_PLANES);
+        // Diagnostic passes can still inspect the materialized reference while the real
+        // composite uses the candidate. Capture-free timing runs do not draw the reference.
+        boolean captureReceiver=stageImages||WorldFrameCapture.requested()
+                ||WorldFrameCapture.opticalComparison()||OpticalDiagnostics.ENABLED;
         if(useIndirect&&!stageImages&&!useReconstruction){historyCamera=null;historyNanos=0;}
         if(useReconstruction && reconstructionDirty) {
             long reconstructionStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
@@ -327,7 +362,7 @@ public final class ShadowPresenter implements AutoCloseable {
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
         var cameraUniform = opticalReconstruction.cameraUniform(encoder, currentCamera);
-        if(useIndirect){
+        if(useIndirect&&(!inlineReceiver||captureReceiver)){
             opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView);
             WorldFrameCapture.signal("01d-receiver-plane",opticalReconstruction.planes().texture());
         }
@@ -419,7 +454,7 @@ public final class ShadowPresenter implements AutoCloseable {
             }
             if(barrier)nativeColorBarrier();
         }
-        drawLighting(encoder,target,target.getColorTextureView(),input,useSpecular,useIndirect?indirectView:null,cameraUniform,0);
+        drawLighting(encoder,target,target.getColorTextureView(),input,useSpecular,useIndirect?indirectView:null,cameraUniform,0,inlineReceiver);
         if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.lighting("composite", target.width, target.height, useIndirect, useIndirect,
                 useReconstruction, useMotion, currentCamera, (GlTexture)mask, useIndirect?(GlTexture)indirect:null,
                 useIndirect?(GlTexture)receiverDistance:null);
@@ -435,12 +470,16 @@ public final class ShadowPresenter implements AutoCloseable {
         static RenderPipeline pipeline(int plane,boolean spec,boolean pen,boolean recon){
             int k=(spec?1:0)|(pen?2:0)|(recon?4:0);
             var p=pipelines[plane-1][k];
-            if(p==null)p=pipelines[plane-1][k]=compositePipeline(spec,pen,true,recon,false,plane);
+            if(p==null)p=pipelines[plane-1][k]=compositePipeline(spec,pen,true,recon,false,plane,false);
             return p;
         }
     }
     private void drawLighting(CommandEncoder encoder, RenderTarget target, GpuTextureView output, GpuTextureView input,
             boolean useSpecular, GpuTextureView opticalDiffuse, GpuBufferSlice cameraUniform,int trace) {
+        drawLighting(encoder,target,output,input,useSpecular,opticalDiffuse,cameraUniform,trace,false);
+    }
+    private void drawLighting(CommandEncoder encoder, RenderTarget target, GpuTextureView output, GpuTextureView input,
+            boolean useSpecular,GpuTextureView opticalDiffuse,GpuBufferSlice cameraUniform,int trace,boolean inlineReceiver) {
         if(trace==0&&OpticalDiagnostics.ENABLED){
             OpticalDiagnostics.receiverDrawBinding("composite",currentCamera,opticalDiffuse,target.width,target.height,useReconstruction,useSpecular);
             if(opticalDiffuse!=null){
@@ -458,19 +497,23 @@ public final class ShadowPresenter implements AutoCloseable {
         try (var pass = encoder.createRenderPass(() -> "MCVulkanRT native terrain lighting", output, Optional.empty())) {
             boolean reconstruction=useReconstruction;
             boolean mineralOnly=!SPECULAR_DIAGNOSTIC && opticalDiffuse==null && TerrainDiffuseReceiver.needsMineralReceiver() && TerrainDiffuseReceiver.current()!=null;
-            pass.setPipeline(trace!=0?ReceiverTrace.pipeline(trace,useSpecular,penumbraValid,reconstruction):PIPELINES[(useSpecular?1:0)|(penumbraValid?2:0)|(opticalDiffuse!=null?4:0)|(reconstruction?8:0)|(mineralOnly?16:0)]);
+            int signals=(useSpecular?1:0)|(penumbraValid?2:0);
+            pass.setPipeline(inlineReceiver?INLINE_RECEIVER_PIPELINES[signals]
+                    :trace!=0?ReceiverTrace.pipeline(trace,useSpecular,penumbraValid,reconstruction)
+                    :PIPELINES[signals|(opticalDiffuse!=null?4:0)|(reconstruction?8:0)|(mineralOnly?16:0)]);
             pass.setUniform("Fog", RenderSystem.getShaderFog());
             pass.setUniform("OpticalFrame", cameraUniform);
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
             pass.bindTexture("NativeSampler", input, sampler);
-            if(reconstruction)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
+            if(reconstruction&&!inlineReceiver)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
             if(useSpecular)pass.bindTexture("SpecularSampler",specularView,sampler);
             if(penumbraValid)pass.bindTexture("PenumbraSampler",penumbraView,sampler);
             if(opticalDiffuse!=null){
                 pass.bindTexture("IndirectSampler",opticalDiffuse,sampler);
-                pass.bindTexture("ReceiverPlaneSampler",opticalReconstruction.planes(),sampler);
+                if(inlineReceiver)pass.bindTexture("ReceiverDistanceSampler",receiverDistanceView,sampler);
+                else pass.bindTexture("ReceiverPlaneSampler",opticalReconstruction.planes(),sampler);
                 pass.bindTexture("ReceiverMotionSampler",TerrainDiffuseReceiver.motion(),sampler);
             }
             if(opticalDiffuse!=null || mineralOnly)pass.bindTexture("ReceiverMaterialSampler",TerrainDiffuseReceiver.current(),sampler);

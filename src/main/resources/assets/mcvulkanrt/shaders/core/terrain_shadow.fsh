@@ -21,7 +21,12 @@ uniform sampler2D PenumbraSampler;
 #endif
 #if OPTICAL_DIFFUSE
 uniform sampler2D IndirectSampler;
+#ifdef INLINE_RECEIVER_PLANE
+uniform sampler2D ReceiverDistanceSampler;
+#moj_import <mcvulkanrt:receiver_plane.glsl>
+#else
 uniform sampler2D ReceiverPlaneSampler;
+#endif
 #moj_import <mcvulkanrt:receiver_geometry.glsl>
 uniform sampler2D ReceiverMotionSampler;
 #endif
@@ -57,8 +62,15 @@ float lineCoverage(float distance,vec2 width) {
     return clamp((z*z-q.x*q.x-q.y*q.y+q.z*q.z)/(2.0*a*b),0.0,1.0);
 }
 #if OPTICAL_DIFFUSE
+vec4 loadReceiverPlane(ivec2 pixel) {
+#ifdef INLINE_RECEIVER_PLANE
+    return opticalReceiverPlane(ReceiverDistanceSampler, pixel);
+#else
+    return texelFetch(ReceiverPlaneSampler, pixel, 0);
+#endif
+}
 float receiverWeight(ivec2 samplePixel, vec2 rasterNdc, float depth) {
-    vec4 plane = texelFetch(ReceiverPlaneSampler, samplePixel, 0);
+    vec4 plane = loadReceiverPlane(samplePixel);
     if (plane.w <= 0.0) return 0.0;
     float error = abs(dot(plane.xyz, vec3(rasterNdc, 1.0)) - depth);
     // A grazing plane can span several percent of reverse depth per pixel. Bound
@@ -86,7 +98,7 @@ vec3 cutoutAttenuation(ivec2 base,ivec2 size,vec2 ndc,float depth){
         if(i==4 && count>=2)break;
         ivec2 p=base+offsets[i];
         if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,size)))continue;
-        float z=texelFetch(ReceiverPlaneSampler,p,0).w;
+        float z=loadReceiverPlane(p).w;
         if(z<=0.)continue;
         vec2 uv=(vec2(p)+.5)/vec2(size)*vec2(2.,-2.)+vec2(-1.,1.);
         vec4 q=ViewFromClip*vec4(uv,z,1.);
@@ -131,7 +143,7 @@ vec3 cornerGain(ivec2 base, ivec2 size, vec2 ndc, float depth) {
     vec4 centerView=ViewFromClip*vec4(ndc,depth,1.);
     vec3 center=centerView.xyz/centerView.w;
     for(int i=0;i<4;i++){
-        ivec2 p=base+ivec2(i%2,i/2);vec4 plane=texelFetch(ReceiverPlaneSampler,p,0);
+        ivec2 p=base+ivec2(i%2,i/2);vec4 plane=loadReceiverPlane(p);
         float z=dot(plane.xyz,vec3(ndc,1));
         if(plane.w<=0.)return vec3(1.);
         vec2 tapNdc=(vec2(p)+.5)/vec2(size)*vec2(2.,-2.)+vec2(-1.,1.);
@@ -519,7 +531,11 @@ void main() {
     vec2 maskUv = vec2(texCoord.x, 1.0-texCoord.y);
     vec3 nativeColor=texelFetch(NativeSampler,ivec2(gl_FragCoord.xy),0).rgb,specular=vec3(0.0);
     vec3 indirect=vec3(0.0);
+#ifdef INLINE_RECEIVER_PLANE
+    const bool sameSize=true;
+#else
     bool sameSize=all(equal(maskSize,nativeSize));
+#endif
     vec2 rasterNdc=texCoord*2.0-1.0;
     vec2 visibleNdc=rasterNdc; float visibleDepth=centerDepth;
 #if OPTICAL_DIFFUSE
@@ -750,7 +766,7 @@ void main() {
                         if(w<=0.)continue;
                         // A different sheet can intersect the same point. Transform
                         // its homogeneous plane back to a world normal before use.
-                        vec3 coeff=texelFetch(ReceiverPlaneSampler,p,0).xyz;
+                        vec3 coeff=loadReceiverPlane(p).xyz;
                         vec3 n=(vec4(coeff.xy,-1.,coeff.z)*ClipFromWorldVector).xyz;
                         if(abs(dot(n,expected))<.999*length(n))continue;
                         w/=1.+abs(float(side));

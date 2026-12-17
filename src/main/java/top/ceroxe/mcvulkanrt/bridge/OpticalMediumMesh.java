@@ -156,6 +156,7 @@ public final class OpticalMediumMesh {
         // The compiler reuses a worker across sections. Keep scratch for ordinary
         // boundaries and leave unusually large boundaries to a one-shot allocation.
         private static final int MAX_RETAINED_CORNERS = 8192;
+        private static final int INITIAL_POSITION_VALUES = 96, INITIAL_INDICES = 48, INITIAL_OWNERS = 8;
         private static final ThreadLocal<TangencyScratch> TANGENCY_SCRATCH =
                 ThreadLocal.withInitial(() -> new TangencyScratch(256));
 
@@ -183,7 +184,7 @@ public final class OpticalMediumMesh {
             return scratch;
         }
 
-        private float[] positions = new float[96];
+        private float[] positions = new float[INITIAL_POSITION_VALUES];
         private float[] originalRasterQuads;
         private void preserveRasterQuads() {
             if (originalRasterQuads == null) {
@@ -191,14 +192,31 @@ public final class OpticalMediumMesh {
                 originalRasterQuads=Arrays.copyOf(positions,count*3);
             }
         }
-        private int[] indices = new int[48];
-        private int[] owners = new int[8];
+        private int[] indices = new int[INITIAL_INDICES];
+        private int[] owners = new int[INITIAL_OWNERS];
         private int vertices;
         private int indexCount;
         private int rasterIndexCount = -1;
         private ByteArrayList waterInsets;
-        private final BitSet continuationFaces = new BitSet();
+        private BitSet continuationFaces = new BitSet();
         private int owner;
+
+        /** Reuse unpublished staging storage. build() publishes only independent snapshots. */
+        void reset() {
+            vertices = indexCount = owner = 0;
+            rasterIndexCount = -1;
+            originalRasterQuads = null;
+            if (positions.length > MAX_RETAINED_CORNERS * 3) positions = new float[INITIAL_POSITION_VALUES];
+            if (indices.length > MAX_RETAINED_CORNERS / 4 * 6) indices = new int[INITIAL_INDICES];
+            if (owners.length > MAX_RETAINED_CORNERS / 4) owners = new int[INITIAL_OWNERS];
+            if (waterInsets != null) {
+                if (waterInsets.elements().length > MAX_RETAINED_CORNERS / 4) waterInsets = null;
+                else waterInsets.clear();
+            }
+            if (continuationFaces.size() > MAX_RETAINED_CORNERS / 2) continuationFaces = new BitSet();
+            else continuationFaces.clear();
+        }
+
         void cell(int x, int y, int z) {
             owner = x | z << 6 | y << 12;
         }

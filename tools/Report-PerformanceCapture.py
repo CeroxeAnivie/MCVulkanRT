@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Summarize a completed 1122 performance run without relaunching Minecraft."""
 import argparse
+from bisect import bisect_left
 import collections
 from contextlib import closing
 import csv
@@ -23,6 +24,10 @@ FRAME_TRACE_THRESHOLD_NS = 16_666_667  # ComponentTiming.traceFrame
 JFR_STACK_DEPTH = 64
 JFR_EXPORT_TIMEOUT_SECONDS = 180
 LIGHTING_EVENT = "mcvulkanrt.LightingFrameTiming"
+CPU_FRAME_EVENT = "mcvulkanrt.CpuFrameTimeline"
+GL_FRAME_EVENT = "mcvulkanrt.GlFrameTimeline"
+DRY_UPLOAD_EVENT = "mcvulkanrt.DrySurfaceUpload"
+CPU_PHASES = ("configure", "acquire", "extract", "render", "blit", "submit", "fence", "present", "swap", "limit")
 SCHEDULED_TIMESTAMPS = ("outputOffered", "displayWaitStart", "displayWaitEnd")
 COMMIT_WARNING_BYTES = 10_000_000_000
 VTUNE_TIMESTAMP_PRECISION_SECONDS = 1
@@ -216,7 +221,9 @@ def jfr_event_stream(exported):
 
 
 def exported_jfr_events(jfr_path, jfr_exe, capture):
-    event_names = f"jdk.ExecutionSample,jdk.NativeMethodSample,jdk.ObjectAllocationSample,jdk.ThreadPark,jdk.JavaMonitorEnter,jdk.GCPhasePause,{LIGHTING_EVENT}"
+    event_names = ",".join(("jdk.ExecutionSample", "jdk.NativeMethodSample", "jdk.ObjectAllocationSample",
+                            "jdk.ThreadPark", "jdk.JavaMonitorEnter", "jdk.GCPhasePause", LIGHTING_EVENT,
+                            CPU_FRAME_EVENT, GL_FRAME_EVENT, DRY_UPLOAD_EVENT))
     with tempfile.TemporaryDirectory(prefix="jfr-export-", dir=capture) as temp:
         exported = Path(temp) / "events.json"
         try:
@@ -288,7 +295,95 @@ def lighting_frame_ns(values):
     return durations
 
 
-def jfr_metrics(jfr_path, jfr_exe, capture, start, end):
+def native_gpu_by_sequence(path):
+    scopes = collections.defaultdict(list)
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        for row in csv.DictReader(line for line in stream if not line.startswith('#')):
+            if row['status'] != 'complete' or int(row['sequence']) <= 0:
+                continue
+            value = float(row['duration_ms'])
+            if math.isfinite(value) and value >= 0:
+                scopes[int(row['sequence'])].append(dict(name=row['name'], queue=row['queue'], ms=value))
+    return {sequence: sorted(rows, key=lambda row: -row['ms'])[:5] for sequence, rows in scopes.items()}
+
+
+def cpu_frame_diagnostics(frame_rows, intervals, timelines, uploads, lighting, gpu, limit=12):
+    if not frame_rows or 'monotonic_ns' not in frame_rows[0]:
+        return {"available": False, "reason": "The frame CSV has no monotonic timestamps"}
+    if not timelines:
+        return {"available": False, "reason": "JFR has no CPU frame timeline events in the route window"}
+    stops = [int(row['monotonic_ns']) for row in frame_rows]
+    if any(a >= b for a, b in zip(stops, stops[1:])):
+        raise ValueError("Frame CSV monotonic timestamps must be strictly increasing")
+
+    by_frame = collections.defaultdict(list)
+    for timeline in timelines:
+        stamp = timeline['cpuEnd']
+        index = bisect_left(stops, stamp)
+        if timeline['cpuStart'] <= stamp and index < len(stops) and stops[index] - intervals[index] < stamp <= stops[index]:
+            by_frame[index].append(timeline)
+
+    uploads_by_thread = collections.defaultdict(list)
+    for event in uploads:
+        if 0 < event['startNs'] <= event['endNs']:
+            uploads_by_thread[event['threadId']].append(event)
+    for events in uploads_by_thread.values():
+        events.sort(key=lambda event: event['startNs'])
+
+    def interval_ms(values, left, right):
+        start, end = values.get(left, 0), values.get(right, 0)
+        return (end - start) / 1e6 if 0 < start <= end else None
+
+    coverage = dict.fromkeys(CPU_PHASES, 0)
+    incomplete = collections.Counter()
+    tail = []
+    tail_indices = sorted(range(len(stops)), key=lambda i: (-intervals[i], i))[:limit]
+    for index in sorted(set(by_frame) | set(tail_indices)):
+        matches = by_frame[index]
+        row = dict(frame=int(frame_rows[index]['frame']), intervalMs=intervals[index] / 1e6, matches=len(matches))
+        if len(matches) == 1:
+            timeline = matches[0]
+            frame_start, frame_end = timeline['cpuStart'], timeline['cpuEnd']
+            phases = {}
+            for label in CPU_PHASES:
+                begin, end = timeline.get(label + 'Start', 0), timeline.get(label + 'End', 0)
+                if frame_start <= begin <= end <= frame_end and begin != 0:
+                    phases[label] = (end - begin) / 1e6
+                    coverage[label] += 1
+                elif begin or end:
+                    incomplete[label] += 1
+            if index in tail_indices:
+                sequence = timeline['sequence'] or None
+                previous = by_frame.get(index - 1, [])
+                previous_sequence = previous[0]['sequence'] if len(previous) == 1 else 0
+                gl = gpu.get(sequence, {})
+                previous_gl = gpu.get(previous_sequence, {})
+                row.update(sequence=sequence, previousSequence=previous_sequence or None, phasesMs=phases,
+                           renderFrameMs=interval_ms(timeline, 'cpuStart', 'cpuEnd'),
+                           beforeRenderFrameMs=(frame_start - (stops[index] - intervals[index])) / 1e6,
+                           afterRenderFrameMs=(stops[index] - frame_end) / 1e6,
+                           dryUploads=[dict(operation=e['operation'], slot=e['slot'], success=e['success'],
+                                            ms=interval_ms(e, 'startNs', 'endNs'), offsetMs=(e['startNs'] - frame_start) / 1e6)
+                                       for e in uploads_by_thread[timeline['threadId']]
+                                       if timeline['threadId'] is not None
+                                       if frame_start <= e['startNs'] <= e['endNs'] <= frame_end],
+                           lightingMs={k: v / 1e6 for k, v in lighting_frame_ns(lighting.get(sequence, {})).items()},
+                           glGpuMs=interval_ms(gl, 'gpuStart', 'gpuEnd'),
+                           previousGlGpuMs=interval_ms(previous_gl, 'gpuStart', 'gpuEnd'),
+                           glGpuReadyMs=interval_ms(gl, 'gpuBeforeReady', 'gpuAfterReady'),
+                           previousGlGpuReadyMs=interval_ms(previous_gl, 'gpuBeforeReady', 'gpuAfterReady'),
+                           previousGlGpuAfterSubmitMs=interval_ms(previous_gl, 'gpuAfterSubmit', 'gpuEnd'))
+        if index in tail_indices:
+            tail.append(row)
+    tail.sort(key=lambda row: (-row['intervalMs'], row['frame']))
+    return dict(available=True, samples=len(timelines), frames=len(stops),
+                matchedFrames=sum(len(items) == 1 for items in by_frame.values()),
+                ambiguousFrames=sum(len(items) > 1 for items in by_frame.values()),
+                unmatchedSamples=len(timelines) - sum(map(len, by_frame.values())),
+                coverage=coverage, incomplete=dict(incomplete), tail=tail)
+
+
+def jfr_metrics(jfr_path, jfr_exe, capture, start, end, frame_rows=None, intervals=None):
     cpu, native, allocations, parks, monitors, callers = (collections.Counter() for _ in range(6))
     cpu_stacks = collections.defaultdict(collections.Counter)
     cpu_source_lines = collections.defaultdict(collections.Counter)
@@ -299,6 +394,7 @@ def jfr_metrics(jfr_path, jfr_exe, capture, start, end):
     frame_path = collections.defaultdict(list)
     presented = 0
     lighting_fields = {name: {"present": 0, "nonzero": 0} for name in SCHEDULED_TIMESTAMPS}
+    timelines, uploads, lighting, gpu = [], [], {}, {}
 
     def frame_site(frame):
         method = frame.get("method", {})
@@ -312,6 +408,9 @@ def jfr_metrics(jfr_path, jfr_exe, capture, start, end):
             continue
         stamp = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         kind = event["type"]
+        if kind == GL_FRAME_EVENT and values.get('sequence', 0) > 0:
+            # The GPU event is committed after a delayed query readback, possibly after the route.
+            gpu[values['sequence']] = values
         if kind in ("jdk.ExecutionSample", "jdk.NativeMethodSample", "jdk.ObjectAllocationSample"):
             first_sample = min(first_sample, stamp) if first_sample else stamp
             last_sample = max(last_sample, stamp) if last_sample else stamp
@@ -325,11 +424,16 @@ def jfr_metrics(jfr_path, jfr_exe, capture, start, end):
         counts[kind] += 1
         if kind == LIGHTING_EVENT and values["presented"]:
             presented += 1
+            if values.get('sequence', 0) > 0:
+                lighting[values['sequence']] = values
             for name, coverage in lighting_fields.items():
                 coverage["present"] += name in values
                 coverage["nonzero"] += bool(values.get(name))
             for label, nanos in lighting_frame_ns(values).items():
                 frame_path[label].append(nanos / 1e6)
+        elif kind in (CPU_FRAME_EVENT, DRY_UPLOAD_EVENT):
+            thread_id = (values.get('eventThread') or {}).get('javaThreadId')
+            (timelines if kind == CPU_FRAME_EVENT else uploads).append(dict(values, threadId=thread_id))
         frames = (values.get("stackTrace") or {}).get("frames") or []
         site = frame_site(frames[0]) if frames else "[no stack]"
         if kind == "jdk.ExecutionSample":
@@ -357,6 +461,7 @@ def jfr_metrics(jfr_path, jfr_exe, capture, start, end):
         "windowSeconds": (end - start).total_seconds(), "eventCounts": dict(counts),
         "recordingBytes": jfr_path.stat().st_size, "exportStackDepth": JFR_STACK_DEPTH,
         "lightingPresentedFrames": presented, "lightingTimestampFrames": lighting_fields,
+        "cpuFrameDiagnostics": cpu_frame_diagnostics(frame_rows, intervals, timelines, uploads, lighting, gpu),
         "framePathMs": {name: {"frames":len(times), "mean":sum(times)/len(times), "p95":percentile(sorted(times), .95)}
                         for name, times in frame_path.items()},
         "samplesBracketWindow": bool(first_sample and first_sample <= start and last_sample >= end),
@@ -682,6 +787,21 @@ def sampling_limits(suite, status, deep, memory):
             "commitWarningGB": COMMIT_WARNING_BYTES / 1e9}
 
 
+FRAME_LATENCY_METRICS = (("P50", "p50Ms", "ms"), ("P95", "p95Ms", "ms"),
+                         ("P99", "p99Ms", "ms"), ("Maximum", "maxMs", "ms"),
+                         ("Variance", "varianceMs2", "ms²"), ("Standard deviation", "stddevMs", "ms"))
+
+
+def frame_latency_gate(candidate, baseline):
+    rows = []
+    for label, key, unit in FRAME_LATENCY_METRICS:
+        old, new = baseline[key], candidate[key]
+        limit = old * .7
+        rows.append(dict(metric=label, unit=unit, baseline=old, candidate=new, limit=limit,
+                         reduction=1 - new / old if old > 0 else None, passed=0 <= new <= limit))
+    return dict(passed=all(row['passed'] for row in rows), rows=rows)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("suite", type=Path)
@@ -693,10 +813,16 @@ def main():
     parser.add_argument("--require-complete", action="store_true")
     parser.add_argument("--require-steady-deep", action="store_true")
     parser.add_argument("--require-timing-limits", action="store_true", help="Fail unless P95 <= 10 ms and every frame <= 16.67 ms")
+    parser.add_argument("--require-frame-latency-reduction", action="store_true",
+                        help="Require a complete comparison and at least 30%% lower P50, P95, P99, max, variance and stddev")
     args = parser.parse_args()
     if args.vtune_report_timeout_seconds <= 0:
         parser.error("--vtune-report-timeout-seconds must be positive")
+    if args.require_frame_latency_reduction and not args.baseline:
+        parser.error("--require-frame-latency-reduction requires --baseline")
     suite = args.suite.resolve()
+    if args.baseline and args.baseline.resolve() == suite:
+        parser.error("--baseline must be a different capture directory")
     manifest = read_json(suite / "suite.json")
     capture = suite / "performance-capture"
     capture.mkdir(parents=True, exist_ok=True)
@@ -711,7 +837,9 @@ def main():
     stress_fixture = (read_evidence("Stress fixture", lambda: read_json(suite / "combined-stress-fixture.json"), errors)
                       if combined else None)
     route = (stress_fixture or {}).get("route") if combined else "ocean-floor"
-    intervals = read_evidence("Frame timing", lambda: frame_intervals(reports / timing_name, combined), errors)
+    timing_path = reports / timing_name
+    intervals = read_evidence("Frame timing", lambda: frame_intervals(timing_path, combined), errors)
+    frame_rows = read_csv(timing_path) if intervals and combined else None
     frame = frame_metrics(intervals) if intervals else None
     travel = (read_evidence("Stress route", lambda: read_json(reports / "combined-stress-rt.json"), errors)
               if combined else None)
@@ -729,7 +857,7 @@ def main():
     if window:
         begin, finish = window
         if jfr_path.is_file() and jfr_path.stat().st_size > 0:
-            jfr = read_evidence("JFR", lambda: jfr_metrics(jfr_path, args.jfr_exe, capture, begin, finish), errors)
+            jfr = read_evidence("JFR", lambda: jfr_metrics(jfr_path, args.jfr_exe, capture, begin, finish, frame_rows, intervals), errors)
         else:
             errors.append(f"Missing or empty JFR: {jfr_path}")
         if frame:
@@ -737,6 +865,21 @@ def main():
         vtune = vtune_window(capture, args.vtune, begin, finish,
                              timeout_seconds=args.vtune_report_timeout_seconds, capture_status=status,
                              cli_report=args.vtune_cli_report)
+    if jfr and jfr['cpuFrameDiagnostics']['available']:
+        cpu_diagnostics = jfr['cpuFrameDiagnostics']
+        gpu_path = next((p for p in (capture / 'gpu-stages.csv', suite / 'gpu-stages.csv') if p.is_file()), None)
+        scopes = {}
+        if gpu_path:
+            try:
+                scopes = native_gpu_by_sequence(gpu_path)
+            except (OSError, KeyError, ValueError, csv.Error):
+                cpu_diagnostics['nativeGpuNote'] = 'Native GPU scopes CSV could not be parsed'
+        else:
+            cpu_diagnostics['nativeGpuNote'] = 'Native GPU scopes CSV unavailable'
+        for row in cpu_diagnostics['tail']:
+            if row['matches'] == 1:
+                row['nativeGpuScopes'] = scopes.get(row['sequence'], [])
+                row['previousNativeGpuScopes'] = scopes.get(row['previousSequence'], [])
     if status:
         if status.get("runnerExitCode") != 0 or status.get("runnerTimedOut"):
             errors.append(f"Acceptance runner exit={status.get('runnerExitCode')}, timed out={status.get('runnerTimedOut')}")
@@ -760,6 +903,8 @@ def main():
             route in ("new-world-combined-stress", "1122-combined-stress")
             and travel and travel.get("valid") is True and travel["route"] == route
             and travel["ticks"] == 600 and travel["blocksPerTick"] == 2)
+        if (status or {}).get("cpuFrameTimeline") is True:
+            check["CPU timeline joined to formal frame intervals"] = jfr and jfr['cpuFrameDiagnostics'].get('matchedFrames', 0) > 0
         if route == "new-world-combined-stress":
             check["new-world stress start position"] = travel and all(
                 abs(travel[key] - value) < .1
@@ -784,6 +929,7 @@ def main():
     if combined:
         result["travel"] = travel
     baseline = None
+    latency_gate = None
     if args.baseline:
         other = args.baseline.resolve()
         bm = read_json(other / "suite.json")
@@ -807,6 +953,20 @@ def main():
         else:
             baseline = {"frame": baseline_frame, "memory": baseline_memory, "suite": str(other)}
             result["baseline"] = baseline
+        if args.require_frame_latency_reduction:
+            old_report = read_evidence("Baseline performance report", lambda: read_json(
+                other / "performance-capture/performance-summary.json"), errors)
+            if not (old_report and old_report.get("complete") is True and old_report.get("steadyDeepComplete") is True
+                    and old_report.get("frames") == baseline_frame and has_steady_deep):
+                errors.append("Frame latency gate requires complete, loss-free deep capture for both runs")
+            if not all(p and p.get("latencyAndFpsReferenceEligible") is True
+                       for p in (policy, (old_report or {}).get("referencePolicy"))):
+                errors.append("Frame latency gate requires both runs to qualify as GPU latency references")
+            if any(bm.get(key) != manifest.get(key) for key in ("width", "height", "renderDistance", "shadowScale")):
+                errors.append("Frame latency gate requires the same resolution, render distance and shadow scale")
+            if not errors and baseline is not None and frame is not None:
+                latency_gate = frame_latency_gate(frame, baseline_frame)
+                result["frameLatencyGate"] = latency_gate
     result["complete"] = not errors
     write_report(capture / "performance-summary.json", json.dumps(redact(result), indent=2) + "\n")
 
@@ -826,7 +986,7 @@ def main():
         lines.extend(["", "Available sections are preserved in `performance-summary.json`."])
         write_report(report, "\n".join(lines) + "\n")
         print(f"PERF_REPORT: {report}")
-        if args.require_complete or args.require_steady_deep:
+        if args.require_complete or args.require_steady_deep or args.require_frame_latency_reduction:
             raise SystemExit("Incomplete capture: " + "; ".join(errors))
         return
     lines.extend(["", "## FPS and memory", "", "| Metric | Candidate | Previous candidate | Change |", "|---|---:|---:|---:|"])
@@ -851,6 +1011,16 @@ def main():
         lines.append(f"| {label} | {fmt(current,digits)} {unit} | {fmt(old,digits) if old is not None else '—'}" + (f" {unit}" if old is not None else "") + f" | {change} |")
     if baseline:
         lines.extend(["", "Raw comparison only: verify both `levelDatSha256`, pre-run GPU load, and resident water-mesh counts before attributing changes to code."])
+    if latency_gate is not None:
+        lines.extend(["", "## Whole-frame latency gate (each metric −30%)", "",
+                      "This numeric gate does not certify same-frame image quality.", "",
+                      "| Metric | Baseline | Candidate | Limit | Reduction | Result |", "|---|---:|---:|---:|---:|---|"])
+        for row in latency_gate["rows"]:
+            unit = row["unit"]
+            reduction = "—" if row["reduction"] is None else f"{row['reduction']:.2%}"
+            status = "PASS" if row["passed"] else "FAIL"
+            lines.append(f"| {row['metric']} | {row['baseline']:.6f} {unit} | {row['candidate']:.6f} {unit} | "
+                         f"{row['limit']:.6f} {unit} | {reduction} | {status} |")
     if jfr["lightingPresentedFrames"]:
         lines.extend(["", "## Current-frame handoff", "",
                       f"Timestamp coverage across {jfr['lightingPresentedFrames']:,} presented frames in the JFR window.", "",
@@ -863,6 +1033,51 @@ def main():
                       "| Interval | Measured frames | Mean (ms) | P95 (ms) |", "|---|---:|---:|---:|"])
         for name, item in jfr["framePathMs"].items():
             lines.append(f"| {name} | {item['frames']} | {item['mean']:.3f} | {item['p95']:.3f} |")
+    cpu_diagnostics = jfr["cpuFrameDiagnostics"]
+    lines.extend(["", "## CPU timeline of the slowest formal frames", ""])
+    if not cpu_diagnostics["available"]:
+        lines.append(cpu_diagnostics["reason"] + ".")
+    else:
+        lines.extend([f"Matched {cpu_diagnostics['matchedFrames']:,} of {cpu_diagnostics['frames']:,} intervals; "
+                      f"{cpu_diagnostics['ambiguousFrames']:,} ambiguous intervals and "
+                      f"{cpu_diagnostics['unmatchedSamples']:,} unmatched CPU events.", "",
+                      "Times below are in ms. Fence is inside submit and swap is inside present; don't add nested intervals. "
+                      "GL GPU timings come from separately collected queries; an em dash means no paired measurement.", "",
+                      "| Frame | Interval | RT seq (prev) | Before frame | Extract | Render | Submit / fence | Present / swap | Limiter | After frame | GL GPU (prev) |",
+                      "|---:|---:|---|---:|---:|---:|---|---|---:|---:|---|"])
+        def ms(value):
+            return "—" if value is None else f"{value:.3f}"
+        for row in cpu_diagnostics["tail"]:
+            if row["matches"] != 1:
+                lines.append(f"| {row['frame']} | {ms(row['intervalMs'])} | No unique CPU record ({row['matches']} matches) |" + " — |" * 8)
+                continue
+            phases = row["phasesMs"]
+            seq = f"{row['sequence'] or '—'} ({row['previousSequence'] or '—'})"
+            lines.append(f"| {row['frame']} | {ms(row['intervalMs'])} | {seq} | {ms(row['beforeRenderFrameMs'])} | "
+                         f"{ms(phases.get('extract'))} | {ms(phases.get('render'))} | "
+                         f"{ms(phases.get('submit'))} / {ms(phases.get('fence'))} | {ms(phases.get('present'))} / {ms(phases.get('swap'))} | "
+                         f"{ms(phases.get('limit'))} | {ms(row['afterRenderFrameMs'])} | {ms(row['glGpuMs'])} ({ms(row['previousGlGpuMs'])}) |")
+        coverage = ", ".join(f"{phase} {count:,}" for phase, count in cpu_diagnostics["coverage"].items())
+        incomplete = ", ".join(f"{phase} {count:,}" for phase, count in cpu_diagnostics["incomplete"].items()) or "none"
+        lines.extend(["", f"Paired timestamps by phase: {coverage}. Partial or invalid pairs: {incomplete}.", "",
+                      "Additional subintervals and upload calls (offsets relative to CPU render frame start):", ""])
+        if note := cpu_diagnostics.get('nativeGpuNote'):
+            lines.append(note + ".")
+        lines.append("Native GPU scopes are elapsed timings and can overlap or nest. They cannot be added or put directly on the GL clock.")
+        for row in cpu_diagnostics["tail"]:
+            if row["matches"] != 1:
+                continue
+            phases, light = row["phasesMs"], row["lightingMs"]
+            ops = ", ".join(f"{op['operation']}[{op['slot']}], +{ms(op['offsetMs'])} ms, {ms(op['ms'])} ms"
+                            + (" (failed)" if not op['success'] else "") for op in row["dryUploads"]) or "—"
+            lines.append(f"- Frame {row['frame']}: configure {ms(phases.get('configure'))} ms, acquire {ms(phases.get('acquire'))} ms, "
+                         f"blit {ms(phases.get('blit'))} ms; RT output wait {ms(light.get('Render wait'))} ms, "
+                         f"display commit wait {ms(light.get('Display commit wait'))} ms; dry-surface upload: {ops}.")
+            def scope_list(key):
+                return ", ".join(f"{s['name']} ({s['queue']}) {ms(s['ms'])} ms" for s in row[key]) or "—"
+            lines.append(f"  GL GPU ready gap {ms(row['glGpuReadyMs'])} ms, previous {ms(row['previousGlGpuReadyMs'])} ms; "
+                         f"previous GL after submit {ms(row['previousGlGpuAfterSubmitMs'])} ms. "
+                         f"Native GPU scopes: {scope_list('nativeGpuScopes')}. Previous: {scope_list('previousNativeGpuScopes')}.")
     lines.extend(["", "## JFR steady-window ranking", "", f"Window: {jfr['windowSeconds']:.2f}s; samples: CPU {jfr['eventCounts'].get('jdk.ExecutionSample',0)}, native {jfr['eventCounts'].get('jdk.NativeMethodSample',0)}, allocation {jfr['eventCounts'].get('jdk.ObjectAllocationSample',0)}; GC pause {jfr['gcPauseSeconds']:.4f}s.", "",
                   f"Stack export depth: {jfr['exportStackDepth']}; recording size: {jfr['recordingBytes']:,} bytes. File size alone cannot determine whether retention rolled over.", "",
                   "| Rank | CPU method (samples) | Allocation site (sampled bytes) | Park site (seconds) | Monitor site (seconds) |", "|---:|---|---|---|---|"])
@@ -925,8 +1140,11 @@ def main():
     if jfr["eventCounts"].get("jdk.ExecutionSample", 0):
         first = jfr["cpuSamplesTop"][0]
         print(f"JFR_CPU_RANK_1: {first['site']} ({first['value']} samples)")
-    if (args.require_complete or args.require_steady_deep) and errors:
+    if (args.require_complete or args.require_steady_deep or args.require_frame_latency_reduction) and errors:
         raise SystemExit("Incomplete capture: " + "; ".join(errors))
+    if args.require_frame_latency_reduction and not (latency_gate and latency_gate["passed"]):
+        failed = ", ".join(row["metric"] for row in (latency_gate or {}).get("rows", []) if not row["passed"])
+        raise SystemExit("Whole-frame latency gate failed: " + (failed or "comparison unavailable"))
     if args.require_timing_limits and not frame["passesTimingLimits"]:
         raise SystemExit(f"Frame timing gate failed: P95={frame['p95Ms']:.6f} ms, max={frame['maxMs']:.6f} ms, over16.67={frame['over16_67ms']}")
 

@@ -2,6 +2,7 @@ package top.ceroxe.mcvulkanrt.bridge;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -118,6 +119,41 @@ class WaterMediumGeometryTest {
             int i=q*12+3*v+axes[q];assertEquals(physical.get(i)+offsets[q],raster.get(i),1e-6f);
         }
         assertTrue(mesh.contains(3.0005f,2.5f,4.5f)); // RT side did not move
+    }
+
+    @Test void reusedWorkerScratchPublishesIndependentExactMeshes() {
+        // Two different shapes on the same compile worker, with a dry section in between.
+        var first = compilePatch(16, 16);
+        assertClosed(first);
+        assertEquals(1152, first.triangleCount());
+        var positions = first.positions();
+        var indices = first.indices();
+        var raster = FloatBuffer.allocate(first.rasterVertexCount() * 5);
+        first.writeInterfaceVertices(raster);
+
+        WaterMediumGeometry.beginSection();
+        assertNull(WaterMediumGeometry.finishSection());
+        var small = compilePatch(1, 2);
+        var replay = compilePatch(16, 16);
+        assertClosed(small);
+        assertTrue(first.sameBoundary(replay));
+        assertArrayEquals(positions, first.positions());
+        assertArrayEquals(indices, first.indices());
+        var afterReuse = FloatBuffer.allocate(first.rasterVertexCount() * 5);
+        first.writeInterfaceVertices(afterReuse);
+        assertArrayEquals(raster.array(), afterReuse.array());
+        assertFalse(small.contains(9.5f, 2.25f, 9.5f));
+        assertTrue(first.contains(9.5f, 2.25f, 9.5f));
+    }
+
+    private static OpticalMediumMesh compilePatch(int width, int length) {
+        WaterMediumGeometry.beginSection();
+        for (int z = 0; z < length; z++) for (int x = 0; x < width; x++) {
+            WaterMediumGeometry.waterCell(x, 2, z, .75f);
+            WaterMediumGeometry.rasterFace(x, z, x, z + 1, x + 1, z + 1);
+            if (z == 0) WaterMediumGeometry.rasterFace(x, z, x + 1, z, x + 1, z);
+        }
+        return WaterMediumGeometry.finishSection();
     }
 
     private static void assertClosed(OpticalMediumMesh mesh) {

@@ -129,6 +129,7 @@ public final class OfflineShaders {
                 if (gain.equals("1") && (mask & 1) == 0) {
                     defines.put("OPTICAL_DIFFUSE", "1");
                     shader("terrain_shadow", "fsh", defines, Set.of());
+                    if ((mask & 2) == 0) shader("terrain_shadow", "fsh", defines, Set.of("INLINE_RECEIVER_PLANE"));
                     for (int plane = 1; plane <= 5; plane++) {
                         defines.put("RECEIVER_TRACE", Integer.toString(plane));
                         shader("terrain_shadow", "fsh", defines, Set.of());

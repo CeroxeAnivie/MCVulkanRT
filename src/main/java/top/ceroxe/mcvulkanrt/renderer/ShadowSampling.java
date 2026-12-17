@@ -15,8 +15,22 @@ public final class ShadowSampling {
         return pixelAlignedTransmission ? nativeExtent : 1 + (nativeExtent - 1) / divisor;
     }
 
+    /** The early lease requires the same plane mask as the actual native packet. */
+    static boolean canRefineDielectric(int width,int height,int viewportWidth,int viewportHeight) {
+        // Mirror native refinement admission. Native removes the plane when the coarse
+        // grid already samples each raster pixel, is too coarse, or cannot fit one job.
+        if(viewportWidth<width||viewportHeight<height||viewportWidth>4L*width||viewportHeight>4L*height
+                ||(viewportWidth==width&&viewportHeight==height))return false;
+        long rays=(1+(viewportWidth-1L)/width)*(1+(viewportHeight-1L)/height);
+        long texels=(long)width*height;
+        return texels-(texels+3)/4>=rays && (long)viewportWidth*viewportHeight>=32*rays;
+    }
+
     static boolean pixelAlignedTransmission(TerrainFrame.OpticalSections optics,boolean indirectDiffuse) {
-        if (!indirectDiffuse) return false;
+        // Full-raster transmission preserves exact pixel spacing at glass edges, but can
+        // multiply the native lighting workload. Keep the quality mode explicit so the
+        // ordinary shadow-scale path remains the default.
+        if (!indirectDiffuse || !Boolean.getBoolean("mcvulkanrt.pixelAlignedTransmission")) return false;
         // Native publishes gain and transmitted light on the same grid. Use
         // raster pixel centers for glass transmission so crossing a color or
         // coverage edge cannot change a sample shared by several raster pixels.

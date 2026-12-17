@@ -5,6 +5,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ShadowMotionTest {
+    @Test void reconstructionOnlyRunsWhenTheConsumerCanReadIt() {
+        assertFalse(ShadowPresenter.needsCoarseReconstruction(2560,1494,2560,1494));
+        assertTrue(ShadowPresenter.needsCoarseReconstruction(854,498,2560,1494));
+        assertTrue(ShadowPresenter.needsCoarseReconstruction(2560,747,2560,1494));
+        assertTrue(ShadowPresenter.needsCoarseReconstruction(1280,1494,2560,1494));
+    }
+
+    @Test void inlineReceiverMustBeEnabledAndUsePixelAlignedInputs() {
+        assertTrue(ShadowPresenter.canInlineReceiver(2560,1494,2560,1494,true));
+        assertFalse(ShadowPresenter.canInlineReceiver(2560,1494,2560,1494,false));
+        assertFalse(ShadowPresenter.canInlineReceiver(854,498,2560,1494,true));
+        assertFalse(ShadowPresenter.canInlineReceiver(2560,498,2560,1494,true));
+    }
+
     private static Matrix4d matrix(double[] rows) {
         var m=new Matrix4d();for(int r=0;r<4;r++)for(int c=0;c<4;c++)m.set(c,r,rows[r*4+c]);return m;
     }

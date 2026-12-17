@@ -70,10 +70,12 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
 
     @Override public void warmup(int framebufferWidth,int framebufferHeight){
         if (RenderControl.disabled() || framebufferWidth <= 0 || framebufferHeight <= 0 || driver != null) return;
+        ShadowPresenter.precompileSteadyPipelines();
+        top.ceroxe.mcvulkanrt.bridge.TerrainDiffuseReceiver.precompileSteadyPipelines();
         driver=new NativeLightingDriver(runtimeCacheRoot);
         int width=ShadowSampling.extent(framebufferWidth),height=ShadowSampling.extent(framebufferHeight);
         var environment=EnvironmentState.neutral();
-        var plan=directPlan(width,height,environment,null,0,true,true,ShadowPresenter.LIGHTING_ENCODING);
+        var plan=directPlan(width,height,framebufferWidth,framebufferHeight,environment,null,0,true,true,ShadowPresenter.LIGHTING_ENCODING);
         sequence=Math.max(sequence,1);
         attributeGeneration=Math.max(attributeGeneration,1);
         driver.warmup(plan, framebufferWidth, framebufferHeight, nativeRetirement);
@@ -207,7 +209,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         float rain=TerrainBridge.rainAmount();
         var cameraMedia=optics.containingInstances(camera.x(),camera.y(),camera.z());
         if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.opticalScene(terrain.optics(), camera);
-        var requested=directPlan(width,height,environment,moon,rain,
+        var requested=directPlan(width,height,camera.width,camera.height,environment,moon,rain,
                 // Keep the water raster while the native scene lacks the camera's underwater starting medium.
                 !cameraMedia.isEmpty() || (!TerrainBridge.requiresCameraWaterMedium() && hasOpticalCandidate(terrain.optics(),camera)),
                 diffuseRequested,
@@ -314,7 +316,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 && ShadowPresenter.SUPPORTS_OPTICAL_DIFFUSE && !terrain.optics().resident().isEmpty();
     }
 
-    static NativeLightingPlan directPlan(int width,int height,EnvironmentState environment,NativeLightingPlan.Directional moon,float rain,
+    static NativeLightingPlan directPlan(int width,int height,int viewportWidth,int viewportHeight,
+            EnvironmentState environment,NativeLightingPlan.Directional moon,float rain,
             boolean cameraMaySeeOptics,boolean requestOpticalDiffuse,NativeLightingPlan.Encoding encoding) {
         var sun=new NativeLightingPlan.Directional(-environment.sunDirectionX(),-environment.sunDirectionY(),-environment.sunDirectionZ(),
                 environment.sunIntensity(),1,1,1);
@@ -326,7 +329,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             signals.add(NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS);
         if(cameraMaySeeOptics&&RenderSettings.DIELECTRIC_RADIANCE.enabled()){
             signals.add(NativeLightingPlan.Signal.DIELECTRIC_RADIANCE);
-            if(RenderSettings.DIELECTRIC_REFINEMENT.enabled())signals.add(NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT);
+            if(RenderSettings.DIELECTRIC_REFINEMENT.enabled()
+                    && ShadowSampling.canRefineDielectric(width,height,viewportWidth,viewportHeight))
+                signals.add(NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT);
         }
         // A medium outside the camera frustum can still refract light onto a visible receiver.
         if(requestOpticalDiffuse&&encoding==NativeLightingPlan.Encoding.HDR_FLOAT16){

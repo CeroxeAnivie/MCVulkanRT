@@ -17,6 +17,17 @@ def frame(early, display, offered=45, submit=(20, 100)):
 
 
 class LightingFrameTests(unittest.TestCase):
+    def test_whole_frame_gate_requires_all_six_metrics(self):
+        base = report.frame_metrics([10_000_000] * 20 + [100_000_000])
+        at_limit = {key: base[key] * .7 for _, key, _ in report.FRAME_LATENCY_METRICS}
+        self.assertTrue(report.frame_latency_gate(at_limit, base)["passed"])
+        for label, key, _ in report.FRAME_LATENCY_METRICS:
+            with self.subTest(metric=key):
+                candidate = at_limit | {key: at_limit[key] + 1e-9}
+                gate = report.frame_latency_gate(candidate, base)
+                self.assertFalse(gate["passed"])
+                self.assertEqual([row["metric"] for row in gate["rows"] if not row["passed"]], [label])
+
     def test_timing_gate_uses_unrounded_intervals(self):
         at_limits = report.frame_metrics([10_000_000] * 20 + [16_670_000])
         self.assertTrue(at_limits['passesTimingLimits'])
@@ -103,6 +114,47 @@ class LightingFrameTests(unittest.TestCase):
         self.assertEqual(overlap["frames"], 3)
         self.assertAlmostEqual(overlap["mean"] * 1e6, (30 + 50 + 30) / 3)
         self.assertEqual(overlap["p95"], 50 / 1e6)
+
+
+class CpuFrameDiagnosticsTests(unittest.TestCase):
+    def test_tail_join_keeps_nested_waits_and_checks_thread_and_sequence(self):
+        frames = [{"frame": "0", "monotonic_ns": "101000000"}, {"frame": "1", "monotonic_ns": "201000000"}]
+        first = dict(cpuStart=2_000_000, cpuEnd=100_000_000, sequence=41, threadId=3)
+        slow = dict(cpuStart=103_000_000, cpuEnd=200_000_000, sequence=42, threadId=3,
+                    submitStart=120_000_000, submitEnd=150_000_000, fenceStart=121_000_000, fenceEnd=149_000_000,
+                    presentStart=151_000_000, presentEnd=195_000_000, swapStart=153_000_000, swapEnd=193_000_000,
+                    acquireStart=104_000_000)
+        upload = dict(startNs=108_000_000, endNs=118_000_000, operation="gl-update", slot=1, success=True, threadId=3)
+        # GPU timestamps have a separate clock. Join these by sequence, never by time.
+        gpu = {41: dict(gpuStart=800_000_000, gpuAfterSubmit=801_000_000, gpuEnd=826_000_000)}
+        joined = report.cpu_frame_diagnostics(frames, [100_000_000] * 2, [first, slow],
+                                             [upload, dict(upload, threadId=4)], {}, gpu, limit=2)
+        row = joined['tail'][1]
+        self.assertEqual(joined['matchedFrames'], 2)
+        self.assertEqual(joined['incomplete'], {'acquire': 1})
+        self.assertEqual(row['phasesMs'], dict(submit=30, fence=28, present=44, swap=40))
+        self.assertEqual(row['previousSequence'], 41)
+        self.assertIsNone(row['glGpuMs'])
+        self.assertEqual(row['previousGlGpuAfterSubmitMs'], 25)
+        self.assertEqual(row['dryUploads'], [dict(operation="gl-update", slot=1, success=True, ms=10, offsetMs=5)])
+
+    def test_does_not_assign_a_duplicate_or_out_of_window_event(self):
+        frame_rows = [{"frame": "0", "monotonic_ns": "100"}, {"frame": "1", "monotonic_ns": "200"}]
+        a = dict(cpuStart=10, cpuEnd=20, sequence=41, threadId=3)
+        joined = report.cpu_frame_diagnostics(frame_rows, [100, 100], [a, a, dict(a, cpuEnd=201)], [], {}, {})
+        self.assertEqual(joined['ambiguousFrames'], 1)
+        self.assertEqual(joined['unmatchedSamples'], 1)
+        self.assertEqual([row['matches'] for row in joined['tail']], [2, 0])
+        self.assertFalse(report.cpu_frame_diagnostics(frame_rows, [100, 100], [], [], {}, {})['available'])
+
+    def test_native_gpu_scopes_exclude_incomplete_rows(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'gpu-stages.csv'
+            path.write_text('status,sequence,name,queue,duration_ms\n# clock is relative\n'
+                            'incomplete,42,Discarded,graphics,\ncomplete,42,Copy,graphics,2\n'
+                            'complete,42,Dispatch,compute,56\n', encoding='utf-8')
+            self.assertEqual(report.native_gpu_by_sequence(path), {42: [
+                dict(name='Dispatch', queue='compute', ms=56), dict(name='Copy', queue='graphics', ms=2)]})
 
 
 class VtuneWindowTests(unittest.TestCase):

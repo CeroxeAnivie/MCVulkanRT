@@ -1,9 +1,11 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -24,7 +26,7 @@ public final class OffscreenTerrain {
     private static volatile RotatingSectionStorage<RenderSection> owner;
     private static final IdentityHashMap<RenderSection,Entry> slots=new IdentityHashMap<>();
     private static final Long2ObjectOpenHashMap<Entry> nodes=new Long2ObjectOpenHashMap<>();
-    private static final Long2ObjectOpenHashMap<ArrayList<Entry>> columns=new Long2ObjectOpenHashMap<>();
+    private static final Long2ObjectOpenHashMap<CompileColumn> columns=new Long2ObjectOpenHashMap<>();
     private static final LongOpenHashSet changedColumns=new LongOpenHashSet();
     private static final ArrayList<Entry> compilePending=new ArrayList<>();
     private static final DirtySections<SectionUpdateTracker> sourceChanges=new DirtySections<>();
@@ -148,11 +150,11 @@ public final class OffscreenTerrain {
         boolean hadGeometry=entry.meshes.length!=0;
         boolean hadOptics=!entry.optics.isEmpty();
         if(originChanged||entry.node!=node)expireLayerLifetimes(entry);
+        wake(entry);
         if(entry.node!=node) {
             if(nodes.get(entry.node)==entry)nodes.remove(entry.node);
             moveColumn(entry,column(node));entry.node=node;nodes.put(node,entry);
         }
-        wake(entry);
         entry.mesh=mesh;entry.x=x;entry.y=y;entry.z=z;
         if(meshChanged)entry.sealInvalidated=false;
         boolean complete=mesh==CompiledSectionMesh.EMPTY||mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete();
@@ -237,6 +239,7 @@ public final class OffscreenTerrain {
         updates.clear();
     }
     private static void wake(Entry entry) {
+        if(entry.waitReason==1||entry.waitReason==2)entry.compileColumn.waiting.clear(entry.columnIndex);
         if(entry.waitReason==1)waitingLoaded--;else if(entry.waitReason==2)waitingNeighbors--;else if(entry.waitReason==3)waitingVisible--;
         entry.waitReason=0;
         if(entry.pendingIndex<0){entry.pendingIndex=compilePending.size();compilePending.add(entry);}
@@ -249,18 +252,19 @@ public final class OffscreenTerrain {
     }
     private static void waitFor(Entry entry,int reason) {
         sleep(entry);entry.waitReason=reason;
+        if(reason==1||reason==2)entry.compileColumn.waiting.set(entry.columnIndex);
         if(reason==1)waitingLoaded++;else if(reason==2)waitingNeighbors++;else if(reason==3)waitingVisible++;
     }
     private static long column(long node) {return SectionPos.asLong(SectionPos.x(node),0,SectionPos.z(node));}
     private static void moveColumn(Entry entry,long nextColumn) {
-        if(entry.columnIndex>=0) {
-            var previous=columns.get(entry.column);int last=previous.size()-1;var moved=previous.remove(last);
-            if(entry.columnIndex!=last){previous.set(entry.columnIndex,moved);moved.columnIndex=entry.columnIndex;}
-            if(previous.isEmpty())columns.remove(entry.column);
+        var previous=entry.compileColumn;
+        if(previous!=null) {
+            previous.remove(entry);
+            if(previous.entries.isEmpty())columns.remove(entry.column);
         }
         var next=columns.get(nextColumn);
-        if(next==null){next=new ArrayList<>();columns.put(nextColumn,next);}
-        entry.column=nextColumn;entry.columnIndex=next.size();next.add(entry);
+        if(next==null){next=new CompileColumn();columns.put(nextColumn,next);}
+        entry.column=nextColumn;next.add(entry);
     }
     /**
      * Only augments the native extraction candidate list. MC still owns region snapshots, native
@@ -306,16 +310,15 @@ public final class OffscreenTerrain {
             for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++) {
                 long key=SectionPos.asLong(x+dx,0,z+dz);var nearby=columns.get(key);
                 if(nearby==null)continue;
-                var readiness=columnReadiness.get(key);
-                if(readiness!=null&&readiness.wakeVisited)continue;
-                if(readiness==null){readiness=new ColumnReadiness();columnReadiness.put(key,readiness);}
-                readiness.wakeVisited=true;wakeColumns++;
-                for(var entry:nearby){wakeSlots++;if(entry.waitReason==1||entry.waitReason==2)wake(entry);}
+                // No new waiters are added until candidate selection below. Once drained,
+                // another notification for this column doesn't need a per-frame visited entry.
+                int woken=nearby.wakeWaiting(OffscreenTerrain::wake);
+                if(woken!=0){wakeColumns++;wakeSlots+=woken;}
             }
         }
         changedColumns.clear();
         ComponentTiming.end("offscreen.scheduleEvents",phase);
-        ComponentTiming.count("offscreen.wakeColumns",wakeColumns);ComponentTiming.count("offscreen.wakeSlots",wakeSlots);
+        ComponentTiming.count("offscreen.wokenColumns",wakeColumns);ComponentTiming.count("offscreen.wokenSlots",wakeSlots);
         phase=ComponentTiming.start();
         if(!sameCompileVisible(visible)) {
             compileVisible.clear();for(var section:visible)compileVisible.put(section,Boolean.TRUE);
@@ -701,7 +704,7 @@ public final class OffscreenTerrain {
     public static boolean mayCast(double minX,double minY,double minZ,double maxX,double maxY,double maxZ) {
         return mayCast(new ShadowCasterVolume.Box(minX,minY,minZ,maxX,maxY,maxZ));
     }
-    private static final class Entry {
+    static final class Entry {
         final RenderSection nativeSection;
         final java.util.EnumMap<net.minecraft.client.renderer.chunk.ChunkSectionLayer,LayerLifetime> layerLifetimes=
                 new java.util.EnumMap<>(net.minecraft.client.renderer.chunk.ChunkSectionLayer.class);
@@ -716,14 +719,41 @@ public final class OffscreenTerrain {
         final ShadowCasterVolume.Certificate proof=new ShadowCasterVolume.Certificate();
         ShadowCasterVolume.Certificate[] meshProofs=NO_PROOFS;
         CasterColumn casterColumn;int casterIndex=-1;
+        CompileColumn compileColumn;
         int x,y,z,index=-1,pendingIndex=-1,columnIndex=-1,waitReason;
         long column;
         long node=Long.MIN_VALUE;
         boolean incomplete,sealInvalidated;
         Entry(RenderSection section){nativeSection=section;}
     }
+    /** Only load/light waiters, indexed in the existing slot traversal order. */
+    static final class CompileColumn {
+        final ArrayList<Entry> entries=new ArrayList<>();
+        final BitSet waiting=new BitSet(0);
+
+        void add(Entry entry){
+            entry.compileColumn=this;entry.columnIndex=entries.size();entries.add(entry);
+        }
+
+        void remove(Entry entry){
+            int index=entry.columnIndex,last=entries.size()-1;
+            var moved=entries.remove(last);
+            if(index!=last){entries.set(index,moved);moved.columnIndex=index;waiting.set(index,waiting.get(last));}
+            waiting.clear(last);
+            entry.compileColumn=null;entry.columnIndex=-1;
+        }
+
+        // The visitor clears the current waiting bit without changing the slot list.
+        int wakeWaiting(Consumer<Entry> wake){
+            int woken=0;
+            for(int i=waiting.nextSetBit(0);i>=0;i=waiting.nextSetBit(i+1)){
+                wake.accept(entries.get(i));woken++;
+            }
+            return woken;
+        }
+    }
     private static final class ColumnReadiness {
-        ChunkAccess chunk;byte neighbors;boolean sourceResolved,wakeVisited;
+        ChunkAccess chunk;byte neighbors;boolean sourceResolved;
     }
     private static final class CasterColumn {
         final long node;final ArrayList<Entry> entries=new ArrayList<>();

@@ -18,7 +18,7 @@ JFR_STARTED = re.compile(r'\[jfr,startup\]\s+Started recording\b', re.IGNORECASE
 FABRIC_STARTED = re.compile(r'Loading Minecraft .* with Fabric Loader', re.IGNORECASE)
 OLD_VM_OPTIONS = re.compile(
     r'^-Dmcvulkanrt\.(nativeSlowFrames|nativeSlowFrameDirectory|nativeSlowFrameMillis|nativeSlowFrameLimit|'
-    r'nativeSlowFrameWindowOnly|componentTiming|componentTimingFile|frameTrace|frameTraceFile)(?:=|$)|'
+    r'nativeSlowFrameWindowOnly|componentTiming|componentTimingFile|frameTrace|frameTraceFile|cpuFrameTimeline)(?:=|$)|'
     r'^-XX:StartFlightRecording=', re.IGNORECASE)
 CAPTURE_OPTIONS = (
     ('timeout-seconds', 60, 43200, 900), ('attach-timeout-seconds', 0, 43200, 0),
@@ -70,7 +70,7 @@ def validate_suite(directory, *, historical=False):
     return window_begin
 
 
-def enable_recordings(launch, path, a):
+def enable_recordings(launch, path, a, *, combined=False):
     native = path / 'native'
     native.mkdir(parents=True, exist_ok=False)
     vm = [option for option in launch['vm'] if not OLD_VM_OPTIONS.search(option)]
@@ -80,9 +80,15 @@ def enable_recordings(launch, path, a):
         f'-Dmcvulkanrt.nativeSlowFrameLimit={a.native_slow_frame_limit}', '-Dmcvulkanrt.componentTiming=true',
         f'-Dmcvulkanrt.componentTimingFile={path / "component-timing.csv"}', '-Dmcvulkanrt.frameTrace=true',
         f'-Dmcvulkanrt.frameTraceFile={path / "frame-trace.csv"}',
+        '-Dmcvulkanrt.cpuFrameTimeline=true',
         '-XX:StartFlightRecording=name=steady,settings=profile,disk=true,dumponexit=true,maxsize=0,'
         f'filename={(path / "steady.jfr").as_posix()}',
     ]
+    if combined:
+        launch['vm'] = [option for option in launch['vm'] if not re.match(r'^-Dmcvulkanrt\.glFrameTimeline(?:=|$)', option, re.I)]
+        launch['vm'].append('-Dmcvulkanrt.glFrameTimeline=true')
+        launch.setdefault('environmentOverrides', {}).update(
+            RTR_RTXPT_GPU_TIMING='1', RTR_RTXPT_GPU_PROFILE_STRIDE='1', RTR_RTXPT_GPU_PROFILE=str(path / 'gpu-stages.csv'))
 
 
 def capture(a, vtune, descriptor, path, window_begin):
@@ -96,14 +102,14 @@ def capture(a, vtune, descriptor, path, window_begin):
     require_elevated_vtune()
     launch = read_json(descriptor)
     host = Path(launch['host']).resolve()
-    enable_recordings(launch, path, a)
+    enable_recordings(launch, path, a, combined=window_begin == 'COMBINED_STRESS_TIMING_WINDOW_BEGIN')
     write_json(descriptor, launch)
     status_path = path / 'capture-status.json'
     state = dict(schema=1, runnerExitCode=None, runnerTimedOut=False, vtuneStatus='pending',
                  vtuneExitCode=None, vtuneDataLimit=0, vtuneAttachRequestedUtc=None, vtuneAttachTrigger=None,
                  vtuneTargetPid=None, processTreeMemoryLimitGB=0, jfrMaxSizeMiB=0,
                  nativeSlowFrameLimit=a.native_slow_frame_limit, nativeSlowFrameMillis=a.native_slow_frame_millis,
-                 nativeSlowFrameWindowOnly=True, errors=[])
+                 nativeSlowFrameWindowOnly=True, cpuFrameTimeline=True, errors=[])
     write_json(status_path, state)
     runner = collector = dump = None
     try:
@@ -205,6 +211,8 @@ def main():
                              '--vtune-report-timeout-seconds', str(a.vtune_report_timeout_seconds), '--require-complete')
     if a.baseline:
         command.extend(('--baseline', (REPO / a.baseline).resolve()))
+    if descriptor:
+        command.append('--require-frame-latency-reduction')
     if descriptor or a.require_steady_deep:
         command.append('--require-steady-deep')
     print(f'PERF_ANALYSIS: exporting steady JFR and VTune data to {path}', flush=True)

@@ -1,6 +1,9 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.blaze3d.opengl.GlTexture;
 import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.CommandEncoder;
@@ -12,10 +15,14 @@ import com.mojang.blaze3d.textures.GpuTextureView;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.function.Supplier;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.StackTrace;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.resources.Identifier;
 import org.joml.Vector4f;
 import org.joml.Vector4fc;
+import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 
 /** Captures the appearance of the exact raster receiver during the existing opaque draw. */
 public final class TerrainDiffuseReceiver {
@@ -26,17 +33,33 @@ public final class TerrainDiffuseReceiver {
     private static final RenderPipeline SOLID = variant(RenderPipelines.SOLID_TERRAIN, false, false,true), CUTOUT = variant(RenderPipelines.CUTOUT_TERRAIN, true, false,true);
     private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
     private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
+    public static void precompileSteadyPipelines(){
+        var device=RenderSystem.getDevice();
+        device.precompilePipeline(SOLID);device.precompilePipeline(CUTOUT);
+        device.precompilePipeline(DRY);device.precompilePipeline(FOLIAGE);
+        device.precompilePipeline(DRY_ONLY);device.precompilePipeline(FOLIAGE_ONLY);
+    }
     private static GpuTextureView detail;
     private static final RainExposure rainExposure=new RainExposure();
-    private static com.mojang.blaze3d.buffers.GpuBuffer rainColumns;
+    private static GpuBuffer rainColumns;
+    private static final GpuBufferSlice[] drySurfaceFrames = new GpuBufferSlice[2];
+    private static int nextDrySurfaceFrame;
     private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(80).order(java.nio.ByteOrder.nativeOrder());
-    private static com.mojang.blaze3d.buffers.GpuBufferSlice illumination;
+    private static GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
     private static GpuTextureView view, motionView;
     private static GpuTexture motion;
     private static boolean active;
     private static boolean mineralReceiver;
+
+    @Name("mcvulkanrt.DrySurfaceUpload") @StackTrace(false)
+    static final class DrySurfaceUpload extends Event {
+        long startNs, endNs;
+        String operation;
+        int slot = -1;
+        boolean success;
+    }
 
     private TerrainDiffuseReceiver() {}
 
@@ -69,7 +92,7 @@ public final class TerrainDiffuseReceiver {
                 .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
     }
 
-    public static void prepareDetail(CommandEncoder encoder) {
+    public static void prepareDetail(CommandEncoder encoder, GpuTextureView color) {
         boolean air=WorldAtmosphere.airView();
         boolean ores=top.ceroxe.mcvulkanrt.RenderSettings.ORE_GLOW.enabled() && WorldAtmosphere.dryMineralView();
         detail=(air || ores) && top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE ? DrySurfaceAtlas.ready():null;
@@ -90,7 +113,41 @@ public final class TerrainDiffuseReceiver {
             float moon=air?Math.clamp(-y*4,0,1)*(1-light.nightVisionEffectIntensity):0;
             int zenith=state.skyColor;
             sky.putFloat(moon).putFloat((zenith>>16&255)/255f).putFloat((zenith>>8&255)/255f).putFloat((zenith&255)/255f).flip();
-            illumination=encoder.transientMemory().uploadGpu(sky,256,com.mojang.blaze3d.buffers.GpuBuffer.USAGE_UNIFORM);
+            long uploadStarted=ComponentTiming.start();
+            var upload = uploadStarted != 0 && ComponentTiming.windowActive() ? new DrySurfaceUpload() : null;
+            if (upload != null) upload.startNs = uploadStarted;
+            try {
+                if (color.texture() instanceof GlTexture) {
+                    // Match the encoder's existing two-frame rotation; don't extend it. GL orders
+                    // bufferSubData with draws even if multiple opaque groups run in one frame.
+                    // Keep these two 80 B blocks out of the shared transient allocator's growth path.
+                    int slot = nextDrySurfaceFrame;
+                    nextDrySurfaceFrame = 1 - slot;
+                    illumination = drySurfaceFrames[slot];
+                    if (upload != null) {
+                        upload.slot = slot;
+                        upload.operation = illumination == null ? "gl-allocate" : "gl-update";
+                    }
+                    if (illumination == null) {
+                        illumination = RenderSystem.getDevice().createBuffer(() -> "MCVulkanRT dry surface frame",
+                                GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, sky).slice();
+                        drySurfaceFrames[slot] = illumination;
+                        ComponentTiming.count("terrain.drySurfaceUniformAllocations", 1);
+                    } else {
+                        encoder.writeToBuffer(illumination, sky);
+                    }
+                } else {
+                    if (upload != null) upload.operation = "transient-upload";
+                    illumination = encoder.transientMemory().uploadGpu(sky, 256, GpuBuffer.USAGE_UNIFORM);
+                }
+                if (upload != null) upload.success = true;
+            } finally {
+                ComponentTiming.end("terrain.drySurfaceUniformUpload", uploadStarted);
+                if (upload != null) {
+                    upload.endNs = System.nanoTime();
+                    upload.commit();
+                }
+            }
         }
     }
 
@@ -146,6 +203,12 @@ public final class TerrainDiffuseReceiver {
 
     public static void close() {
         releaseTarget();rainExposure.close();rainColumns=null;
+        for (int slot = 0; slot < drySurfaceFrames.length; slot++) {
+            if (drySurfaceFrames[slot] != null) drySurfaceFrames[slot].buffer().close();
+            drySurfaceFrames[slot] = null;
+        }
+        nextDrySurfaceFrame=0;
+        detail=null;illumination=null;
     }
     private static void releaseTarget() {
         active = false;

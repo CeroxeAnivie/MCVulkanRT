@@ -78,6 +78,30 @@ class OffscreenTerrainLifetimeTest {
         var next=queue.take(tracker);assertEquals(1000,next.size());assertEquals(2,detached.size());
         assertNull(queue.take(tracker));queue.add(tracker,a);queue.clear();assertNull(queue.take(tracker));
     }
+
+    @Test void readinessWakePreservesSlotOrderAfterRotationAndIgnoresOtherSlots() {
+        var oldColumn=new OffscreenTerrain.CompileColumn();
+        var nextColumn=new OffscreenTerrain.CompileColumn();
+        var slots=new OffscreenTerrain.Entry[70];
+        for(int i=0;i<slots.length;i++)oldColumn.add(slots[i]=new OffscreenTerrain.Entry(null));
+        oldColumn.waiting.set(3);oldColumn.waiting.set(12);oldColumn.waiting.set(64);oldColumn.waiting.set(69);
+
+        // Rotation wakes the moving entry (12) and swap-removes the last slot (69).
+        oldColumn.waiting.clear(12);
+        oldColumn.remove(slots[12]);nextColumn.add(slots[12]);
+        var order=new java.util.ArrayList<OffscreenTerrain.Entry>();
+        assertEquals(3,oldColumn.wakeWaiting(entry->{order.add(entry);oldColumn.waiting.clear(entry.columnIndex);}));
+        assertEquals(java.util.List.of(slots[3],slots[69],slots[64]),order);
+        assertEquals(0,oldColumn.wakeWaiting(order::add));
+        assertEquals(0,nextColumn.wakeWaiting(order::add));
+
+        // Moving an idle last slot back into the middle must not inherit the old bit.
+        oldColumn.waiting.set(3);
+        oldColumn.waiting.clear(3);
+        oldColumn.remove(slots[3]);nextColumn.add(slots[3]);
+        assertFalse(oldColumn.waiting.get(3));
+        assertTrue(nextColumn.waiting.isEmpty());
+    }
     @Test void concurrentDirtyWritersAndDrainsDeliverEveryUniqueNode()throws Exception {
         var queue=new OffscreenTerrain.DirtySections<Object>();var tracker=new Object();
         var received=new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
