@@ -1,4 +1,4 @@
-// Standalone probe. Build and run with Test-D3D12GlFutureFence.ps1.
+// Standalone probe. Build and run with python tools/test_d3d12_gl_future_fence.py.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>

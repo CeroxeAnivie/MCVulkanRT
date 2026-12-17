@@ -107,7 +107,10 @@ public final class WorldBounceField {
         frame.putInt(ready[0]).putInt(ready[1]).putInt(ready[2]).putInt(0);
         int count=0;
         int ex=(int)Math.floor(eye.x),ey=(int)Math.floor(eye.y),ez=(int)Math.floor(eye.z);
-        long anchor=BlockPos.asLong(ex,ey,ez);boolean rebuild=uploaded!=0 || lightAnchor!=anchor;
+        long anchor=BlockPos.asLong(ex,ey,ez);
+        // Moving sources can change position, color or lifetime while the camera
+        // and resident sections stay fixed, so rebuild the small ranked table each frame.
+        boolean rebuild=true;
         if(rebuild){nearby.clear();lightAnchor=anchor;}
         for(int i=0;i<SLOTS;i++){
             var pool=pools[i];
@@ -120,6 +123,12 @@ public final class WorldBounceField {
                     .putFloat((SectionPos.z(key)-z0)*16+pool.z+.5f).putFloat(pool.area);
             count++;
         }
+        // Native sparse lights carry RGB, but their DYNAMIC layer is only a host
+        // lightmap correction in this renderer. Feed the same moving emitters into
+        // the local practical-light table so receivers get colored direct light.
+        if(rebuild) for(var source:top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.currentSources())
+            nearby.include(source.x()-x0*16.0,source.y()-y0*16.0,source.z()-z0*16.0,
+                    Math.round(source.level()),source.rgb(),ex-x0*16+.5f,ey-y0*16+.5f,ez-z0*16+.5f);
         frame.putFloat(12,count);
         nearby.write(frame,LIGHTS);frame.putInt(28,nearby.count);
         SectionIrradiance.prepare(encoder,level,eye,x0+SIDE/2,y0+1,z0+SIDE/2,frame,IRRADIANCE);

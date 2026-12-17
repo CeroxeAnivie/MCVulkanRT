@@ -67,7 +67,8 @@ class OpticalTerrainSceneTest {
                     .findFirst().orElseThrow();
             var rgba = new byte[tint.length];
             texture.rgba8().get(rgba);
-            assertArrayEquals(new byte[]{(byte) 251, (byte) 143, (byte) 141, (byte) 255}, rgba);
+            // Each face carries half of the block's calibrated optical density, encoded as sRGB.
+            assertArrayEquals(new byte[]{(byte) 252, (byte) 174, (byte) 172, (byte) 255}, rgba);
         }
     }
 

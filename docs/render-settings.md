@@ -38,7 +38,7 @@
 | `sunPenumbra` | `on` | 开关太阳阴影半影。需要 `shadowReconstruction`。 |
 | `shadowReconstruction` | `on` | 开关低分辨率阴影边缘重建。光学漫射合成仍使用自己的重建路径。 |
 | `shadowMotion` | `on` | 开关阴影的运动重投影。需要 `shadowReconstruction`。 |
-| `shadowScale` | `3` | 采样网格的宽高各除以该倍率并向上取整，范围 `1` 至 `5`。Minecraft 的画面和深度保持原分辨率。 |
+| `shadowScale` | `3` | 通常将采样网格的宽高各除以该倍率并向上取整，范围 `1` 至 `5`。启用光学漫射且原生场景中有玻璃时，共用的光照网格改用原生像素，避免彩色投影按粗格跳变；这类场景会增加 RT 开销。Minecraft 的画面和深度始终保持原分辨率。 |
 | `opticalDiffuse` | `on` | 开关玻璃、水等介质产生的漫射光学贡献。需要 HDR 光照合成。 |
 | `dielectricRadiance` | `on` | 开关玻璃、冰和液体表面的 RT 辐射信号。 |
 | `dielectricRefinement` | `on` | 开关介质命中细化。需要 `dielectricRadiance`。 |

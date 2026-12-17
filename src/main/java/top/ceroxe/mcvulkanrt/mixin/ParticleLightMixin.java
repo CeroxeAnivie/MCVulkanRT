@@ -33,7 +33,7 @@ abstract class ParticleLightMixin implements ParticleEmitter {
         // The firework flash is a four-tick explosion. Its billboard inherits the scene lightmap;
         // its emission must not vanish in a dark room or depend on its billboard being extracted.
         float power;
-        if((Object)this instanceof FireworkParticles.OverlayParticle)power=ParticleEmission.burstPower(age,lifetime,partialTick);
+        if((Object)this instanceof FireworkParticles.OverlayParticle)power=ParticleEmission.burstPower(age,lifetime,partialTick,colored==null?1:colored.mcvulkanrt$emissionAlpha());
         else {
             int light=getLightCoords(partialTick);
             if(ParticleEmission.blockLevel(light)==0)return;

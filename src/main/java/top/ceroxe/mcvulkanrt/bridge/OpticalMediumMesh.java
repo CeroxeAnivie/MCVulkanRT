@@ -89,6 +89,40 @@ public final class OpticalMediumMesh {
     boolean hasWaterSurfaceRange() { return rasterIndexCount >= 0; }
     int waterTopVertices() { return (rasterIndexCount/6-waterInsets.length)*4; }
 
+    /** Share the height gradient across coincident top corners. Walls keep their own geometric normal. */
+    void writeInterfaceVertices(FloatBuffer out) {
+        writeRasterPositions(out);
+        int count = rasterVertexCount(), tops = hasWaterSurfaceRange() ? waterTopVertices() : 0;
+        var first = new Long2IntOpenHashMap(tops);
+        first.defaultReturnValue(-1);
+        float[] slopes = new float[tops * 3];
+        int[] corner = new int[tops];
+        for (int v = 0; v < tops; v++) {
+            int p = v * 3, q = (v & ~3) * 3;
+            long key = ((long) Math.round(out.get(p) * 4096) << 42)
+                    ^ ((long) Math.round(out.get(p + 1) * 4096) << 21)
+                    ^ Math.round(out.get(p + 2) * 4096);
+            int id = first.putIfAbsent(key, p);
+            if (id < 0) id = p;
+            corner[v] = id;
+            // NW, SW, SE, NE. Each corner contributes its two incident edge slopes once.
+            switch (v & 3) {
+                case 0 -> { slopes[id] += out.get(q+1)-out.get(q+10); slopes[id+1] += out.get(q+1)-out.get(q+4); }
+                case 1 -> { slopes[id] += out.get(q+4)-out.get(q+7); slopes[id+1] += out.get(q+1)-out.get(q+4); }
+                case 2 -> { slopes[id] += out.get(q+4)-out.get(q+7); slopes[id+1] += out.get(q+10)-out.get(q+7); }
+                case 3 -> { slopes[id] += out.get(q+1)-out.get(q+10); slopes[id+1] += out.get(q+10)-out.get(q+7); }
+            }
+            slopes[id+2]++;
+        }
+        for (int v = count - 1; v >= 0; v--) {
+            int id = v < tops ? corner[v] : -1;
+            for (int i = 2; i >= 0; i--) out.put(v*5+i, out.get(v*3+i));
+            out.put(v*5+3, id < 0 ? 0 : slopes[id]/slopes[id+2]);
+            out.put(v*5+4, id < 0 ? 0 : slopes[id+1]/slopes[id+2]);
+        }
+        out.position(count * 5);
+    }
+
     /** Host polygon offsets affect the depth test only. The RT mesh must remain watertight. */
     void writeRasterPositions(FloatBuffer out) {
         float[] positions = originalRasterQuads != null ? originalRasterQuads : this.positions;

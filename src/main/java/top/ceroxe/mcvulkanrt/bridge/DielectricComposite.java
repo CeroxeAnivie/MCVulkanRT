@@ -44,32 +44,40 @@ final class DielectricComposite implements AutoCloseable {
     // On reversed D32F depth, a small positive raster bias lets the optical draw
     // win that numerical tie without relaxing the test against foreground geometry.
     private static final float COPLANAR_DEPTH_BIAS_UNITS = 32.0f;
+    // Water tops reproduce a host depth surface lowered along world Y. On steep
+    // flowing faces that offset is not the face-normal direction, so its depth
+    // residual can span thousands of D32F ULPs at grazing camera angles.
+    private static final float WATER_COPLANAR_DEPTH_BIAS_UNITS = 8192.0f;
+    // Independent subpixel snapping of steep glass triangles exceeds the constant
+    // bias. Allow two 1/256-pixel steps along the maximum depth gradient.
+    private static final float GLASS_COPLANAR_SLOPE = 2.0f / 256.0f;
     private static final float VANILLA_WATER_TOP_OFFSET = -.001f;
-    private enum LightReturn { TRACED, FILTER, WINDOW, WATER }
-    private static final RenderPipeline WINDOW_INTERFACE=interfacePipeline(LightReturn.WINDOW);
-    private static final RenderPipeline SOLID_INTERFACE=interfacePipeline(LightReturn.TRACED), COLOURED_INTERFACE=interfacePipeline(LightReturn.FILTER), WATER_INTERFACE=interfacePipeline(LightReturn.WATER);
+    private enum LightReturn { TRACED, GLASS_AIR, WATER }
+    private static final RenderPipeline SOLID_INTERFACE=interfacePipeline(LightReturn.TRACED),
+            GLASS_AIR_INTERFACE=interfacePipeline(LightReturn.GLASS_AIR), WATER_INTERFACE=interfacePipeline(LightReturn.WATER);
 
     private static RenderPipeline interfacePipeline(LightReturn mode) {
-        boolean window=mode==LightReturn.WINDOW, coloured=mode==LightReturn.FILTER||window, water=mode==LightReturn.WATER;
-        var vertices = VertexFormat.builder(0).addAttribute("Position", GpuFormat.RGB32_FLOAT);
+        boolean air=mode==LightReturn.GLASS_AIR, water=mode==LightReturn.WATER;
+        var vertices = VertexFormat.builder(0).addAttribute("Position", GpuFormat.RGB32_FLOAT)
+                .addAttribute("SurfaceSlope", GpuFormat.RG32_FLOAT);
         var bindings=BindGroupLayout.builder().withUniform("DielectricFrame",UniformType.UNIFORM_BUFFER)
                 .withUniform("DielectricSection",UniformType.UNIFORM_BUFFER).withUniform("Fog",UniformType.UNIFORM_BUFFER)
                 .withUniform("Globals",UniformType.UNIFORM_BUFFER).withUniform("Projection",UniformType.UNIFORM_BUFFER)
                 .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler");
-        if(coloured)bindings.withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withSampler("HistorySampler").withSampler("SceneSampler").withSampler("ReceiverMaterialSampler");
-        if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler");
-        if(window)bindings.withSampler("BackdropColor").withSampler("BackdropDepth");
+        if(air)bindings.withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("SceneSampler");
+        if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler").withSampler("DepthSampler");
         var builder = RenderPipeline.builder()
-            .withLocation(id(water?"pipeline/dielectric_water_light":window?"pipeline/dielectric_window":coloured?"pipeline/dielectric_colour":"pipeline/dielectric_solid"))
+            .withLocation(id(water?"pipeline/dielectric_water_light":air?"pipeline/dielectric_glass_air":"pipeline/dielectric_solid"))
             .withVertexShader(id("core/dielectric_composite")).withFragmentShader(id("core/dielectric_composite"))
             .withVertexBinding(0, vertices.build())
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
-            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true, 0, COPLANAR_DEPTH_BIAS_UNITS))
+            .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true,
+                    air ? GLASS_COPLANAR_SLOPE : 0,
+                    water ? WATER_COPLANAR_DEPTH_BIAS_UNITS : COPLANAR_DEPTH_BIAS_UNITS))
             .withBindGroupLayout(bindings.build())
             .withColorTargetState(new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
             .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.R8_UNORM, ColorTargetState.WRITE_COLOR));
-        if(coloured)builder.withShaderDefine("LOCAL_FILTER");
-        if(window)builder.withShaderDefine("PLANAR_WINDOW");
+        if(air)builder.withShaderDefine("GLASS_AIR");
         if(water)builder.withShaderDefine("TRANSMITTED_FILL");
         return builder.build();
     }
@@ -93,10 +101,10 @@ final class DielectricComposite implements AutoCloseable {
             indexCount = source.rasterIndexCount();
             stained=source.profileId().startsWith("stained_glass:") && !source.hasWaterSurfaceRange();
             var device = RenderSystem.getDevice();
-            int vertexBytes = source.rasterVertexCount() * 3 * Float.BYTES;
+            int vertexBytes = source.rasterVertexCount() * 5 * Float.BYTES;
             var upload = MemoryUtil.memAlloc(Math.max(vertexBytes, indexCount * Integer.BYTES));
             try {
-                source.writeRasterPositions(upload.asFloatBuffer());
+                source.writeInterfaceVertices(upload.asFloatBuffer());
                 upload.limit(vertexBytes);
                 positions = device.createBuffer(() -> "Dielectric interface positions", GpuBuffer.USAGE_VERTEX,
                         upload);
@@ -137,14 +145,6 @@ final class DielectricComposite implements AutoCloseable {
     }
 
     int selectedSections() { return selected; }
-    boolean nearFilter(CameraFrame eye){
-        for(int i=0;i<selected;i++){
-            var s=visible.get(i);
-            if(Math.abs(s.x+8-eye.x())>16 || Math.abs(s.y+8-eye.y())>16 || Math.abs(s.z+8-eye.z())>16)continue;
-            for(var m:s.media)if(m.rasterIndexCount()!=0 && m.profileId().startsWith("stained_glass:"))return true;
-        }
-        return false;
-    }
     int selectedMeshes() {
         int count = 0;
         for (int i = 0; i < selected; i++) for (var source : visible.get(i).media)
@@ -165,7 +165,7 @@ final class DielectricComposite implements AutoCloseable {
     }
 
     GpuTextureView draw(RenderTarget target, CameraFrame camera, Matrix4fc terrainView,
-            GpuTextureView radiance, GpuTextureView refinement, long frame, GpuTextureView backdrop, GpuTextureView backdropDepth) {
+            GpuTextureView radiance, GpuTextureView refinement, long frame) {
         if (selected == 0 || camera == null || radiance == null || target == null
                 || target.getDepthTextureView() == null || target.getColorTexture().getFormat() != GpuFormat.RGBA8_UNORM
                 || target.width != camera.width || target.height != camera.height) return null;
@@ -185,8 +185,9 @@ final class DielectricComposite implements AutoCloseable {
         putMatrix(frameData, new Matrix4d(projection).invert());
         putMatrix(frameData, new Matrix4d(cameraWorld).invert().m30(0).m31(0).m32(0));
         var backing=TerrainDiffuseReceiver.current();
+        boolean inAir=WorldAtmosphere.airView();
         frameData.putFloat(target.width).putFloat(target.height).putFloat(refinement != null ? 1 : 0)
-                .putFloat(WorldAtmosphere.airView()?(backing!=null?2:1):0).flip();
+                .putFloat(inAir?1:0).flip();
         int slots = selected;
         for (int i = 0; i < selected; i++) {
             var section = visible.get(i);
@@ -213,7 +214,7 @@ final class DielectricComposite implements AutoCloseable {
             for (var source : visible.get(i).media) {
                 if(source.rasterIndexCount()==0)continue;
                 var mesh=meshes.computeIfAbsent(source,Mesh::new);mesh.lastUsed=frame;
-                if((mesh.stained || source.hasWaterSurfaceRange()) && mesh.filter==null)mesh.filter=filters.computeIfAbsent(source.medium(),this::makeFilter).slice();
+                if(source.hasWaterSurfaceRange() && mesh.filter==null)mesh.filter=filters.computeIfAbsent(source.medium(),this::makeFilter).slice();
             }
         }
         var encoder = device.createCommandEncoder();
@@ -233,14 +234,15 @@ final class DielectricComposite implements AutoCloseable {
             pass.setUniform("Projection", RenderSystem.getProjectionMatrixBuffer());
             var sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
             pass.bindTexture("DielectricSampler", radiance, sampler);
-            if(backdrop!=null){pass.bindTexture("BackdropColor",backdrop,sampler);pass.bindTexture("BackdropDepth",backdropDepth,sampler);}
             pass.bindTexture("DielectricRefinementSampler", refinement != null ? refinement : radiance, sampler);
             var local=WorldAtmosphere.localLightFrame();
             var fill=WorldAtmosphere.incidentLight();
-            if(fill!=null)pass.bindTexture("InSampler",fill,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+            if(fill!=null){
+                pass.bindTexture("InSampler",fill,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+                pass.bindTexture("DepthSampler",WorldAtmosphere.receiverDepth(),sampler);
+            }
             if(local!=null){
                 pass.setUniform("BounceFrame",local);
-                pass.bindTexture("HistorySampler",WorldBounceField.view(),sampler);
                 pass.bindTexture("ReceiverMaterialSampler",backing!=null?backing:radiance,sampler);
                 pass.bindTexture("SceneSampler",SectionIrradiance.view(),RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
             }
@@ -252,9 +254,10 @@ final class DielectricComposite implements AutoCloseable {
                 for (var source : section.media) {
                     var mesh = meshes.get(source);
                     if (mesh == null) continue;
-                    var pipeline=fill!=null && backing!=null && source.hasWaterSurfaceRange()?WATER_INTERFACE:local!=null && mesh.stained?(backdrop!=null?WINDOW_INTERFACE:COLOURED_INTERFACE):SOLID_INTERFACE;
+                    var pipeline=fill!=null && backing!=null && source.hasWaterSurfaceRange()?WATER_INTERFACE:
+                            inAir&&local!=null&&mesh.stained?GLASS_AIR_INTERFACE:SOLID_INTERFACE;
                     if(bound!=pipeline){pass.setPipeline(pipeline);bound=pipeline;}
-                    if(pipeline!=SOLID_INTERFACE && mesh.filter!=filter){filter=mesh.filter;pass.setUniform("FilterMaterial",filter);}
+                    if(pipeline==WATER_INTERFACE && mesh.filter!=filter){filter=mesh.filter;pass.setUniform("FilterMaterial",filter);}
                     int slot = source.hasWaterSurfaceRange() ? section.waterSlot : i;
                     if (boundSlot != slot) {
                         pass.setUniform("DielectricSection", sectionUniforms.slice((long) slot * ALIGNMENT, SECTION_BYTES));

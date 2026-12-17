@@ -25,7 +25,7 @@ final class TorchCornerGameTest {
         }).create()) {
             try {
                 context.runOnClient(c -> {c.options.fov().set(70); c.options.fovEffectScale().set(0.0); c.options.bobView().set(false);
-                    c.options.vignette().set(false); c.options.renderDistance().set(5);});
+                    c.options.vignette().set(false); c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));});
                 context.getInput().pressKey(options -> options.keyToggleGui);
                 for (String command : new String[]{"gamerule minecraft:advance_time false", "gamerule minecraft:spawn_mobs false", "time set 114000", "weather clear", "gamemode spectator @a"}) world.getServer().runCommand(command);
                 var source = new BlockPos[1];

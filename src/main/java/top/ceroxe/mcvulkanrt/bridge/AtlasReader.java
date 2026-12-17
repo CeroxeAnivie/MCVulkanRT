@@ -17,7 +17,7 @@ public final class AtlasReader implements AutoCloseable {
     private static final AtomicLong NEXT_ID=new AtomicLong(2);
     private static final int SURFACE_TEXTURE_OFFSET=7;
     private static final int MASKED_VARIANTS=3, OPAQUE_VARIANT=4, TRANSMISSIVE_VARIANT=8, OPAQUE_COLOR_VARIANT=16;
-    private static final int SURFACE_TEXTURE=32, TILE_ID_STRIDE=9;
+    private static final int SURFACE_TEXTURE=32, EMISSIVE_VARIANT=64, TILE_ID_STRIDE=10;
     private final Set<Tile> pendingSurfaces=new LinkedHashSet<>();
     private final Map<Identifier,AtlasLayout> featureAtlases=new HashMap<>();
     private GpuTexture source;
@@ -67,14 +67,14 @@ public final class AtlasReader implements AutoCloseable {
             for(var tile:selected){
                 long revision=tile.pixels.mcvulkanrt$revision();
                 int variants=tile.requiredVariants;
-                boolean rgb=(variants&(TRANSMISSIVE_VARIANT|OPAQUE_COLOR_VARIANT|SURFACE_TEXTURE))!=0
+                boolean rgb=(variants&(TRANSMISSIVE_VARIANT|OPAQUE_COLOR_VARIANT|SURFACE_TEXTURE|EMISSIVE_VARIANT))!=0
                     ||tile.torchFlame&&(variants&MASKED_VARIANTS)!=0;
                 if(!rgb&&(variants&MASKED_VARIANTS)==0)continue;
                 boolean newRgb=rgb&&!tile.rgbCaptured;
                 if(tile.rgba==null||revision!=tile.revision||newRgb){
                     var image=tile.pixels.mcvulkanrt$image();
                     if(image==null||image.isClosed()){
-                        if((variants&(MASKED_VARIANTS|TRANSMISSIVE_VARIANT|SURFACE_TEXTURE))!=0)return false;
+                        if((variants&(MASKED_VARIANTS|TRANSMISSIVE_VARIANT|SURFACE_TEXTURE|EMISSIVE_VARIANT))!=0)return false;
                         continue; // Opaque coverage needs no image; keep the last color or the scalar material.
                     }
                     boolean initial=tile.rgba==null;
@@ -160,6 +160,12 @@ public final class AtlasReader implements AutoCloseable {
                 if(translucent||mesh.layer==ChunkSectionLayer.SOLID){
                     var location=section.location();
                     var used=meshUsedTiles.computeIfAbsent(mesh,value->uniqueSampledTiles(mapping(value),translucent));
+                    // A replacement mesh can use the same sprites but mark different faces as emissive.
+                    if(!translucent&&mesh.hasAtlasCenters()&&mesh.hasEmissiveVertices()){
+                        var quads=mapping(mesh);
+                        for(int quad=0;quad<quads.length;quad++)if(mesh.emissiveVertex(quad*4))
+                            require(quads[quad],OPAQUE_COLOR_VARIANT|EMISSIVE_VARIANT);
+                    }
                     var old=residentSampledTerrain.put(location,used);
                     if(Arrays.equals(old,used)){residentSampledTerrain.put(location,old);continue;}
                     if(old!=null)selection.release(old);
@@ -242,11 +248,14 @@ public final class AtlasReader implements AutoCloseable {
                 // A section can retire while the atlas waits for its first usable image.
                 if(!selected.contains(tile)){
                     if(tile.rgba==null)tile.requiredVariants&=~MASKED_VARIANTS;
-                    if(!tile.rgbCaptured)tile.requiredVariants&=~(TRANSMISSIVE_VARIANT|OPAQUE_COLOR_VARIANT);
+                    if(!tile.rgbCaptured)tile.requiredVariants&=~(TRANSMISSIVE_VARIANT|OPAQUE_COLOR_VARIANT|EMISSIVE_VARIANT);
                 }
                 int available=tile.availableVariants();
                 int missing=available&~tile.publishedVariants;
                 if(missing==0){pending.remove();continue;}
+                if((missing&EMISSIVE_VARIANT)!=0)
+                    transaction.upsert(MaterialAsset.builder(tile.emissiveMaterialId()).baseColorRgba8(0xff000000)
+                            .emissive(new Rgb(1,1,1)).emissiveTextureId(tile.opaqueColorTextureId()).build());
                 if(!dirty.contains(tile)){
                     int textures=(tile.publishedVariants&MASKED_VARIANTS)!=0?missing&~MASKED_VARIANTS:missing;
                     publishTextures(transaction,tile,textures);
@@ -363,7 +372,8 @@ public final class AtlasReader implements AutoCloseable {
         }
         if(tile.rgbCaptured&&(variants&TRANSMISSIVE_VARIANT)!=0){
             // Keep the RGB stain, including pack replacements, in a separate texture from raster alpha.
-            byte[] transmission=tile.stainedGlass?TerrainOptics.stainedFacePixels(tile.rgba,false):tile.rgba;
+            byte[] transmission=tile.stainedGlass?TerrainOptics.stainedFacePixels(tile.rgba,false)
+                    :tile.glass?TerrainOptics.clearGlassTransmissionPixels(tile.rgba):tile.rgba;
             transaction.upsert(TextureAsset.builder(tile.transmissionTextureId(),tile.width,tile.height).pixelsRgba8(transmission)
                 .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.SRGB).build());
             ComponentTiming.count("atlas.uploadBytes",transmission.length);
@@ -489,7 +499,8 @@ public final class AtlasReader implements AutoCloseable {
         private long transmissionTextureId(){return id+4;}
         private long opaqueColorTextureId(){return id+5;}
         private long emissionTextureId(){return id+6;}
-        private int availableVariants(){return rgbCaptured?requiredVariants:requiredVariants&~(OPAQUE_COLOR_VARIANT|SURFACE_TEXTURE);}
+        public long emissiveMaterialId(){return id+9;}
+        private int availableVariants(){return rgbCaptured?requiredVariants:requiredVariants&~(OPAQUE_COLOR_VARIANT|SURFACE_TEXTURE|EMISSIVE_VARIANT);}
         public Identifier spriteName(){return spriteName;}
         public boolean hasRoughnessTexture(){return roughnessTextureId>=0;}
         private boolean contains(float u,float v){return u>=u0&&u<=u1&&v>=v0&&v<=v1;}

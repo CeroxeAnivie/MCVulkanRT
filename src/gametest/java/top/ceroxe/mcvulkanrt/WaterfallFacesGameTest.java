@@ -57,7 +57,7 @@ final class WaterfallFacesGameTest {
                     client.options.fov().set(70);
                     client.options.fovEffectScale().set(0.0);
                     client.options.bobView().set(false);
-                    client.options.renderDistance().set(5);
+                    client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
                 });
                 for (String command : List.of("gamerule minecraft:spawn_mobs false", "gamerule minecraft:advance_time false",
                         "time set noon", "weather clear", "gamemode spectator @a")) world.getServer().runCommand(command);

@@ -52,6 +52,5 @@ abstract class BenchmarkFrameMixin {
     @Inject(method="renderFrame",at=@At("RETURN"))
     private void endTimeline(CallbackInfo ci){
         GlFrameTimeline.end();
-        top.ceroxe.mcvulkanrt.trailer.TrailerDirectorGameTest.onRenderFrameEnd();
     }
 }

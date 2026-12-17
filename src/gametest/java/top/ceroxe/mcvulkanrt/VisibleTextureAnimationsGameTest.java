@@ -40,7 +40,7 @@ public final class VisibleTextureAnimationsGameTest {
         }).create()) {
             var server = world.getServer();
             try {
-                context.runOnClient(client -> client.options.renderDistance().set(5));
+                context.runOnClient(client -> client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)));
                 server.runCommand("difficulty peaceful");
                 server.runCommand("gamemode spectator @a");
                 server.runCommand("tp @a 8.5 -53 2.5 0 27");

@@ -40,7 +40,12 @@ public final class EmissionMaterials {
     private EmissionMaterials() {}
 
     public static boolean pollReload() {
-        var texture = BlockAtlas.get(Minecraft.getInstance()).getTexture();
+        var atlasTexture=BlockAtlas.get(Minecraft.getInstance());
+        // Resource reload publishes the atlas before its GPU upload completes. Leave the
+        // previous cache identity untouched until this atlas has a real texture.
+        final Object texture;
+        try { texture=atlasTexture.getTexture(); }
+        catch(IllegalStateException notUploaded){ return false; }
         boolean decorative=RenderSettings.CINEMATIC_ATMOSPHERE.enabled();
         if (texture == atlas && decorative == decorativeLights) return false;
         atlas = texture;
@@ -105,7 +110,11 @@ public final class EmissionMaterials {
         if (stack.isEmpty()) return NONE;
         var base = baseItemEmission(stack);
         Minecraft.getInstance().getItemModelResolver().updateForNonLiving(ITEM_MODEL, stack, ItemDisplayContext.GROUND, owner);
-        var access = (ItemEmissionAccess) ITEM_MODEL;
+        return itemModel(ITEM_MODEL,base);
+    }
+    public static Emission itemModel(ItemStackRenderState model) { return itemModel(model,NONE); }
+    private static Emission itemModel(ItemStackRenderState model,Emission base) {
+        var access = (ItemEmissionAccess) model;
         int level = base.level(), color = base.rgb();
         for (int i = 0; i < access.mcvulkanrt$layerCount(); i++) {
             for (var quad : access.mcvulkanrt$layers()[i].prepareQuadList()) {

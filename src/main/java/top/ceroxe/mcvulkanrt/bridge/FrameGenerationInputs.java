@@ -31,18 +31,29 @@ public final class FrameGenerationInputs {
     private FrameGenerationInputs() {}
 
     public static void begin() {
-        if (!hudCaptured) previousWorld = null;
+        if (!hudCaptured) invalidate();
+        worldCaptured = hudCaptured = false;
+    }
+
+    static void invalidate() {
+        previousWorld = null;
+        previousPosition = null;
         worldCaptured = hudCaptured = false;
     }
 
     public static void projection(Matrix4f value) { projection.set(value); }
 
     public static void captureWorld(Minecraft client, RenderTarget target, CameraRenderState camera) {
+        // LevelRenderer has returned, so worldPresented describes the current raster frame.
+        if (failed || !TerrainBridge.worldPresented()) {
+            invalidate();
+            return;
+        }
         var screen = client.gui.screen();
-        if (failed || client.level == null || client.isPaused() || (screen != null && !(screen instanceof ChatScreen))
-                || camera.isPanoramicMode || !FrameDeliveryProbe.canCapture(target.width, target.height)
+        if (client.level == null || client.isPaused() || (screen != null && !(screen instanceof ChatScreen)) || camera.isPanoramicMode
+                || !FrameDeliveryProbe.canCapture(target.width, target.height)
                 || !(target.getDepthTexture() instanceof GlTexture source)) {
-            previousWorld = null;
+            invalidate();
             return;
         }
         try {
@@ -101,7 +112,10 @@ public final class FrameGenerationInputs {
         release();
     }
 
-    static boolean ready(int w, int h) { return hudCaptured && width == w && height == h; }
+    static boolean ready(int w, int h) {
+        return hudCaptured && width == w && height == h && TerrainBridge.worldPresented()
+                && previousWorld == Minecraft.getInstance().level;
+    }
     static int depth() { return depth; }
     static int motion() { return motion; }
     static int hudless() { return hudless; }
@@ -113,9 +127,7 @@ public final class FrameGenerationInputs {
         if (motion != 0) glDeleteTextures(motion);
         if (hudless != 0) glDeleteTextures(hudless);
         program = depth = motion = hudless = width = height = 0;
-        previousWorld = null;
-        previousPosition = null;
-        begin();
+        invalidate();
     }
 
     private static void ensureTextures(RenderTarget target) {

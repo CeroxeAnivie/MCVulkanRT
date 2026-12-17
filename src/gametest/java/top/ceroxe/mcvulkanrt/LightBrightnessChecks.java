@@ -58,7 +58,7 @@ public final class LightBrightnessChecks {
     static void run(ClientGameTestContext context) {
         boolean dynamicOnly = Boolean.getBoolean("mcvulkanrt.brightnessDynamicOnly");
         context.runOnClient(client -> {
-            client.options.renderDistance().set(5); client.options.simulationDistance().set(5);
+            client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)); client.options.simulationDistance().set(5);
             client.options.framerateLimit().set(260); client.options.enableVsync().set(false);
             client.options.vignette().set(false); client.options.bobView().set(false);
             client.options.particles().set(net.minecraft.server.level.ParticleStatus.MINIMAL);

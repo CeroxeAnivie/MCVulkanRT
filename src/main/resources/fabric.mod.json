@@ -3,7 +3,14 @@
   "id": "mcvulkanrt",
   "version": "${version}",
   "name": "MCVulkanRT",
-  "description": "Colored hardware ray traced direct lighting from block, entity, item, particle and celestial sources on native Minecraft terrain, using RTRendererAPI.",
+  "description": "Ray-traced lighting and shadows, light through water and stained glass, and in-game camera controls. Open Video Settings → MCVulkanRT Settings. Requires Windows x64 and an NVIDIA RTX GPU.",
+  "authors": ["Ceroxe"],
+  "icon": "assets/mcvulkanrt/icon.png",
+  "contact": {
+    "homepage": "https://github.com/CeroxeAnivie/MCVulkanRT/blob/master/docs/render-settings.md",
+    "sources": "https://github.com/CeroxeAnivie/MCVulkanRT",
+    "issues": "https://github.com/CeroxeAnivie/MCVulkanRT/issues"
+  },
   "environment": "client",
   "license": "LicenseRef-MCVulkanRT-MC-1.0",
   "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },

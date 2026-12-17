@@ -9,4 +9,6 @@ public interface SpritePixels {
     SpriteAnimation mcvulkanrt$animation();
     long mcvulkanrt$revision();
     boolean mcvulkanrt$writeRgba(int width,int height,boolean rgb,byte[] destination);
+    int mcvulkanrt$currentFrameIndex();
+    int mcvulkanrt$frameColumns();
 }

@@ -1,6 +1,5 @@
 #version 330
 #moj_import <mcvulkanrt:weather_field.glsl>
-uniform sampler2D InSampler;
 uniform sampler2D NativeSampler;
 uniform sampler2D DepthSampler;
 out vec2 texCoord;
@@ -16,24 +15,8 @@ void main(){
             visibility+=float(textureLod(DepthSampler,at,0.).r<=0.)*(1.-textureLod(NativeSampler,at,0.).a);
         }
     }
-    // Meter a broad field, not the colour under the crosshair. Midtones are already
-    // box-filtered and clipped in the preceding pass, so a small torch cannot set exposure.
+    // Gameplay exposure belongs to the observer, not the proportion of sky
+    // in the viewport. Only the optional photographic sensor meters the image.
     float gain=Finish.z;
-    float night=SunScreen.w*(1.-smoothstep(-.15,.08,Sun.y));
-    if(gain>1.1 || night>.001){
-        float sum=0.;
-        // Stagger adjacent rows to avoid locking the exposure grid to long straight
-        // block edges. The pattern is fixed across frames, with no temporal jitter.
-        const ivec2 grid=ivec2(16,12);
-        for(int y=0;y<grid.y;y++)for(int x=0;x<grid.x;x++){
-            vec2 center=vec2(x,y)+vec2((y&1)==0?.25:.75,.5);
-            sum+=textureLod(InSampler,center/vec2(grid),0.).a;
-        }
-        float mean=sum/(4.*float(grid.x*grid.y));
-        gain=mix(gain,3.4,night*(1.-smoothstep(.065,.148,mean)));
-        // The eye can be under a roof while looking straight at a well-lit room.
-        // Limit the shelter compensation by the metered scene, not the eye voxel alone.
-        gain=mix(gain,min(gain,1.16),smoothstep(.055,.18,mean));
-    }
     lensKey=vec2(visibility*.25*Sun.w*smoothstep(-.04,.05,Sun.y),(gain-1.)/3.);
 }

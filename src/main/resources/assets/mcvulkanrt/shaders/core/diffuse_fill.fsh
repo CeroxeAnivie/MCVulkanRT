@@ -89,7 +89,10 @@ void main() {
     vec3 dx=surfaceSlope(pixel,ivec2(1,0),size,p),dy=surfaceSlope(pixel,ivec2(0,1),size,p);
     vec3 normal = cross(dx,dy);
     float area = length(normal);
-    if(area < 1.e-9 || max(dot(dx,dx),dot(dy,dy)) > max(.04,dist*dist*.001)) return;
+    if(area < 1.e-9 || max(dot(dx,dx),dot(dy,dy)) > max(.04,dist*dist*.001)) {
+        fragColor.a = 0.;
+        return;
+    }
     normal *= (dot(normal,p) < 0. ? 1. : -1.)/area;
 
     // Nearby terrain uses world-fixed sample directions; looking away from a wall doesn't turn off its light.

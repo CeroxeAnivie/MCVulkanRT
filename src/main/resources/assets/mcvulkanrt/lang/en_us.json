@@ -1,4 +1,5 @@
 {
+  "modmenu.descriptionTranslation.mcvulkanrt": "Ray-traced lighting and shadows, light through water and stained glass, and in-game camera controls. Open Video Settings → MCVulkanRT Settings. Requires Windows x64 and an NVIDIA RTX GPU.",
   "mcvulkanrt.setting.oreGlow": "Mineral vein glow",
   "mcvulkanrt.tip.oreGlow": "Mineral grains retain their colour in darkness without lighting the surrounding rock.",
   "mcvulkanrt.camera.photoLens.0": "Unfiltered",

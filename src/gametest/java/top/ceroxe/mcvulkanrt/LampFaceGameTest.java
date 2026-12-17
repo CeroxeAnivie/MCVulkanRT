@@ -42,7 +42,7 @@ public final class LampFaceGameTest {
                 c.options.setCameraType(CameraType.FIRST_PERSON); c.options.bobView().set(false);
                 c.options.fov().set(70); c.options.fovEffectScale().set(0.0);
                 c.options.pauseOnLostFocus=false;
-                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",5));
+                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
                 c.createWorldOpenFlows().openWorld("lamp-face-1122", () -> {throw new AssertionError("1122 open cancelled");});
             });
             ctx.waitFor(c -> c.player!=null && c.level!=null && c.gui.screen()==null,2400);

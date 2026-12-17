@@ -21,7 +21,8 @@ abstract class WaterSweepCameraMixin {
         var stage=top.ceroxe.mcvulkanrt.WorldStageSweep.nextPosition();
         if(stage!=null){setPosition(stage);Camera self=(Camera)(Object)this;
             float yaw=top.ceroxe.mcvulkanrt.WorldStageSweep.yaw(self.yRot());
-            if(yaw!=self.yRot())setRotation(yaw,self.xRot());return;}
+            float pitch=top.ceroxe.mcvulkanrt.WorldStageSweep.pitch(self.xRot());
+            if(yaw!=self.yRot() || pitch!=self.xRot())setRotation(yaw,pitch);return;}
         var pose = WaterSweepGameTest.cameraPose();
         if (pose == null) return;
         setPosition(pose.position());

@@ -11,7 +11,14 @@ def fgRenderer = configurations.create('frameGenerationRenderer') {
     canBeConsumed = false
     transitive = false
 }
-dependencies.add(fgRenderer.name, "top.ceroxe.rt:renderer-rtxpt:${rendererVersion}")
+// Test an isolated renderer build without replacing the version in Maven Local.
+// The selected artifact is packaged and hashed by the same task as a release.
+def rendererCandidate = providers.gradleProperty('rendererCandidateJar')
+if (rendererCandidate.isPresent()) {
+    dependencies.add(fgRenderer.name, files(file(rendererCandidate.get())))
+} else {
+    dependencies.add(fgRenderer.name, "top.ceroxe.rt:renderer-rtxpt:${rendererVersion}")
+}
 
 def sdkFiles = layout.buildDirectory.dir('frame-generation/streamline')
 def extractSdk = tasks.register('extractFrameGenerationSdk') {
@@ -39,25 +46,26 @@ def extractSdk = tasks.register('extractFrameGenerationSdk') {
 }
 
 def sdkRoot = providers.gradleProperty('frameGenerationSdkRoot')
-        .orElse(providers.environmentVariable('MCVULKANRT_STREAMLINE_SDK_ROOT'))
+        .orElse(providers.environmentVariable('STREAMLINE_SDK_ROOT'))
 def javaHome = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         .map { it.metadata.installationPath.asFile }
 def bridge = layout.buildDirectory.file('frame-generation/bridge/FrameDeliveryProbe.dll')
 def buildBridge = tasks.register('buildFrameDeliveryBridge', Exec) {
     dependsOn(extractSdk)
-    inputs.files('tools/FrameDeliveryProbe.cpp', 'tools/FrameDeliveryStreamline.hpp', 'tools/Build-FrameDelivery.ps1')
+    inputs.files('tools/FrameDeliveryProbe.cpp', 'tools/FrameDeliveryStreamline.hpp',
+            'tools/build_frame_delivery.py', 'tools/script_support.py')
     if (sdkRoot.present) inputs.dir(new File(sdkRoot.get(), 'include'))
     inputs.file(sdkFiles.map { it.file('sl.interposer.dll') })
     inputs.property('jdk', javaHome.map { it.absolutePath })
     outputs.file(bridge)
     // Gradle validates Exec commandLine before doFirst; keep a valid base command
     // configured, then replace it with the resolved SDK/JDK arguments at execution.
-    commandLine 'pwsh', '-NoProfile', '-File', file('tools/Build-FrameDelivery.ps1')
+    commandLine 'python', file('tools/build_frame_delivery.py')
     doFirst {
-        if (!sdkRoot.present) throw new GradleException('Set -PframeGenerationSdkRoot or MCVULKANRT_STREAMLINE_SDK_ROOT to the Streamline SDK root (see README).')
-        commandLine 'pwsh', '-NoProfile', '-File', file('tools/Build-FrameDelivery.ps1'),
-                '-SdkRoot', file(sdkRoot.get()), '-JavaHome', javaHome.get(), '-Output', bridge.get().asFile,
-                '-Interposer', sdkFiles.get().file('sl.interposer.dll').asFile
+        if (!sdkRoot.present) throw new GradleException('Set -PframeGenerationSdkRoot or STREAMLINE_SDK_ROOT to the Streamline SDK root (see README).')
+        commandLine 'python', file('tools/build_frame_delivery.py'),
+                '--sdk-root', file(sdkRoot.get()), '--java-home', javaHome.get(), '--output', bridge.get().asFile,
+                '--interposer', sdkFiles.get().file('sl.interposer.dll').asFile
     }
 }
 

@@ -22,7 +22,7 @@ final class LocalLightGameTest {
     static void run(ClientGameTestContext context) {
         context.runOnClient(client -> {
             client.options.enableVsync().set(false); client.options.framerateLimit().set(260);
-            client.options.renderDistance().set(5); client.options.simulationDistance().set(5);
+            client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)); client.options.simulationDistance().set(5);
             client.options.vignette().set(false); client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
             client.options.chatVisibility().set(net.minecraft.world.entity.player.ChatVisiblity.HIDDEN);
         });

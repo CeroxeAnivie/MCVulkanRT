@@ -33,7 +33,7 @@ class RetainedTerrainSceneTest {
             assertEquals(texture.id(),material.baseColorTextureId());
             assertEquals(TextureAsset.ColorSpace.SRGB,texture.colorSpace());
             byte[] published=new byte[rgba.length];texture.rgba8().get(published);
-            assertArrayEquals(new byte[]{(byte)251,(byte)143,(byte)141,(byte)255},published);
+            assertArrayEquals(new byte[]{(byte)252,(byte)174,(byte)172,(byte)255},published);
             atlas.accepted();assertFalse(atlas.publish(SceneTransaction.builder(2)));
         }finally{scene.reset();}
     }
@@ -117,7 +117,9 @@ class RetainedTerrainSceneTest {
                     assertEquals(255,published[i+3]&255);
                     for(int channel=0;channel<3;channel++) {
                         double face=linear(published[i+channel]);
-                        assertEquals(.07+.86*linear(source[i+channel]),face*face,.009,sample.name());
+                        // Three blocks at the new density transmit as much as two at the old density.
+                        double reference=.07+.86*linear(source[i+channel]);
+                        assertEquals(Math.cbrt(reference*reference),face*face,.009,sample.name());
                     }
                 }
                 updates.textures().stream().filter(texture->texture.id()==mask.baseColorTextureId()).findFirst().orElseThrow().rgba8().get(published);

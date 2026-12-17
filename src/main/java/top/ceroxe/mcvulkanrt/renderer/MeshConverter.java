@@ -265,7 +265,8 @@ public final class MeshConverter {
                 long[] mixed=null;
                 for(int triangle=0;triangle<triangleCount;triangle++){
                     int vertex=indices.get(triangle*3);
-                    long material=mesh.emissiveVertex(vertex)?0:tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
+                    long material=mesh.emissiveVertex(vertex)?tiles!=null&&!mesh.cutout?tiles[vertex/4].emissiveMaterialId():0
+                            :tiles!=null?terrainMaterial(mesh,tiles[vertex/4])
                             :roughness==null?1:roughness.materialId(vertex,atlas);
                     if(triangle==0)firstMaterial=material;
                     if(mixed==null&&material!=firstMaterial){

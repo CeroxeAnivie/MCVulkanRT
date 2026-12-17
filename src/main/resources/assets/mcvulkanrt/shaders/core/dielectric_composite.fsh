@@ -2,11 +2,9 @@
 #moj_import <minecraft:fog.glsl>
 uniform sampler2D DielectricSampler;
 uniform sampler2D DielectricRefinementSampler;
-#ifdef LOCAL_FILTER
+#ifdef GLASS_AIR
 #moj_import <mcvulkanrt:bounce_field.glsl>
 #moj_import <mcvulkanrt:irradiance_field.glsl>
-layout(std140) uniform FilterMaterial { vec4 UnitTransmission; };
-uniform sampler2D ReceiverMaterialSampler;
 #endif
 layout(std140) uniform DielectricFrame {
     mat4 TerrainView; mat4 ViewFromClip; mat4 ViewRotation; vec4 Viewport;
@@ -16,11 +14,6 @@ flat in int waterSurface;
 layout(location=0) out vec4 fragColor;
 layout(location=1) out float resolved;
 
-#ifdef PLANAR_WINDOW
-#moj_import <minecraft:projection.glsl>
-#moj_import <mcvulkanrt:window_transmission.glsl>
-#endif
-
 #ifdef TRANSMITTED_FILL
 #moj_import <minecraft:projection.glsl>
 #moj_import <mcvulkanrt:bounce_field.glsl>
@@ -28,35 +21,74 @@ layout(location=1) out float resolved;
 layout(std140) uniform FilterMaterial { vec4 UnitTransmission; };
 uniform sampler2D InSampler;
 uniform sampler2D ReceiverMaterialSampler;
+uniform sampler2D DepthSampler;
+in vec3 surfaceNormal;
+float receiverGap(vec3 point, out vec2 uv) {
+    vec4 clip=ProjMat*vec4(point,1.);
+    uv=.5+.5*clip.xy/clip.w;
+    if(clip.w<=0.)return 1.e6;
+    // Approach the unrefracted receiver as the available screen footprint runs out.
+    vec2 origin=gl_FragCoord.xy/Viewport.xy;
+    vec2 offset=uv-origin;
+    vec2 margin=mix(origin,1.-origin,greaterThan(offset,vec2(0)));
+    vec2 fraction=abs(offset)/margin;
+    uv=origin+offset*(1.-smoothstep(.5,1.,max(fraction.x,fraction.y)));
+    float z=textureLod(DepthSampler,uv,0.).r;
+    vec4 receiver=ViewFromClip*vec4(uv*2.-1.,z,1.);
+    return point.z-receiver.z/receiver.w;
+}
 // Transport only the host's additional diffuse term. Reflections, direct lighting,
 // distant/off-screen terminations and absorption of the traced path stay with RT.
-vec3 transmittedFill(vec3 normal){
+vec3 transmittedFill(vec3 normal,vec3 geometric){
     vec3 incident=normalize(viewPosition);
-    vec3 n=faceforward(normal,incident,normal);
+    // Choose the medium with the face normal. An interpolated slope can point
+    // past the horizon at grazing angles, but must never reverse refraction.
+    vec3 n=dot(normal,geometric)<0.?-normal:normal;
+    n=normalize(n-incident*max(0.,dot(n,incident)));
     vec3 ray=refract(incident,n,1./UnitTransmission.w);
-    float range=length(viewPosition);
-    vec2 uv=gl_FragCoord.xy/Viewport.xy;
-    float guide=texture(InSampler,uv).a;
-    float receiverRange=exp2(8.*(1.-guide))-1.;
-    float path=(receiverRange-range)/max(.25,dot(incident,ray));
-    if(guide<=0. || path<=0. || path>=12.)return vec3(0);
+    if(dot(ray,geometric)>=0.){
+        n=geometric;
+        ray=refract(incident,n,1./UnitTransmission.w);
+    }
+    vec2 hit,probe;
+    float gap=receiverGap(viewPosition,probe);
+    if(gap<=0.)discard;
+    if(gap>1.e5)return vec3(0.);
+    vec2 front=probe;
+    float lo=0.,hi=min(12.,gap/max(-ray.z,.001));
+    float back=receiverGap(viewPosition+ray*hi,hit);
+    for(int i=0;i<8 && back>0. && hi<12.;i++) {
+        lo=hi;
+        front=hit;
+        hi=min(12.,hi*2.);
+        back=receiverGap(viewPosition+ray*hi,hit);
+    }
+    if(back>0.){
+        return vec3(0.);
+    }
+    for(int i=0;i<10;i++) {
+        float mid=.5*(lo+hi);
+        float separation=receiverGap(viewPosition+ray*mid,probe);
+        if(separation>0.){lo=mid;front=probe;}
+        else {hi=mid;hit=probe;back=separation;}
+    }
+    float path=hi;
     vec3 terminal=viewPosition+ray*path;
-    vec4 clip=ProjMat*vec4(terminal,1.);
-    vec2 hit=.5+.5*clip.xy/clip.w;
-    if(any(lessThanEqual(hit,vec2(0))) || any(greaterThanEqual(hit,vec2(1))))return vec3(0);
-    vec4 field=texture(InSampler,hit);
-    float error=abs(length(terminal)-(exp2(8.*(1.-field.a))-1.));
-    float support=(1.-smoothstep(.35,1.05,error))*(1.-smoothstep(8.,12.,path));
-    vec3 gain=field.rgb/max(1.-field.rgb,vec3(1./255.));
+    // A silhouette can end the interval on an opaque foreground pixel. Keep
+    // the last underwater material in that case, never the foreground colour.
+    if(terminal.z-back>=viewPosition.z)hit=front;
+    vec3 field=textureLod(InSampler,hit,0.).rgb;
+    vec3 gain=field/max(1.-field,vec3(1./255.));
+    vec3 material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;
     vec3 bed=transpose(mat3(ViewRotation))*terminal+EyeInField.xyz;
     vec3 ambient=incidentField(bed,vec3(0)).rgb;
-    vec3 fill=texture(ReceiverMaterialSampler,hit).rgb*(gain+ambient);
-    float cosine=clamp(-dot(incident,n),0.,1.);
+    vec3 fill=material*(gain+ambient);
+    float cosine=clamp(-dot(incident,geometric),0.,1.);
     float r0=(1.-UnitTransmission.w)/(1.+UnitTransmission.w);
     float transmission=(1.-r0*r0)*(1.-pow(1.-cosine,5.));
     vec3 through=pow(UnitTransmission.rgb,vec3(path));
     vec3 scatter=ambient*vec3(.015,.09,.14)*(1.-exp(-.22*path));
-    return (srgb_to_linear(fill/(1.+fill))*through+scatter)*transmission*support;
+    return (srgb_to_linear(fill/(1.+fill))*through+scatter)*transmission*(1.-smoothstep(8.,12.,path));
 }
 #endif
 
@@ -69,7 +101,8 @@ bool matchRay(vec4 sampleValue, ivec2 samplePixel, ivec2 size, vec3 normal, floa
     float projected = dot(normal, ray) * sampleValue.a;
     // Check the raster plane along the ray that produced this value.
     // The small world-space tolerance covers ray/triangle arithmetic, not a screen-space dilation.
-    if (!(abs(projected - plane) <= max(0.002, sampleValue.a * 0.00004))) return false;
+    float tolerance=max(0.002,sampleValue.a*0.00004);
+    if (!(abs(projected - plane) <= tolerance)) return false;
     if (any(isnan(sampleValue)) || any(isinf(sampleValue))) return false;
     radiance = sampleValue.rgb;
     return true;
@@ -134,6 +167,27 @@ bool sameRadianceRegion(vec3 reference, vec3 tap) {
     return all(lessThanEqual(max(reference, tap), maxContrast * min(reference, tap) + darkTolerance));
 }
 
+#ifdef GLASS_AIR
+// Fit dark traced returns into the display's shadow range before RGBA8
+// quantization. A shared RGB gain preserves the dye and a zero return stays
+// black. The peak response is monotone (2 * .03 < .08) and joins identity
+// with unit slope. Apply once after reconstruction, never to individual rays.
+vec3 glassDisplayResponse(vec3 light) {
+    float peak = max(light.r, max(light.g, light.b));
+    float toe = max(0., 1. - peak / .08);
+    return light * (1. + .03 * toe * toe / (.001 + peak));
+}
+
+// Continuous edge confidence in linear radiance. Do not let a low, noisy
+// channel turn a nearly black footprint into a nearest-neighbour sample.
+float glassEdge(vec3 a, vec3 b) {
+    vec3 d = abs(a-b);
+    vec3 ratio = d / max(vec3(.001), max(a,b));
+    vec3 confidence = smoothstep(vec3(.003),vec3(.015),d) * smoothstep(vec3(.4),vec3(.8),ratio);
+    return max(confidence.x,max(confidence.y,confidence.z));
+}
+#endif
+
 bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out vec3 radiance) {
     ivec2 viewport = ivec2(Viewport.xy);
     if (all(equal(size, viewport)))
@@ -144,7 +198,7 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
     if (Viewport.z > 0.0 && refinementSample(uvec2(pixelCenter), uvec2(size), uvec2(viewport), exactSample,compact)) {
         ivec2 centerCell=ivec2(pixelCenter*vec2(size)/vec2(viewport));
         if (matchRay(exactSample, compact?centerCell:ivec2(pixelCenter),compact?size:viewport, normal, plane, radiance)) return true;
-        if (waterSurface != 0 && exactSample.a < 0.0) return false;
+        if (waterSurface != 0 && exactSample.a < 0.0) discard;
     }
     // Use the same four samples as bilinear filtering.
     // Match the raster plane first, then use the closest surviving ray to select
@@ -165,12 +219,29 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
         vec4 coarseSample = texelFetch(DielectricSampler, corner, 0);
         // A negative distance describes a straight receiver. A neighboring ray's
         // interface depth can match this plane even across the receiver silhouette.
-        if (waterSurface != 0 && coarseSample.a < 0.0) return false;
+        if (waterSurface != 0 && coarseSample.a < 0.0) discard;
         centerValid = matchRay(coarseSample, corner, size, normal, plane, center);
     }
     bool horizontalValid = weights.y > 0.0 && resolveRay(corner + ivec2(span.x, 0), size, normal, plane, horizontal);
     bool verticalValid = weights.z > 0.0 && resolveRay(corner + ivec2(0, span.y), size, normal, plane, vertical);
     bool diagonalValid = weights.w > 0.0 && resolveRay(corner + span, size, normal, plane, diagonal);
+#ifdef GLASS_AIR
+    // At 1494/498 every third display row is exactly on a coarse centre:
+    // zero-weight taps were skipped above. Replicate that row/column so it
+    // gets the same continuous rule as a footprint infinitesimally off it.
+    if (waterSurface==0 && centerValid && (horizontalValid || delta.x==0.) &&
+        (verticalValid || delta.y==0.) && (diagonalValid || weights.w==0.)) {
+        if (delta.x==0.) { horizontal=center; diagonal=vertical; }
+        if (delta.y==0.) { vertical=center; diagonal=horizontal; }
+        vec2 edgeWeight = max(vec2(0.),vec2(.5) - (vec2(.5)-delta)*Viewport.xy/vec2(size));
+        // Interpolate each row first, then the pair. Both weights approach
+        // 1/2 at the midpoint irrespective of contrast or which side is nearer.
+        vec3 row = mix(center,horizontal,mix(delta.x,edgeWeight.x,glassEdge(center,horizontal)));
+        vec3 other = mix(vertical,diagonal,mix(delta.x,edgeWeight.x,glassEdge(vertical,diagonal)));
+        radiance = mix(row,other,mix(delta.y,edgeWeight.y,glassEdge(row,other)));
+        return true;
+    }
+#endif
     bool horizontalFirst = horizontalValid && (!verticalValid || weights.y >= weights.z);
     vec3 reference;
     if (centerValid) reference = center;
@@ -196,56 +267,14 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
     return true;
 }
 
-#ifdef LOCAL_FILTER
-vec3 illuminatedGlass(vec3 pos,vec3 incoming,vec3 face){
-    ivec3 cell=ivec3(floor(pos));
-    vec4 medium=voxel(cell);
-    int tag=int(round(medium.a*255.));
-    if(tag<32 || tag>=64 || max(medium.r,max(medium.g,medium.b))-min(medium.r,min(medium.g,medium.b))<.035)return vec3(0.);
-    // The native ray owns refraction and reflections. Local diffuse light uses the
-    // raster line of sight so its albedo and the verified backing refer to the same pixel.
-    vec3 dir=incoming;
-    vec3 stride=1./max(abs(dir),vec3(.00001));
-    vec3 crossing=mix(fract(pos),1.-fract(pos),greaterThanEqual(dir,vec3(0)))*stride;
-    vec3 through=vec3(1.),sum=vec3(0.);
-    float travelled=0.;
-    for(int i=0;i<4;i++){
-        float next=min(4.,min(crossing.x,min(crossing.y,crossing.z)));
-        bool pane=tag>=48;
-        float path=next-travelled;
-        vec3 pigment=medium.rgb;
-        if(pane){path=min(path,.125/max(.125,abs(dot(dir,face))));pigment=pow(pigment,vec3(8.));}
-        float lamp=float(tag&15)/15.;
-        // Integrate an illuminated column, not the colour of its entry face. The high
-        // exponent preserves dark facets; the lit interior can shine through them.
-        vec3 attenuation=exp2(-path*(vec3(1.45)-pigment));
-        vec3 scatter=mix(pigment,pigment*pigment*vec3(1.,.94,1.16),.44);
-        // A violet filter has two passbands. Keep the weaker short-wave one in
-        // the scattered component instead of clipping the dense core to pink.
-        float violet=smoothstep(.06,.28,min(pigment.r,pigment.b)-pigment.g);
-        scatter*=mix(vec3(1.),vec3(.89,.96,1.06),violet);
-        sum+=through*(1.-attenuation)*scatter*(4.8*lamp*lamp*lamp);
-        through*=attenuation;
-        if(next>=4.)break;
-        vec3 axes=vec3(lessThanEqual(crossing,vec3(next)));
-        cell+=ivec3(axes*sign(dir));crossing+=axes*stride;travelled=next;
-        medium=voxel(cell);tag=int(round(medium.a*255.));
-        if(tag<32 || tag>=64 || all(equal(medium.rgb,vec3(0)))){
-            // Only a full opaque surface directly behind this unbroken filter column.
-            // Air (zero RGB), unknown cells (RGB=0,0,1/255), cutouts and partial
-            // shapes must never borrow an unrelated screen-space receiver.
-            if(Viewport.w>1.5 && tag<16 && any(greaterThan(medium.rgb,vec3(1.5/255.)))){
-                vec3 albedo=texelFetch(ReceiverMaterialSampler,ivec2(gl_FragCoord.xy),0).rgb;
-                // The opaque MRT stores sqrt(linear albedo). Only the diffuse return is
-                // modulated; leave the actual traced specular highlights untouched.
-                return sum*(.055+3.8*albedo*albedo);
-            }
-            break;
-        }
-    }
-    return sum*.16;
+// Preserve the color of bright submerged emitters while compressing their HDR peak.
+// A shared RGB scale retains hue and all channel ratios; dim returns remain unchanged.
+vec3 waterHighlightShoulder(vec3 light) {
+    float peak=max(light.r,max(light.g,light.b));
+    float excess=max(peak-.72,0.);
+    float mapped=.72+.15*(1.-exp(-excess/.70));
+    return light*(peak>.72?mapped/peak:1.);
 }
-#endif
 
 void main() {
     vec3 normal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
@@ -253,12 +282,14 @@ void main() {
     ivec2 size = textureSize(DielectricSampler, 0);
     vec2 pixelCenter = vec2(gl_FragCoord.x, Viewport.y - gl_FragCoord.y);
     vec3 radiance;
-    if (!resolveRadiance(pixelCenter, size, normal, plane, radiance)) discard;
-#ifdef PLANAR_WINDOW
-    vec3 tracedWindow=radiance;
-#endif
+    bool matched=resolveRadiance(pixelCenter, size, normal, plane, radiance);
+    if(!matched && waterSurface==0)discard;
+    if(!matched)radiance=vec3(0.);
 #ifdef TRANSMITTED_FILL
-    radiance+=transmittedFill(normal);
+    vec3 opticalNormal=dot(surfaceNormal,surfaceNormal)>0.?normalize(surfaceNormal):normal;
+    vec3 additional=transmittedFill(opticalNormal,normal);
+    if(!matched && !any(greaterThan(additional,vec3(0.))))discard;
+    radiance+=additional;
 #endif
     // Native RGB already includes the air and dielectric segments. Only the raster edge or
     // a vanilla visibility effect belongs on the resolved interface, in display space.
@@ -267,53 +298,24 @@ void main() {
     if (FogAirExtinction == 0.0) {
         fade = max(fade, linear_fog_value(length(relative), FogEnvironmentalStart, FogEnvironmentalEnd));
     }
-    // Filtered transmitted light gets a chromatic shoulder, not a light source painted
-    // on the pane. Zero radiance, neutral glass and all water keep the original response.
-    if(waterSurface==0 && Viewport.w>0.) {
-#ifdef LOCAL_FILTER
-        // Terminal radiance already contains ballistic transmission. Model only the
-        // coloured diffuse component of a locally illuminated filter, not another lamp.
-        vec3 face=transpose(mat3(ViewRotation))*normal;
-        vec3 pos=relative+EyeInField.xyz+.002*face*sign(dot(face,relative));
-        // A 5x3x5 section cache moves 16 blocks at once. Its intersection over
-        // all eye offsets always covers +/-32 horizontally and +/-16 vertically.
-        // Blend in eye space, never against the moving allocation boundary.
-        vec3 margin=vec3(32.,16.,32.)-abs(relative);
-        float range=smoothstep(1.,8.,min(margin.x,min(margin.y,margin.z)));
-        if(range<1.){
-            // Outside the fine voxel cache the mesh still knows its own absorption. Only
-            // scattered incident energy is added; ballistic RT, clear glass and water are unchanged.
-            vec3 pigment=UnitTransmission.rgb;
-            float chroma=max(pigment.r,max(pigment.g,pigment.b))-min(pigment.r,min(pigment.g,pigment.b));
-            if(chroma>.035){
-                vec3 incident=incidentField(pos,vec3(0)).rgb;
-                float facet=.42+.58*abs(dot(normalize(face),normalize(relative)));
-                radiance+=(1.-range)*facet*incident*pigment*pigment*.94;
-            }
-        }
-        if(range>0.){
-            float terminal=max(radiance.r,max(radiance.g,radiance.b));
-            // Keep the shape of the actual traced highlights. A constant additive
-            // exposure makes a dark facet and an illuminated core read as one slab.
-            float scatterGain=mix(.62,1.16,smoothstep(.0004,.045,terminal));
-            radiance+=range*scatterGain*illuminatedGlass(pos,normalize(relative),normalize(face));
-        }
-#endif
-        float peak=max(radiance.r,max(radiance.g,radiance.b));
-        float colour=(peak-min(radiance.r,min(radiance.g,radiance.b)))/max(.015,peak);
-#ifdef LOCAL_FILTER
-        // A decreasing gain on the middle of the old curve reversed the order of
-        // some neighbouring bright texels. Keep a positive slope into highlights.
-        const float knee=.08, lift=2.65, room=1.-lift*knee;
-        float distanceAbove=lift*max(peak-knee,0.);
-        float mapped=lift*min(peak,knee)+room*distanceAbove/(room+distanceAbove);
-        radiance*=mix(1.,mapped/max(peak,.000001),smoothstep(.25,.82,colour));
-#else
-        radiance*=1.+1.65*smoothstep(.25,.82,colour)*(1.-smoothstep(.18,.92,peak));
-#endif
+#ifdef GLASS_AIR
+    // No additive glass term: only correct air already integrated along the eye ray.
+    float distance=length(relative);
+    if(waterSurface==0 && Viewport.w>0. && FogAirExtinction>0. && ToIrradiance.w>0. && distance>8. && distance<96.){
+        const float SHELTER_SOURCE=.035;
+        float eyeSky=incidentField(EyeInField.xyz,vec3(0)).a;
+        float midSky=incidentField(EyeInField.xyz+relative*.5,vec3(0)).a;
+        float entrySky=incidentField(EyeInField.xyz+relative*.875,vec3(0)).a;
+        float skyMean=dot(vec3(eyeSky,midSky,entrySky),vec3(.25,.5,.25));
+        float eyeSource=mix(SHELTER_SOURCE,1.,eyeSky*eyeSky);
+        float segmentSource=mix(SHELTER_SOURCE,1.,skyMean*skyMean);
+        float support=smoothstep(8.,24.,distance)*(1.-smoothstep(80.,96.,distance));
+        vec3 eyeAir=(1.-exp(-FogAirExtinction*distance))*FogAirMedium.rgb;
+        radiance-=min(radiance,eyeAir)*support*(1.-min(1.,segmentSource/eyeSource));
     }
-#ifdef PLANAR_WINDOW
-    if(waterSurface==0 && Viewport.w>0.)radiance=windowTransmission(tracedWindow,radiance,relative,normalize(transpose(mat3(ViewRotation))*normal));
+    if(waterSurface==0)radiance=glassDisplayResponse(radiance);
+#else
+    if(waterSurface!=0)radiance=waterHighlightShoulder(radiance);
 #endif
     fragColor = vec4(mix(linear_to_srgb(clamp(radiance, 0.0, 1.0)), FogColor.rgb, fade * FogColor.a), 1.0);
     resolved = 1.0;

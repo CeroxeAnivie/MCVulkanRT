@@ -8,6 +8,7 @@ MCVulkanRT 默认启用光照、介质和几何功能。日常调整和同场景
 
 | JVM 参数 | 关闭的功能 |
 | --- | --- |
+| `-Dmcvulkanrt.disableCinematicAtmosphere=true` | 云层与光感，包括依赖该效果的雨面和矿脉微光 |
 | `-Dmcvulkanrt.disableDirectionalSpecular=true` | 方向高光信号 |
 | `-Dmcvulkanrt.disableSunPenumbra=true` | 太阳阴影半影信号 |
 | `-Dmcvulkanrt.disableOpticalDiffuse=true` | 透光介质对接收表面的焦散光照 |
@@ -27,7 +28,7 @@ MCVulkanRT 默认启用光照、介质和几何功能。日常调整和同场景
 
 定位介质渲染问题时，可在同一场景用 `/mcvulkanrt dielectricRadiance off` 对照。每次只改一项，便于确定是哪一层影响结果。
 
-Gradle 的 `runClient` 和 `runClientGameTest` 接收同名项目属性。例如 `.\gradlew.bat runClient -PdisableDielectricRadiance` 会关闭介质辐射，`-PdisableDielectricRadiance=false` 则保留该效果。帧生成默认按启动场景请求，可用 `-Dmcvulkanrt.frameGeneration=false`、`-PframeGeneration=false` 或验收准备脚本的 `-DisableFrameGeneration` 关闭。
+Gradle 的 `runClient` 和 `runClientGameTest` 接收同名项目属性。例如 `.\gradlew.bat runClient -PdisableDielectricRadiance` 会关闭介质辐射，`-PdisableDielectricRadiance=false` 则保留该效果。玩家包默认请求 2× 帧生成，可用 `-Dmcvulkanrt.frameGeneration=false` 关闭。Gradle 开发客户端默认只呈现基础帧，传 `-PframeGeneration=true` 才请求帧生成。要替换本地交付桥或运行库，可分别用 `-Dmcvulkanrt.frameDeliveryProbe=<DLL>` 和 `-Dmcvulkanrt.frameGenerationSdk=<目录>` 指定，改完重启客户端。
 
 `-Dmcvulkanrt.disabled=true` 会关闭整条模组 RT 路径，适合确认问题是否来自模组整体；它不等同于关闭某一种效果。
 
@@ -46,6 +47,8 @@ Gradle 的 `runClient` 和 `runClientGameTest` 接收同名项目属性。例如
 模组日志使用 `MCVulkanRT` logger。控制台/文件目标、编码、输出格式和日志级别由 Minecraft 启动器使用的日志配置管理；模组不另设一套日志输出目标。
 
 默认不采集组件阶段计时。启动时加 `-Dmcvulkanrt.componentTiming=true` 后，采样窗口结束时会将摘要写到 DEBUG 日志。再加 `-Dmcvulkanrt.componentTimingFile=<CSV绝对路径>` 可追加 UTF-8 CSV 文件，列包含窗口、帧数、阶段、线程、纳秒、调用数、工作量、总毫秒和每帧毫秒。
+
+直射光遮挡复用的对照实验可在候选端加 `-Dmcvulkanrt.sparseDirectVisibility=true`。它允许渲染器短期复用静态全不透明表面的太阳、月亮和天空遮挡结果。局部光照、介质追踪和不符合条件的表面仍逐帧计算。GPU 分段日志中的 `SparseDirectHistoryCold` 和 `SparseDirectHistoryReadable` 可确认候选路径实际生效。
 
 逐帧记录需同时启用 `-Dmcvulkanrt.componentTiming=true`、`-Dmcvulkanrt.frameTrace=true`，并设置 `-Dmcvulkanrt.frameTraceFile=<CSV绝对路径>`。程序在计时窗口结束时追加帧间隔、相机角度和各阶段计数。没有指定文件路径时不会创建计时或 trace 文件。
 

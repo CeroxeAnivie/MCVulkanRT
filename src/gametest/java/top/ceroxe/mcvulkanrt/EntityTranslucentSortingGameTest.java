@@ -43,7 +43,7 @@ public final class EntityTranslucentSortingGameTest {
             creator.setAllowCommands(true);
         }).create()) {
             try {
-                context.runOnClient(client -> client.options.renderDistance().set(5));
+                context.runOnClient(client -> client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)));
                 world.getServer().runCommand("difficulty peaceful");
                 world.getConnection().waitForChunksRender(false, 2400);
                 if (RenderStatus.current().mode() != RenderStatus.Mode.DISABLED) throw new AssertionError("Start with RT off");

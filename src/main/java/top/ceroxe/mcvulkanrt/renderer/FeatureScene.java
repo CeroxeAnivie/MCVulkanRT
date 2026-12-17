@@ -60,6 +60,7 @@ final class FeatureScene {
     private CameraFrame auditCamera;
     private boolean auditSameCamera;
     private int auditPoseSamples;
+    private int auditMeshSamples;
     private static volatile int lastParts,lastCasters;
     FeatureScene(){this(ResidentFeatureGeometry.Limits.configured(),MAX_PARKED_SLOTS);}
     FeatureScene(ResidentFeatureGeometry.Limits limits,int parkedSlotLimit){
@@ -190,6 +191,13 @@ final class FeatureScene {
             var previous=active!=null?active:residents.idleMesh(part.identity());
             var vertices=part.vertices();
             var geometry=residents.resolve(material.id,source,vertices,previous,material.usesAtlas);
+            if(AUDIT_REUSE && auditMeshSamples<8 && ComponentTiming.windowActive() && previous!=null
+                    && geometry!=previous && geometry.id==previous.id){
+                auditMeshSamples++;
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("FEATURE_MESH_REPLACED: mesh={}, capture={}, texture={}, oldIndices={}, newIndices={}, poseChanged={}",
+                        geometry.id,System.identityHashCode(part.identity()),source.texture(),previous.vertices.indexCount(),
+                        vertices.indexCount(),!selectedPoses.get(selectedIndex).equals(entry==null?null:entry.transform));
+            }
             residents.imageBytes(material.id,material.imageBytes);
             if(entry==null){entry=new Entry(key);entries.put(key,entry);}
             if(active==null){primitiveSlots.add(entry);batchChanged=true;}

@@ -28,7 +28,7 @@ record FrameGenerationRuntime(Path bridge, Path sdk, String status) {
             Path bridge = overridePath(bridgeOverride);
             Path sdk = overridePath(sdkOverride);
             if (bridge == null || sdk == null) {
-                Path bundled = RtxptRuntime.binDirectory(gameDirectory.get().resolve("mcvulkanrt"));
+                Path bundled = RtxptRuntime.binDirectory(top.ceroxe.mcvulkanrt.RuntimeCache.root(props, gameDirectory.get()));
                 if (bridge == null) bridge = bundled.resolve(BRIDGE);
                 if (sdk == null) sdk = bundled;
             }

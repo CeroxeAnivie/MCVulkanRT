@@ -73,10 +73,9 @@ loom.runs.configureEach {
         vmArg "-Dmcvulkanrt.timeoutMs=${timeout}"
     }
     if (name in ['client', 'clientGameTest']) {
-        def defaultFg = name == 'client' || project.hasProperty('visibleAcceptance')
-        def configuredFg = launchToggle('frameGeneration')
-        def fg = configuredFg == null ? defaultFg : configuredFg
+        def fg = launchToggle('frameGeneration') == true
         vmArg '-Dmcvulkanrt.frameGeneration=' + fg
+        if (!fg) vmArg '-Dmcvulkanrt.baseFramesOnly=true'
         for (pathName in ['frameDeliveryProbe', 'frameGenerationSdk']) {
             if (project.hasProperty(pathName)) vmArg '-Dmcvulkanrt.' + pathName + '=' + project.file(project.property(pathName)).absolutePath
         }
@@ -85,18 +84,25 @@ loom.runs.configureEach {
     if (name == 'clientGameTest') {
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
-        for (flag in ['combinedStress', 'combinedStress1122', 'acceptanceSuite',
+        for (flag in ['combinedStress', 'combinedStressSavedWorld', 'acceptanceSuite',
                       'fastFlight', 'normalTerrain', 'creativeBenchmark', 'visibleAcceptance',
                       'manualAcceptanceOnly', 'rainShadowsAcceptance', 'lightBrightnessTest',
-                      'rtOnly', 'debugSpecularPlane', 'waterSweepTiming']) {
+                      'rtOnly', 'debugSpecularPlane', 'debugGlassDiagnostics', 'waterSweepTiming']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
-        for (propertyName in ['stressTicks','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','modelGlassFixtureSlab','captureWorldStages','capturePose','captureFrames']) {
+        for (propertyName in ['stressTicks','acceptanceReleaseFile','benchmarkOutput','benchmarkRenderDistance','modelGlassFixtureSlab','captureWorldStages','capturePose','captureFrames','captureRoute','captureSteadySeconds']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
         }
         for (propertyName in ['dielectricStageOutput','dielectricStagePhases','waterSweepRoute','waterSweepMotion','waterSweepSteadyTimingCycles',
-                              'trailerMode','trailerShots','trailerOutput','trailerFps','trailerExportSave','trailerOpenSave','trailerOpticalPack','trailerFfmpeg']) {
+                              'glassSweepSave','benchmarkOutput','opticalMotionCapture']) {
             if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
+        }
+        if (project.hasProperty('acceptanceRuntimeCache')) {
+            def sharedCache = project.file(project.property('acceptanceRuntimeCache'))
+            vmArg '-Dmcvulkanrt.acceptanceRuntimeCache=' + sharedCache.absolutePath
+        } else if (project.hasProperty('acceptanceSuite')) {
+            def sharedCache = project.file('.gradle/mcvulkanrt/acceptance-runtime')
+            vmArg '-Dmcvulkanrt.acceptanceRuntimeCache=' + sharedCache.absolutePath
         }
         if (project.hasProperty('acceptanceSuite')) {
             if (project.hasProperty('waterSweepStaticOccluders')) vmArg '-Dmcvulkanrt.waterSweepStaticOccluders=true'
@@ -120,7 +126,8 @@ loom.runs.configureEach {
                       'torchSupportCheck', 'stainedGlassTorchTest', 'torchCornerTest', 'lampFaceTest', 'waterfallFacesTest', 'contentBlocksTest', 'opticalCausticTest',
                       'localCausticTest', 'opticalResourcePackTest', 'renderSettingsSmoke', 'atmosphericFogTest', 'cinematicAtmosphereTest',
                       'oreVeinTest', 'chunkBuildSmoke', 'entityOcclusionSmoke', 'entityTranslucentSortingSmoke', 'terrainTranslucentSortingSmoke', 'terrainFogOcclusionSmoke',
-                      'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke']) {
+                      'blockFaceCullingSmoke', 'renderOptionsScreenSmoke', 'visibleTextureAnimationsSmoke',
+                      'emissionSourceStressTest']) {
             if (project.hasProperty(flag)) vmArg "-Dmcvulkanrt.${flag}=true"
         }
         if (project.hasProperty('dielectricProbeScene')) vmArg "-Dmcvulkanrt.dielectricProbeScene=${project.property('dielectricProbeScene')}"
@@ -137,6 +144,12 @@ loom.runs.configureEach {
             }
         }
         if (project.hasProperty('resourceReload')) vmArg '-Dmcvulkanrt.resourceReload=true'
+        for (propertyName in ['glassForensics','glassSweepNightOverview','localCausticStages']) {
+            if (project.hasProperty(propertyName)) vmArg "-Dmcvulkanrt.${propertyName}=true"
+        }
+        for (propertyName in ['glassSweepSave']) {
+            if (project.hasProperty(propertyName)) vmArg "-Dmcvulkanrt.${propertyName}=${project.property(propertyName)}"
+        }
         if (project.hasProperty('nativeResizeControl')) {
             vmArg '-Dmcvulkanrt.nativeResizeControl=true'
             vmArg '-Dmcvulkanrt.disabled=true'

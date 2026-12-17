@@ -58,6 +58,8 @@ class SpritePixelWriterTest {
         MutableClock clock = new MutableClock();
         SpriteAnimation animation = new SpriteAnimation(new int[]{3, 0}, new int[]{4, 2}, 2, false, clock);
         byte[] upload = new byte[8];
+        assertEquals(3,animation.currentFrameIndex());
+        assertEquals(2,animation.columns());
 
         assertTrue(animation.writeRgba(pixels, 2, 1, true, upload));
         assertArrayEquals(rgba(0xA0, 0xB0, 0xC0, 0x90, 0xE0, 0xF0, 0xFF, 0xD0), upload);
@@ -69,6 +71,7 @@ class SpritePixelWriterTest {
 
         clock.frame = 1;
         clock.subFrame = 0;
+        assertEquals(0,animation.currentFrameIndex());
         assertEquals(1L << 32, animation.revision());
         assertTrue(animation.writeRgba(pixels, 2, 1, true, upload));
         assertArrayEquals(rgba(0x20, 0x30, 0x40, 0x10, 0x60, 0x70, 0x80, 0x50), upload);

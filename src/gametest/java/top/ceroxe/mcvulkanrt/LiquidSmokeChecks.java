@@ -47,7 +47,7 @@ public final class LiquidSmokeChecks {
             try {
                 context.runOnClient(client -> {
                     client.options.setCameraType(CameraType.FIRST_PERSON);
-                    client.options.renderDistance().set(5);
+                    client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
                     client.options.pauseOnLostFocus = false;
                 });
                 for (String command : new String[]{"gamerule minecraft:spawn_mobs false", "gamerule minecraft:advance_time false",

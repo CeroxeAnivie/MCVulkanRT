@@ -17,7 +17,8 @@ public final class FrameDeliveryProbe {
     }
     private static FrameGenerationRuntime runtime;
     private static boolean failedRuntime;
-    public static boolean requested() { return RenderSettings.FRAME_GENERATION.enabled(); }
+    private static final boolean BASE_FRAMES_ONLY = Boolean.getBoolean("mcvulkanrt.baseFramesOnly");
+    public static boolean requested() { return !BASE_FRAMES_ONLY && RenderSettings.FRAME_GENERATION.enabled(); }
     public static boolean available() {
         if (!requested() || failedRuntime) return false;
         if (runtime == null) {

@@ -83,33 +83,44 @@ class AtmosphericFogShaderTest {
         assertPixel("dielectric_composite", 50, 50, -EXTINCTION, (display + .5) * .5, 1);
     }
 
-    @Test void transmittedColourResponseIsOptInAndDoesNotChangeWaterOrBlack() {
-        float[] light={.01f,.02f,.08f};
-        for(int mode=0;mode<3;mode++) {
-            boolean enabled=mode!=0, water=mode==2;
+    @Test void glassCompositionPreservesNativeColourWithoutAnAirCorrection() {
+        var tests=new float[][]{{.01f,.02f,.08f},{.02f,.041f,.16f},{0,0,0}};
+        for(boolean water:new boolean[]{false,true})for(var linear:tests){
             var expected=new float[]{0,0,0,1};
-            for(int i=0;i<3;i++) expected[i]=(float)(1.055*Math.pow(light[i]*(enabled&&!water?2.65:1.),1./2.4)-.055);
-            assertPixel("dielectric_composite",20,20,EXTINCTION,light,enabled,water,expected);
+            for(int i=0;i<3;i++)expected[i]=(float)(linear[i]<=.0031308 ? 12.92*linear[i] : 1.055*Math.pow(linear[i],1./2.4)-.055);
+            assertArrayEquals(expected,renderPixel("dielectric_composite",1,1,EXTINCTION,linear,true,water),2e-5f);
         }
-        assertPixel("dielectric_composite",20,20,EXTINCTION,new float[3],true,false,new float[]{0,0,0,1});
     }
 
-    @Test void illuminatedFilterUsesIncidentLightOnlyInItsOwnCell() {
-        float[] black={0,0,0}, expectedBlack={0,0,0,1};
-        // A real lookup in the first texel of a ready local section. The one-pixel
-        // fixture moves the field origin to the hit, not the hit to a fake shader.
-        float[] lit={.3f,.03f,.24f,47/255f};
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,true,false,lit,null);
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,true,true,lit,expectedBlack);
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,false,false,lit,expectedBlack);
-        lit[3]=32/255f;
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,true,false,lit,expectedBlack);
-        // The entry voxel is dark. A second illuminated voxel must still scatter
-        // into the ray, unless the intervening cell is air (two separate objects).
-        float[] backLit={.3f,.03f,.24f,32/255f,.3f,.03f,.24f,46/255f};
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,true,false,backLit,null);
-        float[] separated={.3f,.03f,.24f,32/255f,0,0,0,0,.3f,.03f,.24f,46/255f};
-        assertPixel("dielectric_composite",1,1,EXTINCTION,black,true,false,separated,expectedBlack);
+    @Test void darkGlassRetainsTracedRatiosAndShadowDetailWithoutLiftingWater() {
+        float previous=0;
+        for(float peak:new float[]{.00045f,.001f,.002f,.01f,.04f,.079f,.08f}){
+            float[] light={peak,peak*.25f,0};
+            float[] pixel=renderPixel("dielectric_composite",1,1,EXTINCTION,light,true,false);
+            float[] water=renderPixel("dielectric_composite",1,1,EXTINCTION,light,true,true);
+            assertTrue(pixel[0]>previous);
+            assertTrue(pixel[0]>=water[0]-2e-5f);
+            if(peak<.003f)assertTrue(pixel[0]>water[0]+.08f);
+            assertEquals(peak,decode(water[0]),2e-5);
+            assertEquals(decode(pixel[0])*.25,decode(pixel[1]),2e-5);
+            assertEquals(0,pixel[2]);
+            previous=pixel[0];
+        }
+    }
+
+    @Test void underwaterInterfaceCompressesOnlyBrightHighlightsAndPreservesHue() {
+        for (float peak : new float[]{.25f, .72f, 1.2f, 3f, 8f}) {
+            float[] light={peak,peak*.4f,peak*.1f};
+            var pixel=renderPixel("dielectric_composite",1,1,EXTINCTION,light,false,true);
+            float mapped=peak<=.72f?peak:.72f+.15f*(1f-(float)Math.exp(-(peak-.72f)/.70f));
+            assertEquals(mapped,decode(pixel[0]),3e-5, "red highlight");
+            assertEquals(mapped*.4,decode(pixel[1]),3e-5, "green chroma");
+            assertEquals(mapped*.1,decode(pixel[2]),3e-5, "blue chroma");
+        }
+    }
+
+    private static double decode(float c) {
+        return c<=.04045 ? c/12.92 : Math.pow((c+.055)/1.055,2.4);
     }
 
     private static String shaderResource(String name) {
@@ -125,39 +136,15 @@ class AtmosphericFogShaderTest {
     }
 
     private static void assertPixel(String name, float sphere, float cylinder, float sigma, float[] transport,
-            boolean grade, boolean water, float[] expected) {
-        assertPixel(name,sphere,cylinder,sigma,transport,grade,water,null,expected);
-    }
-
-    @Test void litGlassUsesTheActualOpaqueBackingButNeverProjectsItThroughAirOrIntoWater() {
-        float[] solid={.30f,.03f,.24f,41/255f, .3f,.4f,.5f,0};
-        float[] air=solid.clone(); air[4]=air[5]=air[6]=0;
-        float[] partial=solid.clone(); partial[7]=64/255f;
-        float[] unknown=air.clone(); unknown[6]=1/255f;
-        float[] dark={.1f,.1f,.1f,1},bright={.9f,.9f,.9f,1};
-        assertTrue(filterOver(solid,bright,false)[0]>filterOver(solid,dark,false)[0]+.05f);
-        for(float[] unbacked:new float[][]{air,partial,unknown})
-            assertArrayEquals(filterOver(unbacked,dark,false),filterOver(unbacked,bright,false),1e-6f);
-        assertArrayEquals(filterOver(solid,dark,true),filterOver(solid,bright,true),1e-6f);
-    }
-
-    private static float[] filterOver(float[] cells,float[] albedo,boolean water) {
-        return renderPixel("dielectric_composite",1,1,EXTINCTION,new float[3],true,water,cells,albedo);
-    }
-
-    private static void assertPixel(String name, float sphere, float cylinder, float sigma, float[] transport,
-            boolean grade, boolean water, float[] cell, float[] expected) {
-        float[] pixel=renderPixel(name,sphere,cylinder,sigma,transport,grade,water,cell,null);
-        if(expected!=null)assertArrayEquals(expected, pixel, 2e-5f, name);
-        else assertTrue(pixel[0]>pixel[2] && pixel[2]>pixel[1] && pixel[1]>0 && pixel[0]<1 && pixel[3]==1,
-                java.util.Arrays.toString(pixel));
+            boolean glassAir, boolean water, float[] expected) {
+        assertArrayEquals(expected,renderPixel(name,sphere,cylinder,sigma,transport,glassAir,water),2e-5f,name);
     }
 
     private static float[] renderPixel(String name, float sphere, float cylinder, float sigma, float[] transport,
-            boolean grade, boolean water, float[] cell, float[] albedo) {
+            boolean glassAir, boolean water) {
         boolean shadow = name.equals("terrain_shadow"), dielectric = name.equals("dielectric_composite");
         String fragment = WorldShaderFixture.expand(shadow || dielectric ? shaderResource(name+".fsh") : WorldShaderFixture.resource("core/" + name + ".fsh"));
-        if(cell!=null)fragment=fragment.replace("#version 330","#version 330\n#define LOCAL_FILTER")
+        if(glassAir)fragment=fragment.replace("#version 330","#version 330\n#define GLASS_AIR")
                 .replace("#moj_import <mcvulkanrt:bounce_field.glsl>",shaderResource("bounce_field.glsl"))
                 .replace("#moj_import <mcvulkanrt:irradiance_field.glsl>",shaderResource("irradiance_field.glsl"));
         String vertex = """
@@ -205,28 +192,21 @@ class AtmosphericFogShaderTest {
             interfaceFrame.putFloat(64+20*i, 1).putFloat(128+20*i, 1);
         }
         optical.putFloat(40, sphere);
-        interfaceFrame.putFloat(192, 1).putFloat(196, 1).putFloat(204,grade?(albedo==null?1:2):0);
+        interfaceFrame.putFloat(192, 1).putFloat(196, 1).putFloat(204,glassAir?1:0);
         int[] buffers = {bind(program, "Fog", 0, fog.flip()), bind(program, "ChunkSection", 1, chunk),
                 bind(program, "DynamicTransforms", 2, dynamic), bind(program, "Globals", 3, globals),
                 bind(program, "OpticalFrame", 4, optical), bind(program, "DielectricFrame", 5, interfaceFrame)};
         int[] textures = {};
-        int fieldBuffer=0,filterBuffer=0;
+        int fieldBuffer=0;
         if (shadow) {
             float raster = (float)((1.055 * Math.pow(.5 * (SOURCE + 1), 1 / 2.4) - .055 + .5) * .5);
             textures = new int[]{texture(program, "InSampler", 1, 0, 1), texture(program, "NativeSampler", 2, raster, 1)};
         } else if (dielectric) {
             textures = new int[]{texture(program,"DielectricSampler",1,new float[]{transport[0],transport[1],transport[2],sphere})};
-            if(cell!=null){
-                int atlas=texture(program,"HistorySampler",2,new float[4]);
-                var brick=new float[16*256*4];
-                for(int i=0;i<cell.length/4;i++)System.arraycopy(cell,i*4,brick,4*(8+16*(8*16+8+i)),4);
-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,16,256,0,GL_RGBA,GL_FLOAT,brick);
-                textures=new int[]{textures[0],atlas,texture(program,"SceneSampler",3,new float[4]),
-                        texture(program,"ReceiverMaterialSampler",4,albedo==null?new float[4]:albedo)};
+            if(glassAir){
+                textures=new int[]{textures[0],texture(program,"SceneSampler",3,new float[4])};
                 var field=ByteBuffer.allocateDirect(48+(75+32+1)*16).order(ByteOrder.nativeOrder());
-                field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f-sphere).putInt(32,1);
                 fieldBuffer=bind(program,"BounceFrame",6,field);
-                filterBuffer=bind(program,"FilterMaterial",7,ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()));
             }
         }
         glClearColor(-1, -1, -1, -1);
@@ -237,7 +217,6 @@ class AtmosphericFogShaderTest {
         assertEquals(GL_NO_ERROR, glGetError(), name);
         glDeleteBuffers(buffers);
         if(fieldBuffer!=0)glDeleteBuffers(fieldBuffer);
-        if(filterBuffer!=0)glDeleteBuffers(filterBuffer);
         glDeleteTextures(textures);
         glActiveTexture(GL_TEXTURE0);
         glDeleteProgram(program);

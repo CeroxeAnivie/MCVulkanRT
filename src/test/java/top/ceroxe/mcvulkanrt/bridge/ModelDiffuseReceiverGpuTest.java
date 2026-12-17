@@ -86,8 +86,17 @@ class ModelDiffuseReceiverGpuTest {
                 glVertexAttribI2i(3,0,0);glVertexAttribI2i(4,0,0);
                 var field=bytes(48+16*(75+32+1));field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f).putInt(32,1);
                 uniform("BounceFrame",field);assertArrayEquals(new int[]{0,0,0,255},draw(),"no incident light");
-                int lamps=48+16*75;field.putInt(28,1).putFloat(lamps,8.5f).putFloat(lamps+4,8.5f).putFloat(lamps+8,10.5f).putFloat(lamps+12,0xffffff);
+                int lamps=48+16*75;
+                var sources=new PracticalLights();sources.offer(8,8,10,15,0xffffff,false);
+                var nearby=new PracticalLights.Nearby();nearby.include(sources,0,0,0,8.5f,8.5f,8.5f);
+                for(int k=0;k<4;k++)field.putFloat(lamps+4*k,nearby.component(0,k));
+                field.putInt(28,nearby.count);
                 uniform("BounceFrame",field);int[] lit=draw();assertTrue(lit[0]>50);assertEquals(lit[0]/2.,lit[1],1);assertEquals(lit[1]/2.,lit[2],1);
+                // The receiver remains six blocks from its lamp while moving
+                // forty camera-relative blocks away, beyond the old 32-block gate.
+                glVertexAttrib3f(0,40,0,-.5f);field.putFloat(lamps,48.5f);
+                uniform("BounceFrame",field);assertTrue(draw()[0]>50,"Distant entity lost a nearby local lamp");
+                glVertexAttrib3f(0,0,0,-.5f);field.putFloat(lamps,8.5f);uniform("BounceFrame",field);
                 glTextureSubImage2D(tex,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,bytes(4).putInt(0,0x80ffffff).put(0,(byte)64));
                 int[] print=draw();assertEquals(lit[0]*64/255.,print[0],1);assertEquals(lit[1],print[1]);assertEquals(128,print[3]);
                 // One opaque voxel between the light and cloth must remove direct light.
@@ -107,6 +116,7 @@ class ModelDiffuseReceiverGpuTest {
         glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
         glUseProgram(program);glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture(3,1,bytes(12)),0);glViewport(0,0,3,1);
+        glBindTextureUnit(DisplayShaderLayout.samplerSlot("ReceiverMotionSampler"),texture(3,1,bytes(12)));
         // Constant world distance of one gives all covered pixels the exact same guide.
         uniform("AtmosphereFrame",bytes(192).putFloat(56,1).putFloat(60,1));
         uniform("BounceFrame",bytes(48+16*(75+32+1)));
@@ -116,8 +126,8 @@ class ModelDiffuseReceiverGpuTest {
         glClearBufferfv(GL_COLOR,0,new float[]{0,0,0,0});glDrawArrays(GL_TRIANGLES,0,3);
         var pixels=bytes(12);glReadPixels(0,0,3,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         assertEquals(0xff000000,pixels.getInt(0),"black texel must not acquire colour from its neighbour");
-        // Unit incident gain uses the display shoulder x/(1+x), before blending with the scene.
-        assertEquals(86,pixels.get(4)&255,2);assertEquals(51,pixels.get(5)&255,1);assertEquals(15,pixels.get(6)&255,1);
+        // Unit incident gain uses the half-strength display shoulder .5*x/(1+x).
+        assertEquals(43,pixels.get(4)&255,1);assertEquals(26,pixels.get(5)&255,1);assertEquals(8,pixels.get(6)&255,1);
         assertEquals(0,pixels.getInt(8),"no terrain depth at cutout hole");assertEquals(GL_NO_ERROR,glGetError());
     }
 }

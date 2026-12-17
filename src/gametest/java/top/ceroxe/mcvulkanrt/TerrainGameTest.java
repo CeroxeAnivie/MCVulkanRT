@@ -55,12 +55,8 @@ public final class TerrainGameTest implements FabricClientGameTest {
     }
 
     @Override public void runTest(ClientGameTestContext context) {
-        String trailerMode = System.getProperty("mcvulkanrt.trailerMode");
-        if (trailerMode != null && !trailerMode.isBlank()) {
-            top.ceroxe.mcvulkanrt.trailer.TrailerDirectorGameTest.run(context, trailerMode);
-            return;
-        }
         if (Boolean.getBoolean("mcvulkanrt.visibleTextureAnimationsSmoke")) { VisibleTextureAnimationsGameTest.run(context); return; }
+        if (Boolean.getBoolean("mcvulkanrt.emissionSourceStressTest")) { EmissionSourceStressGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.renderOptionsScreenSmoke")) { RenderOptionsScreenGameTest.run(context); return; }
         if (Boolean.getBoolean("mcvulkanrt.terrainFogOcclusionSmoke") || Boolean.getBoolean("mcvulkanrt.blockFaceCullingSmoke")) {
             TerrainDrawCullingGameTest.run(context);

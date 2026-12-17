@@ -51,7 +51,8 @@ public final class EquipmentLightCapture {
                 int offset=v*stride+position.offset();float x=data.getFloat(offset),y=data.getFloat(offset+4),z=data.getFloat(offset+8);
                 minX=Math.min(minX,x);minY=Math.min(minY,y);minZ=Math.min(minZ,z);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);maxZ=Math.max(maxZ,z);
             }
-            HeldItemLights.capturePosition(span.source.entity,span.source.slot,camera.add((minX+maxX)*.5,(minY+maxY)*.5,(minZ+maxZ)*.5),false);
+            HeldItemLights.capturePosition(span.source.entity,span.source.slot,camera.add((minX+maxX)*.5,(minY+maxY)*.5,(minZ+maxZ)*.5),
+                    HeldItemLights.support(maxX-minX,maxY-minY,maxZ-minZ),false);
         }
     }
 }

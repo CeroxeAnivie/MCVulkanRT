@@ -10,6 +10,6 @@ vec2 stalkOffset(vec3 pos,vec2 uv) {
     if(tile.b<.999)return vec2(0.);
     vec2 world=WindEye.xy+pos.xz;
     float wave=sin(dot(world,vec2(.19634954,.09817477))+WindEye.z)+.32*sin(dot(world,vec2(-.29452431,.39269908))+WindEye.w);
-    return vec2(.024,.011)*wave*nearWeight*tile.a*tile.a;
+    return WIND_AXIS*wave*nearWeight*tile.a*tile.a;
 }
 #endif

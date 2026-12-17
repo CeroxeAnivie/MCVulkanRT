@@ -49,7 +49,7 @@ public final class DielectricProbeGameTest {
         }).create()) {
             try {
                 context.runOnClient(client -> {
-                    client.options.renderDistance().set(5);
+                    client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
                     client.options.setCameraType(CameraType.FIRST_PERSON);
                     client.options.fov().set(70);
                     client.options.fovEffectScale().set(0.0);

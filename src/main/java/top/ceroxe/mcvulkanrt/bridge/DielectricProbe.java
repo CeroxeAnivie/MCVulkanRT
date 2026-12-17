@@ -137,6 +137,7 @@ final class DielectricProbe {
     private final int nativeGlY;
     private final Path stageOutput;
     private boolean resolvedPass;
+    private final boolean hasRefinement;
 
         private boolean readbackOk = true;
     private Float coverage;
@@ -183,6 +184,7 @@ final class DielectricProbe {
         this.camera = camera;
         this.phase = phase;
         this.trackedUv = uv;
+        this.hasRefinement = refinement != null;
         stageOutput = STAGE_OUTPUT != null && STAGE_PHASES.contains(phase) && (MOTION != null || poseFrames == 0)
                 ? Path.of(STAGE_OUTPUT).resolve(Long.toUnsignedString(sequence)) : null;
         nativePixel = Pixel.fromUv(uv, camera.width, camera.height);
@@ -210,12 +212,28 @@ final class DielectricProbe {
                 sequence, camera.sequence, Arrays.toString(camera.cameraToWorld()), Arrays.toString(camera.projection()));
         capture("loaded", () -> loaded(signal.texture(), width, height));
         if (refinement != null)
-            capture("refinement", () -> refinement(refinement.texture(), width, height, (int) sx, (int) sy));
+            capture("refinement", () -> refinement(signal.texture(), refinement.texture(), width, height, (int) sx, (int) sy));
         lightingPlane("dielectric-coarse-signal", signal.texture(), false);
         if (refinement != null) lightingPlane("dielectric-refinement-atlas", refinement.texture(), false);
     }
 
-    private void refinement(GpuTexture atlas, int width, int height, int cellX, int cellY) {
+    // Match refinementSample in dielectric_composite: the compact palette has
+    // no per-lane distance. Report its actual coarse guide, not a made-up hit.
+    static float[] compactSample(float[] block, int lane, float guide) {
+        if(lane<0 || lane>=16)throw new IllegalArgumentException("Invalid palette lane: "+lane);
+        if(block[0]==0)return null;
+        int lo=(int)block[0]-1, hi=(int)block[1];
+        float t=(((int)block[2+lane/8] >>> (3*(lane%8))) & 7)/7f;
+        float[] result={0,0,0,guide};
+        for(int i=0;i<3;i++){
+            float a=((lo >>> (8*i)) & 255)/255f, b=((hi >>> (8*i)) & 255)/255f;
+            float v=a+(b-a)*t; v*=v;
+            result[i]=v/Math.max(.00001f,1-v);
+        }
+        return result;
+    }
+
+    private void refinement(GpuTexture signal, GpuTexture atlas, int width, int height, int cellX, int cellY) {
         int cell = cellY * width + cellX;
         float pointer = atlasTexel(atlas, width, cell / 4)[cell % 4];
         String pointerNeighborhood = refinementPointerNeighborhood(atlas, width, height, cellX, cellY);
@@ -224,15 +242,19 @@ final class DielectricProbe {
         int header = Math.ceilDiv(width * height, 4), stride = strideX * strideY;
         float[] sample = null;
         if (pointer != 0) {
-            int job = (int) pointer - 1;
-            if (pointer != job + 1 || job < 0 || job >= (width * height - header) / stride)
+            int job = (int) Math.abs(pointer) - 1;
+            int capacity=(width*height-header)/(pointer<0 ? 1 : stride);
+            if (Math.abs(pointer) != job + 1 || job < 0 || job >= capacity)
                 throw new IllegalStateException("Invalid dielectric refinement pointer: " + pointer);
             int baseX = (2 * cellX * camera.width + width - 1) / (2 * width);
             int baseY = (2 * cellY * camera.height + height - 1) / (2 * height);
             int offsetX = nativePixel.x - baseX, offsetY = nativePixel.y - baseY;
             if (offsetX >= 0 && offsetX < strideX && offsetY >= 0 && offsetY < strideY) {
-                int sampleIndex = header + job * stride + offsetY * strideX + offsetX;
-                sample = atlasTexel(atlas, width, sampleIndex);
+                int lane=offsetY*strideX+offsetX;
+                if(pointer<0){
+                    float[] block=atlasTexel(atlas,width,width*height-1-job);
+                    sample=compactSample(block,lane,atlasTexel(signal,width,cell)[3]);
+                }else sample=atlasTexel(atlas,width,header+job*stride+lane);
             }
         }
         MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=refinement sequence={} cameraSequence={} phase={} nativePixelTopLeft={} coarseCell={},{} pointer={} linearRgbSignedHitDistance={} pointerNeighborhood={} ",
@@ -295,7 +317,10 @@ final class DielectricProbe {
     }
 
     void interfaceSelection(RenderTarget target, CameraFrame drawCamera, int sections, int meshes, int visited) {
-        if (!capturesImages()) return;
+        if (!capturesImages() && !WorldFrameCapture.requested()) return;
+        MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=glass-state sequence={} cameraSequence={} phase={} air={} localField={} presented={} refinement={} rawTarget={}",
+                sequence,camera.sequence,phase,WorldAtmosphere.airView(),WorldAtmosphere.localLightFrame()!=null,
+                TerrainBridge.worldPresented(),hasRefinement,trackedUv);
         var client = Minecraft.getInstance();
         var renderer = client.levelRenderer;
         var area = renderer.viewArea();
@@ -303,7 +328,7 @@ final class DielectricProbe {
         MCVulkanRTClient.LOG.info("MC_DIELECTRIC_PROBE stage=admission sequence={} phase={} visited={} sections={} meshes={} camera={} extent={}x{} target={}x{} format={} depth={}",
                 sequence, phase, visited, sections, meshes, drawCamera != null, camera.width, camera.height,
                 target.width, target.height, target.getColorTexture().getFormat(), target.getDepthTextureView() != null);
-        if (area == null || MOTION == null) return;
+        if (area == null || MOTION == null || !capturesImages()) return;
         var graph = renderer.sectionOcclusionGraph();
         var visibleNow = new ArrayList<RenderSection>();
         graph.addSectionsInFrustum(frustum, visibleNow, new ArrayList<>());
@@ -356,11 +381,14 @@ final class DielectricProbe {
     }
 
     static void writeImage(Path stageOutput, String stage, GpuTexture source) {
+        writeImage(stageOutput,stage,source,0,0,source.getWidth(0),source.getHeight(0));
+    }
+    static void writeImage(Path stageOutput,String stage,GpuTexture source,int x,int glY,int width,int height) {
             if (!(source instanceof GlTexture texture)) throw new IllegalStateException("stage capture requires OpenGL");
-            int width = source.getWidth(0), height = source.getHeight(0);
+
             var pixels = MemoryUtil.memAllocInt(Math.multiplyExact(width, height));
-            try {
-                GL45.glGetTextureSubImage(texture.glId(), 0, 0, 0, 0, width, height, 1,
+            try (var ignored = new PackState()) {
+                GL45.glGetTextureSubImage(texture.glId(), 0, x, glY, 0, width, height, 1,
                         GL12.GL_BGRA, GL12.GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
                 int error = GL11.glGetError();
                 if (error != GL11.GL_NO_ERROR) throw new IllegalStateException("stage readback error 0x" + Integer.toHexString(error));
@@ -386,14 +414,17 @@ final class DielectricProbe {
         capture(stage, () -> writePlane(stageOutput,stage,source,depth));
     }
     static void writePlane(Path stageOutput,String stage,GpuTexture source,boolean depth) {
+        writePlane(stageOutput,stage,source,depth,0,0,source.getWidth(0),source.getHeight(0));
+    }
+    static void writePlane(Path stageOutput,String stage,GpuTexture source,boolean depth,int x,int glY,int width,int height) {
             if (!(source instanceof GlTexture texture)) throw new IllegalStateException("stage capture requires OpenGL");
-            int width = source.getWidth(0), height = source.getHeight(0), channels = depth ? 1 : 4;
+            int channels = depth ? 1 : 4;
             int bytes = Math.multiplyExact(Math.multiplyExact(width, height), channels * Float.BYTES);
             int header = 3 * Integer.BYTES;
-            ByteBuffer raw = MemoryUtil.memAlloc(header + bytes).order(ByteOrder.LITTLE_ENDIAN);
-            try {
+        ByteBuffer raw = MemoryUtil.memAlloc(header + bytes).order(ByteOrder.LITTLE_ENDIAN);
+        try (var ignored = new PackState()) {
                 raw.putInt(width).putInt(height).putInt(channels);
-                GL45.glGetTextureSubImage(texture.glId(), 0, 0, 0, 0, width, height, 1,
+                GL45.glGetTextureSubImage(texture.glId(), 0, x, glY, 0, width, height, 1,
                         depth ? GL11.GL_DEPTH_COMPONENT : GL11.GL_RGBA, GL11.GL_FLOAT, raw);
                 int error = GL11.glGetError();
                 if (error != GL11.GL_NO_ERROR) throw new IllegalStateException("stage readback error 0x" + Integer.toHexString(error));

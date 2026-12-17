@@ -79,6 +79,7 @@ public final class OfflineShaders {
         new OfflineWorldFog(this, minecraft, output, worldFog).build();
         shader("screenquad", "vsh");
         shader("highlight_resolve", "vsh");
+        shader("print_resolve", "fsh", Map.of(), Set.of("LOCAL_EXPOSURE"));
         shader("terrain_fill_resolve", "fsh");
         for (String stage : List.of("vsh","fsh")) {
             shader("model_receiver", stage);
@@ -93,8 +94,7 @@ public final class OfflineShaders {
         shader("liquid_composite", "fsh");
         shader("dielectric_composite", "vsh");
         shader("dielectric_composite", "fsh");
-        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("LOCAL_FILTER"));
-        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("LOCAL_FILTER","PLANAR_WINDOW"));
+        for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("GLASS_AIR"));
         for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("TRANSMITTED_FILL"));
         shader("frame_generation_motion", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
@@ -112,6 +112,9 @@ public final class OfflineShaders {
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF"));
             shader("terrain_diffuse_receiver", stage, Map.of(), Set.of("DRY_RELIEF", "COLOR_ONLY"));
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF", "COLOR_ONLY"));
+            for(var defines:List.of(Map.<String,String>of(),Map.of("ALPHA_CUTOUT","0.5")))
+                for(var flags:List.of(Set.of("GRASS_DIAGNOSTIC"),Set.of("DRY_RELIEF","GRASS_DIAGNOSTIC")))
+                    shader("terrain_diffuse_receiver",stage,defines,flags);
         }
         for (String gain : List.of("0", "1")) {
             for (String motion : List.of("0", "1")) {
@@ -123,9 +126,13 @@ public final class OfflineShaders {
                         "SUN_PENUMBRA", bit(mask, 3),"OPTICAL_DIFFUSE","0"));
                 shader("terrain_shadow", "fsh", defines, Set.of());
                 if ((mask & 1) == 0) shader("terrain_shadow", "fsh", defines, Set.of("MINERAL_RECEIVER"));
-                if (gain.equals("1") && (mask & 3) == 0) {
+                if (gain.equals("1") && (mask & 1) == 0) {
                     defines.put("OPTICAL_DIFFUSE", "1");
                     shader("terrain_shadow", "fsh", defines, Set.of());
+                    for (int plane = 1; plane <= 5; plane++) {
+                        defines.put("RECEIVER_TRACE", Integer.toString(plane));
+                        shader("terrain_shadow", "fsh", defines, Set.of());
+                    }
                 }
             }
         }
@@ -184,18 +191,26 @@ public final class OfflineShaders {
                     lightMapColor = sample_lightmap(Sampler2, UV2);
                     // World model vertices are already posed relative to the camera, before ModelViewMat.
                     modelReturn=vec3(0.);
-                    if (dot(Position,Position)<92.*92. && any(lessThan(UV2,ivec2(240)))) {
+                    if (any(lessThan(UV2,ivec2(240)))) {
+                        float cameraDistance2=dot(Position,Position);
                         vec3 n=Normal*inversesqrt(max(1.e-8,dot(Normal,Normal)));
                         if(dot(n,Position)>0.)n=-n;
                         vec3 start=Position+EyeInField.xyz+n*.035;
-                        vec3 incident=receiverIrradiance(start,n,voxel(ivec3(floor(start))));
-                        // Evaluate on posed vertices, not per pattern texel. Only the two strongest
-                        // candidates get visibility rays; unlit models get no additive colour.
-                        if(SectionRing.w>0 && length(Position)<32.) {
-                            vec3 direct=62.*practicalLight(start,n,2);
-                            incident+=direct/(1.+.65*max(direct.r,max(direct.g,direct.b)))*(1.-smoothstep(24.,32.,length(Position)));
+                        // Local sources are bounded against their actual receiver in
+                        // practicalLight; camera-relative distance must not hide a lit mob.
+                        if(SectionRing.w>0 && cameraDistance2<10000.) {
+                            vec3 direct=62.*practicalLight(start,n,4);
+                            modelReturn+=Color.rgb*(1.-lightMapColor.rgb)
+                                *(direct/(1.+.65*max(direct.r,max(direct.g,direct.b))));
                         }
-                        modelReturn=Color.rgb*(1.-lightMapColor.rgb)*incident*(1.-smoothstep(72.,92.,length(Position)));
+                        // The denser indirect field remains a near-camera path to cap
+                        // its cost on distant crowds; direct local light has no such cutoff.
+                        if(cameraDistance2<1024.) {
+                            float cameraDistance=sqrt(cameraDistance2);
+                            vec3 incident=receiverIrradiance(start,n,voxel(ivec3(floor(start))));
+                            modelReturn+=Color.rgb*(1.-lightMapColor.rgb)*incident
+                                *(1.-smoothstep(24.,32.,cameraDistance));
+                        }
                     }""");
         }
         source=requireReplace(source,"in vec2 texCoord0;","in vec2 texCoord0;\nin vec3 modelReturn;");
@@ -213,8 +228,9 @@ public final class OfflineShaders {
     // target exports the linear diffuse material before vanilla bakes in its light map.
     private static String diffuseTerrainShader(String stage, String source) {
         if (stage.equals("vsh")) {
-            source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:plant_wind.glsl>\nvoid main() {");
-            source = requireReplace(source, "    gl_Position =", "#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)\n    pos.xz += stalkOffset(pos,UV0);\n#endif\n    gl_Position =");
+            source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:receiver_geometry.glsl>\n#moj_import <mcvulkanrt:plant_wind.glsl>\nvoid main() {");
+            source = requireReplace(source, "void main() {", "#ifndef COLOR_ONLY\nout vec3 receiverShift;\nout vec3 receiverRest;\n#endif\nvoid main() {\n#ifndef COLOR_ONLY\n    receiverRest = Position;\n    receiverShift = vec3(0., clamp(vec2(UV2) / 16., 0., 15.));\n#endif");
+            source = requireReplace(source, "    gl_Position =", "#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)\n    vec2 shift = stalkOffset(pos,UV0); pos.xz += shift;\n#ifndef COLOR_ONLY\n    receiverShift.x = shift.x / WIND_AXIS.x;\n#endif\n#endif\n    gl_Position =");
             source = requireReplace(source, "out vec4 vertexColor;", "out vec4 vertexColor;\nout vec3 receiverTint;");
             source = requireReplace(source, "out vec3 receiverTint;", "out vec3 receiverTint;\n#ifdef DRY_RELIEF\nout vec3 dryPosition;\nout float drySkyLight;\n#endif");
             source=requireReplace(source, "vertexColor = Color *", "#ifdef DRY_RELIEF\n    dryPosition = pos; drySkyLight = clamp(float(UV2.y) / 240., 0., 1.);\n#endif\n    receiverTint = Color.rgb;\n    vertexColor = Color *");
@@ -252,7 +268,16 @@ public final class OfflineShaders {
         source = requireReplace(source, "(Sampler0, texCoord0, 1.0f / TextureSize)",
                 "(Sampler0, materialUv, 1.0f / TextureSize, dFdx(texCoord0), dFdy(texCoord0))");
         source = requireReplace(source, "pixelSize / texelScreenSize", "pixelSize / max(texelScreenSize, vec2(1.e-12))");
-        source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\n#endif");
+        source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\nlayout(location=2) out vec2 receiverMotion;\nin vec3 receiverShift;\nin vec3 receiverRest;\n#endif\n#ifdef GRASS_DIAGNOSTIC\nlayout(location=3) out vec4 grassDiagMaterial;\nlayout(location=4) out vec4 grassDiagVertex;\nlayout(location=5) out vec4 grassDiagTerms;\nlayout(location=6) out vec4 grassDiagFinal;\nlayout(location=7) out vec4 grassDiagCoverage;\n#endif");
+        source = requireReplace(source, "void main() {", """
+                #moj_import <mcvulkanrt:receiver_geometry.glsl>
+                void main() {
+                #ifndef COLOR_ONLY
+                    // Take derivatives inside the primitive, before alpha discard. Neighbouring
+                    // depth samples at a crossing can belong to the other sheet or the wall.
+                    int orientation=receiverOrientation(cross(dFdx(receiverRest),dFdy(receiverRest)));
+                #endif
+                """);
         source = requireReplace(source, "vec4 color = (UseRgss", "vec4 material = (UseRgss");
         source = requireReplace(source, ") * vertexColor;", ");\n    vec4 color = material * vertexColor;\n#ifdef DRY_RELIEF\n    color.rgb = color.rgb*dryLight + vertexColor.rgb*coat*(1.-material.rgb*.65) + material.rgb*phosphor*vec3(.34,1.26,.92);\n#ifndef ALPHA_CUTOUT\n    color.rgb = rainFilm(color.rgb);\n#endif\n#endif");
         return requireReplace(source, "    fragColor = apply_fog", """
@@ -266,6 +291,22 @@ public final class OfflineShaders {
                     response=(16.*round(15.*shelter*ChunkVisibility)+round(15.*mineralLight*ChunkVisibility))/255.;
                     #endif
                     receiverMaterial = vec4(sqrt(base * receiverTint), response);
+                    float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
+                    receiverMotion=vec2(receiverShift.x,float(orientation*256)+round(support*255.));
+                    #ifdef ALPHA_CUTOUT
+                    receiverMotion.y=-receiverMotion.y;
+                    #endif
+                    #endif
+                    #ifdef GRASS_DIAGNOSTIC
+                    grassDiagMaterial=material;
+                    grassDiagVertex=vertexColor;
+                    #ifdef DRY_RELIEF
+                    grassDiagTerms=vec4(dryLight,coat);
+                    #else
+                    grassDiagTerms=vec4(1.,1.,1.,0.);
+                    #endif
+                    grassDiagFinal=color;
+                    grassDiagCoverage=vec4(vertexColor.a,material.a,texture(Sampler0,materialUv).a,color.a);
                     #endif
                     fragColor = apply_fog""");
     }
@@ -291,16 +332,16 @@ public final class OfflineShaders {
             case "terrain_diffuse_receiver" -> List.of("Position", "Color", "UV0", "UV2");
             case "model_receiver" -> List.of("Position","Color","UV0","UV1","UV2","Normal");
             case "liquid_boundary" -> List.of("Position", "Extinction", "UV0", "Color", "Light", "Optics", "VolumePosition", "SurfaceSlope");
-            case "dielectric_composite" -> List.of("Position");
+            case "dielectric_composite" -> List.of("Position", "SurfaceSlope");
             default -> List.<String>of();
         };
         var varyings = switch (name) {
             case "highlight_resolve" -> List.of("texCoord","lensKey");
             case "model_receiver" -> List.of("sphericalVertexDistance","cylindricalVertexDistance","vertexColor","vertexPerFaceColorBack","vertexPerFaceColorFront","lightMapColor","overlayColor","texCoord0","modelReturn");
-            case "terrain_diffuse_receiver" -> List.of("sphericalVertexDistance", "cylindricalVertexDistance", "vertexColor", "texCoord0", "receiverTint", "dryPosition", "drySkyLight");
+            case "terrain_diffuse_receiver" -> List.of("sphericalVertexDistance", "cylindricalVertexDistance", "vertexColor", "texCoord0", "receiverTint", "dryPosition", "drySkyLight", "receiverShift", "receiverRest");
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");
-            case "dielectric_composite" -> List.of("viewPosition", "waterSurface");
+            case "dielectric_composite" -> List.of("viewPosition", "waterSurface", "surfaceNormal");
             default -> List.of("texCoord");
         };
         return bindOpenGl(stage, source, attributes, varyings);

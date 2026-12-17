@@ -14,12 +14,50 @@ public final class MinecraftLighting {
     private static volatile ResourceData data = new ResourceData(ByteBuffer.allocate(16));
     private static volatile top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse;
     private static volatile float skyFactor = 1f;
+    private static long diagnosticCaptureSequence;
+    private static volatile String diagnosticCaptureState = "uninitialized";
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     public static float skyFactor(){return skyFactor;}
+    public static String diagnosticCaptureState(){return diagnosticCaptureState;}
     private MinecraftLighting() {}
+
+    // Vanilla water vision normalizes the biome tint regardless of incident light.
+    // Modulate that display-space tint with the same lightmap as the submerged
+    // terrain. Sample cell centres continuously, once per wet frame, not per pixel.
+    public static float waterIllumination(net.minecraft.client.multiplayer.ClientLevel level,
+            net.minecraft.world.phys.Vec3 eye, net.minecraft.core.BlockPos.MutableBlockPos cell) {
+        if(hostResponse==null)return 1f;
+        double x=eye.x-.5,y=eye.y-.5,z=eye.z-.5;
+        int bx=(int)Math.floor(x),by=(int)Math.floor(y),bz=(int)Math.floor(z);
+        float u=(float)(x-bx),v=(float)(y-by),w=(float)(z-bz),light=0;
+        for(int i=0;i<8;i++){
+            int dx=i&1,dy=(i>>1)&1,dz=i>>2;
+            cell.set(bx+dx,by+dy,bz+dz);
+            int block=level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK,cell);
+            int sky=level.getBrightness(net.minecraft.world.level.LightLayer.SKY,cell);
+            int c=cache.texel(block,sky);
+            float luma=.2126f*(c&255)+.7152f*((c>>>8)&255)+.0722f*((c>>>16)&255);
+            light+=luma*(dx==0?1-u:u)*(dy==0?1-v:v)*(dz==0?1-w:w);
+        }
+        return light/255f;
+    }
     public static void capture(LightmapRenderState state) {
+        long captureSequence=++diagnosticCaptureSequence;
         skyFactor=Math.clamp(state.skyFactor,0f,1f);
+        if(OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("lightmap-source",
+                "needsUpdate",state.needsUpdate,"blockFactor",state.blockFactor,"blockLightTint",state.blockLightTint,
+                "skyFactor",state.skyFactor,"skyLightColor",state.skyLightColor,"ambientColor",state.ambientColor,
+                "brightness",state.brightness,"darknessEffectScale",state.darknessEffectScale,
+                "nightVisionEffectIntensity",state.nightVisionEffectIntensity,"nightVisionColor",state.nightVisionColor,
+                "bossOverlayWorldDarkening",state.bossOverlayWorldDarkening,"cachedSkyFactor",skyFactor);
         if (!state.needsUpdate) {
+            diagnosticCaptureState="capture="+captureSequence+",needsUpdate=false,parameters="+parameters(state)
+                    +",responseIdentity="+(hostResponse==null?"null":System.identityHashCode(hostResponse))
+                    +",responseHash="+responseHash();
+            if(OpticalDiagnostics.ENABLED)OpticalDiagnostics.indirectChain("lightmap-capture-result",
+                    "capture",captureSequence,"needsUpdate",false,"effectiveChanged",false,
+                    "parameters",parameters(state),"responseIdentity",hostResponse==null?"null":System.identityHashCode(hostResponse),
+                    "responseHash",responseHash());
             if(ComponentTiming.ENABLED)ComponentTiming.count("lightmap.nativeClean",1);
             return;
         }
@@ -35,7 +73,16 @@ public final class MinecraftLighting {
                     state.bossOverlayWorldDarkening);
             changed=cache.update(next);
         } finally {ComponentTiming.end("lightmap.response",responseStarted);}
-        if (!changed) return;
+        if (!changed) {
+            diagnosticCaptureState="capture="+captureSequence+",needsUpdate=true,effectiveChanged=false,parameters="+parameters(state)
+                    +",responseIdentity="+(hostResponse==null?"null":System.identityHashCode(hostResponse))
+                    +",responseHash="+responseHash();
+            if(OpticalDiagnostics.ENABLED)OpticalDiagnostics.indirectChain("lightmap-capture-result",
+                    "capture",captureSequence,"needsUpdate",true,"effectiveChanged",false,
+                    "parameters",parameters(state),"responseIdentity",hostResponse==null?"null":System.identityHashCode(hostResponse),
+                    "responseHash",responseHash());
+            return;
+        }
         long encodeStarted=ComponentTiming.start();
         try {
             var bytes = ByteBuffer.allocate(16+NativeLightmapResponse.TEXELS*4).order(ByteOrder.LITTLE_ENDIAN);
@@ -49,10 +96,27 @@ public final class MinecraftLighting {
             }
             hostResponse=new top.ceroxe.rt.renderer.api.NativeLightingHostResponse(values);
         } finally {ComponentTiming.end("lightmap.encode",encodeStarted);}
+        diagnosticCaptureState="capture="+captureSequence+",needsUpdate=true,effectiveChanged=true,parameters="+parameters(state)
+                +",responseIdentity="+System.identityHashCode(hostResponse)+",responseHash="+responseHash();
+        if(OpticalDiagnostics.ENABLED)OpticalDiagnostics.indirectChain("lightmap-capture-result",
+                "capture",captureSequence,"needsUpdate",true,"effectiveChanged",true,
+                "parameters",parameters(state),"responseIdentity",System.identityHashCode(hostResponse),"responseHash",responseHash());
         if(ComponentTiming.ENABLED) {
             ComponentTiming.count("lightmap.publications",1);
             ComponentTiming.count("lightmap.encodedBytes",16+NativeLightmapResponse.TEXELS*4);
         }
+    }
+    private static NativeLightmapResponse.Parameters parameters(LightmapRenderState state){
+        return new NativeLightmapResponse.Parameters(state.blockFactor,
+                state.blockLightTint.x(),state.blockLightTint.y(),state.blockLightTint.z(),
+                state.skyFactor,state.skyLightColor.x(),state.skyLightColor.y(),state.skyLightColor.z(),
+                state.ambientColor.x(),state.ambientColor.y(),state.ambientColor.z(),
+                state.brightness,state.darknessEffectScale,state.nightVisionEffectIntensity,
+                state.nightVisionColor.x(),state.nightVisionColor.y(),state.nightVisionColor.z(),
+                state.bossOverlayWorldDarkening);
+    }
+    private static String responseHash(){
+        return hostResponse==null?"null":OpticalDiagnostics.inputFloats(hostResponse.values()).split(",values=",2)[0];
     }
     public static ResourceData response() { return data; }
 }

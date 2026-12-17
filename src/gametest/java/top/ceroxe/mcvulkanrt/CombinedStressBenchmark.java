@@ -36,9 +36,10 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
 /** Test-only continuous streaming/camera stress. Shared unchanged by API 5 and API 8 runs. */
 public final class CombinedStressBenchmark implements FabricClientGameTest {
-    private static final boolean SAVED_ROUTE = Boolean.getBoolean("mcvulkanrt.combinedStress1122");
-    // Leave two blocks of clearance above the 1122 shoreline so the first landed tick cannot cancel creative flight.
-    private static final Vec3 ACCEPTANCE_START = new Vec3(-856.53, 66, 107.696);
+    private static final boolean SAVED_ROUTE = Boolean.getBoolean("mcvulkanrt.combinedStressSavedWorld");
+    // F3 feet position and viewing angles in the new performance fixture.
+    private static final Vec3 ACCEPTANCE_START = new Vec3(329.231, 94.36814, 186.926);
+    private static final float ACCEPTANCE_YAW = 125.4f, ACCEPTANCE_PITCH = 9.1f;
     private static final long GENERATED_SEED = 20261025;
     private static final int TICKS = Integer.getInteger("mcvulkanrt.stressTicks", 600);
     private static final int LEG_TICKS = 60;
@@ -142,8 +143,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             }
             if (SAVED_ROUTE) {
                 context.waitFor(client -> client.player.getAbilities().mayfly
-                        && Math.abs(client.player.getX() - ACCEPTANCE_START.x) < .1
-                        && Math.abs(client.player.getZ() - ACCEPTANCE_START.z) < .1, 600);
+                        && client.player.position().distanceToSqr(ACCEPTANCE_START) < .01, 600);
                 context.runOnClient(client -> {
                     client.player.getAbilities().flying = true;
                     client.player.onUpdateAbilities();
@@ -230,7 +230,8 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         }
         player.getAbilities().flying = true;
         player.onUpdateAbilities();
-        player.teleportTo(level, start.x, start.y, start.z, Set.of(), 135, 25, true);
+        player.teleportTo(level, start.x, start.y, start.z, Set.of(),
+                SAVED_ROUTE ? ACCEPTANCE_YAW : 135, SAVED_ROUTE ? ACCEPTANCE_PITCH : 25, true);
     }
 
     private static void disconnectAfterSampling(ClientGameTestContext context) {
@@ -406,7 +407,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         if(!Boolean.TRUE.equals(result.get("valid")))throw new AssertionError("Invalid combined stress sample: "+result);
     }
     private static String routeName() {
-        if (SAVED_ROUTE) return "1122-combined-stress";
+        if (SAVED_ROUTE) return "new-world-combined-stress";
         return Boolean.getBoolean("mcvulkanrt.checkRtContinuity") ? "combined-rt-continuity" : "combined-fast-traverse-v2";
     }
     private static double percentile(long[] sorted,double fraction){return sorted[(int)Math.ceil(count*fraction)-1]/1e6;}

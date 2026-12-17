@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ParticleEmissionTest {
     @Test void fireworkFlashStartsBrightAndIsGoneAtTheEndOfItsFourTicks() {
         assertEquals(1f, ParticleEmission.burstPower(0,4,0));
+        assertEquals(.3f, ParticleEmission.burstPower(0,4,0,.3f));
         assertEquals(.25f, ParticleEmission.burstPower(2,4,0));
         assertTrue(ParticleEmission.burstPower(2,4,.5f)<ParticleEmission.burstPower(2,4,0));
         assertEquals(0f, ParticleEmission.burstPower(3,4,1));

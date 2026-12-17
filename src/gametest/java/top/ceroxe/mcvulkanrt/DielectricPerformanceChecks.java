@@ -81,7 +81,7 @@ final class DielectricPerformanceChecks {
             client.options.enableVsync().set(false);
             client.options.framerateLimit().set(Options.UNLIMITED_FRAMERATE_CUTOFF);
             client.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
-            client.options.renderDistance().set(5);
+            client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
             client.options.simulationDistance().set(5);
             client.options.cloudStatus().set(CloudStatus.OFF);
             client.options.particles().set(ParticleStatus.MINIMAL);

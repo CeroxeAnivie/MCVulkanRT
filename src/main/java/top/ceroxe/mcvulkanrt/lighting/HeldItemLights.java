@@ -13,7 +13,21 @@ import org.joml.Vector3f;
 
 /** Current-frame positions from MC's actual animated item submission, in world coordinates. */
 public final class HeldItemLights {
-    private record Position(Vec3 center, boolean firstPerson) {}
+    private record Position(Vec3 center, float radius, boolean firstPerson) {}
+    static final float MIN_RADIUS=.08f;
+
+    static float radius(Entity entity, EquipmentSlot slot) {
+        var slots=positions.get(entity);
+        var p=slots==null?null:slots.get(slot);
+        return p==null?MIN_RADIUS:p.radius();
+    }
+
+    // Stop visibility rays before the submitted model, not inside its closed
+    // shell. Preserve the old point support for empty/special renderers.
+    static float support(double dx,double dy,double dz) {
+        double radius=.5*Math.sqrt(dx*dx+dy*dy+dz*dz);
+        return Double.isFinite(radius)?Math.clamp((float)radius,MIN_RADIUS,.5f):MIN_RADIUS;
+    }
     private static final IdentityHashMap<Entity, EnumMap<EquipmentSlot, Position>> positions = new IdentityHashMap<>();
     private static Vec3 camera = Vec3.ZERO;
     private static Entity submittingOwner;
@@ -36,13 +50,17 @@ public final class HeldItemLights {
         // The first-person model is the one the player sees. A supplementary body
         // submission later in this same frame must not replace its hand position.
         if (previous != null && previous.firstPerson() && !firstPerson) return;
-        var center = model.getModelBoundingBox().getCenter();
-        var transformed = pose.last().pose().transformPosition(new Vector3f((float)center.x, (float)center.y, (float)center.z));
-        capturePosition(entity,slot,camera.add(transformed.x, transformed.y, transformed.z),firstPerson);
+        var bounds=model.getModelBoundingBox();
+        var center=bounds.getCenter();
+        var matrix=pose.last().pose();
+        var transformed=matrix.getScale(new Vector3f());
+        float radius=support(bounds.getXsize()*transformed.x,bounds.getYsize()*transformed.y,bounds.getZsize()*transformed.z);
+        matrix.transformPosition(transformed.set((float)center.x,(float)center.y,(float)center.z));
+        equipment.put(slot,new Position(camera.add(transformed.x, transformed.y, transformed.z),radius,firstPerson));
     }
-    public static void capturePosition(Entity entity,EquipmentSlot slot,Vec3 center,boolean firstPerson){
+    static void capturePosition(Entity entity,EquipmentSlot slot,Vec3 center,float radius,boolean firstPerson){
         var equipment=positions.computeIfAbsent(entity,key->new EnumMap<>(EquipmentSlot.class));
         var previous=equipment.get(slot);if(previous!=null&&previous.firstPerson&&!firstPerson)return;
-        equipment.put(slot,new Position(center,firstPerson));
+        equipment.put(slot,new Position(center,radius,firstPerson));
     }
 }

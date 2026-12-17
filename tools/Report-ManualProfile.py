@@ -12,6 +12,7 @@ from pathlib import Path
 from statistics import mean, pstdev
 
 from capture_artifacts import read_json
+from privacy import redact
 from frame_timing import MAX_LIMIT_NS, P95_LIMIT_NS, interpolated_percentile
 
 
@@ -328,6 +329,7 @@ def main():
     parser.add_argument("--long-ms", type=float, default=MAX_LIMIT_NS / 1e6)
     args = parser.parse_args()
     summary, rows = report(args.capture, args.long_ms)
+    summary, rows = redact(summary), redact(rows)
     window_path = args.capture.parent / "manual-window.json"
     if window_path.is_file():
         window = read_json(window_path)

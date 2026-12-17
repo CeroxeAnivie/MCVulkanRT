@@ -1,12 +1,15 @@
+import groovy.json.JsonSlurper
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 // Check the delivered archive, including Loom's nested dependencies. Stream the
 // entries: the renderer contains a large runtime ZIP inside its own JAR.
 def playerJar = tasks.named('jar', Jar).flatMap { it.archiveFile }
+def rendererJars = rendererModules.collect { "META-INF/jars/${it}-${rendererVersion}.jar".toString() }
 def verifyPlayerArchive = tasks.register('verifyPlayerArchive') {
     group = 'verification'
     inputs.file(playerJar)
+    inputs.property('rendererJars', rendererJars)
     doLast {
         Closure inspect
         inspect = { String path, InputStream contents ->
@@ -27,6 +30,16 @@ def verifyPlayerArchive = tasks.register('verifyPlayerArchive') {
             }
         }
         new ZipFile(playerJar.get().asFile).withCloseable { jar ->
+            // Loom adds renderer-api to the final metadata, after processResources.
+            def metadata = jar.getEntry('fabric.mod.json')
+            if (!metadata) throw new GradleException('Missing fabric.mod.json in player JAR')
+            def mod = jar.getInputStream(metadata).withCloseable { new JsonSlurper().parse(it, 'UTF-8') }
+            if (!mod.icon || !jar.getEntry(mod.icon)) throw new GradleException("Missing player icon: ${mod.icon}")
+            for (String path : rendererJars) {
+                if (!jar.getEntry(path) || mod.jars?.count { it.file == path } != 1) {
+                    throw new GradleException("Expected one embedded and registered Fabric dependency: ${path}")
+                }
+            }
             jar.entries().each { entry ->
                 if (!entry.directory) jar.getInputStream(entry).withCloseable { inspect(entry.name, it) }
             }

@@ -43,26 +43,22 @@ MCVulkanRT 自有的 Minecraft/Fabric 代码采用限制竞品利用的[源码�
 
 普通绘制和 RT 场景共享区块编译结果。后台调度按可用缓冲和 `chunkBuildThreads` 控制并发。`chunkUpdateLatency` 提供原版、立即、下一帧和完全后台四档，通过 `/mcvulkanrt chunkUpdateLatency <模式>` 切换；设置保存在当前模组配置中。区块高负载与同条件性能对照待验收。
 
-给 `prepareAcceptanceClient` 增加 `-PchunkBuildSmoke -Pdisabled=true -PframeGeneration=false`，使用隔离游戏目录和 RTXPT 原生 JVM 启动器。按 [验收套件](acceptance-suites.md) 中的准备条件配置 JVM 启动器及运行库，再执行下列命令，`$hostPath` 指向原生启动器的绝对路径。
+按[验收套件](acceptance-suites.md)配置原生 JVM 启动器及运行库。Python 准备脚本会创建隔离游戏目录，以 RT 关闭、仅基础帧的状态启动测试。把输出中 `descriptor=` 后的路径传给第二条命令。
 
-```powershell
-$run = Join-Path $PWD ('build/acceptance/chunk-build-' + (Get-Date -Format yyyyMMdd-HHmmss-fff))
-.\gradlew.bat --no-daemon prepareAcceptanceClient `
-  -PchunkBuildSmoke -Pdisabled=true -PframeGeneration=false `
-  "-PacceptanceJvmHost=$hostPath" "-PacceptanceRunDirectory=$run/game" `
-  "-PacceptanceLaunchDescriptor=$run/launch.json"
-.\tools\Invoke-PreparedRtxptClient.ps1 -Descriptor "$run/launch.json" -LogPath "$run/client.log"
+```console
+python tools/prepare_acceptance_suite.py --suite ChunkBuild
+python tools/start_acceptance_suite.py --descriptor "<准备命令输出的 launch.json 路径>"
 ```
 
 测试在同一世界关闭、开启并再次关闭 RT，核对每次更换方块后的 GPU 网格。立即档在游戏处理改动的当帧使用新网格，下一帧档在后续一帧使用新网格。测试也覆盖移除一个区块段的最后一个方块，并在 RT 接管时核对网格进入完整场景和光照帧继续交付。通过时日志输出 `CHUNK_BUILD_SMOKE_PASS`。
 
 ## 实体遮挡回归
 
-`/mcvulkanrt entityOcclusion on` 使用区块遮挡图跳过完全遮挡的实体绘制。可以在世界内热切换。将上面的 `-PchunkBuildSmoke` 换成 `-PentityOcclusionSmoke`，用同样的隔离实例验证墙后的烈焰人：关闭和开启 RT 时均检查剔除开关，RT 接管时检查光照帧交付与实体光源，拆墙后检查实体恢复绘制。通过时日志输出 `ENTITY_OCCLUSION_SMOKE_PASS`。仍需用高实体密度场景比较开关前后的帧时间。
+`/mcvulkanrt entityOcclusion on` 使用区块遮挡图跳过完全遮挡的实体绘制。可以在世界内热切换。将上面的 `--suite ChunkBuild` 换成 `--suite EntityOcclusion`，用同样的隔离实例验证墙后的烈焰人：关闭和开启 RT 时均检查剔除开关，RT 接管时检查光照帧交付与实体光源，拆墙后检查实体恢复绘制。通过时日志输出 `ENTITY_OCCLUSION_SMOKE_PASS`。仍需用高实体密度场景比较开关前后的帧时间。
 
 ## 实体透明排序回归
 
-`/mcvulkanrt entityTranslucentSorting on` 使世界透视中的透明实体批次按四边形最近点排序，默认保留中心点排序。将上面的 `-PchunkBuildSmoke` 换成 `-PentityTranslucentSortingSmoke`。测试通过 Fabric 世界渲染事件提交两个中心点和最近点顺序相反的四边形，核对 GPU 上传前的索引。在 RT 关闭、接管成功和再次关闭时均切换排序开关，并确认接管期间仍交付光照帧。通过时日志输出 `ENTITY_TRANSLUCENT_SORTING_SMOKE_PASS`。
+`/mcvulkanrt entityTranslucentSorting on` 使世界透视中的透明实体批次按四边形最近点排序，默认保留中心点排序。将上面的 `--suite ChunkBuild` 换成 `--suite EntityTranslucentSorting`。测试通过 Fabric 世界渲染事件提交两个中心点和最近点顺序相反的四边形，核对 GPU 上传前的索引。在 RT 关闭、接管成功和再次关闭时均切换排序开关，并确认接管期间仍交付光照帧。通过时日志输出 `ENTITY_TRANSLUCENT_SORTING_SMOKE_PASS`。
 
 ## 地形透明排序回归
 
@@ -70,18 +66,18 @@ $run = Join-Path $PWD ('build/acceptance/chunk-build-' + (Get-Date -Format yyyyM
 
 区块编译可以沿一个分隔平面切分相交的透明面。四个顶点的光照贴图值相同才会切分，保留原三角形的纹理坐标插值。栅格缓冲同时保存原面和片段，退出增强排序时恢复原面的索引。RT 场景读取原始几何。
 
-将 `-PchunkBuildSmoke` 换成 `-PterrainTranslucentSortingSmoke`。在彩色玻璃和两片相交透明面前后移动相机，分别验证 RT 关闭和接管成功时的索引更新、原地开关和同一网格复用。回归读取实际 GPU 缓冲区，并检查切分只影响栅格网格。通过时输出 `TERRAIN_TRANSLUCENT_SORTING_SMOKE_PASS`。复杂多面相交、跨区块绘制和水与第三方模型的画面对照仍待验收。
+将 `--suite ChunkBuild` 换成 `--suite TerrainTranslucentSorting`。在彩色玻璃和两片相交透明面前后移动相机，分别验证 RT 关闭和接管成功时的索引更新、原地开关和同一网格复用。回归读取实际 GPU 缓冲区，并检查切分只影响栅格网格。通过时输出 `TERRAIN_TRANSLUCENT_SORTING_SMOKE_PASS`。复杂多面相交、跨区块绘制和水与第三方模型的画面对照仍待验收。
 
 ## 地形雾裁剪回归
 
-`/mcvulkanrt fogOcclusion on` 在纯雾色背景下跳过完全被不透明雾覆盖的不透明和镂空地形批次。场景有可见天空或需要液体合成的地形深度时保留这些绘制。将上面的 `-PchunkBuildSmoke` 换成 `-PterrainFogOcclusionSmoke`。测试在失明场景切换开关，检查近处地形仍有深度、远处栅格绘制减少、裁剪像素保留雾色，以及 RT 场景继续交付光照帧。通过时日志输出 `TERRAIN_FOG_OCCLUSION_SMOKE_PASS`。
+`/mcvulkanrt fogOcclusion on` 在纯雾色背景下跳过完全被不透明雾覆盖的不透明和镂空地形批次。场景有可见天空或需要液体合成的地形深度时保留这些绘制。将上面的 `--suite ChunkBuild` 换成 `--suite TerrainFogOcclusion`。测试在失明场景切换开关，检查近处地形仍有深度、远处栅格绘制减少、裁剪像素保留雾色，以及 RT 场景继续交付光照帧。通过时日志输出 `TERRAIN_FOG_OCCLUSION_SMOKE_PASS`。
 
 ## 区块背面剔除回归
 
-`/mcvulkanrt blockFaceCulling on` 按相机位置从不透明和镂空网格的栅格提交中裁去确定背向相机的轴对齐连续面段。每个原始绘制最多拆成两个，保留面顺序和完整的 RT 场景网格。将上面的 `-PchunkBuildSmoke` 换成 `-PblockFaceCullingSmoke`，在固定机位检查两个 RT 模式下的提交索引数、可见深度和光照帧交付。通过时日志输出 `BLOCK_FACE_CULLING_SMOKE_PASS`。分散背面的剔除覆盖率和实际帧时间仍需与基准实例对照。
+`/mcvulkanrt blockFaceCulling on` 按相机位置从不透明和镂空网格的栅格提交中裁去确定背向相机的轴对齐连续面段。每个原始绘制最多拆成两个，保留面顺序和完整的 RT 场景网格。将上面的 `--suite ChunkBuild` 换成 `--suite BlockFaceCulling`，在固定机位检查两个 RT 模式下的提交索引数、可见深度和光照帧交付。通过时日志输出 `BLOCK_FACE_CULLING_SMOKE_PASS`。分散背面的剔除覆盖率和实际帧时间仍需与基准实例对照。
 
 ## 方块图集按需动画回归
 
-将上面的 `-PchunkBuildSmoke` 换成 `-PvisibleTextureAnimationsSmoke`。测试在 RT 关闭和 RT 接管成功时分别切换 `visibleTextureAnimations`，从 OpenGL 图集读回熔岩和火焰精灵。检查两张纹理在未使用时停止上传、动画时钟继续走，放入熔岩后上传的帧与当前时钟一致，关闭设置后火焰恢复上传。RT 接管场景还检查光照帧持续交付。通过时日志输出 `VISIBLE_TEXTURE_ANIMATIONS_SMOKE_PASS`。
+将上面的 `--suite ChunkBuild` 换成 `--suite VisibleTextureAnimations`。测试在 RT 关闭和 RT 接管成功时分别切换 `visibleTextureAnimations`，从 OpenGL 图集读回熔岩和火焰精灵。检查两张纹理在未使用时停止上传、动画时钟继续走，放入熔岩后上传的帧与当前时钟一致，关闭设置后火焰恢复上传。RT 接管场景还检查光照帧持续交付。通过时日志输出 `VISIBLE_TEXTURE_ANIMATIONS_SMOKE_PASS`。
 
 两种模式都在优化开启且熔岩可见时重载当前资源包。测试确认图集发布了新的精灵查找器和动画状态，再重复未使用纹理与可见熔岩的读回检查。RT 模式还会等待光照恢复交付。

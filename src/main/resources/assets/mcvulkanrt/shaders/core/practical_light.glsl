@@ -78,7 +78,7 @@ vec3 practicalVisibility(vec3 start,vec3 delta,float distance,ivec3 emitter,bool
 // A section boundary is not a light boundary. Select using actual source positions,
 // then spend visibility rays on the strongest four candidates at this receiver.
 vec3 practicalLight(vec3 start,vec3 normal,int samples){
-    vec4 weights=vec4(0.);ivec4 ids=ivec4(0);float fifth=0.;
+    vec4 weights=vec4(0.);ivec4 ids=ivec4(0);
     for(int i=0;i<SectionRing.w;i++){
         vec4 source=Luminaires[i];
         vec3 delta=source.xyz-start;float d2=dot(delta,delta);
@@ -93,18 +93,39 @@ vec3 practicalLight(vec3 start,vec3 normal,int samples){
             float travel=dot(max(abs(delta)-.5,vec3(0)),vec3(1));
             weight*=max(level-travel,0.)/15.;
         }
-        if(weight<=fifth)continue;
+        // Only the current fourth-place weight is a safe insertion cutoff.
+        // Tracking the strongest rejected candidate can skip a later light that
+        // belongs between that rejected value and the selected fourth candidate.
+        if(weight<=weights.w)continue;
         int id=i;
         for(int j=0;j<4;j++)if(weight>weights[j]){float w=weights[j];weights[j]=weight;weight=w;int k=ids[j];ids[j]=id;id=k;}
-        fifth=max(fifth,weight);
     }
     vec3 sum=vec3(0.);
-    for(int j=0;j<samples;j++){
-        float weight=weights[j]*smoothstep(fifth,fifth+.0007,weights[j]);if(weight<.00015)continue;
+    float expected=0.;
+    for(int j=0;j<4;j++){
+        vec4 source=Luminaires[ids[j]];uint packed=floatBitsToUint(source.w);int rgb=int(packed&0xffffffu);
+        vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
+        expected+=dot(colour*colour,vec3(.2126,.7152,.0722))*weights[j]*(source.w<0.?2.4:1.);
+    }
+    int primary=min(samples,2);
+    for(int j=0;j<primary;j++){
+        float weight=weights[j];if(weight<.00015)continue;
         vec4 source=Luminaires[ids[j]];vec3 delta=source.xyz-start;float d=length(delta);
         uint packed=floatBitsToUint(source.w);bool torch=(packed&(1u<<28u))!=0u;int rgb=int(packed&0xffffffu);
         vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
         sum+=colour*colour*practicalVisibility(start,delta,d,ivec3(floor(source.xyz)),torch)*weight*(source.w<0.?2.4:1.);
+    }
+    // Most vertices resolve from two rays. Spend the remaining budget only when
+    // occlusion removed most of the selected energy, which prevents dark gaps on
+    // entities surrounded by overlapping emitters without doubling common-case cost.
+    if(dot(sum,vec3(.2126,.7152,.0722))<expected*.5){
+        for(int j=primary;j<4;j++){
+            float weight=weights[j];if(weight<.00015)continue;
+            vec4 source=Luminaires[ids[j]];vec3 delta=source.xyz-start;float d=length(delta);
+            uint packed=floatBitsToUint(source.w);bool torch=(packed&(1u<<28u))!=0u;int rgb=int(packed&0xffffffu);
+            vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
+            sum+=colour*colour*practicalVisibility(start,delta,d,ivec3(floor(source.xyz)),torch)*weight*(source.w<0.?2.4:1.);
+        }
     }
     return sum;
 }

@@ -31,7 +31,7 @@ final class EntityOcclusionGameTest {
             creator.setAllowCommands(true);
         }).create()) {
             try {
-                context.runOnClient(client -> client.options.renderDistance().set(5));
+                context.runOnClient(client -> client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)));
                 var server = world.getServer();
                 server.runCommand("gamemode spectator @a");
                 server.runCommand("tp @a 8.5 -56 -7.5 0 0");

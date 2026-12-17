@@ -24,12 +24,26 @@ public final class DynamicLightBuffer {
     private ResourceData data;
     private int rejected;
     private long nextWarning;
+    public record Source(double x,double y,double z,float level,int rgb) {}
     public void begin() {
         count=anonymousCount=rejected=0;Arrays.fill(moon,0);
         var retired=lastEmitters;lastEmitters=emitters;emitters=retired;emitters.clear();
     }
     public int sourceCount() { return count; }
     public int rejectedSources() { return rejected; }
+    /** Snapshot the admitted emitters for the client-side colored receiver path. */
+    public java.util.List<Source> snapshot() {
+        if(count==0)return java.util.List.of();
+        var result=new java.util.ArrayList<Source>(count);
+        for(int i=0;i<count;i++){
+            int base=i*STRIDE;
+            int rgb=(Math.round((float)values[base+4])&255)<<16
+                    |(Math.round((float)values[base+5])&255)<<8
+                    |(Math.round((float)values[base+6])&255);
+            result.add(new Source(values[base],values[base+1],values[base+2],(float)values[base+3],rgb));
+        }
+        return java.util.List.copyOf(result);
+    }
     public void moon(float x, float y, float z, float intensity) {
         moon[0] = x; moon[1] = y; moon[2] = z; moon[3] = intensity;
     }

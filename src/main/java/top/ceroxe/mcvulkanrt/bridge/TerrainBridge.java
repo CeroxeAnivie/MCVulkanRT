@@ -31,7 +31,12 @@ public final class TerrainBridge {
     private static int missedStreak;
     private static long missedAfterTakeover;
     private static boolean resourceReloading;
+    /** True once RTXPT has composited lighting into this world render. Cleared on presentation failure. */
     public static boolean worldPresented(){return worldPresented;}
+    private static void clearPresentedWorld() {
+        worldPresented = false;
+        FrameGenerationInputs.invalidate();
+    }
     public static void afterOpaqueFeatures() { WorldAtmosphere.atmosphere(); }
     /** Number of unlit world frames after an initial take-over, excluding normal startup. */
     public static long missedAfterTakeover(){return missedAfterTakeover;}
@@ -140,6 +145,7 @@ public final class TerrainBridge {
         var client = Minecraft.getInstance();
         if (client.level != world) {
             boolean replacingExistingWorld=world!=null;
+            clearPresentedWorld();
             world = client.level; frame = null; tookOver=false; missedStreak=0;
             if (replacingExistingWorld&&sink != null) {
                 sink.resetWorld();
@@ -154,6 +160,7 @@ public final class TerrainBridge {
                 return;
             }
             WorldFrameCapture.scene("01-opaque-raster");
+            TerrainDiffuseReceiver.captureDiagnostics("01-opaque-raster");
             worldPresented=sink.render(frame, camera);
             WorldFrameCapture.scene("02-rt-light");
         }
@@ -177,7 +184,8 @@ public final class TerrainBridge {
         }
     }
     private static void stopFailedSink(String phase,Throwable failure) {
-        var failed=sink; sink=null; worldPresented=false;
+        var failed=sink; sink=null;
+        clearPresentedWorld();
         RenderStatus.failed();
         MCVulkanRTClient.LOG.error("RT_WORLD_PRESENTATION_STOPPED: phase={}, cameraSequence={}; original terrain remains available",
                 phase,projectionSequence,failure);
@@ -190,6 +198,7 @@ public final class TerrainBridge {
         resourceReloading = true;
         // The menu renderer owns no world geometry or atlas-derived resources.
         if (world != null) reset();
+        else clearPresentedWorld();
         MCVulkanRTClient.LOG.info("RT_RESOURCE_HANDOFF: atlasReplacing=true, waitingForNativeGeometry=true");
     }
     /** Called only after vanilla has replaced its compiler, cleared uploads and retired the old ViewArea. */
@@ -212,6 +221,7 @@ public final class TerrainBridge {
     }
     public static boolean startupReady() { return sink != null && sink.startupReady(); }
     public static void reset() {
+        clearPresentedWorld();
         fog = DistanceFogState.disabled();
         underwaterExterior = false;
         TerrainDiffuseReceiver.close();
@@ -222,8 +232,14 @@ public final class TerrainBridge {
         tookOver=false; missedStreak=0;
         RenderStatus.waiting("等待世界");
     }
-    public static void close() { TerrainDiffuseReceiver.close(); LiquidMedia.close(); if (sink != null) { sink.close(); sink = null; } }
+    public static void close() {
+        clearPresentedWorld();
+        TerrainDiffuseReceiver.close();
+        LiquidMedia.close();
+        if (sink != null) { sink.close(); sink = null; }
+    }
     public static void shutdown() {
+        clearPresentedWorld();
         clientStarted = false;
         DrySurfaceAtlas.close();
         Throwable failure=null;

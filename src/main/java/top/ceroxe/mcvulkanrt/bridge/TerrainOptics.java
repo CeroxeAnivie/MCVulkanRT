@@ -27,7 +27,10 @@ public final class TerrainOptics {
     static double stainedUnitTransmission(int color) {
         float srgb = color / 255f;
         double linear = srgb <= .04045f ? srgb / 12.92f : Math.pow((srgb + .055f) / 1.055f, 2.4);
-        return .07 + .86 * linear;
+        // Scale optical density, not outgoing radiance. A dyed block should
+        // transmit detail through several crossings without emitting light.
+        // Volume, shadow faces and the local light field share this calibration.
+        return Math.pow(.07 + .86 * linear, 2. / 3.);
     }
 
     static byte[] stainedFacePixels(byte[] rgba, boolean pane) {
@@ -36,6 +39,15 @@ public final class TerrainOptics {
         for (int i = 0; i < rgba.length; i += 4) {
             for (int c = 0; c < 3; c++) result[i+c] = table[rgba[i+c] & 255];
             result[i+3] = (byte)255;
+        }
+        return result;
+    }
+
+    /** Near-neutral dielectric transmission; vanilla glass RGB belongs to its diffuse layer. */
+    static byte[] clearGlassTransmissionPixels(byte[] rgba) {
+        byte[] result = rgba.clone();
+        for (int i = 0; i < result.length; i += 4) {
+            result[i] = result[i + 1] = result[i + 2] = (byte)252;
         }
         return result;
     }

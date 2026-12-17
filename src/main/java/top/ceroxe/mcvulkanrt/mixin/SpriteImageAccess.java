@@ -38,4 +38,6 @@ public abstract class SpriteImageAccess implements top.ceroxe.mcvulkanrt.bridge.
     public void mcvulkanrt$animation(SpriteAnimation animation) { mcvulkanrt$animation=animation; }
     public SpriteAnimation mcvulkanrt$animation() { return mcvulkanrt$animation; }
     public long mcvulkanrt$revision() { return mcvulkanrt$animation==null ? 0 : mcvulkanrt$animation.revision(); }
+    public int mcvulkanrt$currentFrameIndex() { return mcvulkanrt$animation==null ? 0 : mcvulkanrt$animation.currentFrameIndex(); }
+    public int mcvulkanrt$frameColumns() { return mcvulkanrt$animation==null ? 1 : mcvulkanrt$animation.columns(); }
 }

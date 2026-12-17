@@ -1,7 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import top.ceroxe.mcvulkanrt.bridge.OpticalMediumMesh;
+import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 import top.ceroxe.rt.renderer.api.EnvironmentState;
+import top.ceroxe.rt.renderer.api.Medium;
 import top.ceroxe.rt.renderer.api.NativeLightingPlan;
 import top.ceroxe.mcvulkanrt.shaders.DisplayShaderLayout;
 
@@ -46,6 +50,32 @@ class OpticalDiffusePlanTest {
 
         assertFalse(plan.signals().contains(DIELECTRIC_RADIANCE));
         assertFalse(plan.signals().contains(DIELECTRIC_REFINEMENT));
+    }
+
+    @Test void glassTransmissionKeepsRasterPixelSpacingAtEveryShadowDivisor() {
+        for (String profile : List.of("glass", "stained_glass:cyan")) {
+            var optics=optics(profile);
+            assertTrue(ShadowSampling.pixelAlignedTransmission(optics,true));
+            assertFalse(ShadowSampling.pixelAlignedTransmission(optics,false));
+            for(int divisor=1;divisor<=5;divisor++) {
+                assertEquals(961,ShadowSampling.extent(961,divisor,true));
+                assertEquals(541,ShadowSampling.extent(541,divisor,true));
+            }
+        }
+    }
+
+    @Test void dryAndWaterOnlyScenesRetainConfiguredShadowGrid() {
+        assertFalse(ShadowSampling.pixelAlignedTransmission(optics(null),true));
+        assertFalse(ShadowSampling.pixelAlignedTransmission(optics("water"),true));
+        assertEquals(321,ShadowSampling.extent(961,3,false));
+        assertEquals(181,ShadowSampling.extent(541,3,false));
+    }
+
+    private static TerrainFrame.OpticalSections optics(String profile) {
+        var sections=profile==null ? List.<TerrainFrame.OpticalSection>of() : List.of(
+                new TerrainFrame.OpticalSection(64,0,0,List.of(new OpticalMediumMesh(profile,Medium.vacuum(),
+                        new float[]{0,0,0,1,0,0,0,1,0},new int[]{0,1,2}))));
+        return new TerrainFrame.OpticalSections(new Object(),1,0,sections,sections,List.of());
     }
 
     private static NativeLightingPlan plan(boolean inView, boolean present, NativeLightingPlan.Encoding encoding) {

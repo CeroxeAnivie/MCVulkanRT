@@ -88,10 +88,10 @@ final class ColoredLightGameTest {
                 context.takeScreenshot("v4-soul-torch-dropped-moved");
                 world.getServer().runCommand("kill @e[tag=v4source]");
                 context.waitFor(client->ClientDynamicLights.itemSources()==0,200);waitFrames(context);
-                Path removed=context.takeScreenshot("v4-dropped-source-removed");
-                compareAddedLight(nativeImage,removed,false);
-                MCVulkanRTClient.LOG.info("V4_DROPPED_COLOR_MOVE_RETIRE_OK");
-                // Both hands and equipment use the same authored item/block emission.
+                 Path removed=context.takeScreenshot("v4-dropped-source-removed");
+                 compareAddedLight(nativeImage,removed,false);
+                 MCVulkanRTClient.LOG.info("V4_DROPPED_COLOR_MOVE_RETIRE_OK");
+                 // Both hands and equipment use the same authored item/block emission.
                 for(var slot:new EquipmentSlot[]{EquipmentSlot.MAINHAND,EquipmentSlot.OFFHAND,EquipmentSlot.HEAD}) {
                     world.getServer().runOnServer(server->server.getPlayerList().getPlayers().getFirst().setItemSlot(slot,new ItemStack(Items.SOUL_TORCH)));
                     context.waitFor(client->ClientDynamicLights.itemSources()>0,200);
@@ -117,6 +117,14 @@ final class ColoredLightGameTest {
                 world.getServer().runCommand("summon minecraft:glow_squid "+(x+7)+" "+(y+2)+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
                 context.waitFor(client->ClientDynamicLights.entitySources()>0,200);
                 context.takeScreenshot("v4-glow-squid");
+                world.getServer().runCommand("kill @e[tag=v4source]");
+                world.getServer().runCommand("summon minecraft:blaze "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
+                context.waitFor(client->ClientDynamicLights.entitySources()>0,200);
+                context.runOnClient(client->{if(ClientDynamicLights.entitySources()==0)throw new AssertionError("Blaze native fullbright source missing");});
+                world.getServer().runCommand("kill @e[tag=v4source]");
+                world.getServer().runCommand("summon minecraft:ender_crystal "+(x+7.5)+" "+(y+2)+" "+(z+12.5)+" {Tags:[\"v4source\"],ShowBottom:0b}");
+                context.waitFor(client->ClientDynamicLights.capture(null).sourceCount()>0,200);
+                context.runOnClient(client->{if(ClientDynamicLights.entitySources()==0)throw new AssertionError("End crystal body source missing");});
                 world.getServer().runCommand("kill @e[tag=v4source]");
                 world.getServer().runCommand("summon minecraft:warden "+(x+7)+" "+y+" "+(z+12)+" {Tags:[\"v4source\"],NoAI:1b,NoGravity:1b}");
                 context.waitFor(client->ClientDynamicLights.layerSources()>0,200);
@@ -152,6 +160,7 @@ final class ColoredLightGameTest {
                 context.waitFor(client->{ClientDynamicLights.capture(beamRange);return ClientDynamicLights.beamSources()>0;},400);
                 context.runOnClient(client->{if(ClientDynamicLights.moonIntensity()<=0) throw new AssertionError("Full moon missing");});
                 MCVulkanRTClient.LOG.info("V4_COLORED_BEACON_AND_MOON_OK");
+                sourcePressure(context,world,x,y,z);
                 MCVulkanRTClient.LOG.info("V4_FUNCTIONAL_ACCEPTANCE_OK: RT={}, delivered={}, nativeColorPreserved=true, materialReflections=false",RenderStatus.current(),TerrainRenderer.deliveredFrames());
             } finally {
                 System.clearProperty("mcvulkanrt.dynamicLightsDisabled");
@@ -160,12 +169,69 @@ final class ColoredLightGameTest {
         }
         context.waitFor(client->ClientBlockLights.index().sourceCount()==0 && ClientDynamicLights.itemSources()==0,100);
     }
+    private static void sourcePressure(ClientGameTestContext context,TestSingleplayerContext world,int x,int y,int z) {
+        world.getServer().runCommand("tick unfreeze");
+        pressureStage(context,world,x,y,z,"low",16,4,8,8);
+        pressureStage(context,world,x,y,z,"medium",48,8,32,40);
+        pressureStage(context,world,x,y,z,"high",192,16,64,240);
+        world.getServer().runCommand("kill @e[tag=v4stress]");
+        world.getServer().runCommand("fill "+(x+2)+" "+(y-1)+" "+(z+2)+" "+(x+17)+" "+(y-1)+" "+(z+17)+" minecraft:white_concrete");
+        context.runOnClient(client->client.particleEngine.clearParticles());
+        MCVulkanRTClient.LOG.info("EMISSION_SOURCE_STRESS_OK");
+    }
+    private static void pressureStage(ClientGameTestContext context,TestSingleplayerContext world,int x,int y,int z,
+                                      String tier,int blazes,int wardens,int blocks,int particleCount) {
+        world.getServer().runCommand("kill @e[tag=v4stress]");
+        world.getServer().runCommand("fill "+(x+2)+" "+(y-1)+" "+(z+2)+" "+(x+17)+" "+(y-1)+" "+(z+17)+" minecraft:white_concrete");
+        context.runOnClient(client->client.particleEngine.clearParticles());
+        world.getServer().runOnServer(server->{
+            for(int i=0;i<blazes+wardens;i++){
+                int dx=3+i%12,dz=3+(i/12%12);
+                String kind=i<blazes?"blaze":"warden";
+                server.getCommands().performPrefixedCommand(server.createCommandSourceStack(),
+                        "summon minecraft:"+kind+" "+(x+dx)+" "+(y+1)+" "+(z+dz)+" {Tags:[\"v4stress\"],NoAI:1b,NoGravity:1b}");
+            }
+            for(int i=0;i<blocks;i++){
+                int dx=2+i%16,dz=2+i/16;
+                server.overworld().setBlockAndUpdate(new BlockPos(x+dx,y-1,z+dz),Blocks.SEA_LANTERN.defaultBlockState());
+            }
+        });
+        context.runOnClient(client->{
+            for(int i=0;i<particleCount;i++){
+                double px=x+3+i%12,pz=z+3+(i/12%12),py=y+1+(i%4)*.2;
+                var particle=switch(i%4){
+                    case 0 -> client.particleEngine.createParticle(ParticleTypes.SOUL_FIRE_FLAME,px,py,pz,0,0,0);
+                    case 1 -> client.particleEngine.createParticle(ParticleTypes.ELECTRIC_SPARK,px,py,pz,0,0,0);
+                    case 2 -> client.particleEngine.createParticle(ParticleTypes.FIREWORK,px,py,pz,0,0,0);
+                    default -> client.particleEngine.createParticle(ParticleTypes.GLOW,px,py,pz,0,0,0);
+                };
+                if(particle!=null)particle.setLifetime(200);
+            }
+        });
+        context.waitFor(client->ClientDynamicLights.entitySources()>=blazes/2&&ClientDynamicLights.particleSources()>=particleCount/2,400);
+        long[] samples=new long[120];
+        context.runOnClient(client->{
+            for(int i=0;i<samples.length;i++){
+                long sampleStart=System.nanoTime();ClientDynamicLights.capture(null);samples[i]=System.nanoTime()-sampleStart;
+            }
+            java.util.Arrays.sort(samples);
+            double mean=java.util.Arrays.stream(samples).average().orElse(0)/1_000_000.0;
+            MCVulkanRTClient.LOG.info("EMISSION_SOURCE_STRESS_CAPTURE: tier={}, entities={}, items={}, layers={}, particles={}, blockSources={}, p50Ms={}, p95Ms={}, maxMs={}, meanMs={}",
+                    tier,ClientDynamicLights.entitySources(),ClientDynamicLights.itemSources(),ClientDynamicLights.layerSources(),ClientDynamicLights.particleSources(),
+                    ClientBlockLights.index().sourceCount(),samples[60]/1_000_000.0,samples[113]/1_000_000.0,samples[119]/1_000_000.0,mean);
+            if(ClientDynamicLights.rejectedSources()!=0)throw new AssertionError("Rejected light sources at "+tier+": "+ClientDynamicLights.rejectedSources());
+        });
+        long before=TerrainRenderer.deliveredFrames(),renderStart=System.nanoTime();
+        context.waitTicks(100);waitFrames(context);
+        long elapsed=System.nanoTime()-renderStart,frames=TerrainRenderer.deliveredFrames()-before;
+        MCVulkanRTClient.LOG.info("EMISSION_SOURCE_STRESS_RENDER: tier={}, deliveredFrames={}, wallSeconds={}, deliveredFps={}",tier,frames,elapsed/1e9,frames/(elapsed/1e9));
+    }
     private static void waitFrames(ClientGameTestContext context) {
         long before=TerrainRenderer.deliveredFrames();
         context.waitFor(client->{
             if(RenderStatus.current().mode()==RenderStatus.Mode.FALLBACK) throw new AssertionError(RenderStatus.current());
             return RenderStatus.current().mode()==RenderStatus.Mode.ACTIVE && TerrainRenderer.deliveredFrames()>before+5;
-        },600);
+        },2400);
     }
     private static void compareAddedLight(Path before,Path after,boolean expected) {
         try {

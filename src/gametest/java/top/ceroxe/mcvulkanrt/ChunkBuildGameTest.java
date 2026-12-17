@@ -47,7 +47,7 @@ public final class ChunkBuildGameTest {
         }).create()) {
             try {
                 context.runOnClient(client -> {
-                    client.options.renderDistance().set(5);
+                    client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12));
                     client.options.prioritizeChunkUpdates().set(PrioritizeChunkUpdates.NEARBY);
                 });
                 world.getServer().runCommand("gamemode spectator @a");

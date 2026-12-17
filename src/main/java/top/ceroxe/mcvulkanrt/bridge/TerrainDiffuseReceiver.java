@@ -19,7 +19,10 @@ import org.joml.Vector4fc;
 
 /** Captures the appearance of the exact raster receiver during the existing opaque draw. */
 public final class TerrainDiffuseReceiver {
+    private static final boolean GRASS_DIAGNOSTICS=Boolean.getBoolean("mcvulkanrt.diagnoseGrassSurface");
     private static final Identifier SHADER = id("core/terrain_diffuse_receiver");
+    private static final GpuTexture[] grassDiagnostics=new GpuTexture[5];
+    private static final GpuTextureView[] grassDiagnosticViews=new GpuTextureView[5];
     private static final RenderPipeline SOLID = variant(RenderPipelines.SOLID_TERRAIN, false, false,true), CUTOUT = variant(RenderPipelines.CUTOUT_TERRAIN, true, false,true);
     private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
     private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
@@ -30,7 +33,8 @@ public final class TerrainDiffuseReceiver {
     private static com.mojang.blaze3d.buffers.GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
-    private static GpuTextureView view;
+    private static GpuTextureView view, motionView;
+    private static GpuTexture motion;
     private static boolean active;
     private static boolean mineralReceiver;
 
@@ -47,10 +51,21 @@ public final class TerrainDiffuseReceiver {
             texture = device.createTexture(() -> "MCVulkanRT raster diffuse receiver", GpuTexture.USAGE_RENDER_ATTACHMENT
                     | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
             view = device.createTextureView(texture);
+            motion = device.createTexture(() -> "MCVulkanRT receiver displacement", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RG16_FLOAT,width,height,1,1);
+            motionView = device.createTextureView(motion);
+            if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++){
+                final int index=i;
+                grassDiagnostics[i]=device.createTexture(()->"MCVulkanRT grass receiver diagnostic "+index,
+                        GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING|GpuTexture.USAGE_COPY_SRC,
+                        GpuFormat.RGBA16_FLOAT,width,height,1,1);
+                grassDiagnosticViews[i]=device.createTextureView(grassDiagnostics[i]);
+            }
         }
         active = true;
-        return encoder.createRenderPass(RenderPassDescriptor.create(label).withColorAttachment(color, clear)
-                .withColorAttachment(view, Optional.of(CLEAR)).withDepthAttachment(depth, clearDepth)
+        var descriptor=RenderPassDescriptor.create(label).withColorAttachment(color, clear)
+                .withColorAttachment(view, Optional.of(CLEAR)).withColorAttachment(motionView, Optional.of(CLEAR));
+        if(GRASS_DIAGNOSTICS)for(var diagnosticView:grassDiagnosticViews)descriptor=descriptor.withColorAttachment(diagnosticView,Optional.of(CLEAR));
+        return encoder.createRenderPass(descriptor.withDepthAttachment(depth, clearDepth)
                 .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
     }
 
@@ -62,7 +77,8 @@ public final class TerrainDiffuseReceiver {
         if(detail!=null) {
             var mc=net.minecraft.client.Minecraft.getInstance(); var level=mc.gameRenderer.gameRenderState().levelRenderState;
             var state=level.skyRenderState;var eye=level.cameraRenderState.pos;float y=(float)Math.cos(state.sunAngle);
-            double t=(level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))*.05;
+            double t=Boolean.getBoolean("mcvulkanrt.freezePlantWind") ? 30.0
+                    : (level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))*.05;
             sky.clear();sky.putFloat(-(float)Math.sin(state.sunAngle)).putFloat(y).putFloat(0).putFloat(Math.clamp(y*3,0,1)*state.rainBrightness)
                     .putFloat((float)(eye.x%64)).putFloat((float)(eye.z%64)).putFloat((float)(t*.91%(2*Math.PI))).putFloat((float)(t*1.37%(2*Math.PI)));
             float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled() ? mc.level.getRainLevel(1) : 0;
@@ -95,6 +111,10 @@ public final class TerrainDiffuseReceiver {
         if(selected==DRY || selected==DRY_ONLY)pass.setUniform("RainColumns",rainColumns);
         pass.bindTexture("HistorySampler",detail,RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
     }
+    static void captureDiagnostics(String stage){
+        if(!GRASS_DIAGNOSTICS||!active)return;
+        for(int i=0;i<grassDiagnostics.length;i++)WorldFrameCapture.signal(stage+"-grass-"+(i+1),grassDiagnostics[i]);
+    }
     private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
         var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")))
                 .withVertexShader(SHADER).withFragmentShader(SHADER)
@@ -102,18 +122,24 @@ public final class TerrainDiffuseReceiver {
                 .withDepthStencilState(original.getDepthStencilState())
                 .withColorTargetState(original.getColorTargetState())
                 .withVertexBinding(0, original.getVertexFormatBinding(0));
-        if(receiver) builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL));
-        else builder.withShaderDefine("COLOR_ONLY");
+        if(receiver) {
+            builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
+                    .withColorTargetState(2,new ColorTargetState(Optional.empty(),GpuFormat.RG16_FLOAT,ColorTargetState.WRITE_ALL));
+            if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++)
+                builder.withColorTargetState(3+i,new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL));
+        } else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
         if(detail){var bindings=com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
                 .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             if(!cutout)bindings.withUniform("RainColumns",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(bindings.build());}
         if (cutout) builder.withShaderDefine("ALPHA_CUTOUT", .5f);
+        if(GRASS_DIAGNOSTICS&&receiver)builder.withShaderDefine("GRASS_DIAGNOSTIC");
         return builder.build();
     }
 
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
+    static GpuTextureView motion() { return active ? motionView : null; }
     static GpuTextureView current() { return active ? view : null; }
     public static boolean needsMineralReceiver() { return mineralReceiver; }
     public static boolean dryDetailActive() { return detail != null; }
@@ -123,7 +149,13 @@ public final class TerrainDiffuseReceiver {
     }
     private static void releaseTarget() {
         active = false;
+        if (motionView != null) { motionView.close(); motionView=null; }
+        if (motion != null) { motion.close(); motion=null; }
         if (view != null) { view.close(); view = null; }
         if (texture != null) { texture.close(); texture = null; }
+        for(int i=0;i<grassDiagnostics.length;i++){
+            if(grassDiagnosticViews[i]!=null){grassDiagnosticViews[i].close();grassDiagnosticViews[i]=null;}
+            if(grassDiagnostics[i]!=null){grassDiagnostics[i].close();grassDiagnostics[i]=null;}
+        }
     }
 }

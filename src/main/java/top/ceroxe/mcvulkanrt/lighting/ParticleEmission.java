@@ -6,9 +6,12 @@ public final class ParticleEmission {
 
     /** Flash peaks at ignition, then releases its energy over the lifetime of the actual burst. */
     public static float burstPower(int age, int lifetime, float partialTick) {
+        return burstPower(age,lifetime,partialTick,1f);
+    }
+    public static float burstPower(int age, int lifetime, float partialTick,float alpha) {
         if (lifetime <= 0) return 0;
         float remaining = 1 - Math.clamp((age + partialTick) / lifetime, 0f, 1f);
-        return remaining * remaining;
+        return remaining * remaining * Math.clamp(alpha,0f,1f);
     }
 
     /** A full-bright quad is self-lit, not a unit-block lamp. Convert its actual area to power. */

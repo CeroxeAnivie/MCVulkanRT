@@ -10,7 +10,7 @@ import net.minecraft.resources.Identifier;
 /** Native emission has no RGB field. Infer a documented chromaticity from authored texture highlights. */
 public final class EmissionColors {
     private static final Map<Identifier, Integer> CACHE = new HashMap<>();
-    private static final Map<net.minecraft.client.renderer.texture.SpriteContents,Integer> SPRITES=new java.util.WeakHashMap<>();
+    private static final Map<net.minecraft.client.renderer.texture.SpriteContents,SpriteFrames> SPRITES=new java.util.WeakHashMap<>();
     private EmissionColors() {}
     public static int renderType(net.minecraft.client.renderer.rendertype.RenderType type) {
         var setup=((top.ceroxe.mcvulkanrt.mixin.RenderTypeAccess)type).mcvulkanrt$setup();
@@ -20,7 +20,22 @@ public final class EmissionColors {
     }
     public static int sprite(TextureAtlasSprite sprite) {
         if (sprite == null) return 0xffffff;
-        return SPRITES.computeIfAbsent(sprite.contents(),contents->infer(((top.ceroxe.mcvulkanrt.bridge.SpritePixels)(Object)contents).mcvulkanrt$image()));
+        var contents=sprite.contents();var access=(top.ceroxe.mcvulkanrt.bridge.SpritePixels)(Object)contents;
+        int frame=access.mcvulkanrt$currentFrameIndex(),width=contents.width(),height=contents.height(),columns=access.mcvulkanrt$frameColumns();
+        var cached=SPRITES.get(contents);
+        if(cached==null||cached.width!=width||cached.height!=height||cached.columns!=columns){
+            cached=new SpriteFrames(width,height,columns,Math.max(frame+1,32));SPRITES.put(contents,cached);
+        } else if(cached.colors.length<=frame){
+            cached.grow(frame+1);
+        }
+        int color=cached.colors[frame];
+        if(color==-1){color=inferFrame(access.mcvulkanrt$image(),width,height,frame%columns*width,frame/columns*height);cached.colors[frame]=color;}
+        return color;
+    }
+    private static final class SpriteFrames {
+        final int width,height,columns;int[] colors;
+        SpriteFrames(int width,int height,int columns,int count){this.width=width;this.height=height;this.columns=columns;colors=new int[Math.max(1,count)];java.util.Arrays.fill(colors,-1);}
+        void grow(int size){int old=colors.length;colors=java.util.Arrays.copyOf(colors,Math.max(size,old*2));java.util.Arrays.fill(colors,old,colors.length,-1);}
     }
     public static int texture(Identifier texture) {
         return CACHE.computeIfAbsent(texture, EmissionColors::read);
@@ -56,6 +71,13 @@ public final class EmissionColors {
             }
             double max=Math.max(r,Math.max(g,b));
             return max<=0 ? 0xffffff : ((int)Math.round(r/max*255)<<16)|((int)Math.round(g/max*255)<<8)|(int)Math.round(b/max*255);
+    }
+    private static int inferFrame(NativeImage image,int width,int height,int ox,int oy) {
+        int peak=0,step=Math.max(1,Math.max(width,height)/64);
+        for(int y=0;y<height;y+=step)for(int x=0;x<width;x+=step){int p=image.getPixel(ox+x,oy+y);if((p>>>24)>=64)peak=Math.max(peak,Math.max(p>>>16&255,Math.max(p>>>8&255,p&255)));}
+        double r=0,g=0,b=0;
+        for(int y=0;y<height;y+=step)for(int x=0;x<width;x+=step){int p=image.getPixel(ox+x,oy+y),a=p>>>24,red=p>>>16&255,green=p>>>8&255,blue=p&255,max=Math.max(red,Math.max(green,blue));if(a<64||max<peak*.7)continue;double w=a/255.0*max/255.0;r+=red*w;g+=green*w;b+=blue*w;}
+        double max=Math.max(r,Math.max(g,b));return max<=0?0xffffff:((int)Math.round(r/max*255)<<16)|((int)Math.round(g/max*255)<<8)|(int)Math.round(b/max*255);
     }
     public static int tint(int rgb, float r, float g, float b) {
         return Math.round(((rgb>>>16)&255)*Math.clamp(r,0f,1f))<<16

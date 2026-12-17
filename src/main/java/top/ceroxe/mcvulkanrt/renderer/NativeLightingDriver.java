@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.LockSupport;
 import top.ceroxe.mcvulkanrt.RenderStatus;
+import top.ceroxe.mcvulkanrt.bridge.OpticalDiagnostics;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 import top.ceroxe.rt.renderer.api.*;
@@ -65,6 +66,8 @@ final class NativeLightingDriver implements AutoCloseable {
     private final SparseLightingPublisher sources=new SparseLightingPublisher();
     private final NativeSlowFrameCapture slowFrames=Boolean.getBoolean("mcvulkanrt.nativeSlowFrames")?new NativeSlowFrameCapture():null;
     private Renderer renderer;
+    private RtxptDiagnosticAccess opticalDiagnosticAccess;
+    private RtxptDiagnostics.NativeMonitor opticalNativeMonitor;
     private NativeLightingControl lighting;
     private SparseLightingControl sparse;
     private NativeLightingPlan plan;
@@ -81,6 +84,29 @@ final class NativeLightingDriver implements AutoCloseable {
     private volatile boolean closed;
 
     private void live(){if(closing)throw new IllegalStateException("Lighting driver is closing");}
+    private void captureOpticalNativeEvents(long frameSequence,long sceneRevision){
+        if(opticalNativeMonitor==null)return;
+        try{
+            var snapshot=opticalNativeMonitor.poll();
+            long matching=0;
+            for(var event:snapshot.events())if(event.sequence()==frameSequence){
+                matching++;
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info(
+                        "OPTICAL_NATIVE_EVENT sequence={} revision={} stage={} scope={} parent={} thread={} beginNs={} inclusiveNs={} selfNs={} cpuNs={} cpuSelfNs={} items={} bytes={} flags={} tasks={} subject=0x{}",
+                        event.sequence(),event.sceneRevision(),event.stage(),event.scopeId(),event.parentScopeId(),event.thread(),
+                        event.beginNanos(),event.inclusiveNanos(),event.selfNanos(),event.threadCpuNanos(),event.threadCpuSelfNanos(),
+                        event.items(),event.bytes(),event.flags(),event.tasks(),Long.toHexString(event.subject()));
+            }
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info(
+                    "OPTICAL_NATIVE_EVENTS sequence={} revision={} generation={} events={} matching={} lost={} cursor={}",
+                    frameSequence,sceneRevision,snapshot.generation(),snapshot.events().size(),
+                    matching,snapshot.lostEvents(),snapshot.nextOrdinal());
+        }catch(RuntimeException failure){
+            top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("OPTICAL_NATIVE_EVENTS_FAILED sequence={} revision={}",
+                    frameSequence,sceneRevision,failure);
+            opticalNativeMonitor=null;
+        }
+    }
     void reportStartup(){
         StartupStage stage=startupStage;
         var progress=nativeStartupProgress;
@@ -149,6 +175,7 @@ final class NativeLightingDriver implements AutoCloseable {
                 if(asyncClosing)return null;
                 startupStage(StartupStage.PSO);
                 submitWarmupFrame(initialPlan, viewportWidth, viewportHeight);
+                if(opticalDiagnosticAccess!=null)opticalNativeMonitor=opticalDiagnosticAccess.nativeDiagnosticMonitor();
                 if(slowFrames!=null)slowFrames.warmupComplete();
                 RtxptRenderers.prewarmDirectChannelMaximum(renderer);
                 recording.completed = true;
@@ -193,7 +220,12 @@ final class NativeLightingDriver implements AutoCloseable {
             plan=requested;
             var diagnostics=renderer.extension(RtxptDiagnosticAccess.class).orElseThrow();
             if(slowFrames!=null)slowFrames.initialize(diagnostics,owner);
-            else diagnostics.diagnosticLevel(RtxptDiagnostics.Level.OFF);
+            else if(!OpticalDiagnostics.ENABLED)
+                diagnostics.diagnosticLevel(RtxptDiagnostics.Level.OFF);
+            if(OpticalDiagnostics.ENABLED){
+                diagnostics.diagnosticLevel(RtxptDiagnostics.Level.DEEP);
+                opticalDiagnosticAccess=diagnostics;
+            }
         }catch(RuntimeException|LinkageError failure){
             openingFailure=failure;
             throw failure;
@@ -272,13 +304,22 @@ final class NativeLightingDriver implements AutoCloseable {
             if(accepted!=null)revision=accepted.revision();
             if(attributes!=null)lighting.publishLightingAttributes(attributes);
             var actual=request.toBuilder().minimumSceneRevision(revision).build();
+             if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("submit-begin",
+                    "sequence",actual.sequence(),"sceneRevision",actual.minimumSceneRevision(),
+                    "plan",requested,"request",actual,"attributes",attributes,
+                    "sceneTransactions",transactions.size(),"acceptedSources",accepted,
+                    "blockSourceCount",blocks.size(),"dynamicSourceCount",dynamic.size(),
+                    "receiverLightRange",receiverRange,"timeoutMs",timeout.toMillis(),
+                    "consumerScheduling",offer==null?"renderer.trySubmit":"ORDERED lighting.trySubmitLighting");
             ComponentTiming.end("api.sceneAndAttributes",started);
             long deadline=System.nanoTime()+timeout.toNanos();
             Renderer.FrameSubmissionResult submission;
             long admissionStarted=ComponentTiming.start();
             if(timing!=null)timing.submitStart=admissionStarted;
             if(!startupComplete)startupStage(StartupStage.SUBMIT);
+            int admissionAttempts=0;
             while(true){
+                admissionAttempts++;
                 long submitBegin=slowFrames==null?0:slowFrames.beginSubmit();
                 var attempt=offer==null?renderer.trySubmit(actual):lighting.trySubmitLighting(actual,NativeLightingControl.ConsumerScheduling.ORDERED,lease->{
                     try {
@@ -303,6 +344,14 @@ final class NativeLightingDriver implements AutoCloseable {
                     slowFrames.submitted(value.submission(),submitBegin,submitEnd);
                 if(attempt instanceof Renderer.FrameSubmitted value){
                     submission=value.submission();
+                    // Poll while the frame submission is still the newest native
+                    // work. The scheduled-output path returns through the ordered
+                    // lease callback and never reaches the synchronous acquire loop.
+                     if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("submit-accepted",
+                            "requestedSequence",actual.sequence(),"submission",submission,
+                            "frameSequence",actual.sequence(),"sceneRevision",actual.minimumSceneRevision(),
+                            "plan",requested,"admissionAttempts",admissionAttempts,
+                            "submitWaitMs",(System.nanoTime()-admissionStarted)/1_000_000.0);
                     if(!startupComplete)startupStage(StartupStage.ACQUIRE);
                     break;
                 }
@@ -312,6 +361,10 @@ final class NativeLightingDriver implements AutoCloseable {
             ComponentTiming.end("api.traceSubmit",admissionStarted);
             if(offer!=null){
                 var result=offer.join();
+                // Ordered delivery bypasses acquireLightingFrame(), so collect the
+                // monitor after the committed lease is available on the owner thread.
+                 if (OpticalDiagnostics.ENABLED)
+                     captureOpticalNativeEvents(actual.sequence(),submission.scheduledSceneRevision());
                 if(submission.frameSequence()!=actual.sequence()||submission.scheduledSceneRevision()!=actual.minimumSceneRevision())
                     throw new IllegalStateException("Committed lighting frame differs from its reservation");
                 if(timing!=null)timing.acquired=System.nanoTime();
@@ -321,12 +374,24 @@ final class NativeLightingDriver implements AutoCloseable {
             // only after the native frame has actually been admitted.
             deadline=System.nanoTime()+timeout.toNanos();
             long completionStarted=ComponentTiming.start();
+            int outputPolls=0;
             while(true){
+                outputPolls++;
                 var packet=lighting.acquireLightingFrame();ComponentTiming.count("delivery.completionPolls",1);
                 if(packet.isPresent()){
                     var lease=packet.get();
                     try{
                         var frame=lease.frame();
+                         if (OpticalDiagnostics.ENABLED) captureOpticalNativeEvents(frame.sequence(),frame.sceneRevision());
+                         if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("output-acquired",
+                                "requestedSequence",actual.sequence(),"submitted",submission,
+                                "outputSequence",frame.sequence(),"outputGeneration",frame.generation(),
+                                "outputSceneRevision",frame.sceneRevision(),"outputAttributeGeneration",frame.attributeGeneration(),
+                                "outputExtent",frame.width()+"x"+frame.height(),"outputEncoding",frame.encoding(),
+                                "outputClock",frame.clock(),"outputPlanes",frame.planes(),
+                                "readyFence",Long.toUnsignedString(frame.fenceHandle()),"readyValue",frame.readyValue(),
+                                "completionValue",frame.completionValue(),"outputPolls",outputPolls,
+                                "acquireWaitMs",(System.nanoTime()-completionStarted)/1_000_000.0);
                         if(frame.sequence()!=submission.frameSequence()||frame.sceneRevision()!=submission.scheduledSceneRevision()
                                 ||frame.width()!=requested.width()||frame.height()!=requested.height()
                                 ||!frame.clock().equals(actual.clock())
@@ -352,7 +417,12 @@ final class NativeLightingDriver implements AutoCloseable {
                 if(asyncClosing)throw new CancellationException("Client shutdown stopped lighting frame polling");
                 pause(deadline);
             }
-            }catch(RuntimeException|Error failure){if(offer!=null)offer.completeExceptionally(failure);throw failure;}
+            }catch(RuntimeException|Error failure){
+                 if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("submit-or-acquire-failed",
+                        "sequence",request.sequence(),"sceneRevision",revision,"plan",requested,
+                        "request",request,"exception",failure.getClass().getName()+":"+failure.getMessage());
+                if(offer!=null)offer.completeExceptionally(failure);throw failure;
+            }
         });
         return current;
     }

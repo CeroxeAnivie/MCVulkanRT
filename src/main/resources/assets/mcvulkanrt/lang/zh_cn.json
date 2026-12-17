@@ -1,4 +1,5 @@
 {
+  "modmenu.descriptionTranslation.mcvulkanrt": "用光追呈现灯光与阴影，观察阳光穿过水面和彩色玻璃。打开「视频设置 → MCVulkanRT 设置」调整画面和摄影效果。需要 Windows x64 和 NVIDIA RTX 显卡。",
   "mcvulkanrt.setting.oreGlow": "矿脉微光",
   "mcvulkanrt.tip.oreGlow": "暗处只亮矿粒，保留石皮和周围岩壁的明暗。",
   "mcvulkanrt.camera.photoLens.0": "原始视野",

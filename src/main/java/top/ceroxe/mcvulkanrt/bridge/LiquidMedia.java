@@ -103,7 +103,6 @@ public final class LiquidMedia {
     private static GpuBufferSlice terrainProjection;
     public static void terrainView(org.joml.Matrix4fc view){terrainView.set(view);}
     private static GpuTexture optical,sceneColor,nativeColor,sceneDepth;
-    private static long backdropFrame=-1;
     private static GpuTexture surfaceDepth,particleDepth;
     private static GpuFormat targetDepthFormat;
     private static GpuTextureView surfaceDepthView,particleDepthView;
@@ -229,18 +228,6 @@ public final class LiquidMedia {
     /** Absorb opaque light before native translucent textures, particles and surfaces are drawn. */
     public static void beforeTranslucent(){
         if(!worldFrame||prepared||camera==null||state==null||!enabled())return;
-        if(dielectricRadiance!=null && WorldAtmosphere.airView() && DIELECTRIC.nearFilter(camera) && backdropFrame!=frame){
-            var opaque=Minecraft.getInstance().gameRenderer.mainRenderTarget();
-            if(opaque.getDepthTexture()!=null && opaque.getColorTexture().getFormat()==GpuFormat.RGBA8_UNORM){
-                ensureSceneColor(opaque.width,opaque.height,opaque.getDepthTexture().getFormat());
-                ensureSceneDepth(opaque.width,opaque.height);
-                var enc=RenderSystem.getDevice().createCommandEncoder();
-                LiquidTargetCopy.copy(enc,opaque.getColorTexture(),sceneColor,opaque.width,opaque.height);
-                LiquidTargetCopy.copy(enc,opaque.getDepthTexture(),sceneDepth,opaque.width,opaque.height);
-                backdropFrame=lastEffect=frame;
-                WorldFrameCapture.texture("06a-glass-backdrop",sceneColor);
-            }
-        }
         boolean verifyDryFrame = !dryVerified && Boolean.getBoolean("mcvulkanrt.checkLiquidDryIdentity");
         if (selected == 0 && interior == null) {
             if (verifyDryFrame) {
@@ -266,14 +253,14 @@ public final class LiquidMedia {
         if(absorptionArea.isEmpty())return;
         ensureTarget(target.width,target.height,target.getDepthTexture().getFormat());lastEffect=frame;
         var encoder=RenderSystem.getDevice().createCommandEncoder();
-        if(backdropFrame!=frame)LiquidTargetCopy.copy(encoder,target.getColorTexture(),sceneColor,absorptionArea.left,absorptionArea.bottom,
+        LiquidTargetCopy.copy(encoder,target.getColorTexture(),sceneColor,absorptionArea.left,absorptionArea.bottom,
                 absorptionArea.right-absorptionArea.left,absorptionArea.top-absorptionArea.bottom);
         // Boundary integration reads depth with only the optical color target attached.
         // A private snapshot is needed only for later refraction or an unsampleable host depth.
         var absorptionDepth=target.getDepthTextureView();
         if(needsSurfaceResolve() || (target.getDepthTexture().usage() & GpuTexture.USAGE_TEXTURE_BINDING)==0){
             ensureSceneDepth(target.width,target.height);
-            if(backdropFrame!=frame)LiquidTargetCopy.copy(encoder,target.getDepthTexture(),sceneDepth,target.width,target.height);
+            LiquidTargetCopy.copy(encoder,target.getDepthTexture(),sceneDepth,target.width,target.height);
             absorptionDepth=depthView;
         }
         FRAME_DATA.clear();putMatrix(FRAME_DATA,new Matrix4d(clipFromWorld).invert());putMatrix(FRAME_DATA,clipFromWorld);
@@ -367,12 +354,14 @@ public final class LiquidMedia {
                 }
             }
             WorldFrameCapture.texture("08-before-dielectric",target.getColorTexture());
+            WorldFrameCapture.interfaceDepth("08-before-dielectric-depth",target.getDepthTexture());
             WorldFrameCapture.texture("08a-traced-interface",dielectricRadiance.texture());
             WorldFrameCapture.signal("08b-interface-radiance-distance",dielectricRadiance.texture());
             if(dielectricRefinement!=null)WorldFrameCapture.signal("08c-interface-refinement",dielectricRefinement.texture());
-            dielectricCoverage=DIELECTRIC.draw(target,camera,terrainView,dielectricRadiance,dielectricRefinement,frame,
-                    backdropFrame==frame?sceneView:null,backdropFrame==frame?depthView:null);
+            dielectricCoverage=DIELECTRIC.draw(target,camera,terrainView,dielectricRadiance,dielectricRefinement,frame);
             WorldFrameCapture.texture("09-after-dielectric",target.getColorTexture());
+            WorldFrameCapture.interfaceDepth("09-after-dielectric-depth",target.getDepthTexture());
+            if(dielectricCoverage!=null)WorldFrameCapture.texture("09a-interface-coverage",dielectricCoverage.texture());
             if(probe!=null){
                 probe.interfaceAfter(target,layer,dielectricCoverage);
                 probe.image("06-after-interface",target.getColorTexture());
@@ -520,7 +509,6 @@ public final class LiquidMedia {
     private static Matrix4d matrix(double[] rows){var m=new Matrix4d();for(int r=0;r<4;r++)for(int c=0;c<4;c++)m.set(c,r,rows[r*4+c]);return m;}
     private static void putMatrix(ByteBuffer data,Matrix4d m){for(int c=0;c<4;c++)for(int r=0;r<4;r++)data.putFloat((float)m.get(c,r));}
     private static void closeTargets(){
-        backdropFrame=-1;
 
         if(particleDepthView!=null)particleDepthView.close();if(particleDepth!=null)particleDepth.close();particleDepthView=null;particleDepth=null;
         if(surfaceDepthView!=null)surfaceDepthView.close();if(surfaceDepth!=null)surfaceDepth.close();surfaceDepthView=null;surfaceDepth=null;

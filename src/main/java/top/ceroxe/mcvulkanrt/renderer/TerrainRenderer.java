@@ -11,12 +11,13 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
 
 /** Persistent chunk scene and current-frame RT lighting; MC retains exact color and depth. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
+    private static final boolean SPARSE_DIRECT_VISIBILITY = Boolean.getBoolean("mcvulkanrt.sparseDirectVisibility");
     // Startup remains nonblocking while native pipelines are created. After startup,
     // retain the exact world/RT pair instead of alternating with unlit world frames.
     private static final long MAX_PRESENTATION_WAIT_NANOS=Duration.ofSeconds(2).toNanos();
     private final java.nio.file.Path runtimeCacheRoot;
     public TerrainRenderer() {
-        this(net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath().resolve("mcvulkanrt"));
+        this(RuntimeCache.root(System.getProperties(), net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath()));
     }
     TerrainRenderer(java.nio.file.Path runtimeCacheRoot) { this.runtimeCacheRoot = Objects.requireNonNull(runtimeCacheRoot); }
     private static volatile long deliveredFrames,tracedFrames,reusedFrames;
@@ -182,7 +183,11 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}
         if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
         long started=System.nanoTime();
-        int width=ShadowSampling.extent(camera.width),height=ShadowSampling.extent(camera.height);
+        boolean diffuseRequested=requiresDiffuseMaterial(terrain);
+        int divisor=RenderSettings.SHADOW_SCALE.value();
+        boolean pixelAligned=divisor>1 && ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested);
+        int width=ShadowSampling.extent(camera.width,divisor,pixelAligned);
+        int height=ShadowSampling.extent(camera.height,divisor,pixelAligned);
         shadowWidth=width;shadowHeight=height;
         var transaction=SceneTransaction.builder(revision+1);
         boolean reset=atlasRevision!=atlas.generation();
@@ -201,10 +206,11 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var moon=TerrainBridge.moonlight();
         float rain=TerrainBridge.rainAmount();
         var cameraMedia=optics.containingInstances(camera.x(),camera.y(),camera.z());
+        if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.opticalScene(terrain.optics(), camera);
         var requested=directPlan(width,height,environment,moon,rain,
                 // Keep the water raster while the native scene lacks the camera's underwater starting medium.
                 !cameraMedia.isEmpty() || (!TerrainBridge.requiresCameraWaterMedium() && hasOpticalCandidate(terrain.optics(),camera)),
-                requiresDiffuseMaterial(terrain),
+                diffuseRequested,
                 ShadowPresenter.LIGHTING_ENCODING);
         // The light grid is independent; exact pixel refinement uses the real raster viewport.
         var projection=ExactProjectionState.builder(camera.width,camera.height)
@@ -220,8 +226,52 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             .primitiveBatch(features.primitives()).clock(clock).build();
         var currentResponse=MinecraftLighting.hostResponse();
         var publication=attributes(currentResponse);
+        var blockSources=sources.blocks(blocks);
+        var dynamicSources=sources.dynamic(dynamic);
+        if (OpticalDiagnostics.ENABLED) {
+            String cameraToWorld = Arrays.toString(camera.cameraToWorld());
+            String projectionText = Arrays.toString(camera.projection());
+            String blockInput = OpticalDiagnostics.inputBytes(blocks.bytes());
+            String dynamicInput = OpticalDiagnostics.inputBytes(dynamic.bytes());
+            String hostInput = currentResponse == null ? "null" : OpticalDiagnostics.inputFloats(currentResponse.values());
+            OpticalDiagnostics.frameInputs(sequence,camera.sequence,cameraToWorld,projectionText,request,
+                    "environment="+environment+"|fog="+TerrainBridge.fog()+"|moon="+moon+"|rain="+rain
+                            +"|cameraMedia="+cameraMedia+"|sceneRevision="+revision+"|sceneTransactionPending="+changed
+                            +"|atlasRevision="+atlasRevision+"|lightRevision="+lightRevision+"|sourceRevision="+OffscreenTerrain.sourceRevision()
+                            +"|receiverLightRange="+range+"|opticalRevision="+terrain.optics().revision()
+                            +"|opticalSections="+terrain.optics().resident().size()+"|diffuseRequested="+diffuseRequested
+                            +"|encoding="+ShadowPresenter.LIGHTING_ENCODING
+                            +"|blockLightBytes="+blockInput+"|dynamicLightBytes="+dynamicInput
+                            +"|hostResponse="+hostInput.split(",values=",2)[0]
+                            +"|opticalTriangleEmitters="+request.opticalTriangleEmitters(),
+                    publication,currentResponse,blockSources,dynamicSources,requested);
+            OpticalDiagnostics.publicationPayload(sequence,publication);
+            OpticalDiagnostics.indirectChain("host-response-payload","sequence",sequence,"generation",attributeGeneration,
+                    "identity",currentResponse==null?"null":System.identityHashCode(currentResponse),"values",hostInput);
+            OpticalDiagnostics.indirectChain("request",
+                    "sequence",sequence,"cameraSequence",camera.sequence,"cameraPosition",camera.x()+","+camera.y()+","+camera.z(),
+                    "cameraToWorld",cameraToWorld,"projection",projectionText,
+                    "cameraExtent",camera.width+"x"+camera.height,"fieldExtent",width+"x"+height,
+                    "plan",requested,"frameRequest",request,"environment",environment,"moon",moon,"rain",rain,
+                    "cameraMedia",cameraMedia,"sceneRevision",revision,"sceneTransactionPending",changed,
+                    "atlasRevision",atlasRevision,"lightRevision",lightRevision,
+                    "blockLightInput",blockInput,"dynamicLightInput",dynamicInput,
+                    "blockSources",blockSources,"dynamicSources",dynamicSources,
+                    "dynamicLightsMoving",ClientDynamicLights.hasMovingSources(),
+                    "sourceRevision",OffscreenTerrain.sourceRevision(),"receiverLightRange",range,
+                    "opticalRevision",terrain.optics().revision(),"opticalResidentSections",terrain.optics().resident().size(),
+                    "diffuseRequested",diffuseRequested,"encoding",ShadowPresenter.LIGHTING_ENCODING,
+                    "hostResponseGeneration",attributeGeneration,
+                    "hostResponseIdentity",currentResponse==null?"null":System.identityHashCode(currentResponse),
+                    "hostResponseValues",hostInput,"publication",publication,"frameClock",clock,
+                    "motionCompatibleWithPrevious",compatibleShadowSky(environment,lastEnvironment)
+                            &&compatibleMoon(moon,lastMoon)&&Math.abs(rain-lastRain)<.01f
+                            &&motionLightRevision==lightRevision&&motionSourceRevision==OffscreenTerrain.sourceRevision()
+                            &&motionAtlasRevision==atlasRevision&&motionSettingsRevision==RenderSettings.revision()
+                            &&lastResponse==currentResponse);
+        }
         var timing=LightingFrameTiming.start(sequence,prepareStart);
-        var future=driver.prepare(request,requested,publication,sources.blocks(blocks),sources.dynamic(dynamic),range,FRAME_TIMEOUT,timing);
+        var future=driver.prepare(request,requested,publication,blockSources,dynamicSources,range,FRAME_TIMEOUT,timing);
         previousClock=clock;pending=new Pending(terrain,camera,future,started,environment,dynamic,
             ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,
             moon,rain,RenderSettings.revision(),timing);
@@ -286,7 +336,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         // Request optical diffuse only; zero GI samples leaves ordinary one-bounce lighting disabled.
         var plan = new NativeLightingPlan(width,height,signals,0,6,0,style,sun,moon)
                 .withEncoding(encoding)
-                .withDirectAlphaMode(NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1)
+                .withDirectAlphaMode(SPARSE_DIRECT_VISIBILITY
+                        ? NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_WITH_SPARSE_VISIBILITY
+                        : NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1)
                 .withSurfaceWetness(rain)
                 .withWetFilmRoughnessResponse(.55f,.72f,1.15f)
                 .withSunAngularRadius(.00465f + .025f * rain);

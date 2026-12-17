@@ -59,6 +59,10 @@ final class LightingFrameCopy implements AutoCloseable {
             if(frame.encoding()!=NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8&&frame.encoding()!=NativeLightingPlan.Encoding.HDR_FLOAT16)
                 throw new IllegalStateException("Expected native-response direct lighting");
             var key=new Key(frame.generation(),frame.fenceHandle(),frame.planes());
+            if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("shared-frame-copy",
+                    "sequence",frame.sequence(),"generation",frame.generation(),"readyFence",Long.toUnsignedString(frame.fenceHandle()),
+                    "readyValue",frame.readyValue(),"completionValue",frame.completionValue(),"extent",frame.width()+"x"+frame.height(),
+                    "planes",frame.planes(),"cachedImport",imports.containsKey(key),"pendingGpuCompletions",pendingCompletions.size());
             var imported=imports.get(key);
             if(imported==null) {
                 // A returned slot fence guarantees its preceding consumer completed. Other slots stay live.
@@ -99,6 +103,19 @@ final class LightingFrameCopy implements AutoCloseable {
                     glCopyImageSubData(imported.normalDistance,GL_TEXTURE_2D,0,0,0,0,normalDistance,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
                 }
                 check("Lighting plane copy");
+                if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("shared-frame-copy-complete",
+                        "sequence",frame.sequence(),"generation",frame.generation(),
+                        "extent",frame.width()+"x"+frame.height(),"copiedGain",gain!=0,
+                        "copiedIndirect",indirect!=0,"copiedReceiver",normalDistance!=0,
+                        "copiedPlanes",frame.planes().stream().map(LightingFrameLease.Plane::signal).toList(),
+                        "glError",GL_NO_ERROR,"completionFenceValue",completion.value());
+            } catch(RuntimeException|Error failure) {
+                if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("shared-frame-copy-failed",
+                        "sequence",frame.sequence(),"generation",frame.generation(),
+                        "extent",frame.width()+"x"+frame.height(),"planes",frame.planes(),
+                        "exception",failure.getClass().getName()+":"+failure.getMessage(),
+                        "glError",Integer.toHexString(glGetError()));
+                throw failure;
             } finally {
                 complete(completion);
             }

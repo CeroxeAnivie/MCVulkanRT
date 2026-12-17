@@ -25,7 +25,7 @@ final class OreVeinGameTest {
             ctx.runOnClient(c -> {
                 c.options.pauseOnLostFocus=false;
                 c.options.setCameraType(CameraType.FIRST_PERSON);
-                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",8));
+                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",12));
                 c.createWorldOpenFlows().openWorld("atmosphere-fixture", () -> {throw new AssertionError("1122 open cancelled");});
             });
             ctx.waitFor(c -> c.player!=null && c.level!=null && c.gui.screen()==null,2400);

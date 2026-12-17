@@ -22,7 +22,7 @@ final class CinematicAtmosphereGameTest {
                 c.options.framerateLimit().set(Integer.getInteger("mcvulkanrt.captureFpsLimit",Options.UNLIMITED_FRAMERATE_CUTOFF));
                 c.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
                 c.options.setCameraType(CameraType.FIRST_PERSON); c.options.cloudStatus().set(CloudStatus.FANCY);
-                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",8));
+                c.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance",12));
                 c.createWorldOpenFlows().openWorld("atmosphere-fixture", () -> { throw new AssertionError("1122 open cancelled"); });
             });
             ctx.waitFor(c -> c.player!=null && c.level!=null && c.gui.screen()==null,2400);

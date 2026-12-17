@@ -16,6 +16,7 @@ from pathlib import Path
 from time import monotonic
 
 from capture_artifacts import read_json
+from privacy import redact, redact_text
 from frame_timing import MAX_LIMIT_NS, P95_LIMIT_NS, interpolated_percentile
 EXPECTED_INTERVALS = 1407
 FRAME_TRACE_THRESHOLD_NS = 16_666_667  # ComponentTiming.traceFrame
@@ -74,7 +75,7 @@ VTUNE_DICER_HOTSPOTS = """
 def write_report(path, text):
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
-        stream.write(text)
+        stream.write(text if path.suffix == '.json' else redact_text(text))
     try:
         temp.replace(path)
     finally:
@@ -707,6 +708,9 @@ def main():
     component_window = "combined-stress" if combined else "ocean-floor"
     marker = "COMBINED_STRESS_TIMING_WINDOW" if combined else "WATER_SWEEP_TIMING_WINDOW"
     errors = []
+    stress_fixture = (read_evidence("Stress fixture", lambda: read_json(suite / "combined-stress-fixture.json"), errors)
+                      if combined else None)
+    route = (stress_fixture or {}).get("route") if combined else "ocean-floor"
     intervals = read_evidence("Frame timing", lambda: frame_intervals(reports / timing_name, combined), errors)
     frame = frame_metrics(intervals) if intervals else None
     travel = (read_evidence("Stress route", lambda: read_json(reports / "combined-stress-rt.json"), errors)
@@ -752,9 +756,14 @@ def main():
         "formal-window long-frame trace": deep and deep["frameTracePresent"] and not deep["frameTraceMissingLongFrames"],
     }
     if combined:
-        check["valid 600-tick 1122 stress route at 2 blocks per tick"] = (
-            travel and travel.get("valid") is True and travel["route"] == "1122-combined-stress"
+        check["valid 600-tick stress route at 2 blocks per tick"] = (
+            route in ("new-world-combined-stress", "1122-combined-stress")
+            and travel and travel.get("valid") is True and travel["route"] == route
             and travel["ticks"] == 600 and travel["blocksPerTick"] == 2)
+        if route == "new-world-combined-stress":
+            check["new-world stress start position"] = travel and all(
+                abs(travel[key] - value) < .1
+                for key, value in zip(("startX", "startY", "startZ"), (329.231, 94.36814, 186.926)))
     has_steady_deep = bool(deep and deep["nativeEvents"] and deep["javaEvents"]
                            and not deep["nativeLostEventsMax"] and not deep["javaLostEventsMax"])
     window_only = (status or {}).get("nativeSlowFrameWindowOnly") is True
@@ -765,7 +774,7 @@ def main():
     errors.extend(f"Missing or incomplete {name}" for name, valid in check.items() if not valid)
     limits = sampling_limits(suite, status, deep, memory)
     result = {
-        "suite": str(suite), "route": "1122-combined-stress" if combined else "ocean-floor", "effectWater": True,
+        "suite": str(suite), "route": route, "effectWater": True,
         "resolution": f"{manifest['width']}x{manifest['height']}", "frames": frame,
         "memory": memory, "referencePolicy": policy, "jfr": jfr,
         "deepDiagnostics": deep, "vtune": vtune, "captureStatus": status,
@@ -799,9 +808,9 @@ def main():
             baseline = {"frame": baseline_frame, "memory": baseline_memory, "suite": str(other)}
             result["baseline"] = baseline
     result["complete"] = not errors
-    write_report(capture / "performance-summary.json", json.dumps(result, indent=2) + "\n")
+    write_report(capture / "performance-summary.json", json.dumps(redact(result), indent=2) + "\n")
 
-    lines = ["# 1122 effect-water performance report", "",
+    lines = ["# Effect-water performance report", "",
              f"- Capture complete: **{result['complete']}**.",
              f"- Candidate: `{suite.name}`; route: {result['route']}; resolution: {result['resolution']}; frames: {(frame or {}).get('frames', 'unavailable')}.",
              f"- GPU reference: {policy.get('mode', 'unknown')}; eligible: {policy.get('latencyAndFpsReferenceEligible', False)}.",

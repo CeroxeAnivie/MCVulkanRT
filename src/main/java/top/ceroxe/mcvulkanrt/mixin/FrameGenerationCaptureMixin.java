@@ -14,7 +14,7 @@ import top.ceroxe.mcvulkanrt.bridge.FrameGenerationInputs;
 abstract class FrameGenerationCaptureMixin {
     @Inject(method = "render", at = @At("HEAD"))
     private void beginFrame(DeltaTracker delta, boolean renderLevel, CallbackInfo ci) {
-        if (FrameDeliveryProbe.available()) FrameGenerationInputs.begin();
+        FrameGenerationInputs.begin();
     }
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", shift = At.Shift.AFTER,

@@ -1,6 +1,6 @@
 #version 330
 #moj_import <minecraft:fog.glsl>
-layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; };
+layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; };
 #ifndef SHADOW_RECONSTRUCTION
 #define SHADOW_RECONSTRUCTION 0
 #endif
@@ -22,12 +22,24 @@ uniform sampler2D PenumbraSampler;
 #if OPTICAL_DIFFUSE
 uniform sampler2D IndirectSampler;
 uniform sampler2D ReceiverPlaneSampler;
+#moj_import <mcvulkanrt:receiver_geometry.glsl>
+uniform sampler2D ReceiverMotionSampler;
 #endif
 #if OPTICAL_DIFFUSE || defined(MINERAL_RECEIVER)
 uniform sampler2D ReceiverMaterialSampler;
 #endif
 in vec2 texCoord;
 out vec4 fragColor;
+#ifndef RECEIVER_TRACE
+#define RECEIVER_TRACE 0
+#endif
+#if RECEIVER_TRACE
+vec4 traceTaps=vec4(0.),traceRing=vec4(0.),traceAnchor=vec4(-1.);
+float tracePath=0.;
+#define PATH(id) tracePath=float(id);
+#else
+#define PATH(id)
+#endif
 vec3 decodeGain(vec3 encoded) {
 #if FLOAT_GAIN
     return encoded;
@@ -55,6 +67,47 @@ float receiverWeight(ivec2 samplePixel, vec2 rasterNdc, float depth) {
     float tolerance = max(1e-8, depth * 2e-4 + dot(abs(plane.xy),pixelNdc)/128.);
     return 1.0 - smoothstep(tolerance * .4, tolerance, error);
 }
+#if SUN_PENUMBRA
+// A sub-cell sliver can have no same-plane sample anywhere. A null estimate
+// is not full illumination: use only mutually consistent attenuation measured
+// on nearby cutout sheets. Never transfer albedo, positive light or a wall's
+// shadow through a gap. The packed display footprint certifies cutout hits.
+vec3 cutoutAttenuation(ivec2 base,ivec2 size,vec2 ndc,float depth){
+    vec4 v=ViewFromClip*vec4(ndc,depth,1.);
+    vec3 center=v.xyz/v.w;
+    vec3 sum=vec3(0.),squares=vec3(0.);
+    float total=0.;int count=0;
+    // The first four are the usual bilinear cell. Consult its cached outer
+    // footprint only if the inner cell contains fewer than two witnesses.
+    const ivec2 offsets[16]=ivec2[16](ivec2(0,0),ivec2(1,0),ivec2(0,1),ivec2(1,1),
+        ivec2(-1,0),ivec2(-1,1),ivec2(2,0),ivec2(2,1),ivec2(0,-1),ivec2(1,-1),
+        ivec2(0,2),ivec2(1,2),ivec2(-1,-1),ivec2(-1,2),ivec2(2,-1),ivec2(2,2));
+    for(int i=0;i<16;i++){
+        if(i==4 && count>=2)break;
+        ivec2 p=base+offsets[i];
+        if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,size)))continue;
+        float z=texelFetch(ReceiverPlaneSampler,p,0).w;
+        if(z<=0.)continue;
+        vec2 uv=(vec2(p)+.5)/vec2(size)*vec2(2.,-2.)+vec2(-1.,1.);
+        vec4 q=ViewFromClip*vec4(uv,z,1.);
+        vec3 offset=q.xyz/q.w-center;
+        float d2=dot(offset,offset);
+        // A crossed sheet spans a block diagonal. Within one mesh texel,
+        // the other sheet can also have a fully covered, untagged cell.
+        if(d2>=3. || (d2>1./256. && texelFetch(PenumbraSampler,p,0).r> -2048.))continue;
+        vec3 gain=min(vec3(1.),decodeGain(texelFetch(InSampler,p,0).rgb));
+        float weight=1./(.04+d2);
+        squares+=gain*gain*weight;
+        sum+=gain*weight;total+=weight;count++;
+    }
+    if(count<2)return vec3(1.);
+    vec3 mean=sum/total;
+    vec3 variance=max(vec3(0.),squares/total-mean*mean);
+    vec3 tolerance=.06+.12*mean;
+    vec3 disagreement=variance/(tolerance*tolerance);
+    return mix(mean,vec3(1.),smoothstep(1.,4.,max(disagreement.r,max(disagreement.g,disagreement.b))));
+}
+#endif
 // A sub-texel face at a block corner can fall between *all* RT rays. Borrow
 // only a common incident gain, never surface radiance, across a depth bracket.
 vec3 cornerGain(ivec2 base, ivec2 size, vec2 ndc, float depth) {
@@ -110,13 +163,138 @@ float penumbraDepth(ivec2 p,ivec2 size) {
     vec2 uv=(vec2(p)+.5)/vec2(size);
     return texture(DepthSampler,vec2(uv.x,1.0-uv.y)).r;
 }
+#if OPTICAL_DIFFUSE
+bool secondaryReceiverGain(ivec2 anchor, vec4 packet, ivec2 dst, ivec2 size, ivec2 nativeSize, float depth, vec2 rasterNdc, out vec3 gain) {
+    ivec2 first=(2*anchor*nativeSize+size-1)/(2*size), sub=dst-first;
+    if(any(lessThan(sub,ivec2(0)))||any(greaterThan(sub,ivec2(2))))return false;
+    if(packet.r<=-2048.) {
+        if(receiverWeight(anchor,rasterNdc,depth)<=0.)return false;
+        uvec4 fp=floatBitsToUint(abs(packet));
+        uvec4 halves=(((fp>>23u)-112u)<<10u)|((fp>>13u)&1023u);
+        uvec3 payload=(halves.yzw-0x400u)|(uvec3(lessThan(packet.yzw,vec3(0.)))<<14u);
+        uint codes=(halves.x-0x6800u)|(payload.x<<12u);
+        uint level=(codes>>uint(3*(sub.x+3*sub.y)))&7u;
+        if(level==0u)return false;
+        vec3 low=vec3(uvec3(payload.y,payload.y>>5u,payload.y>>10u)&31u)/15.5;
+        vec3 high=vec3(uvec3(payload.z,payload.z>>5u,payload.z>>10u)&31u)/15.5;
+        gain=mix(low,high,float(level-1u)/6.);
+        // Five-bit endpoint quantization can round dim foliage channels to zero.
+        // Preserve a small transfer floor so a valid cutout hit never erases raster color.
+        gain=max(gain,vec3(1./31.));
+        return true;
+    }
+    uint mask=uint(-packet.r-2.);
+    if((mask & (1u<<uint(sub.x+3*sub.y)))==0u)return false;
+    uint word=uint(packet.b)|(uint(packet.a)<<11u);
+    vec3 normal=vec3(1.,0.,(word&(1u<<21u))!=0u?-1.:1.)*.7071067812;
+    vec4 v=ViewFromClip*vec4(rasterNdc,depth,1.);
+    float plane=dot(mat3(ViewRotation)*normal,v.xyz/v.w);
+    // G is the half-float rest-plane offset, not a coarse depth tolerance.
+    float halfUlp=exp2(floor(log2(max(abs(packet.g),exp2(-14.))))-11.);
+    if(abs(plane-packet.g)>halfUlp+2.e-5)return false;
+    gain=vec3(uvec3(word,word>>7u,word>>14u)&127u)*(2./127.);
+    return true;
+}
+// Reconstruct one shadow-pixel footprint from display samples on the visible
+// plane. A zero code is a hole in the packet, not a zero-light measurement.
+float cutoutFootprint(ivec2 owner,vec2 displayPos,ivec2 size,ivec2 nativeSize,vec2 ndc,float depth,int ring,out vec3 gain,out bool twoSided){
+    twoSided=false;
+    vec4 squareSums=vec4(0.);
+    vec3 sum=vec3(0.);float total=0.;
+    float radius=3.*float(ring);
+    vec4 sectors[4];for(int i=0;i<4;i++)sectors[i]=vec4(0.);
+    for(int y=-ring;y<=ring;y++)for(int x=-ring;x<=ring;x++){
+        ivec2 cell=owner+ivec2(x,y);
+        if(any(lessThan(cell,ivec2(0)))||any(greaterThanEqual(cell,size)))continue;
+        vec4 p=texelFetch(PenumbraSampler,cell,0);
+        if(p.r> -2048. || receiverWeight(cell,ndc,depth)<=0.)continue;
+        uvec4 fp=floatBitsToUint(abs(p));
+        uvec4 halves=(((fp>>23u)-112u)<<10u)|((fp>>13u)&1023u);
+        uvec3 payload=(halves.yzw-0x400u)|(uvec3(lessThan(p.yzw,vec3(0.)))<<14u);
+        uint codes=(halves.x-0x6800u)|(payload.x<<12u);
+        vec3 lo=vec3(uvec3(payload.y,payload.y>>5u,payload.y>>10u)&31u)/15.5;
+        vec3 hi=vec3(uvec3(payload.z,payload.z>>5u,payload.z>>10u)&31u)/15.5;
+        ivec2 first=(2*cell*nativeSize+size-1)/(2*size);
+        for(int bit=0;bit<9;bit++){
+            uint level=(codes>>uint(bit*3))&7u;if(level==0u)continue;
+            vec2 delta=abs(vec2(first+ivec2(bit%3,bit/3))+.5-displayPos);
+            vec2 axis=max(vec2(0.),1.-delta/radius);float w=axis.x*axis.y;
+            vec3 value=mix(lo,hi,float(level-1u)/6.);
+            sum+=w*value;total+=w;
+            if(ring==2){
+                vec2 relative=vec2(first+ivec2(bit%3,bit/3))+.5-displayPos;
+                int sector=int(relative.x>=0.)+2*int(relative.y>=0.);
+                sectors[sector]+=vec4(value,1.)*w;
+                squareSums[sector]+=dot(value,value)*w;
+            }
+        }
+    }
+    gain=sum/max(total,1.e-7);
+    if(ring==2 && min(min(sectors[0].a,sectors[1].a),min(sectors[2].a,sectors[3].a))>.02){
+        gain=vec3(0.);
+        for(int i=0;i<4;i++)gain+=.25*sectors[i].rgb/sectors[i].a;
+    }
+    if(ring==2){
+        float best=1.e20;
+        for(int axis=0;axis<2;axis++){
+            int other=axis==0?2:1;
+            vec4 a=sectors[0]+sectors[other],b=sectors[3]+sectors[3-other];
+            if(min(a.a,b.a)<1.)continue;
+            vec3 low=a.rgb/a.a,high=b.rgb/b.a;
+            float error=max(0.,(squareSums[0]+squareSums[other])/a.a-dot(low,low))
+                       +max(0.,(squareSums[3]+squareSums[3-other])/b.a-dot(high,high));
+            if(error<best && error<.0008 && dot(low-high,low-high)>.09){
+                gain=.5*(low+high);best=error;twoSided=true;
+            }
+        }
+    }
+    if(total>0.)gain=max(gain,vec3(1./31.));
+    return total;
+}
+#endif
 vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,ivec2 size,ivec2 nativeSize,float depth,vec2 rasterNdc) {
+#if OPTICAL_DIFFUSE
+    // Wind reprojection is continuous. A native display ray belongs to the
+    // cell containing its pixel centre, which can differ from the contour cell.
+    if(all(equal((nativeSize+2)/3,size))) {
+        ivec2 dst=ivec2(floor((rasterNdc*vec2(.5,-.5)+.5)*vec2(nativeSize)));
+        if(all(greaterThanEqual(dst,ivec2(0)))&&all(lessThan(dst,nativeSize))) {
+            ivec2 owner=((2*dst+1)*size)/(2*nativeSize);
+            vec4 packet=evidence;
+            if(any(notEqual(owner,anchor)))packet=texelFetch(PenumbraSampler,owner,0);
+            vec3 cutoutGain;
+            if(packet.r<=-2048. || (abs(packet.r)<=1. && packet.g==0.)) {
+                vec2 pos=(rasterNdc*vec2(.5,-.5)+.5)*vec2(nativeSize);
+                bool twoSided=false;
+                float support=cutoutFootprint(owner,pos,size,nativeSize,rasterNdc,depth,1,cutoutGain,twoSided);
+                if(support>0.){
+                    // Incomplete coverage at a cutout tip can leave only one lit
+                    // side of a shadow. Extend on the same receiver plane only.
+                    if(support<6.){
+                        vec3 wide;
+                        if(cutoutFootprint(owner,pos,size,nativeSize,rasterNdc,depth,2,wide,twoSided)>0.)
+                            cutoutGain=twoSided?wide:mix(wide,cutoutGain,smoothstep(3.,6.,support));
+                    }
+                    PATH(13)
+                    return cutoutGain;
+                }
+            }
+            if(packet.r < -2. && secondaryReceiverGain(owner,packet,dst,size,nativeSize,depth,rasterNdc,cutoutGain)) {
+                PATH(13)
+                return cutoutGain;
+            }
+        }
+    }
+#endif
+    // Legacy edge filtering still owns the continuous-coordinate contour.
+    if(evidence.r < -2.)return factor;
 #if OPTICAL_DIFFUSE
     if(evidence.r>=2.){
         // A footprint belongs to its own raster pixels, never to a neighboring
         // receiver. Decode finite normal half floats without a packing extension.
+        PATH(1)
         if(any(notEqual((nativeSize+2)/3,size)))return factor;
-        ivec2 dst=ivec2(gl_FragCoord.xy);dst.y=nativeSize.y-1-dst.y;
+        ivec2 dst=clamp(ivec2((rasterNdc*.5+.5)*vec2(nativeSize)),ivec2(0),nativeSize-1);dst.y=nativeSize.y-1-dst.y;
         ivec2 owner=((2*dst+1)*size)/(2*nativeSize);
         if(any(notEqual(owner,anchor)))return factor;
         ivec2 first=(2*anchor*nativeSize+size-1)/(2*size);
@@ -130,12 +308,21 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             uvec3 rows=uvec3((code.y>>3u)|((code.z&3u)<<10u),
                 (code.z>>2u)|((code.w&1u)<<11u),code.w>>1u);
             uint index=(rows[sub.y]>>uint(4*sub.x))&15u;
+            PATH(2)
             if(index>9u)return factor;
+            vec3 gain;
+            if(index==9u) {
+                // This payload is the direct gain traced at this exact display pixel.
+                // Coarse receiver planes can miss a thin cutout that the pixel ray hit.
+                gain=vec3(uvec3(rgb,rgb>>5u,rgb>>11u)&uvec3(31u,63u,31u))/vec3(31.,63.,31.);
+                PATH(3)
+                return gain;
+            }
+            // Neighbor-cell gains still require a receiver-depth match.
             float match=receiverWeight(anchor,rasterNdc,depth);
             if(match<=0.)return factor;
-            vec3 gain;
-            if(index==9u)gain=vec3(uvec3(rgb,rgb>>5u,rgb>>11u)&uvec3(31u,63u,31u))/vec3(31.,63.,31.);
-            else gain=decodeGain(texelFetch(InSampler,anchor+ivec2(index%3u,index/3u)-1,0).rgb);
+            gain=decodeGain(texelFetch(InSampler,anchor+ivec2(index%3u,index/3u)-1,0).rgb);
+            PATH(4)
             return mix(factor,gain,match);
         }
         if(evidence.r>=32768.){
@@ -145,9 +332,11 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             if((code.w&0x2000u)!=0u){
                 uvec3 rows=uvec3((code.x>>3u)|((code.y&31u)<<7u),code.z,code.w&4095u);
                 uint v=(rows[sub.y]>>uint(4*sub.x))&15u;
+                PATH(5)
                 if(v==15u)return factor;
                 ivec2 plane=anchor;
                 if(((code.y>>5u)&bit)!=0u)plane+=ivec2(secondary%3u,secondary/3u)-1;
+                PATH(6)
                 return mix(factor,vec3(float(v)/14.),receiverWeight(plane,rasterNdc,depth));
             }
             ivec2 plane=anchor;
@@ -158,6 +347,7 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             vec3 hi=decodeGain(texelFetch(InSampler,anchor+ivec2(b%3u,b/3u)-1,0).rgb);
             uvec3 rows=uvec3((code.y>>10u)|((code.z&31u)<<4u),code.z>>5u,code.w);
             float t=float((rows[sub.y]>>uint(3*sub.x))&7u)/7.;
+            PATH(7)
             return mix(factor,mix(lo,hi,t),match);
         }
         if(evidence.r>=8192.){
@@ -167,6 +357,7 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             uvec3 rows=uvec3((code.y>>6u)|((code.z&15u)<<8u),(code.z>>4u)|((code.w&3u)<<10u),code.w>>2u);
             float weight=(float((rows[sub.y]>>uint(4*sub.x))&15u)-7.)/7.;
             vec3 exact=max(vec3(0.),decodeGain(texelFetch(InSampler,anchor,0).rgb)+axis*weight);
+            PATH(8)
             return mix(factor,exact,receiverWeight(anchor,rasterNdc,depth));
         }
         if(evidence.r>=512.){
@@ -174,7 +365,9 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             uvec3 rows=uvec3(code.x|((code.y&63u)<<12u),(code.y>>6u)|((code.z&1023u)<<8u),
                 (code.z>>10u)|(code.w<<4u));
             float gain=float((rows[sub.y]>>uint(6*sub.x))&63u)/63.;
-            return mix(factor,vec3(gain),receiverWeight(anchor,rasterNdc,depth));
+            // This compact payload stores one independently traced gain per display pixel.
+            PATH(9)
+            return vec3(gain);
         }
         code-=uvec4(0x4000u,0x400u,0x400u,0x400u);
         uint bit=1u<<uint(3*sub.y+sub.x);
@@ -183,6 +376,7 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
             uint rgb=(code.x&bit)!=0u?(code.z<<4u)|(code.x>>9u):(code.w<<4u)|(code.y>>9u);
             exact=vec3(uvec3(rgb,rgb>>6u,rgb>>12u)&63u)/63.;
         }
+        PATH(10)
         return mix(factor,exact,receiverWeight(anchor,rasterNdc,depth));
     }
 #endif
@@ -204,11 +398,12 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
         float r=length(evidence.ba);vec2 axis=evidence.ba/r;
         float dist=r-3.0+dot(samplePosition-vec2(anchor),axis);
         float covered=lineCoverage(dist,abs(axis)*vec2(size)/vec2(nativeSize));
-        float radius=2.*fract(-evidence.g);
+        float radius=1.5*fract(-evidence.g);
         vec2 footprint=abs(axis)*vec2(size)/vec2(nativeSize);
         float pixelRadius=.5*(footprint.x+footprint.y);
         if(radius>pixelRadius)covered=mix(covered,sunDiskCoverage(dist,radius),smoothstep(pixelRadius,2.*pixelRadius,radius));
         vec3 a=decodeGain(texelFetch(InSampler,dark,0).rgb),b=decodeGain(texelFetch(InSampler,lit,0).rgb);
+        PATH(11)
         return mix(factor,mix(a,b,covered),support);
     }
     float encodedLength=length(evidence.ba);
@@ -227,7 +422,8 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
     if(dot(vec2(dark)-boundary,axis)>=0.0) dark-=step;
     ivec2 lit=dark+step;
     if(any(lessThan(min(dark,lit),ivec2(0)))||any(greaterThanEqual(max(dark,lit),size)))return factor;
-    if(texelFetch(PenumbraSampler,dark,0).r>=0.0||texelFetch(PenumbraSampler,lit,0).r<=0.0)return factor;
+    float darkState=texelFetch(PenumbraSampler,dark,0).r;
+    if(darkState < -2. || darkState>=0. || texelFetch(PenumbraSampler,lit,0).r<=0.)return factor;
 #if OPTICAL_DIFFUSE
     float receiverSupport=min(receiverWeight(anchor,rasterNdc,depth),
         min(receiverWeight(dark,rasterNdc,depth),receiverWeight(lit,rasterNdc,depth)));
@@ -249,6 +445,7 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
 #if OPTICAL_DIFFUSE
     weight*=receiverSupport;
 #endif
+    PATH(12)
     return mix(factor,mix(darkGain,litGain,coverage),weight);
 }
 #endif
@@ -299,6 +496,21 @@ vec3 lightRasterReceiver(vec3 raster, vec3 gain, vec3 specular, vec3 indirect, v
     vec3 shelteredAir=FogAirMedium.rgb*((1.-t)*(.93*shelter));
     return mix(linear_to_srgb(max(observed + t * delta-shelteredAir, vec3(0))), FogColor.rgb, edge);
 }
+#if RECEIVER_TRACE
+vec4 traceOutput(vec3 gain,vec3 base,float weight){
+#if RECEIVER_TRACE == 1
+    return vec4(base,weight);
+#elif RECEIVER_TRACE == 2
+    return vec4(gain,tracePath);
+#elif RECEIVER_TRACE == 3
+    return traceTaps;
+#elif RECEIVER_TRACE == 4
+    return traceRing;
+#else
+    return traceAnchor;
+#endif
+}
+#endif
 void main() {
     // Minecraft uses reverse depth: untouched sky has zero depth.
     float centerDepth = texture(DepthSampler, texCoord).r;
@@ -309,6 +521,22 @@ void main() {
     vec3 indirect=vec3(0.0);
     bool sameSize=all(equal(maskSize,nativeSize));
     vec2 rasterNdc=texCoord*2.0-1.0;
+    vec2 visibleNdc=rasterNdc; float visibleDepth=centerDepth;
+#if OPTICAL_DIFFUSE
+    // RT sees the rest mesh. Undo the visible fragment's interpolated vertex
+    // displacement before choosing taps AND comparing receiver planes.
+    vec2 geometry=texelFetch(ReceiverMotionSampler,ivec2(gl_FragCoord.xy),0).rg;
+    bool cutout=geometry.y<0.;
+    vec2 shift=receiverOffset(geometry);
+    if(any(notEqual(shift,vec2(0.)))) {
+        vec4 clip=vec4(rasterNdc,centerDepth,1.);
+        float invW=(ViewFromClip*clip).w;
+        clip-=(ClipFromWorldVector*vec4(shift.x,0.,shift.y,0.))*invW;
+        rasterNdc=clip.xy/clip.w;
+        centerDepth=clip.z/clip.w;
+        maskUv=clamp(rasterNdc*vec2(.5,-.5)+.5, .5/vec2(nativeSize),1.-.5/vec2(nativeSize));
+    }
+#endif
 #if SUN_PENUMBRA
     // A planar fit is already stored on both sides of the edge. Point-select
     // on the correct receiver instead of mixing parameters across edges.
@@ -320,7 +548,8 @@ void main() {
 #if OPTICAL_DIFFUSE
         ivec2 point=ivec2(maskUv*vec2(maskSize));
         float match=receiverWeight(point,rasterNdc,centerDepth);
-        indirect=texelFetch(IndirectSampler,point,0).rgb*match;
+        ivec2 inner=clamp(point,ivec2(0),maskSize-1);
+        indirect=texelFetch(IndirectSampler,inner,0).rgb*match;
 #else
         float match=1.0;
 #endif
@@ -333,16 +562,24 @@ void main() {
         return;
 #endif
         vec3 gain=mix(vec3(1.0),decodeGain(texture(InSampler,maskUv).rgb),match);
+#if RECEIVER_TRACE
+        vec3 baseGain=gain;
+        traceTaps.x=match;traceRing.x=match;traceAnchor=vec4(vec2(point),float(match>0.),match);
+#endif
 #if SUN_PENUMBRA
         gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
-        fragColor = vec4(lightRasterReceiver(nativeColor,gain,specular,indirect,rasterNdc,centerDepth),1.0);
+#if RECEIVER_TRACE
+        fragColor=traceOutput(gain,baseGain,match);
+        return;
+#endif
+        fragColor = vec4(lightRasterReceiver(nativeColor,gain,specular,indirect,visibleNdc,visibleDepth),1.0);
         return;
     }
     vec2 samplePosition = maskUv * vec2(maskSize) - vec2(0.5);
     ivec2 base = ivec2(floor(samplePosition));
     vec2 fraction = fract(samplePosition);
-    vec3 sum=vec3(0.0); float weights=0.0;
+    vec3 sum=vec3(0.0); float weights=0.0,indirectWeights=0.0;
 #if OPTICAL_DIFFUSE && SUN_PENUMBRA
     float bestContourWeight=0.;ivec2 receiverAnchor=sunAnchor;
     bool hasOwner=false;
@@ -366,13 +603,30 @@ void main() {
         // All planes come from the RT receiver. Raster depth at the tap can
         // belong to a different surface (e.g. a cutout or a thin silhouette).
         float weight=bilinear*receiverWeight(p,rasterNdc,centerDepth);
+#if RECEIVER_TRACE
+        traceTaps[2*y+x]=weight;
+#endif
         if(weight<=0.0) continue;
 #if SUN_PENUMBRA
         if(all(equal(p,sunAnchor)))hasOwner=true;
         if(weight>bestContourWeight){bestContourWeight=weight;receiverAnchor=p;}
 #endif
-        indirect+=texelFetch(IndirectSampler,p,0).rgb*weight;
+        float indirectWeight=weight;
+        indirect+=texelFetch(IndirectSampler,p,0).rgb*indirectWeight;indirectWeights+=indirectWeight;
         vec3 factor=decodeGain(texelFetch(InSampler,p,0).rgb);
+#if SHADOW_RECONSTRUCTION
+        low=min(low,factor);high=max(high,factor);
+        vec4 edge=texelFetch(ReconstructionSampler,p,0);
+        if(edge.a>0.0) {
+            float distance=dot(edge.xy,samplePosition-vec2(p))+edge.z;
+            if(stableWeight==0. || (dot(line.xy,edge.xy)>.98&&abs(line.z-distance)<.5)) {
+                stableDistance+=distance*bilinear;stableWeight+=bilinear;
+            }
+            if(abs(distance)<lineDistance) {
+                lineDistance=abs(distance);line=vec3(edge.xy,distance);
+            }
+        }
+#endif
 #if SUN_PENUMBRA
         // A cell containing distinct display samples is not a bilinear tap for
         // adjacent cells. Exclude its gain only; indirect light, specular and
@@ -428,10 +682,16 @@ void main() {
     if(hasOwner&&foreignWeight>0.&&weights-foreignWeight>1.e-5)
         factor=vec3(1.0-support)+(sum-foreignGain)*(support/(weights-foreignWeight));
 #endif
-    indirect*=normalization;
+    // Normalize with the edge-aware luminance weights rather than receiver
+    // support. The denominator is accumulated separately to avoid frame-rate
+    // or sub-pixel camera motion changing caustic brightness.
+    indirect*=support/max(indirectWeights,1e-6);
     // A thin silhouette can hide every coarse tap while leaving parts of
     // the surface visible. Recover direct light from the surrounding ring,
     // using the same plane test; never borrow the foreground or widen flux.
+#if RECEIVER_TRACE
+    traceRing.x=support;
+#endif
     if(weights<.4){
         vec3 outer=vec3(0.0);float outerWeight=0.0;
         for(int y=-1;y<=2;++y)for(int x=-1;x<=2;++x){
@@ -448,18 +708,87 @@ void main() {
         float recovered=(1.0-support)*smoothstep(0.0,.18,outerWeight);
         factor+=(outer/max(outerWeight,1e-6)-vec3(1.0))*recovered;
         float missing=1.-support-recovered;
-        if(missing>.001)factor+=missing*(cornerGain(base,maskSize,rasterNdc,centerDepth)-1.);
+        if(cutout && missing>.001){
+            // A visible cutout, moving or static, can fall between grid centres. Low
+            // spatial weight is not evidence that the receiver is fully lit.
+            vec3 local=sum+outer;
+            float valid=weights+outerWeight;
+            // Follow the projected vertical through a slit instead of expanding a
+            // square across the occluder. Side taps allow the slit to open up.
+            // The plane test still runs at the original, unshifted receiver.
+            int axis=receiverAxis(geometry);
+            bool vertical=axis==1 || axis==3 || axis==4 || axis==5;
+            vec4 up=ClipFromWorldVector[1];
+            vec2 along=(up.xy-rasterNdc*up.w)*vec2(maskSize)*vec2(1.,-1.);
+            float scale=max(abs(along.x),abs(along.y));
+            along=scale>1.e-5 ? along/scale : vec2(0.,1.);
+            vec2 across=vec2(-along.y,along.x);
+            vec3 expected=receiverNormal(axis);
+            float invW=(ViewFromClip*vec4(rasterNdc,centerDepth,1.)).w;
+            for(int ring=2;ring<=4 && valid<.01;++ring){
+                for(int side=0;side<4;++side)for(int k=-ring;k<=ring;++k){
+                    ivec2 off=side==0?ivec2(k,-ring):side==1?ivec2(ring+1,k):side==2?ivec2(1-k,ring+1):ivec2(-ring,1-k);
+                    ivec2 p=base+off;
+                    if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,maskSize)))continue;
+                    float w=receiverWeight(p,rasterNdc,centerDepth)/(1.+dot(vec2(off)-fraction,vec2(off)-fraction));
+                    if(w<=0.)continue;
+                    valid+=w;local+=decodeGain(texelFetch(InSampler,p,0).rgb)*w;
+                }
+                if(vertical && ring==2)break;
+            }
+            if(vertical && valid<.01){
+                const float ranges[5]=float[5](4.,6.,9.,12.,16.);
+                for(int r=0;r<5 && valid<.01;r++){
+                    float reach=ranges[r];
+                    // Never carry an estimate along more than half a block.
+                    if(reach>scale*invW*.25)break;
+                    for(int signum=-1;signum<=1;signum+=2)for(int side=-1;side<=1;side++){
+                        vec2 offset=float(signum)*reach*along+float(side)*across*max(1.,reach*.125);
+                        ivec2 p=ivec2(floor(samplePosition+offset+.5));
+                        if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,maskSize)))continue;
+                        float w=receiverWeight(p,rasterNdc,centerDepth);
+                        if(w<=0.)continue;
+                        // A different sheet can intersect the same point. Transform
+                        // its homogeneous plane back to a world normal before use.
+                        vec3 coeff=texelFetch(ReceiverPlaneSampler,p,0).xyz;
+                        vec3 n=(vec4(coeff.xy,-1.,coeff.z)*ClipFromWorldVector).xyz;
+                        if(abs(dot(n,expected))<.999*length(n))continue;
+                        w/=1.+abs(float(side));
+                        valid+=w;local+=decodeGain(texelFetch(InSampler,p,0).rgb)*w;
+                    }
+                }
+            }
+            if(valid>1.e-5){factor+=missing*(local/valid-vec3(1.));missing=0.;}
+#if SUN_PENUMBRA
+            else if(axis==4 || axis==5)factor+=missing*(cutoutAttenuation(base,maskSize,rasterNdc,centerDepth)-1.);
+#endif
+        }
+#if RECEIVER_TRACE
+        traceRing=vec4(support,outerWeight,recovered,missing);
+#endif
+        if(missing>.001 && !cutout)factor+=missing*(cornerGain(base,maskSize,rasterNdc,centerDepth)-1.);
     }
 #else
     vec3 factor = weights > 1.0e-6 ? sum/weights : nearest;
 #endif
 #if SHADOW_RECONSTRUCTION
+#if OPTICAL_DIFFUSE
+    if(lineDistance<1e10 && weights>1e-6 && stableWeight>1e-5) {
+        line.z=stableDistance/stableWeight;
+        vec2 width=abs(line.xy)*vec2(maskSize)/vec2(nativeSize);
+        factor=mix(low,high,lineCoverage(line.z,width));
+    }
+#else
     if(lineDistance<1e10 && weights>1e-6 && bestDifference<.03) {
         if(stableWeight>1e-5)line.z=stableDistance/stableWeight;
         vec2 width=abs(line.xy)*vec2(maskSize)/vec2(nativeSize);
         float coverage=lineCoverage(line.z,width);
         factor=mix(low,high,coverage);
     }
+#endif
+#endif
+#if RECEIVER_TRACE
+    vec3 baseGain=factor;
 #endif
 #if SUN_PENUMBRA
     // At a silhouette the nearest coarse ray can belong to the back wall.
@@ -468,8 +797,11 @@ void main() {
 #if OPTICAL_DIFFUSE
     if(!hasOwner&&sunEvidence.r<32768.&&bestContourWeight>0.){
         vec4 candidate=texelFetch(PenumbraSampler,receiverAnchor,0);
-        if(candidate.g<=-8.){sunAnchor=receiverAnchor;sunEvidence=candidate;}
+        if(candidate.r>=-2.&&candidate.g<=-8.){sunAnchor=receiverAnchor;sunEvidence=candidate;}
     }
+#endif
+#if RECEIVER_TRACE
+    traceAnchor=vec4(vec2(sunAnchor),hasOwner?1.:0.,bestContourWeight);
 #endif
     factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
@@ -483,5 +815,9 @@ void main() {
     fragColor=vec4(displaySpecularDiagnostic(specular),1.0);
     return;
 #endif
-    fragColor = vec4(lightRasterReceiver(nativeColor,factor,specular,indirect,rasterNdc,centerDepth),1.0);
+#if RECEIVER_TRACE
+    fragColor=traceOutput(factor,baseGain,weights);
+    return;
+#endif
+    fragColor = vec4(lightRasterReceiver(nativeColor,factor,specular,indirect,visibleNdc,visibleDepth),1.0);
 }

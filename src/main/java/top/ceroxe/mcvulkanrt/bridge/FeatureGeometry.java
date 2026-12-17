@@ -39,6 +39,8 @@ public final class FeatureGeometry {
     private static int x, y, z;
     private static long bytes;
     private static int shadowParts;
+    private static final boolean AUDIT_REUSE=Boolean.getBoolean("mcvulkanrt.cacheAudit");
+    private static int auditRangeSamples;
     private static volatile int lastWorldShadowParts;
     private static final List<Part> parts = new ArrayList<>();
     private static final long BUDGET = Math.clamp(Long.getLong("mcvulkanrt.featureMiB", 32L), 8, 256) * 1048576;
@@ -149,8 +151,15 @@ public final class FeatureGeometry {
         long started = top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
             var draw = mesh.drawState();
-            add(worldCapture.capture(owner, stream, material, mesh.vertexBuffer(), draw.format(), draw.primitiveTopology(),
-                    first, end - first, relativeCameraX(), relativeCameraY(), relativeCameraZ(), x, y, z, SHADOW_CASTER));
+            var part=worldCapture.capture(owner, stream, material, mesh.vertexBuffer(), draw.format(), draw.primitiveTopology(),
+                    first, end - first, relativeCameraX(), relativeCameraY(), relativeCameraZ(), x, y, z, SHADOW_CASTER);
+            if(AUDIT_REUSE && auditRangeSamples<24 && top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.windowActive()){
+                auditRangeSamples++;
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.info("FEATURE_CAPTURE_RANGE: capture={}, stream={}, owner={}, wholeBatch={}, texture={}, vertices={}",
+                        System.identityHashCode(part.identity()),stream.getClass().getName(),owner.getClass().getName(),
+                        first==0&&end==draw.vertexCount(),material.texture(),end-first);
+            }
+            add(part);
         } finally {
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.fallbackDecode", started);
         }

@@ -15,8 +15,7 @@ abstract class HiddenTestWindowMixin {
     private void keepAutomaticTestHidden(long window) {
         if (!Boolean.getBoolean("mcvulkanrt.manualAcceptanceOnly")
                 && (Boolean.getBoolean("mcvulkanrt.visibleMotionDemo")
-                || Boolean.getBoolean("mcvulkanrt.visibleAcceptance")
-                || "realtime".equalsIgnoreCase(System.getProperty("mcvulkanrt.trailerMode")))) {
+                || Boolean.getBoolean("mcvulkanrt.visibleAcceptance"))) {
             GLFW.glfwShowWindow(window);
             return;
         }

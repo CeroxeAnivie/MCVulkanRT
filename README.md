@@ -1,50 +1,54 @@
+<img src="src/main/resources/assets/mcvulkanrt/icon.png" alt="" align="right" width="104">
+
 # MCVulkanRT
 
-MCVulkanRT 是面向 Minecraft 26.2 的 Fabric 客户端模组。它通过 RTRendererAPI RTXPT 桥接层，为 Minecraft 的地形、实体和光源增加硬件光追照明，并在水、玻璃、冰等介质上计算透射与吸收。
+> Minecraft 26.2 的 Fabric 客户端渲染集成。保留 OpenGL 绘制，通过 D3D12 / DXR 计算光照，在游戏内合成阴影、反射与介质透射。
 
-## 安装和启动
+![Java 25](https://img.shields.io/badge/Java-25-23688b?style=flat-square) ![Fabric](https://img.shields.io/badge/Fabric-26.2-555?style=flat-square) ![Windows x64](https://img.shields.io/badge/Windows-x64-23688b?style=flat-square) ![NVIDIA RTX](https://img.shields.io/badge/NVIDIA-RTX-528000?style=flat-square)
 
-运行需要 Windows x64、Java 25 和支持 D3D12 光追的 NVIDIA 显卡。Minecraft 26.2 的最低依赖组合是 Fabric Loader 0.18.4 和 Fabric API 0.152.1+26.2。已安装适配 26.2 的更高版本无需降级；如果新版 Fabric API 要求更高的 Loader，请按它的要求安装。Minecraft 使用 OpenGL 绘制，光追由 D3D12 桥接层执行。
+[构建](#从源码构建) · [验证](#验证改动) · [渲染设置](docs/render-settings.md) · [材质扩展](docs/optical-resource-pack-profiles.md) · [RTRendererAPI](https://github.com/CeroxeAnivie/RTRendererAPI)
 
-1. 关闭游戏，把 MCVulkanRT JAR 放入实例的 `mods` 目录，并移除旧版本。
-2. 以 OpenGL 启动 Minecraft 26.2。
-3. 进入世界。左上角 HUD 显示接管状态；出现“接管成功”后，RT 场景已开始呈现。
+## 一帧如何交付
 
-RTRendererAPI 8.0.0 和 RTXPT 模块已嵌入模组，不要另装旧版 API 实现。双显卡设备应在 Windows 图形设置中将启动游戏的 Java 设为高性能，让 OpenGL 与 D3D12 使用同一块显卡。
+MCVulkanRT 使用 [RTRendererAPI](https://github.com/CeroxeAnivie/RTRendererAPI) 的独立光照接口，不用路径追踪窗口替换 Minecraft。游戏与光追后端必须运行在同一块 NVIDIA RTX 显卡上。
 
-当前版本在 Fabric 元数据中声明与 Indium、Iris 不兼容；光影包兼容仍属于后续验收目标。
+| 阶段 | 从这里读起 |
+| --- | --- |
+| 捕获场景 | [Mixin 接入点](src/main/resources/mcvulkanrt.mixins.json) 连接区块构建、实体绘制和资源重载。[地形桥](src/main/java/top/ceroxe/mcvulkanrt/bridge/TerrainBridge.java) 将游戏侧变化交给渲染器。 |
+| 提交光照 | [NativeLightingDriver](src/main/java/top/ceroxe/mcvulkanrt/renderer/NativeLightingDriver.java) 管理原生会话，在提交线程与消费线程间移交帧租约。 |
+| 交接与合成 | [LightingFrameCopy](src/main/java/top/ceroxe/mcvulkanrt/bridge/LightingFrameCopy.java) 等待共享资源就绪，在 GPU 上复制光照平面，再发出完成信号。[显示着色器](src/main/resources/assets/mcvulkanrt/shaders/core) 负责游戏内合成。 |
+| 帧生成 | [交付桥](tools/FrameDeliveryProbe.cpp) 接入 Streamline。帧生成不可用时保留 Minecraft 的 OpenGL 呈现。 |
 
-## 帧生成
+## 从源码构建
 
-Windows x64 客户端默认请求 DLSS 2× 帧生成。交付桥和 Streamline 已随模组 JAR 内置，与 RTXPT 一起校验并解包到实例的 `mcvulkanrt/` 缓存，无需另装 DLL。运行库初始化失败或硬件不支持时，客户端继续用原版呈现，并在 HUD 显示原因。调试时可用 `-Dmcvulkanrt.frameDeliveryProbe=<DLL>` 和 `-Dmcvulkanrt.frameGenerationSdk=<目录>` 分别覆盖路径，或用 `-Dmcvulkanrt.frameGeneration=false` 关闭帧生成。
+在 Windows x64 上准备 JDK 25、Python 3.11+、Visual Studio C++ x64 构建工具和 Windows SDK。使用仓库内的 Gradle Wrapper。
 
-HUD 默认显示渲染 FPS、实际呈现 FPS 和帧生成状态。按 **H** 显隐，按键可在 Minecraft 的按键设置中重绑定。进入世界后输入 `/mcvulkanrt` 查看[可即时调整的渲染设置](docs/render-settings.md)。
+1. 确保 `top.ceroxe.rt` 下的 `renderer-api` 和 `renderer-rtxpt` **8.0.0** 可解析。Gradle 优先读取 Maven Local，再查 Maven Central。双仓联调时先按 [API 构建说明](https://github.com/CeroxeAnivie/RTRendererAPI#local-build) 在本机发布两个模块。后端必须支持 `Rtr-Player-Shader-Layout: 1`。
+2. 将 `STREAMLINE_SDK_ROOT` 指向 Streamline **2.14.16** SDK 根目录，目录下应有 `include/sl_version.h` 和 `license.txt`。旧变量 `MCVULKANRT_STREAMLINE_SDK_ROOT` 已停用。单次构建可传 `-PframeGenerationSdkRoot=<目录>`。桥接脚本使用 `--sdk-root`，会检查头文件版本是否匹配后端附带的 DLL。
+3. 在仓库根目录运行：
 
-## 构建
-
-在 Windows 上安装 PowerShell 7、Visual Studio C++ x64 构建工具和 Windows SDK，并确保 Gradle 能解析 RTRendererAPI 的 `renderer-api` 与 `renderer-rtxpt` 8.0.0 模块。将 `MCVULKANRT_STREAMLINE_SDK_ROOT` 设为 Streamline 2.14.16 的 SDK 根目录（含 `include/` 和 `license.txt`），也可传 `-PframeGenerationSdkRoot=<目录>`。构建时用该 SDK 的头文件编译交付桥，运行库沿用 RTXPT 制品内的签名 DLL。运行：
-
-```powershell
+```console
 .\gradlew.bat --no-daemon build
 ```
 
-发布 `build/libs/mcvulkanrt-fabric-26.2-v1.0.9.jar` 即可。构建需要带 `Rtr-Player-Shader-Layout: 1` 标记的 renderer-rtxpt；玩家不需要安装 SDK、DXC 或测试启动器。`build` 会递归检查成品及其内嵌归档，防止把开发用可执行文件、脚本或原生着色器源文件带进玩家包。运行单元测试：
+交付物是 `build/libs/mcvulkanrt-fabric-26.2-v1.0.10.jar`，不分发 `-sources.jar`。玩家包内嵌两个渲染模块、预编译着色器、帧生成桥和 Streamline 运行库。玩家不需要开发 SDK、DXC 或额外的渲染器 JAR。
 
-```powershell
-.\gradlew.bat test
-```
+## 验证改动
 
-GPU 验收和性能采样使用独立准备与启动流程，见[验收套件说明](docs/acceptance-suites.md)。不要直接用普通 Gradle Test worker 初始化 RTXPT 原生主机。
+| 目标 | 命令或入口 |
+| --- | --- |
+| Java 单测 | `.\gradlew.bat --no-daemon test`，不含原生 GPU 场景。 |
+| 检查最终 JAR | `.\gradlew.bat --no-daemon verifyPlayerArchive`，核对模组图标、嵌套模块及 Fabric 登记，递归排除开发文件。`build` 已包含此检查。 |
+| 本机联调 | `.\gradlew.bat --no-daemon runClient`，默认使用 OpenGL 和基础帧。传 `-PframeGeneration=true` 请求帧生成。进入世界后用 **H** 查看接管状态。 |
+| GPU 场景与采样 | 按[验收套件](docs/acceptance-suites.md)准备并启动独立客户端。需要读取进程信息时安装 `psutil`；不要在普通 Gradle Test worker 中初始化原生宿主。 |
 
-## 文档
+**成品复核**：将玩家 JAR 放入独立的 Minecraft 26.2 Fabric 实例的 `mods` 目录，移除旧版模组。最低组合为 Loader 0.18.4 和 Fabric API 0.152.1+26.2；新版 Fabric API 可能要求更高版本的 Loader。不要同时加载 Indium 或 Iris。以 OpenGL 进入世界，确认 HUD 显示「接管成功」。与开发启动不同，玩家包默认请求 DLSS 2× 帧生成，实际状态以 HUD 为准。
 
-- [游戏内渲染设置](docs/render-settings.md)：在游戏里调整光追效果、阴影采样和帧生成。
-- [透光材质资源包](docs/optical-resource-pack-profiles.md)：为方块指定折射率和吸收系数。
-- [开发调试开关](docs/developer-debugging.md)：逐项关闭默认效果，定位兼容和渲染问题。
-- [验收套件](docs/acceptance-suites.md)：准备游戏实例、运行 GPU 验收和采集性能数据。
-- [宣传片场景工具](docs/trailer-studio.md)：生成隔离的演示地图、录制镜头并合成视频。
-- [单 JAR 渲染功能验收](docs/renderer-parity.md)：区块与实体渲染、RT 关闭与接管时的优化，以及 Iris 光影包兼容目标。
+## 开发参考
+
+- [渲染设置与摄影](docs/render-settings.md) · [透光材质资源包](docs/optical-resource-pack-profiles.md) · [逐项关闭效果与阶段计时](docs/developer-debugging.md)
+- [单 JAR 渲染验收范围](docs/renderer-parity.md)
 
 ## 许可
 
-自有 Minecraft/Fabric 客户端按 [MCVulkanRT Minecraft Client License 1.0](LICENSE) 提供，许可正文也随发布 JAR 附带。允许正常玩游戏和非竞品用途的个人本地修改，不允许用本项目材料开发竞品或擅自分发。整合包可引用官方发布渠道。RTRendererAPI、RTXPT、原生组件和第三方文件仍按各自的授权处理。
+自有 Minecraft/Fabric 客户端适用 [MCVulkanRT Minecraft Client License 1.0](LICENSE)，允许正常游戏和非竞品用途的个人本地修改。整合包可引用官方发布渠道，不得擅自分发。RTRendererAPI、RTXPT、原生组件和第三方文件分别遵循各自的许可。

@@ -47,7 +47,7 @@ public final class TerrainTranslucentSortingGameTest {
             creator.setAllowCommands(true);
         }).create()) {
             try {
-                context.runOnClient(client -> client.options.renderDistance().set(5));
+                context.runOnClient(client -> client.options.renderDistance().set(Integer.getInteger("mcvulkanrt.benchmarkRenderDistance", 12)));
                 world.getServer().runCommand("gamemode spectator @a");
                 move(context, world, 2.5, 0);
                 command(context, "terrainTranslucentSorting on");

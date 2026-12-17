@@ -1,0 +1,27 @@
+// RG16F from the winning raster fragment. The wind field is rank one, so a
+// single half carries its amplitude. The second half is a signed exact integer:
+// negative for cutouts, 3 bits of rest-plane identity + 8 bits of incident support.
+// Zero is reserved for clear pixels and passes without an authored receiver.
+const vec2 WIND_AXIS=vec2(.024,.011);
+vec2 receiverOffset(vec2 packet){return packet.x*WIND_AXIS;}
+int receiverAxis(vec2 packet){return int(abs(packet.y))>>8;}
+float receiverSupport(vec2 packet){return float(int(abs(packet.y))&255)/255.;}
+vec3 receiverNormal(int axis){
+    if(axis==1)return vec3(1,0,0);
+    if(axis==2)return vec3(0,1,0);
+    if(axis==3)return vec3(0,0,1);
+    if(axis==4 || axis==5)return vec3(1,0,axis==4?1.:-1.)*.7071067812;
+    return vec3(0);
+}
+int receiverOrientation(vec3 n){
+    vec3 a=abs(n);float largest=max(max(a.x,a.y),a.z);
+    if(largest==0.)return 6;
+    float eps=.003*largest;
+    if(a.y<eps){
+        if(a.z<eps)return 1;
+        if(a.x<eps)return 3;
+        if(abs(a.x-a.z)<eps)return n.x*n.z>0.?4:5;
+    }
+    if(max(a.x,a.z)<eps)return 2;
+    return 6;
+}

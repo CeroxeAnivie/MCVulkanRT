@@ -1,4 +1,4 @@
-"""Read capture manifests written by either PowerShell or Python."""
+"""Read UTF-8 capture manifests and their associated artifacts."""
 
 import json
 
