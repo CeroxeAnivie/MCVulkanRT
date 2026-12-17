@@ -90,8 +90,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     @Override public boolean startupReady() { return driver != null && driver.warmupReady(); }
 
     @Override public void prepare(TerrainFrame terrain,CameraFrame camera){
-        // Offscreen/minimized surfaces may skip swapping the previous frame.
-        commitDisplay();
+        // The previous native submission is joined at the actual swap boundary by
+        // TerrainBridge.allowDisplay(). Don't block the next frame's early preparation;
+        // its scene/UI work can overlap the tail of that submission.
         if(RenderControl.disabled())return;
         if(Boolean.getBoolean("mcvulkanrt.disableEarlyRtSubmit"))return;
         if(!readyForFrame(terrain,camera,0)||pending!=null)return;
