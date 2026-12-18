@@ -10,19 +10,46 @@
     "stddevMs": 23.911433283256144
   },
   "best": {
-    "run": "new-world-latency-20261218-004500",
-    "score": 0.5389488704372029,
-    "frames": 1504,
+    "run": "new-world-p50-retest-20261218-083700",
+    "score": 0.4044208123776377,
+    "frames": 1824,
     "metrics": {
-      "p50Ms": 17.98735,
-      "p95Ms": 41.607435,
-      "p99Ms": 72.499451,
-      "maxMs": 139.6216,
-      "varianceMs2": 185.29689298158286,
-      "stddevMs": 13.612380136536846
+      "p50Ms": 15.3269,
+      "p95Ms": 33.265795,
+      "p99Ms": 44.571928,
+      "maxMs": 130.038,
+      "varianceMs2": 95.28365004263344,
+      "stddevMs": 9.761334439646735
     }
   },
   "considered": [
+    {
+      "run": "new-world-latency-20261218-004500",
+      "score": 0.5389488704372029,
+      "frames": 1504,
+      "metrics": {
+        "p50Ms": 17.98735,
+        "p95Ms": 41.607435,
+        "p99Ms": 72.499451,
+        "maxMs": 139.6216,
+        "varianceMs2": 185.29689298158286,
+        "stddevMs": 13.612380136536846
+      },
+      "retainedFromPreviousPointer": true
+    },
+    {
+      "run": "new-world-p50-retest-20261218-083700",
+      "score": 0.4044208123776377,
+      "frames": 1824,
+      "metrics": {
+        "p50Ms": 15.3269,
+        "p95Ms": 33.265795,
+        "p99Ms": 44.571928,
+        "maxMs": 130.038,
+        "varianceMs2": 95.28365004263344,
+        "stddevMs": 9.761334439646735
+      }
+    },
     {
       "run": "new-world-latency-20261218-004500",
       "score": 0.5389488704372029,
