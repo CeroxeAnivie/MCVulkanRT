@@ -207,26 +207,16 @@ def main():
     vtune = vtune_executable(a.vtune_executable) if descriptor else a.vtune_executable
     if descriptor:
         capture(a, vtune, descriptor, path, window_begin)
-    baseline = a.baseline
-    if baseline is None:
-        pointer = REPO / 'tools' / 'performance-baseline.json'
-        if not pointer.is_file():
-            raise RuntimeError(f'No baseline supplied and no automatic baseline pointer exists: {pointer}')
-        baseline = Path('build/acceptance') / read_json(pointer)['best']['run']
     command = python_command('Report-PerformanceCapture.py', suite, '--jfr-exe', jfr, '--vtune', vtune,
                              '--vtune-report-timeout-seconds', str(a.vtune_report_timeout_seconds), '--require-complete')
-    command.extend(('--baseline', (REPO / baseline).resolve()))
+    if a.baseline:
+        command.extend(('--baseline', (REPO / a.baseline).resolve()))
     if descriptor:
         command.append('--require-frame-latency-reduction')
     if descriptor or a.require_steady_deep:
         command.append('--require-steady-deep')
     print(f'PERF_ANALYSIS: exporting steady JFR and VTune data to {path}', flush=True)
-    report_code = subprocess.run(command).returncode
-    if descriptor:
-        promote = subprocess.run(python_command('promote_performance_baseline.py', '--candidate', suite))
-        if promote.returncode:
-            raise RuntimeError(f'Automatic baseline promotion failed for {suite}.')
-    if report_code:
+    if subprocess.run(command).returncode:
         raise RuntimeError(f'Performance evidence is incomplete or invalid; inspect {path}.')
 
 
