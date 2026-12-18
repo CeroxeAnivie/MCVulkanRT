@@ -53,7 +53,8 @@ loom.runs.configureEach {
                   'disableDirectionalSpecular', 'disableSunPenumbra', 'disableOpticalDiffuse', 'disableDielectricRadiance',
                   'disableDielectricRefinement', 'disableLiquidMedia', 'disableLiquidBatching',
                   'disableLiquidSurface', 'disableShadowMotion', 'disableShadowReconstruction',
-                  'disableEarlyRtSubmit', 'disableStagedBufferReuse', 'featureGeometryDisabled', 'vanillaWater']) {
+                  'disableEarlyRtSubmit', 'disableStagedBufferReuse', 'featureGeometryDisabled', 'vanillaWater',
+                  'debugWaterPhotonPath', 'debugReceiverTrace', 'capturePhotonOnly']) {
         def selected = launchToggle(flag)
         if (selected != null) vmArg "-Dmcvulkanrt.${flag}=${selected}"
     }
@@ -79,9 +80,16 @@ loom.runs.configureEach {
         for (pathName in ['frameDeliveryProbe', 'frameGenerationSdk']) {
             if (project.hasProperty(pathName)) vmArg '-Dmcvulkanrt.' + pathName + '=' + project.file(project.property(pathName)).absolutePath
         }
+        for (propertyName in ['photonRegion','dielectricProbe']) {
+            if (project.hasProperty(propertyName)) vmArg '-Dmcvulkanrt.' + propertyName + '=' + project.property(propertyName)
+        }
     }
     if (project.hasProperty('lowLatencyGc')) vmArg '-XX:+UseZGC'
     if (name == 'clientGameTest') {
+        if (launchToggle('waterBankFixture') == true) vmArg '-Dmcvulkanrt.waterBankFixture=true'
+        if (launchToggle('waterBankMotion') == true) vmArg '-Dmcvulkanrt.waterBankMotion=true'
+        if (launchToggle('waterBankWalk') == true) vmArg '-Dmcvulkanrt.waterBankWalk=true'
+        if (project.hasProperty('captureFpsLimit')) vmArg "-Dmcvulkanrt.captureFpsLimit=${project.property('captureFpsLimit')}"
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
         for (flag in ['combinedStress', 'combinedStressSavedWorld', 'acceptanceSuite',

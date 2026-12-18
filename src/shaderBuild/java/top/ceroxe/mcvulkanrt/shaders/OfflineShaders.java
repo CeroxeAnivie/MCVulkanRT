@@ -96,6 +96,11 @@ public final class OfflineShaders {
         shader("dielectric_composite", "fsh");
         for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("GLASS_AIR"));
         for(String stage:List.of("vsh","fsh"))shader("dielectric_composite",stage,Map.of(),Set.of("TRANSMITTED_FILL"));
+        for(String stage:List.of("vsh","fsh")){
+            shader("dielectric_composite",stage,Map.of(),Set.of("WATER_PATH_TRACE"));
+            shader("dielectric_composite",stage,Map.of(),Set.of("WATER_PATH_TRACE","GLASS_AIR"));
+            shader("dielectric_composite",stage,Map.of(),Set.of("WATER_PATH_TRACE","TRANSMITTED_FILL"));
+        }
         shader("frame_generation_motion", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
@@ -103,6 +108,8 @@ public final class OfflineShaders {
             shader("liquid_boundary", "fsh", batch, Set.of());
             shader("liquid_boundary", "vsh", batch, Set.of("SURFACE_PASS"));
             shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS"));
+            shader("liquid_boundary", "vsh", batch, Set.of("SURFACE_PASS","WATER_PATH_TRACE"));
+            shader("liquid_surface", "fsh", batch, Set.of("SURFACE_PASS","WATER_PATH_TRACE"));
         }
         shader("optical_receiver", "fsh");
         for (var stage : List.of("vsh", "fsh")) {

@@ -35,6 +35,9 @@ public final class WorldStageSweep {
     }
     private final float yaw, yawStep;
     private static final boolean HOLD_CAMERA=Boolean.getBoolean("mcvulkanrt.captureHoldCamera");
+    private static final boolean BANK_MOTION=Boolean.getBoolean("mcvulkanrt.waterBankMotion");
+    private static final boolean BANK_WALK=Boolean.getBoolean("mcvulkanrt.waterBankWalk");
+    private boolean walkingBack;
     private WorldStageSweep(Vec3 eye,float yaw,int frames,Path output,float yawStep,double forward){
         this(eye,yaw,frames,output,yawStep,forward,false);
     }
@@ -42,6 +45,10 @@ public final class WorldStageSweep {
         this.eye=eye; this.frames=frames;this.output=output;this.yaw=yaw;this.yawStep=yawStep;
         this.opticalMotion=opticalMotion;
         double radians=Math.toRadians(yaw);
+        if(BANK_MOTION){
+            if(frames<5 || frames%4!=1)throw new IllegalArgumentException("Water bank sweep requires 4n+1 frames");
+            forward=.60/(frames/4);
+        }
         if(!Double.isFinite(forward))throw new IllegalArgumentException("Invalid captureForwardStep");
         if(GLASS_TURN && frames!=4+3*TURN.length)throw new IllegalArgumentException("Glass turn requires 43 frames");
         lateral=HOLD_CAMERA || GLASS_TURN || yawStep!=0 ? Vec3.ZERO : forward==0 ? new Vec3(-Math.cos(radians)*.075,0,-Math.sin(radians)*.075)
@@ -60,6 +67,16 @@ public final class WorldStageSweep {
         if (CorridorCrossing.active()) return CorridorCrossing.camera();
         if(s==null || s.next>=s.frames)return null;
         int i=s.next++;
+        if(BANK_WALK){
+            var client=net.minecraft.client.Minecraft.getInstance();
+            double dx=client.player.getX()-s.eye.x;
+            if(dx<-.75)s.walkingBack=true;
+            if(dx>.45)s.walkingBack=false;
+            client.options.keyUp.setDown(!s.walkingBack);
+            client.options.keyDown.setDown(s.walkingBack);
+            WorldFrameCapture.request(s.frame(i));
+            return null;
+        }
         if(s.opticalMotion){
             WorldFrameCapture.request(s.frame(i));
             // Two stationary poses bracket the out-and-back path, with each
@@ -75,6 +92,11 @@ public final class WorldStageSweep {
             top.ceroxe.mcvulkanrt.bridge.DielectricSweepProbe.frame("glass-turn",i);
         }
         WorldFrameCapture.request(s.frame(i));
+        if(BANK_MOTION){
+            int quarter=s.frames/4;
+            int step=i<=quarter?i:i<=3*quarter?2*quarter-i:i-4*quarter;
+            return s.eye.add(s.lateral.scale(step));
+        }
         // Hidden receiver-motion fixture: identical camera poses on the way back.
         double offset=HOLD_CAMERA ? 0 : Boolean.getBoolean("mcvulkanrt.captureReceiverStrafe") ? Math.min(i,s.frames-1-i)*(.02/.075) : i;
         return s.eye.add(s.lateral.scale(offset));
@@ -209,8 +231,17 @@ public final class WorldStageSweep {
         boolean third=equipment!=null && equipment.startsWith("back:");
         boolean first=output.getFileName().toString().equals(System.getProperty("mcvulkanrt.captureFirstPerson"));
         boolean visible=Boolean.getBoolean("mcvulkanrt.captureThirdPerson")&&!first;
-        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible?"creative":"spectator")+" @a",
+        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible||BANK_WALK?"creative":"spectator")+" @a",
                 "gamerule minecraft:advance_time false","tp @a "+pose);
+        // Only the explicit private-world fixture may replace a lamp. Capturing
+        // arbitrary water paths must not modify the scene or constrain the pose.
+        boolean waterBank=Boolean.getBoolean("mcvulkanrt.waterBankFixture");
+        if(waterBank){
+            var lamp=new net.minecraft.core.BlockPos(225,64,42);
+            ctx.waitFor(c->c.level.hasChunkAt(lamp),400);
+            CinematicAtmosphereGameTest.command(ctx,"setblock 225 64 42 minecraft:torch");
+            ctx.waitFor(c->c.level.getBlockState(lamp).is(net.minecraft.world.level.block.Blocks.TORCH),120);
+        }
         if(Boolean.getBoolean("mcvulkanrt.captureThirdPerson"))
             ctx.runOnClient(c->c.options.setCameraType(first?net.minecraft.client.CameraType.FIRST_PERSON:net.minecraft.client.CameraType.THIRD_PERSON_BACK));
         if(output.getFileName().toString().equals(System.getProperty("mcvulkanrt.captureSeaLantern"))){
@@ -277,6 +308,10 @@ public final class WorldStageSweep {
             ctx.waitFor(c->c.levelRenderer.hasRenderedAllSections()&&TerrainBridge.worldPresented(),600);
             ctx.waitTicks(6);
             MCVulkanRTClient.LOG.info("SURFACE_CHECK stage={}",output.getFileName());
+        }else if(waterBank){
+            ctx.waitFor(c->TerrainBridge.worldPresented() && top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks()==0
+                    && c.gameRenderer.mainCamera().position().distanceToSqr(c.player.getEyePosition())<.001,600);
+            ctx.waitTicks(24);
         }else ctx.waitTicks(160);
         String probeReadyFile=System.getProperty("mcvulkanrt.captureDielectricProbeReadyFile");
         if(probeReadyFile!=null && !GLASS_TURN){
@@ -302,6 +337,7 @@ public final class WorldStageSweep {
             for(int i=0;i<frames;i++)if(!Files.isRegularFile(sweep.frame(i).resolve("camera.json")))throw new AssertionError("Missing RT frame "+i);
         } finally {ctx.runOnClient(c->{
             active=null;
+            if(BANK_WALK){c.options.keyUp.setDown(false);c.options.keyDown.setDown(false);}
             if(GLASS_TURN)top.ceroxe.mcvulkanrt.bridge.DielectricSweepProbe.clear();
         });}
     }

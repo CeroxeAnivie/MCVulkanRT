@@ -13,6 +13,15 @@ in vec3 viewPosition;
 flat in int waterSurface;
 layout(location=0) out vec4 fragColor;
 layout(location=1) out float resolved;
+#ifdef WATER_PATH_TRACE
+layout(location=2) out vec4 traceNative;
+layout(location=3) out vec4 traceAdd;
+layout(location=4) out vec4 traceHit;
+layout(location=5) out vec4 traceMaterial;
+layout(location=6) out vec4 traceFill;
+layout(location=7) out vec4 traceAmbient;
+float traceMethod=0.;
+#endif
 
 #ifdef TRANSMITTED_FILL
 #moj_import <minecraft:projection.glsl>
@@ -24,7 +33,10 @@ uniform sampler2D ReceiverMaterialSampler;
 uniform sampler2D DepthSampler;
 in vec3 surfaceNormal;
 float receiverGap(vec3 point, out vec2 uv) {
-    vec4 clip=ProjMat*vec4(point,1.);
+    // CameraFrame already moved the eye by the projection's view-bob offset.
+    // Only clip.xy/w is needed: project the eye-relative vector without adding
+    // that translation again. ViewFromClip uses the same centred projection.
+    vec4 clip=ProjMat*vec4(point,0.);
     uv=.5+.5*clip.xy/clip.w;
     if(clip.w<=0.)return 1.e6;
     // Approach the unrefracted receiver as the available screen footprint runs out.
@@ -54,12 +66,10 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     float gap=receiverGap(viewPosition,probe);
     if(gap<=0.)discard;
     if(gap>1.e5)return vec3(0.);
-    vec2 front=probe;
     float lo=0.,hi=min(12.,gap/max(-ray.z,.001));
     float back=receiverGap(viewPosition+ray*hi,hit);
     for(int i=0;i<8 && back>0. && hi<12.;i++) {
         lo=hi;
-        front=hit;
         hi=min(12.,hi*2.);
         back=receiverGap(viewPosition+ray*hi,hit);
     }
@@ -69,26 +79,41 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     for(int i=0;i<10;i++) {
         float mid=.5*(lo+hi);
         float separation=receiverGap(viewPosition+ray*mid,probe);
-        if(separation>0.){lo=mid;front=probe;}
+        if(separation>0.)lo=mid;
         else {hi=mid;hit=probe;back=separation;}
     }
     float path=hi;
     vec3 terminal=viewPosition+ray*path;
-    // A silhouette can end the interval on an opaque foreground pixel. Keep
-    // the last underwater material in that case, never the foreground colour.
-    if(terminal.z-back>=viewPosition.z)hit=front;
-    vec3 field=textureLod(InSampler,hit,0.).rgb;
-    vec3 gain=field/max(1.-field,vec3(1./255.));
-    vec3 material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;
+    // Bisection also converges on depth discontinuities. Neither side of a
+    // silhouette is a receiver: reusing the last clear texel extrudes its
+    // albedo along the whole refracted ray. Allow for the final search interval
+    // and a few projected texels on sloping beds, capped at one block texel.
+    float pixelWidth=2.*abs(terminal.z*ViewFromClip[1][1])/Viewport.y;
+    float tolerance=(hi-lo)+min(4.*pixelWidth,1./16.);
+    bool receiver=terminal.z-back<viewPosition.z && -back<=tolerance;
     vec3 bed=transpose(mat3(ViewRotation))*terminal+EyeInField.xyz;
     vec3 ambient=incidentField(bed,vec3(0)).rgb;
-    vec3 fill=material*(gain+ambient);
+    // A miss still has native transport and in-water scattering, but no
+    // screen-space surface term. Don't fetch either receiver texture on a miss.
+    vec3 field=vec3(0.),material=vec3(0.),diffuse=vec3(0.);
+    if(receiver){
+        field=textureLod(InSampler,hit,0.).rgb;
+        vec3 gain=field/max(1.-field,vec3(1./255.));
+        material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;
+        vec3 fill=material*(gain+ambient);
+        diffuse=srgb_to_linear(fill/(1.+fill))*pow(UnitTransmission.rgb,vec3(path));
+    }
+#ifdef WATER_PATH_TRACE
+    traceHit=vec4(hit,path,back);
+    traceMaterial=vec4(material,textureLod(DepthSampler,hit,0.).r);
+    traceFill=vec4(field,gap);
+    traceAmbient=vec4(ambient,receiver?0.:1.);
+#endif
     float cosine=clamp(-dot(incident,geometric),0.,1.);
     float r0=(1.-UnitTransmission.w)/(1.+UnitTransmission.w);
     float transmission=(1.-r0*r0)*(1.-pow(1.-cosine,5.));
-    vec3 through=pow(UnitTransmission.rgb,vec3(path));
     vec3 scatter=ambient*vec3(.015,.09,.14)*(1.-exp(-.22*path));
-    return (srgb_to_linear(fill/(1.+fill))*through+scatter)*transmission*(1.-smoothstep(8.,12.,path));
+    return (diffuse+scatter)*transmission*(1.-smoothstep(8.,12.,path));
 }
 #endif
 
@@ -197,7 +222,12 @@ bool resolveRadiance(vec2 pixelCenter, ivec2 size, vec3 normal, float plane, out
     vec4 exactSample;bool compact;
     if (Viewport.z > 0.0 && refinementSample(uvec2(pixelCenter), uvec2(size), uvec2(viewport), exactSample,compact)) {
         ivec2 centerCell=ivec2(pixelCenter*vec2(size)/vec2(viewport));
-        if (matchRay(exactSample, compact?centerCell:ivec2(pixelCenter),compact?size:viewport, normal, plane, radiance)) return true;
+        if (matchRay(exactSample, compact?centerCell:ivec2(pixelCenter),compact?size:viewport, normal, plane, radiance)) {
+#ifdef WATER_PATH_TRACE
+            traceMethod=compact?3.:2.;
+#endif
+            return true;
+        }
         if (waterSurface != 0 && exactSample.a < 0.0) discard;
     }
     // Use the same four samples as bilinear filtering.
@@ -285,11 +315,18 @@ void main() {
     bool matched=resolveRadiance(pixelCenter, size, normal, plane, radiance);
     if(!matched && waterSurface==0)discard;
     if(!matched)radiance=vec3(0.);
+#ifdef WATER_PATH_TRACE
+    traceNative=vec4(radiance,matched?max(1.,traceMethod):0.);
+    traceAdd=vec4(0.);traceHit=traceMaterial=traceFill=traceAmbient=vec4(-1.);
+#endif
 #ifdef TRANSMITTED_FILL
     vec3 opticalNormal=dot(surfaceNormal,surfaceNormal)>0.?normalize(surfaceNormal):normal;
     vec3 additional=transmittedFill(opticalNormal,normal);
     if(!matched && !any(greaterThan(additional,vec3(0.))))discard;
     radiance+=additional;
+#ifdef WATER_PATH_TRACE
+    traceAdd=vec4(additional,1.);
+#endif
 #endif
     // Native RGB already includes the air and dielectric segments. Only the raster edge or
     // a vanilla visibility effect belongs on the resolved interface, in display space.

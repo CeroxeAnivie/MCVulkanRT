@@ -57,6 +57,12 @@ final class DielectricComposite implements AutoCloseable {
             GLASS_AIR_INTERFACE=interfacePipeline(LightReturn.GLASS_AIR), WATER_INTERFACE=interfacePipeline(LightReturn.WATER);
 
     private static RenderPipeline interfacePipeline(LightReturn mode) {
+        return interfacePipeline(mode,false);
+    }
+    private static final class Trace {
+        static final RenderPipeline[] PIPELINES=java.util.Arrays.stream(LightReturn.values()).map(m->interfacePipeline(m,true)).toArray(RenderPipeline[]::new);
+    }
+    private static RenderPipeline interfacePipeline(LightReturn mode,boolean trace) {
         boolean air=mode==LightReturn.GLASS_AIR, water=mode==LightReturn.WATER;
         var vertices = VertexFormat.builder(0).addAttribute("Position", GpuFormat.RGB32_FLOAT)
                 .addAttribute("SurfaceSlope", GpuFormat.RG32_FLOAT);
@@ -67,7 +73,7 @@ final class DielectricComposite implements AutoCloseable {
         if(air)bindings.withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("SceneSampler");
         if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler").withSampler("DepthSampler");
         var builder = RenderPipeline.builder()
-            .withLocation(id(water?"pipeline/dielectric_water_light":air?"pipeline/dielectric_glass_air":"pipeline/dielectric_solid"))
+            .withLocation(id((water?"pipeline/dielectric_water_light":air?"pipeline/dielectric_glass_air":"pipeline/dielectric_solid")+(trace?"_trace":"")))
             .withVertexShader(id("core/dielectric_composite")).withFragmentShader(id("core/dielectric_composite"))
             .withVertexBinding(0, vertices.build())
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
@@ -79,6 +85,7 @@ final class DielectricComposite implements AutoCloseable {
             .withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.R8_UNORM, ColorTargetState.WRITE_COLOR));
         if(air)builder.withShaderDefine("GLASS_AIR");
         if(water)builder.withShaderDefine("TRANSMITTED_FILL");
+        if(trace)WaterTraceTargets.configure(builder,2,6);
         return builder.build();
     }
 
@@ -227,6 +234,12 @@ final class DielectricComposite implements AutoCloseable {
                 .withColorAttachment(colorView).withColorAttachment(maskView)
                 .withDepthAttachment(target.getDepthTextureView())
                 .withRenderArea(new RenderPass.RenderArea(0, 0, colorView.getWidth(0), colorView.getHeight(0)));
+        try(var trace=WorldFrameCapture.tracesWaterPath()?new WaterTraceTargets("08-native","08-add","08-hit","08-material","08-fill","08-ambient"):null){
+        if(trace!=null){
+            attachments=trace.attach(attachments,target.width,target.height);
+            var depth=WorldAtmosphere.receiverDepth();
+            if(depth!=null)WorldFrameCapture.interfaceDepth("08-fill-depth",depth.texture());
+        }
         try (var pass = encoder.createRenderPass(attachments)) {
             pass.setUniform("DielectricFrame", frameUniform);
             pass.setUniform("Fog", RenderSystem.getShaderFog());
@@ -256,7 +269,10 @@ final class DielectricComposite implements AutoCloseable {
                     if (mesh == null) continue;
                     var pipeline=fill!=null && backing!=null && source.hasWaterSurfaceRange()?WATER_INTERFACE:
                             inAir&&local!=null&&mesh.stained?GLASS_AIR_INTERFACE:SOLID_INTERFACE;
-                    if(bound!=pipeline){pass.setPipeline(pipeline);bound=pipeline;}
+                    if(bound!=pipeline){
+                        pass.setPipeline(trace==null?pipeline:Trace.PIPELINES[(pipeline==WATER_INTERFACE?LightReturn.WATER:pipeline==GLASS_AIR_INTERFACE?LightReturn.GLASS_AIR:LightReturn.TRACED).ordinal()]);
+                        bound=pipeline;
+                    }
                     if(pipeline==WATER_INTERFACE && mesh.filter!=filter){filter=mesh.filter;pass.setUniform("FilterMaterial",filter);}
                     int slot = source.hasWaterSurfaceRange() ? section.waterSlot : i;
                     if (boundSlot != slot) {
@@ -268,6 +284,8 @@ final class DielectricComposite implements AutoCloseable {
                     pass.drawIndexed(mesh.indexCount, 1, 0, 0, 0);
                 }
             }
+        }
+        if(trace!=null)trace.capture();
         }
         return maskView;
     }

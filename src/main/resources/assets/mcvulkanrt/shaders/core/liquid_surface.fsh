@@ -18,7 +18,13 @@ in vec3 physicalPosition;
 in vec4 fluidColor;
 flat in uint fluidLight;
 in vec4 fluidOptics;
-out vec4 fragColor;
+layout(location=0) out vec4 fragColor;
+#ifdef WATER_PATH_TRACE
+layout(location=1) out vec4 pathTrace;
+layout(location=2) out vec4 pathTraceRay;
+layout(location=3) out vec4 pathTraceSurface;
+layout(location=4) out vec4 pathTraceUv;
+#endif
 
 vec3 pointAt(vec2 uv, float depth) {
     vec4 p = WorldFromClip * vec4(uv * 2.0 - 1.0, depth, 1.0);
@@ -57,6 +63,12 @@ bool continuousDepth(ivec2 pixel, ivec2 size, vec3 center, vec3 planePoint, vec3
 }
 
 void main() {
+#ifdef WATER_PATH_TRACE
+    pathTrace=vec4(-1.0);
+    pathTraceRay=vec4(0.0);
+    pathTraceSurface=vec4(0.0);
+    pathTraceUv=vec4(0.0);
+#endif
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     vec3 planePoint = physicalPosition;
     vec3 planeDx = dFdx(physicalPosition);
@@ -87,12 +99,21 @@ void main() {
     float incidentIor = Interior.w > 1.0001 ? Interior.w : 1.0;
     float transmittedIor = Interior.w > 1.0001 ? 1.0 : surfaceIor;
     vec3 transmitted = refract(incident, geometric, incidentIor / transmittedIor);
+#ifdef WATER_PATH_TRACE
+    pathTraceRay=vec4(transmitted,0.0);
+#endif
     vec2 candidate = uv;
     float centerDepth = texelFetch(DepthSampler, pixel, 0).r;
+#ifdef WATER_PATH_TRACE
+    pathTraceSurface=vec4(geometric,centerDepth);
+#endif
     if (centerDepth > 0.0) {
         vec3 scenePoint = pointAt(uv, centerDepth);
         float alongIncident = dot(scenePoint - planePoint, incident);
         float alignment = dot(transmitted, incident);
+#ifdef WATER_PATH_TRACE
+        pathTraceRay.w=alignment;
+#endif
         if (alongIncident > 0.0 && alignment > 0.05) {
             vec3 refractedPoint = planePoint + transmitted * (alongIncident / alignment);
             vec4 refractedClip = ClipFromWorld * vec4(refractedPoint, 1.0);
@@ -104,12 +125,19 @@ void main() {
     }
 
     ivec2 candidatePixel = clamp(ivec2(candidate * vec2(size)), ivec2(0), size - 1);
+#ifdef WATER_PATH_TRACE
+    pathTraceUv=vec4(uv,candidate);
+#endif
     float candidateDepth = texelFetch(DepthSampler, candidatePixel, 0).r;
     bool valid = candidateDepth > 0.0;
+    bool depthPresent=valid;
     if (valid) {
         vec3 candidatePoint = pointAt((vec2(candidatePixel) + 0.5) / vec2(size), candidateDepth);
         valid = continuousDepth(candidatePixel, size, candidatePoint, planePoint, geometric);
     }
+#ifdef WATER_PATH_TRACE
+    pathTrace=vec4(vec2(candidatePixel),candidateDepth,valid?1.0:depthPresent?-1.0:0.0);
+#endif
     // The scene copy already contains raster air. This fallback filters it through the liquid once.
     ivec2 samplePixel = valid ? candidatePixel : pixel;
     vec3 original = texelFetch(SceneSampler, samplePixel, 0).rgb;

@@ -19,6 +19,13 @@ import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 /** High observation optical diagnostics. Disabled unless explicitly requested. */
 public final class OpticalDiagnostics {
     public static final boolean ENABLED = Boolean.getBoolean("mcvulkanrt.debugGlassDiagnostics");
+    private static final boolean WATER_PHOTON_PATH = Boolean.getBoolean("mcvulkanrt.debugWaterPhotonPath");
+    private static long waterPathFrame;
+    private static Object waterBoundsOwner;
+    private static long waterBoundsRevision=Long.MIN_VALUE;
+    private static int cachedWaterMeshes,cachedWaterTriangles;
+    private static double cachedWaterMinX,cachedWaterMinY,cachedWaterMinZ,cachedWaterMaxX,cachedWaterMaxY,cachedWaterMaxZ;
+    private static String cachedWaterBounds="none";
     private static long frame;
     private static final java.util.Map<String,Previous> PREVIOUS = new java.util.HashMap<>();
     private static final java.util.Map<String,Previous> TEST_BASELINES = new java.util.HashMap<>();
@@ -72,6 +79,50 @@ public final class OpticalDiagnostics {
         }
         out.append(" totals(meshes/vertices/triangles)=").append(meshes).append('/').append(vertices).append('/').append(triangles);
         MCVulkanRTClient.LOG.info(out.toString());
+    }
+
+    /** Low-rate scene/source summary; no GPU readback and no effect on render inputs. */
+    public static void waterPhotonPath(TerrainFrame.OpticalSections optics,CameraFrame camera,
+            java.util.List<Long> cameraMedia,java.util.List<top.ceroxe.rt.renderer.api.OpticalTriangleEmitter> emitters) {
+        if(!WATER_PHOTON_PATH||camera==null)return;
+        waterPathFrame++;
+        if(WorldFrameCapture.WATER?!WorldFrameCapture.tracesWaterPath():(waterPathFrame&127)!=1)return;
+        int waterMeshes,waterTriangles,nearEmitters=0;
+        double minEmitterDistance=Double.POSITIVE_INFINITY;
+        top.ceroxe.rt.renderer.api.OpticalTriangleEmitter nearestEmitter=null;
+        if(optics!=null&&(waterBoundsOwner!=optics.owner()||waterBoundsRevision!=optics.revision())){
+            cachedWaterMeshes=cachedWaterTriangles=0;cachedWaterBounds="none";
+            cachedWaterMinX=cachedWaterMinY=cachedWaterMinZ=Double.POSITIVE_INFINITY;
+            cachedWaterMaxX=cachedWaterMaxY=cachedWaterMaxZ=Double.NEGATIVE_INFINITY;
+            var bounds=new StringBuilder();
+            for(var section:optics.resident())for(var mesh:section.media())if(mesh.profileId().equals("water")){
+                cachedWaterMeshes++;cachedWaterTriangles+=mesh.triangleCount();var p=mesh.positionView();if(!p.hasRemaining())continue;
+                float x0=Float.POSITIVE_INFINITY,y0=Float.POSITIVE_INFINITY,z0=Float.POSITIVE_INFINITY;
+                float x1=Float.NEGATIVE_INFINITY,y1=Float.NEGATIVE_INFINITY,z1=Float.NEGATIVE_INFINITY;
+                for(int i=0;i<p.limit();i+=3){float x=section.x()+p.get(i),y=section.y()+p.get(i+1),z=section.z()+p.get(i+2);
+                    x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);z0=Math.min(z0,z);z1=Math.max(z1,z);}
+                cachedWaterMinX=Math.min(cachedWaterMinX,x0);cachedWaterMaxX=Math.max(cachedWaterMaxX,x1);
+                cachedWaterMinY=Math.min(cachedWaterMinY,y0);cachedWaterMaxY=Math.max(cachedWaterMaxY,y1);
+                cachedWaterMinZ=Math.min(cachedWaterMinZ,z0);cachedWaterMaxZ=Math.max(cachedWaterMaxZ,z1);
+                if(bounds.length()<640)bounds.append('[').append(section.x()).append('/').append(section.y()).append('/').append(section.z())
+                        .append(':').append(fmt(x0)).append(':').append(fmt(x1)).append(',').append(fmt(y0)).append(':').append(fmt(y1)).append(',').append(fmt(z0)).append(':').append(fmt(z1)).append(']');
+            }
+            if(Double.isFinite(cachedWaterMinX))cachedWaterBounds=bounds+" union="+fmt((float)cachedWaterMinX)+":"+fmt((float)cachedWaterMaxX)+","+fmt((float)cachedWaterMinY)+":"+fmt((float)cachedWaterMaxY)+","+fmt((float)cachedWaterMinZ)+":"+fmt((float)cachedWaterMaxZ);
+            waterBoundsOwner=optics.owner();waterBoundsRevision=optics.revision();
+        }
+        waterMeshes=cachedWaterMeshes;waterTriangles=cachedWaterTriangles;
+        if(Double.isFinite(cachedWaterMinX)&&emitters!=null)for(var e:emitters){
+            double dx=Math.max(Math.max(cachedWaterMinX-e.x(),0),e.x()-cachedWaterMaxX),dy=Math.max(Math.max(cachedWaterMinY-e.y(),0),e.y()-cachedWaterMaxY),dz=Math.max(Math.max(cachedWaterMinZ-e.z(),0),e.z()-cachedWaterMaxZ);
+            double d=Math.sqrt(dx*dx+dy*dy+dz*dz);
+            if(d<=e.reach()){nearEmitters++;if(d<minEmitterDistance){minEmitterDistance=d;nearestEmitter=e;}}
+        }
+        MCVulkanRTClient.LOG.info("WATER_PHOTON_PATH frame={} cameraSeq={} camera=({},{},{}) cameraMedia={} opticalRevision={} waterMeshes={} waterTriangles={} emitterTriangles={} originsWithinUnionReach={} nearestOriginToUnion={} waterBounds={}",
+                waterPathFrame,camera.sequence,fmt((float)camera.x()),fmt((float)camera.y()),fmt((float)camera.z()),cameraMedia,
+                optics==null?-1:optics.revision(),waterMeshes,waterTriangles,emitters==null?0:emitters.size(),nearEmitters,
+                Double.isFinite(minEmitterDistance)?fmt((float)minEmitterDistance):"none",cachedWaterBounds);
+        if(nearestEmitter!=null)MCVulkanRTClient.LOG.info("WATER_PHOTON_SOURCE frame={} position=({},{},{}) reach={} radiance={} edges=({},{},{})/({},{},{})",
+                waterPathFrame,fmt((float)nearestEmitter.x()),fmt((float)nearestEmitter.y()),fmt((float)nearestEmitter.z()),nearestEmitter.reach(),nearestEmitter.radiance(),
+                nearestEmitter.edgeUx(),nearestEmitter.edgeUy(),nearestEmitter.edgeUz(),nearestEmitter.edgeVx(),nearestEmitter.edgeVy(),nearestEmitter.edgeVz());
     }
 
     public static void lighting(String stage, int width, int height, boolean indirect, boolean receiver,

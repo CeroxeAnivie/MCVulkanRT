@@ -14,6 +14,8 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.*;
 import com.mojang.blaze3d.shaders.UniformType;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.systems.RenderPass;
+import com.mojang.blaze3d.systems.RenderPassDescriptor;
 import com.mojang.blaze3d.textures.*;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Camera;
@@ -68,9 +70,11 @@ public final class LiquidMedia {
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("NativeSampler").withSampler("OpticalDepthSampler").build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA8_UNORM,ColorTargetState.WRITE_COLOR)).build();
     private static final RenderPipeline[] SURFACE_PIPELINES = {surface(false), surface(true)};
+    private static final class Trace {static final RenderPipeline[] PIPELINES={surface(false,true),surface(true,true)};}
     static final RenderPipeline SURFACE = SURFACE_PIPELINES[0];
-    private static RenderPipeline surface(boolean batched) {
-        String suffix = batched ? "_batch" : "";
+    private static RenderPipeline surface(boolean batched) { return surface(batched,false); }
+    private static RenderPipeline surface(boolean batched,boolean trace) {
+        String suffix = (batched ? "_batch" : "")+(trace ? "_trace" : "");
         var bindings = BindGroupLayout.builder().withUniform("LiquidSection",UniformType.UNIFORM_BUFFER)
                 .withUniform("Globals",UniformType.UNIFORM_BUFFER).withUniform("Projection",UniformType.UNIFORM_BUFFER)
                 .withSampler("DepthSampler").withSampler("LiquidVisibilitySampler").withSampler("ParticleDepthSampler")
@@ -82,6 +86,7 @@ public final class LiquidMedia {
             .withBindGroupLayout(FRAME)
             .withBindGroupLayout(bindings.build())
             .withColorTargetState(new ColorTargetState(Optional.empty(),GpuFormat.RGBA8_UNORM,ColorTargetState.WRITE_COLOR));
+        if(trace)WaterTraceTargets.configure(builder,1,4);
         if (batched) builder.withShaderDefine("BATCH_SECTIONS", BATCH_SECTIONS);
         return builder.build();
     }
@@ -413,14 +418,30 @@ public final class LiquidMedia {
             var visibilityDepthView=immersed?target.getDepthTextureView():depthView;
             WorldFrameCapture.scene("09b-before-water");
             WorldFrameCapture.texture("09c-water-input",sceneColor);
-            try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid interface",target.getColorTextureView(),Optional.empty(),surfaceDepthView,OptionalDouble.of(0))){
+            if(WorldFrameCapture.tracesWaterPath()){
+                MCVulkanRTClient.LOG.info("WATER_PATH_CAPTURE_INPUT frame={} cameraSeq={} selectedSections={} refractive={} emissive={} liquidProfile={} immersed={} sceneColor={} depth={} opticalDepth={} nativeInput={} visibilityDepth={} particleDepth={} receiverFill={} receiverMaterial={}",
+                        frame,camera==null?"null":camera.sequence,selected,selectedRefractive,selectedEmissive,profile(),interior!=null,
+                        textureInfo(sceneColor),textureInfo(depthView.texture()),textureInfo(optical),textureInfo(selectedEmissive?nativeColor:sceneColor),
+                        textureInfo(visibilityDepthView.texture()),textureInfo((capturedFeatureDepth?particleDepthView:depthView).texture()),
+                        textureInfo(WorldAtmosphere.incidentLight()),textureInfo(TerrainDiffuseReceiver.current()));
+                captureWaterInputs(visibilityDepthView);
+                try(var trace=new WaterTraceTargets("09-water-path-hit","09-water-path-ray","09-water-path-surface","09-water-path-uv")){
+                    var descriptor=RenderPassDescriptor.create(()->"MCVulkanRT water path trace")
+                            .withColorAttachment(target.getColorTextureView())
+                            .withDepthAttachment(surfaceDepthView,OptionalDouble.of(0));
+                    descriptor=trace.attach(descriptor,target.width,target.height);
+                    try(var pass=encoder.createRenderPass(descriptor.withRenderArea(new RenderPass.RenderArea(0,0,target.width,target.height)))){
+                        pass.setPipeline(Trace.PIPELINES[batchSections?1:0]);pass.setUniform("LiquidFrame",uniform);
+                        pass.setUniform("Globals",RenderSystem.getGlobalSettingsUniform());pass.setUniform("Projection",terrainProjection);
+                        bindSurfaceTextures(pass,visibilityDepthView);
+                        drawSections(pass);
+                    }
+                    trace.capture();
+                }
+            }else try(var pass=encoder.createRenderPass(()->"MCVulkanRT liquid interface",target.getColorTextureView(),Optional.empty(),surfaceDepthView,OptionalDouble.of(0))){
                 pass.setPipeline(SURFACE_PIPELINES[batchSections?1:0]);pass.setUniform("LiquidFrame",uniform);
                 pass.setUniform("Globals",RenderSystem.getGlobalSettingsUniform());pass.setUniform("Projection",terrainProjection);
-                var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
-                pass.bindTexture("DepthSampler",depthView,sampler);pass.bindTexture("SceneSampler",sceneView,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR,true));
-                pass.bindTexture("LiquidVisibilitySampler",visibilityDepthView,sampler);
-                pass.bindTexture("ParticleDepthSampler",capturedFeatureDepth?particleDepthView:depthView,sampler);
-                pass.bindTexture("NativeSampler",selectedEmissive?nativeView:sceneView,sampler);pass.bindTexture("OpticalDepthSampler",opticalView,sampler);
+                bindSurfaceTextures(pass,visibilityDepthView);
                 drawSections(pass);
             }
         }
@@ -428,6 +449,24 @@ public final class LiquidMedia {
         if(probe!=null)probe.image("08-after-liquid-surface",target.getColorTexture());
         WorldFrameCapture.scene("10-after-water");
                 compositedFrames++;prepared=false;
+    }
+    private static String textureInfo(GpuTexture texture){return texture==null?"null":System.identityHashCode(texture)+":"+texture.getWidth(0)+"x"+texture.getHeight(0)+":"+texture.getFormat();}
+    private static String textureInfo(GpuTextureView view){return view==null?"null":textureInfo(view.texture())+"/view="+System.identityHashCode(view);}
+    private static void captureWaterInputs(GpuTextureView visibilityDepth){
+        WorldFrameCapture.interfaceDepth("09-water-scene-depth",depthView.texture());
+        if(visibilityDepth!=depthView)WorldFrameCapture.interfaceDepth("09-water-visibility-depth",visibilityDepth.texture());
+        if(capturedFeatureDepth)WorldFrameCapture.interfaceDepth("09-water-particle-depth",particleDepthView.texture());
+        WorldFrameCapture.signal("09-water-optical-depth",optical);
+        if(selectedEmissive)WorldFrameCapture.texture("09-water-native-input",nativeColor);
+    }
+    private static void bindSurfaceTextures(com.mojang.blaze3d.systems.RenderPass pass,GpuTextureView visibilityDepth){
+        var sampler=RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        pass.bindTexture("DepthSampler",depthView,sampler);
+        pass.bindTexture("SceneSampler",sceneView,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR,true));
+        pass.bindTexture("LiquidVisibilitySampler",visibilityDepth,sampler);
+        pass.bindTexture("ParticleDepthSampler",capturedFeatureDepth?particleDepthView:depthView,sampler);
+        pass.bindTexture("NativeSampler",selectedEmissive?nativeView:sceneView,sampler);
+        pass.bindTexture("OpticalDepthSampler",opticalView,sampler);
     }
     private static void verifyDry(GpuTexture output,int width,int height){
         if(!(output instanceof com.mojang.blaze3d.opengl.GlTexture out)||!(sceneColor instanceof com.mojang.blaze3d.opengl.GlTexture in)||!(optical instanceof com.mojang.blaze3d.opengl.GlTexture depth))return;

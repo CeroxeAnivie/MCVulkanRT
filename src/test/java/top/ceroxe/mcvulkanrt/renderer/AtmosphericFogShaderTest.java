@@ -119,6 +119,96 @@ class AtmosphericFogShaderTest {
         }
     }
 
+    @Test void waterDoesNotExtrudeTheLastVisibleTexelAcrossADepthStep() {
+        checkWaterRay(false);
+    }
+
+    @Test void walkingCameraDoesNotMoveTheWaterRayOntoTheBankTwice() {
+        checkWaterRay(true);
+    }
+
+    private static void checkWaterRay(boolean walking) {
+        // Exercise the production ray search in isolation. Reversed depth = 1/distance;
+        // a tilted water face at z=-2 sends the centre ray towards lower screen rows.
+        String fragment=WorldShaderFixture.expand(shaderResource("dielectric_composite.fsh"))
+                .replace("#version 330", "#version 330\n#define TRANSMITTED_FILL")
+                .replace("#moj_import <mcvulkanrt:bounce_field.glsl>",shaderResource("bounce_field.glsl"))
+                .replace("#moj_import <mcvulkanrt:irradiance_field.glsl>",shaderResource("irradiance_field.glsl"))
+                .replace("void main()", "void interfaceMain()") + """
+                void main(){
+                    vec3 n=normalize(vec3(0.,.8660254,.5));
+                    fragColor=vec4(transmittedFill(n,n),1.);
+                }
+                """;
+        String vertex="""
+                #version 330
+                out vec3 viewPosition;
+                void main(){
+                    vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2);
+                    gl_Position=vec4(p*2.-1.,0.,1.);
+                    viewPosition=vec3(0.,0.,-2.);
+                }
+                """;
+        int program=link(vertex,fragment);
+        var projection=ByteBuffer.allocateDirect(128).order(ByteOrder.nativeOrder());
+        projection.putFloat(0,1).putFloat(20,1).putFloat(44,-1).putFloat(56,1);
+        var frame=ByteBuffer.allocateDirect(208).order(ByteOrder.nativeOrder());
+        frame.putFloat(64,1).putFloat(84,1).putFloat(108,1).putFloat(120,-1);
+        frame.putFloat(192,1).putFloat(196,1);
+        var filter=ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        filter.putFloat(0,1).putFloat(4,1).putFloat(8,1).putFloat(12,1.333f);
+        var bounce=ByteBuffer.allocateDirect(48+(75+32+1)*16).order(ByteOrder.nativeOrder());
+        int[] buffers={bind(program,"Projection",0,projection),bind(program,"DielectricFrame",1,frame),
+                bind(program,"FilterMaterial",2,filter),bind(program,"BounceFrame",3,bounce)};
+        int[] textures={texture(program,"InSampler",1,.5f,1),texture(program,"ReceiverMaterialSampler",2,1,1),
+                texture(program,"SceneSampler",3,0,1),texture(program,"DepthSampler",4,0,1)};
+        try {
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            if(walking){
+                // CameraFrame has folded the projection translation into the eye.
+                // Only the central column is water. Correct rays stay in that
+                // column both at entry and at the refracted receiver below it.
+                float[] depth=new float[65];
+                java.util.Arrays.fill(depth,1f);
+                glBindBuffer(GL_UNIFORM_BUFFER,buffers[0]);
+                for(float shift:new float[]{0f,-.12f,.12f}){
+                    projection.putFloat(48,shift);
+                    glBufferSubData(GL_UNIFORM_BUFFER,0,projection);
+                    for(boolean blocked:new boolean[]{false,true}){
+                        depth[32]=blocked?1f:1f/6;
+                        glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,65,1,0,GL_RED,GL_FLOAT,depth);
+                        float[] pixel=readWaterPixel();
+                        assertEquals(blocked?-1f:1f,pixel[3],"Water coverage at projection shift "+shift);
+                        if(!blocked)assertTrue(pixel[0]>.15f,"Refracted ray lost its bed at shift "+shift);
+                    }
+                }
+                return;
+            }
+            // Flat bed, bank in front of the interface, then a submerged ledge
+            // behind the interface but still well ahead of the ray endpoint.
+            for(float distance:new float[]{6,1,2.1f}){
+                float[] depth=new float[64];
+                for(int y=0;y<64;y++)depth[y]=1f/(y<28?distance:6f);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,1,64,0,GL_RED,GL_FLOAT,depth);
+                float[] pixel=readWaterPixel();
+                assertEquals(1f,pixel[3]);
+                if(distance==6)assertTrue(pixel[0]>.15f,"Valid bottom must retain transmitted diffuse light");
+                else assertEquals(0f,pixel[0],1e-6f,"False intersection at depth "+distance);
+            }
+        }finally{
+            glDeleteBuffers(buffers);glDeleteTextures(textures);glActiveTexture(GL_TEXTURE0);glDeleteProgram(program);
+        }
+    }
+
+    private static float[] readWaterPixel(){
+        glClearColor(-1,-1,-1,-1);glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        float[] pixel=new float[4];
+        glReadPixels(0,0,1,1,GL_RGBA,GL_FLOAT,pixel);
+        assertEquals(GL_NO_ERROR,glGetError());
+        return pixel;
+    }
+
     private static double decode(float c) {
         return c<=.04045 ? c/12.92 : Math.pow((c+.055)/1.055,2.4);
     }
@@ -161,18 +251,7 @@ class AtmosphericFogShaderTest {
                     sphericalVertexDistance = vertexDistance = distances.x; cylindricalVertexDistance = distances.y;
                 }
                 """;
-        int program = glCreateProgram();
-        for (var stage : new int[]{GL_VERTEX_SHADER, GL_FRAGMENT_SHADER}) {
-            int shader = glCreateShader(stage);
-            glShaderSource(shader, stage == GL_VERTEX_SHADER ? vertex : fragment);
-            glCompileShader(shader);
-            assertEquals(GL_TRUE, glGetShaderi(shader, GL_COMPILE_STATUS), glGetShaderInfoLog(shader));
-            glAttachShader(program, shader);
-            glDeleteShader(shader);
-        }
-        glLinkProgram(program);
-        assertEquals(GL_TRUE, glGetProgrami(program, GL_LINK_STATUS), glGetProgramInfoLog(program));
-        glUseProgram(program);
+        int program = link(vertex,fragment);
         glUniform2f(glGetUniformLocation(program, "distances"), sphere, cylinder);
         glUniform1i(glGetUniformLocation(program,"water"),water?1:0);
         var fog = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder());
@@ -221,6 +300,22 @@ class AtmosphericFogShaderTest {
         glActiveTexture(GL_TEXTURE0);
         glDeleteProgram(program);
         return pixel;
+    }
+
+    private static int link(String vertex,String fragment) {
+        int program = glCreateProgram();
+        for (var stage : new int[]{GL_VERTEX_SHADER, GL_FRAGMENT_SHADER}) {
+            int shader = glCreateShader(stage);
+            glShaderSource(shader, stage == GL_VERTEX_SHADER ? vertex : fragment);
+            glCompileShader(shader);
+            assertEquals(GL_TRUE, glGetShaderi(shader, GL_COMPILE_STATUS), glGetShaderInfoLog(shader));
+            glAttachShader(program, shader);
+            glDeleteShader(shader);
+        }
+        glLinkProgram(program);
+        assertEquals(GL_TRUE, glGetProgrami(program, GL_LINK_STATUS), glGetProgramInfoLog(program));
+        glUseProgram(program);
+        return program;
     }
 
     private static int texture(int program, String name, int unit, float rgb, float alpha) {

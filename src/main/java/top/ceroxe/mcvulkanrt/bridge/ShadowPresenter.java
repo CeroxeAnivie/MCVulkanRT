@@ -316,6 +316,7 @@ public final class ShadowPresenter implements AutoCloseable {
         var encoder = RenderSystem.getDevice().createCommandEncoder();
         boolean useIndirect=indirectValid&&currentCamera.width==target.width&&currentCamera.height==target.height;
         WorldFrameCapture.signal("01a-direct-gain",mask);
+        if(WorldFrameCapture.tracesWaterPath() && useIndirect)WorldFrameCapture.signal("01e-indirect",indirect);
         if(penumbraValid)WorldFrameCapture.signal("01b-contour",penumbra);
         if(useIndirect)WorldFrameCapture.signal("01c-normal-distance",receiverDistance);
         if(useIndirect&&TerrainDiffuseReceiver.current()==null)

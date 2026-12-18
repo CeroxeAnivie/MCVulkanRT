@@ -100,7 +100,8 @@ final class DielectricProbe {
 
     private record Config(double u, double v, long firstSequence) {
         static Config fromEnvironment() {
-            String value = System.getenv(ENV);
+            String value = System.getProperty("mcvulkanrt.dielectricProbe");
+            if(value==null||value.isBlank())value=System.getenv(ENV);
             if (value == null || value.isBlank()) return null;
             try {
                 String[] fields = value.split(",", -1);
@@ -111,7 +112,7 @@ final class DielectricProbe {
                 if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) throw new IllegalArgumentException();
                 return new Config(u, v, firstSequence);
             } catch (IllegalArgumentException invalid) {
-                MCVulkanRTClient.LOG.warn("Ignoring {}: expected top-left u,v in [0,1) and a nonnegative first frame sequence", ENV);
+                MCVulkanRTClient.LOG.warn("Ignoring dielectric probe: expected top-left u,v in [0,1) and a nonnegative first frame sequence");
                 return null;
             }
         }
@@ -147,6 +148,7 @@ final class DielectricProbe {
     static DielectricProbe start(long sequence, long sceneRevision, CameraFrame camera, GpuTextureView signal, GpuTextureView refinement) {
         if (MOTION != null) return motion(sequence, sceneRevision, camera, signal, refinement);
         if (CONFIG == null || recorded || Long.compareUnsigned(sequence, CONFIG.firstSequence) < 0) return null;
+        if (WorldFrameCapture.WATER && !WorldFrameCapture.requested()) return null;
         recorded = true;
         return new DielectricProbe(sequence, sceneRevision, camera, signal, refinement, CONFIG, "parked");
     }

@@ -215,6 +215,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 !cameraMedia.isEmpty() || (!TerrainBridge.requiresCameraWaterMedium() && hasOpticalCandidate(terrain.optics(),camera)),
                 diffuseRequested,
                 ShadowPresenter.LIGHTING_ENCODING);
+        var triangleEmitters=lightsDisabled?List.<OpticalTriangleEmitter>of():scene.opticalTriangleEmitters(atlas);
+        OpticalDiagnostics.waterPhotonPath(terrain.optics(),camera,cameraMedia,triangleEmitters);
         // The light grid is independent; exact pixel refinement uses the real raster viewport.
         var projection=ExactProjectionState.builder(camera.width,camera.height)
             .matrixLayout(ExactProjectionState.MatrixLayout.ROW_MAJOR)
@@ -225,7 +227,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var request=RenderFrameRequest.builder(++sequence,width,height,CameraState.exactProjection(projection))
             .minimumSceneRevision(revision).environment(environment).fog(TerrainBridge.fog())
             .cameraMediumInstanceIds(cameraMedia)
-            .opticalTriangleEmitters(lightsDisabled?List.of():scene.opticalTriangleEmitters(atlas))
+            .opticalTriangleEmitters(triangleEmitters)
             .primitiveBatch(features.primitives()).clock(clock).build();
         var currentResponse=MinecraftLighting.hostResponse();
         var publication=attributes(currentResponse);
