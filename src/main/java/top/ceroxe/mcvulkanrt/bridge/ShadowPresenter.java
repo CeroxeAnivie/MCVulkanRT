@@ -380,7 +380,7 @@ public final class ShadowPresenter implements AutoCloseable {
         }
         boolean useSpecular=specularValid&&!omitSpecularForComparison;
         var input=barrier?target.getColorTextureView():nativeView;
-        if((WorldFrameCapture.requested() || OpticalDiagnostics.ENABLED) && ReceiverTrace.ENABLED){
+        if((WorldFrameCapture.requested() || OpticalDiagnostics.ENABLED) && ReceiverTrace.ENABLED && (useIndirect || !WorldFrameCapture.grassFrame())){
             if(!useIndirect)throw new IllegalStateException("Receiver trace needs the optical receiver-plane pipeline");
             WorldFrameCapture.signal("01m-receiver-displacement",TerrainDiffuseReceiver.motion().texture());
             WorldFrameCapture.signal("01e-indirect",indirect);
@@ -451,7 +451,18 @@ public final class ShadowPresenter implements AutoCloseable {
                 encoder.clearColorTexture(zero,new Vector4f(0,0,0,1));
                 drawLighting(encoder,target,comparisonView,input,useSpecular,zeroView,cameraUniform,0);
                 WorldFrameCapture.texture("02-rt-light-zero-indirect",comparison);
-                WorldFrameCapture.signal("01e-indirect",indirect);
+                if(WorldFrameCapture.grassFrame()){
+                    if(penumbraValid){
+                        penumbraValid=false;
+                        try{drawLighting(encoder,target,comparisonView,input,useSpecular,indirectView,cameraUniform,0);}
+                        finally{penumbraValid=true;}
+                        WorldFrameCapture.texture("02-rt-light-no-contour",comparison);
+                    }
+                    if(useSpecular){
+                        drawLighting(encoder,target,comparisonView,input,false,indirectView,cameraUniform,0);
+                        WorldFrameCapture.texture("02-rt-light-no-specular",comparison);
+                    }
+                }else WorldFrameCapture.signal("01e-indirect",indirect);
             }
             if(barrier)nativeColorBarrier();
         }

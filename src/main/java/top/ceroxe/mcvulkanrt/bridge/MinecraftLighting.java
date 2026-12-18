@@ -9,6 +9,7 @@ import top.ceroxe.rt.renderer.api.ResourceData;
 
 /** Borrow the resolved native response; immutable bytes are also the exact reuse key. */
 public final class MinecraftLighting {
+    public static final float DAYLIGHT_DIMMING=.55f, MOONLIGHT_DIMMING=.18f;
     private static final NativeLightmapResponse.PackedCache cache=new NativeLightmapResponse.PackedCache();
     // Version word 1 means one packed RGBA8 word per native texel. The zero header is the startup fallback.
     private static volatile ResourceData data = new ResourceData(ByteBuffer.allocate(16));
@@ -18,6 +19,32 @@ public final class MinecraftLighting {
     private static volatile String diagnosticCaptureState = "uninitialized";
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     public static float skyFactor(){return skyFactor;}
+    // HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1: even total occlusion leaves this
+    // much sky on a sky-15 vertex. The denominator cannot exceed one. Take
+    // the minimum over all local levels (including a fully blocked lamp),
+    // all channels and all brighter sky rows; don't assume a monotone LUT.
+    static float openSkyGainFloor(){
+        if(hostResponse==null)return 0;
+        var moon=TerrainBridge.moonlight();
+        float blocked=DAYLIGHT_DIMMING*TerrainBridge.environment().sunIntensity()
+                +MOONLIGHT_DIMMING*(moon==null?0:moon.weight());
+        float sky=15*Math.clamp(1-blocked,0f,1f);
+        int row=(int)sky, next=Math.min(15,row+1);
+        float minimum=1;
+        for(int local=0;local<16;local++){
+            int a=cache.texel(local,row), b=cache.texel(local,next);
+            for(int shift=0;shift<=16;shift+=8){
+                int low=(a>>>shift)&255,high=(b>>>shift)&255;
+                minimum=Math.min(minimum,(low+(sky-row)*(high-low))/255f);
+            }
+            for(int y=next;y<=15;y++){
+                int c=cache.texel(local,y);
+                minimum=Math.min(minimum,Math.min(c&255,Math.min((c>>>8)&255,(c>>>16)&255))/255f);
+            }
+        }
+        // Endpoints are rounded to one of 32 levels over [0,2].
+        return Math.max(0,minimum-1f/31f-1e-4f);
+    }
     public static String diagnosticCaptureState(){return diagnosticCaptureState;}
     private MinecraftLighting() {}
 

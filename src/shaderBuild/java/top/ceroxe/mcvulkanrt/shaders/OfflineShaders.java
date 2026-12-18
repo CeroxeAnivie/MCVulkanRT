@@ -302,6 +302,8 @@ public final class OfflineShaders {
                     float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
                     receiverMotion=vec2(receiverShift.x,float(orientation*256)+round(support*255.));
                     #ifdef ALPHA_CUTOUT
+                    if(receiverShift.z>=14.999 && (orientation==4 || orientation==5))
+                        receiverMotion.y=float(orientation*256+OPEN_SKY_CUTOUT);
                     receiverMotion.y=-receiverMotion.y;
                     #endif
                     #endif

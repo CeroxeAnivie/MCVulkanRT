@@ -24,7 +24,7 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
     private static final RenderPipeline RECEIVER = pass("optical_receiver", "optical_receiver", GpuFormat.RGBA32_FLOAT)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("ReceiverDistanceSampler")
                     .withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER).build()).build();
-    private final ByteBuffer frame = ByteBuffer.allocateDirect(192).order(ByteOrder.nativeOrder());
+    private final ByteBuffer frame = ByteBuffer.allocateDirect(208).order(ByteOrder.nativeOrder());
     private final Matrix4d transform = new Matrix4d();
     private final Matrix4d clipFromView=new Matrix4d();
     private Attachment receiver;
@@ -47,6 +47,7 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
         putMatrix(transform.invert());
         putMatrix(camera.worldToViewRotation(transform));
         putMatrix(clipFromView.mul(transform));
+        frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(0).putFloat(0).putFloat(0);
         return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
     }
 

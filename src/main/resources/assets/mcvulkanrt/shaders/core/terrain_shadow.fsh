@@ -1,6 +1,6 @@
 #version 330
 #moj_import <minecraft:fog.glsl>
-layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; };
+layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; float OpenSkyGainFloor; };
 #ifndef SHADOW_RECONSTRUCTION
 #define SHADOW_RECONSTRUCTION 0
 #endif
@@ -207,6 +207,22 @@ bool secondaryReceiverGain(ivec2 anchor, vec4 packet, ivec2 dst, ivec2 size, ive
     gain=vec3(uvec3(word,word>>7u,word>>14u)&127u)*(2./127.);
     return true;
 }
+float cutoutFloor=0.;
+// Only challenge a centre measurement on a demonstrably flat incident
+// field. Use the producer's flatness tolerance and minimum support. A
+// same-plane shadow boundary wins, even at a silhouette.
+bool flatIncidentField(ivec2 cell,ivec2 size,vec2 ndc,float depth,vec3 primary){
+    int witnesses=0;
+    for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+        if(i==0 && j==0)continue;
+        ivec2 q=cell+ivec2(i,j);
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,size)))continue;
+        if(receiverWeight(q,ndc,depth)<=0.)continue;
+        if(any(greaterThanEqual(abs(texelFetch(InSampler,q,0).rgb-primary),vec3(.025))))return false;
+        witnesses++;
+    }
+    return witnesses>=3;
+}
 // Reconstruct one shadow-pixel footprint from display samples on the visible
 // plane. A zero code is a hole in the packet, not a zero-light measurement.
 float cutoutFootprint(ivec2 owner,vec2 displayPos,ivec2 size,ivec2 nativeSize,vec2 ndc,float depth,int ring,out vec3 gain,out bool twoSided){
@@ -226,7 +242,37 @@ float cutoutFootprint(ivec2 owner,vec2 displayPos,ivec2 size,ivec2 nativeSize,ve
         uint codes=(halves.x-0x6800u)|(payload.x<<12u);
         vec3 lo=vec3(uvec3(payload.y,payload.y>>5u,payload.y>>10u)&31u)/15.5;
         vec3 hi=vec3(uvec3(payload.z,payload.z>>5u,payload.z>>10u)&31u)/15.5;
+        // The secondary packet can carry a valid mask but an impossible
+        // endpoint. Recover only that endpoint from this cell's independent
+        // primary ray, already certified on this plane. Keep its 5-bit scale
+        // so switching between measurements does not pulse on a flat blade.
+        bool badLo=any(lessThan(lo,vec3(cutoutFloor)));
+        bool badHi=any(lessThan(hi,vec3(cutoutFloor)));
+        // The central measurement also seeds coverage-only sites. Check
+        // it against the primary footprint, never a lone sliver or hole.
+        uint centre=(codes>>12u)&7u;
+        bool checkCentre=cutoutFloor>0. && centre!=0u && (codes&~(7u<<12u))!=0u;
+        if(badLo || badHi || checkCentre){
+            vec3 primary=texelFetch(InSampler,cell,0).rgb;
+            vec3 replacement=roundEven(primary*15.5)/15.5;
+            vec3 delta=mix(lo,hi,(float(centre)-1.)/6.)-primary;
+            // Allow one full 5-bit step. A chromatic change or a real
+            // gradient must not be classified as a flat brightness conflict.
+            bool conflict=all(lessThan(delta,vec3(-1./15.5))) || all(greaterThan(delta,vec3(1./15.5)));
+            bool contradicted=checkCentre && conflict && flatIncidentField(cell,size,ndc,depth,primary);
+            if(badLo || contradicted)lo=replacement;
+            if(badHi || contradicted)hi=replacement;
+        }
         ivec2 first=(2*cell*nativeSize+size-1)/(2*size);
+        // Nine identical covered samples: sum the same separable tent in
+        // two axes. Ring two still needs individual sector membership.
+        if(ring==1 && codes==0x1249249u){
+            vec2 d=vec2(first)+1.5-displayPos;
+            vec2 taps=max(vec2(0.),1.-abs(d-1.)/3.)+max(vec2(0.),1.-abs(d)/3.)+max(vec2(0.),1.-abs(d+1.)/3.);
+            float w=taps.x*taps.y;
+            sum+=w*lo;total+=w;
+            continue;
+        }
         for(int bit=0;bit<9;bit++){
             uint level=(codes>>uint(bit*3))&7u;if(level==0u)continue;
             vec2 delta=abs(vec2(first+ivec2(bit%3,bit/3))+.5-displayPos);
@@ -543,6 +589,9 @@ void main() {
     // displacement before choosing taps AND comparing receiver planes.
     vec2 geometry=texelFetch(ReceiverMotionSampler,ivec2(gl_FragCoord.xy),0).rg;
     bool cutout=geometry.y<0.;
+#if SUN_PENUMBRA
+    cutoutFloor=openSkyCutout(geometry)?OpenSkyGainFloor:0.;
+#endif
     vec2 shift=receiverOffset(geometry);
     if(any(notEqual(shift,vec2(0.)))) {
         vec4 clip=vec4(rasterNdc,centerDepth,1.);

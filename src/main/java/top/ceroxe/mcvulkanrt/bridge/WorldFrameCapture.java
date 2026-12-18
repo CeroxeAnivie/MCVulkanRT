@@ -8,6 +8,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 /** One render-thread request captures one base frame; ordinary play never reads pixels back. */
 public final class WorldFrameCapture {
     private static final boolean PHOTON_ONLY = Boolean.getBoolean("mcvulkanrt.capturePhotonOnly");
+    private static final boolean GRASS = Boolean.getBoolean("mcvulkanrt.grassStill") && Boolean.getBoolean("mcvulkanrt.debugReceiverTrace");
     private static final boolean OPTICAL_COMPARISON = System.getProperty("mcvulkanrt.opticalMotionCapture") != null;
     static final boolean WATER = PHOTON_ONLY && Boolean.getBoolean("mcvulkanrt.debugWaterPhotonPath");
     private static final boolean BANK_MOTION = Boolean.getBoolean("mcvulkanrt.waterBankMotion") || Boolean.getBoolean("mcvulkanrt.waterBankWalk");
@@ -32,6 +33,7 @@ public final class WorldFrameCapture {
     static void begin() { active = pending; pending = null; awaitingDisplay = null; }
     public static void end() { active = null; }
     static boolean tracesWaterPath(){return WATER && active!=null;}
+    static boolean grassFrame(){return GRASS && active!=null;}
     public static void display(com.mojang.blaze3d.textures.GpuTextureView color) {
         if (awaitingDisplay == null) return;
         var directory=awaitingDisplay;
@@ -86,11 +88,18 @@ public final class WorldFrameCapture {
         if (active != null && texture != null && (!PHOTON_ONLY || stage.equals("13-world-final"))) DielectricProbe.writeImage(active, stage, texture);
     }
     static boolean requested() { return active != null; }
-    static boolean opticalComparison() { return OPTICAL_COMPARISON && active != null; }
+    static boolean opticalComparison() { return (GRASS || OPTICAL_COMPARISON) && active != null; }
     static void signal(String stage, GpuTexture texture) {
         if (active==null || texture==null)return;
         if(BANK_MOTION && !stage.startsWith("08b-") && !stage.startsWith("08c-"))return;
-        if(WATER){
+        if(GRASS && REGION.length!=0){
+            if(!stage.startsWith("01")&&!stage.startsWith("02"))return;
+            var c=TerrainBridge.cameraFrame();
+            boolean top=stage.matches("01[a-g]-.*");
+            int[] r=map(REGION,c.width,c.height,texture.getWidth(0),texture.getHeight(0),top);
+            MCVulkanRTClient.LOG.info("GRASS_PLANE cameraSeq={} stage={} topFirst={} extent={}x{} readRect={}",c.sequence,stage,top,texture.getWidth(0),texture.getHeight(0),java.util.Arrays.toString(r));
+            DielectricProbe.writePlane(active,stage,texture,false,r[0],r[1],r[2],r[3]);
+        }else if(WATER){
             // RT planes start at the top; GL raster attachments start at the bottom. The packed
             // atlas is not spatial: the shader reports the decoded value for the actual lane.
             if(stage.startsWith("08c-"))return;

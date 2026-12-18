@@ -5,7 +5,11 @@
 const vec2 WIND_AXIS=vec2(.024,.011);
 vec2 receiverOffset(vec2 packet){return packet.x*WIND_AXIS;}
 int receiverAxis(vec2 packet){return int(abs(packet.y))>>8;}
-float receiverSupport(vec2 packet){return float(int(abs(packet.y))&255)/255.;}
+// Ordinary support starts at .09 (code 23). Code 1 retains full support
+// and certifies a sky-15 cutout without another attachment.
+const int OPEN_SKY_CUTOUT=1;
+bool openSkyCutout(vec2 packet){return packet.y<0. && (int(-packet.y)&255)==OPEN_SKY_CUTOUT;}
+float receiverSupport(vec2 packet){return openSkyCutout(packet)?1.:float(int(abs(packet.y))&255)/255.;}
 vec3 receiverNormal(int axis){
     if(axis==1)return vec3(1,0,0);
     if(axis==2)return vec3(0,1,0);

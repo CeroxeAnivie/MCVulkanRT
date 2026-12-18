@@ -37,6 +37,7 @@ public final class WorldStageSweep {
     private static final boolean HOLD_CAMERA=Boolean.getBoolean("mcvulkanrt.captureHoldCamera");
     private static final boolean BANK_MOTION=Boolean.getBoolean("mcvulkanrt.waterBankMotion");
     private static final boolean BANK_WALK=Boolean.getBoolean("mcvulkanrt.waterBankWalk");
+    private static final boolean GRASS_STILL=Boolean.getBoolean("mcvulkanrt.grassStill");
     private boolean walkingBack;
     private WorldStageSweep(Vec3 eye,float yaw,int frames,Path output,float yawStep,double forward){
         this(eye,yaw,frames,output,yawStep,forward,false);
@@ -231,8 +232,9 @@ public final class WorldStageSweep {
         boolean third=equipment!=null && equipment.startsWith("back:");
         boolean first=output.getFileName().toString().equals(System.getProperty("mcvulkanrt.captureFirstPerson"));
         boolean visible=Boolean.getBoolean("mcvulkanrt.captureThirdPerson")&&!first;
-        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible||BANK_WALK?"creative":"spectator")+" @a",
+        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible||BANK_WALK||GRASS_STILL?"creative":"spectator")+" @a",
                 "gamerule minecraft:advance_time false","tp @a "+pose);
+        if(GRASS_STILL)CinematicAtmosphereGameTest.command(ctx,"time set 10578");
         // Only the explicit private-world fixture may replace a lamp. Capturing
         // arbitrary water paths must not modify the scene or constrain the pose.
         boolean waterBank=Boolean.getBoolean("mcvulkanrt.waterBankFixture");
@@ -308,7 +310,7 @@ public final class WorldStageSweep {
             ctx.waitFor(c->c.levelRenderer.hasRenderedAllSections()&&TerrainBridge.worldPresented(),600);
             ctx.waitTicks(6);
             MCVulkanRTClient.LOG.info("SURFACE_CHECK stage={}",output.getFileName());
-        }else if(waterBank){
+        }else if(waterBank||GRASS_STILL){
             ctx.waitFor(c->TerrainBridge.worldPresented() && top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks()==0
                     && c.gameRenderer.mainCamera().position().distanceToSqr(c.player.getEyePosition())<.001,600);
             ctx.waitTicks(24);

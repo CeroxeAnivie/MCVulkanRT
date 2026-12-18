@@ -325,7 +325,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var sun=new NativeLightingPlan.Directional(-environment.sunDirectionX(),-environment.sunDirectionY(),-environment.sunDirectionZ(),
                 environment.sunIntensity(),1,1,1);
         var style = new NativeLightingStyle(NativeLightingStyle.AdditionMode.HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1,
-                0, 0, .55f, .18f, .8f, .9f, 1, 0, 255, 1);
+                0, 0, MinecraftLighting.DAYLIGHT_DIMMING, MinecraftLighting.MOONLIGHT_DIMMING, .8f, .9f, 1, 0, 255, 1);
         var signals=java.util.EnumSet.of(NativeLightingPlan.Signal.DIRECT_GAIN);
         if(RenderSettings.DIRECTIONAL_SPECULAR.enabled())signals.add(NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR);
         if(RenderSettings.SHADOW_RECONSTRUCTION.enabled()&&RenderSettings.SUN_PENUMBRA.enabled())

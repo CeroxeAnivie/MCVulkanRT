@@ -81,21 +81,23 @@ class ModelDiffuseReceiverGpuTest {
                 glBindTextureUnit(DisplayShaderLayout.samplerSlot("Sampler1"),tex);
                 glBindTextureUnit(DisplayShaderLayout.samplerSlot("Sampler2"),texture(1,1,bytes(4).put(3,(byte)255)));
                 glBindTextureUnit(DisplayShaderLayout.samplerSlot("SceneSampler"),texture(1,1,bytes(4)));
-                int cells=texture(16,256,bytes(16*256*4));glBindTextureUnit(DisplayShaderLayout.samplerSlot("HistorySampler"),cells);
+                int cells=texture(64,256,bytes(64*256*4));glBindTextureUnit(DisplayShaderLayout.samplerSlot("HistorySampler"),cells);
                 glVertexAttrib3f(0,0,0,-.5f);glVertexAttrib4f(1,.5f,.25f,.125f,1);glVertexAttrib3f(5,0,0,1);
                 glVertexAttribI2i(3,0,0);glVertexAttribI2i(4,0,0);
-                var field=bytes(48+16*(75+32+1));field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f).putInt(32,1);
+                var field=bytes(48+16*(75+32+1));field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f).putInt(32,1|1<<3);
                 uniform("BounceFrame",field);assertArrayEquals(new int[]{0,0,0,255},draw(),"no incident light");
                 int lamps=48+16*75;
                 var sources=new PracticalLights();sources.offer(8,8,10,15,0xffffff,false);
                 var nearby=new PracticalLights.Nearby();nearby.include(sources,0,0,0,8.5f,8.5f,8.5f);
-                for(int k=0;k<4;k++)field.putFloat(lamps+4*k,nearby.component(0,k));
+                nearby.write(field,lamps); // Match the renderer's packing of nonempty light buckets.
                 field.putInt(28,nearby.count);
                 uniform("BounceFrame",field);int[] lit=draw();assertTrue(lit[0]>50);assertEquals(lit[0]/2.,lit[1],1);assertEquals(lit[1]/2.,lit[2],1);
-                // The receiver remains six blocks from its lamp while moving
-                // forty camera-relative blocks away, beyond the old 32-block gate.
+                // Keep the distant point in clip space and its lamp in the same
+                // relative position, beyond the old 32-block gate.
+                uniform("Projection",transforms(64).putFloat(48,-40));
                 glVertexAttrib3f(0,40,0,-.5f);field.putFloat(lamps,48.5f);
                 uniform("BounceFrame",field);assertTrue(draw()[0]>50,"Distant entity lost a nearby local lamp");
+                uniform("Projection",transforms(64));
                 glVertexAttrib3f(0,0,0,-.5f);field.putFloat(lamps,8.5f);uniform("BounceFrame",field);
                 glTextureSubImage2D(tex,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,bytes(4).putInt(0,0x80ffffff).put(0,(byte)64));
                 int[] print=draw();assertEquals(lit[0]*64/255.,print[0],1);assertEquals(lit[1],print[1]);assertEquals(128,print[3]);

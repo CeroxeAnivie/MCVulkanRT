@@ -89,6 +89,9 @@ loom.runs.configureEach {
         if (launchToggle('waterBankFixture') == true) vmArg '-Dmcvulkanrt.waterBankFixture=true'
         if (launchToggle('waterBankMotion') == true) vmArg '-Dmcvulkanrt.waterBankMotion=true'
         if (launchToggle('waterBankWalk') == true) vmArg '-Dmcvulkanrt.waterBankWalk=true'
+        for (probe in ['grassStill','diagnoseGrassSurface','freezePlantWind','captureHoldCamera']) {
+            if (launchToggle(probe) == true) vmArg "-Dmcvulkanrt.${probe}=true"
+        }
         if (project.hasProperty('captureFpsLimit')) vmArg "-Dmcvulkanrt.captureFpsLimit=${project.property('captureFpsLimit')}"
         vmArg '-Xmx' + (project.findProperty('acceptanceHeap') ?: '6g')
         if (project.hasProperty('acceptanceRunDirectory')) runDir project.property('acceptanceRunDirectory').toString()
