@@ -25,6 +25,8 @@ public final class DisplayShaderLayout {
         return SAMPLERS.indexOf(switch (name) {
             case "LiquidVisibilitySampler" -> "InSampler";
             case "DielectricSampler" -> "ReconstructionSampler";
+            case "BedFaceSampler" -> "NativeSampler";
+            case "BedAtlasSampler" -> "SpecularSampler";
             case "BackdropColor" -> "NativeSampler";
             case "BackdropDepth" -> "DepthSampler";
             case "DielectricHistorySampler" -> "PenumbraSampler";

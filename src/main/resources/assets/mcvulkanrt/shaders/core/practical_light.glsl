@@ -103,7 +103,7 @@ vec3 practicalLight(vec3 start,vec3 normal,int samples){
     vec3 sum=vec3(0.);
     float expected=0.;
     for(int j=0;j<4;j++){
-        vec4 source=Luminaires[ids[j]];uint packed=floatBitsToUint(source.w);int rgb=int(packed&0xffffffu);
+        vec4 source=Luminaires[ids[j]];uint sourceBits=floatBitsToUint(source.w);int rgb=int(sourceBits&0xffffffu);
         vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
         expected+=dot(colour*colour,vec3(.2126,.7152,.0722))*weights[j]*(source.w<0.?2.4:1.);
     }
@@ -111,7 +111,7 @@ vec3 practicalLight(vec3 start,vec3 normal,int samples){
     for(int j=0;j<primary;j++){
         float weight=weights[j];if(weight<.00015)continue;
         vec4 source=Luminaires[ids[j]];vec3 delta=source.xyz-start;float d=length(delta);
-        uint packed=floatBitsToUint(source.w);bool torch=(packed&(1u<<28u))!=0u;int rgb=int(packed&0xffffffu);
+        uint sourceBits=floatBitsToUint(source.w);bool torch=(sourceBits&(1u<<28u))!=0u;int rgb=int(sourceBits&0xffffffu);
         vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
         sum+=colour*colour*practicalVisibility(start,delta,d,ivec3(floor(source.xyz)),torch)*weight*(source.w<0.?2.4:1.);
     }
@@ -122,7 +122,7 @@ vec3 practicalLight(vec3 start,vec3 normal,int samples){
         for(int j=primary;j<4;j++){
             float weight=weights[j];if(weight<.00015)continue;
             vec4 source=Luminaires[ids[j]];vec3 delta=source.xyz-start;float d=length(delta);
-            uint packed=floatBitsToUint(source.w);bool torch=(packed&(1u<<28u))!=0u;int rgb=int(packed&0xffffffu);
+            uint sourceBits=floatBitsToUint(source.w);bool torch=(sourceBits&(1u<<28u))!=0u;int rgb=int(sourceBits&0xffffffu);
             vec3 colour=vec3(rgb>>16,(rgb>>8)&255,rgb&255)/255.;
             sum+=colour*colour*practicalVisibility(start,delta,d,ivec3(floor(source.xyz)),torch)*weight*(source.w<0.?2.4:1.);
         }

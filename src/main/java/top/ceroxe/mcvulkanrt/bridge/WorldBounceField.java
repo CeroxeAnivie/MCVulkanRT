@@ -43,6 +43,7 @@ public final class WorldBounceField {
     private static final IdentityHashMap<BlockState,Integer> colors=new IdentityHashMap<>();
     private static GpuTexture texture;
     private static GpuTextureView view;
+    private static SubmergedFaces faces;
     private static ClientLevel world;
     private static int cursor;
     static { Arrays.fill(owners,ABSENT);Arrays.setAll(pools,i->new EmittingPool());Arrays.setAll(lights,i->new PracticalLights()); }
@@ -66,6 +67,7 @@ public final class WorldBounceField {
         }
     }
     static GpuTextureView view(){return view;}
+    static GpuTextureView faces(){return faces.view;}
 
     public static int mapLight(net.minecraft.client.renderer.entity.state.ItemFrameRenderState state,int packed){
         // ItemFrameRenderer submits before the opaque draw sets worldPresented. Use
@@ -83,6 +85,7 @@ public final class WorldBounceField {
             texture=device.createTexture(()->"MCVulkanRT nearby diffuse transport",GpuTexture.USAGE_TEXTURE_BINDING|GpuTexture.USAGE_COPY_DST,
                     GpuFormat.RGBA8_UNORM,16*PLANE,256*HEIGHT,1,1);
             view=device.createTextureView(texture);
+            faces=new SubmergedFaces();
         }
         int x0=(int)Math.floor(eye.x/16)-SIDE/2,y0=(int)Math.floor(eye.y/16)-1,z0=(int)Math.floor(eye.z/16)-SIDE/2;
         originX=x0*16;originY=y0*16;originZ=z0*16;
@@ -156,6 +159,7 @@ public final class WorldBounceField {
             }
         }
         brick.clear();
+        faces.begin();
         var pool=pools[slot];pool.reset();
         var sources=lights[slot];sources.clear();
         for(int iy=0;iy<16;iy++){
@@ -166,6 +170,18 @@ public final class WorldBounceField {
                 var color=colors.get(state);
                 if(color==null){color=surfaceCell(state);colors.put(state,color);}
                 rgb=color&0xffffff;light=color>>>24;
+                if(light<32 && rgb>STOP){
+                    // Interior faces are never water terminals. Keep boundary
+                    // candidates independent of neighbouring section load order.
+                    if(ix==0||ix==15||iy==0||iy==15||iz==0||iz==15||
+                            section.getBlockState(ix-1,iy,iz).is(net.minecraft.world.level.block.Blocks.WATER)||
+                            section.getBlockState(ix+1,iy,iz).is(net.minecraft.world.level.block.Blocks.WATER)||
+                            section.getBlockState(ix,iy-1,iz).is(net.minecraft.world.level.block.Blocks.WATER)||
+                            section.getBlockState(ix,iy+1,iz).is(net.minecraft.world.level.block.Blocks.WATER)||
+                            section.getBlockState(ix,iy,iz-1).is(net.minecraft.world.level.block.Blocks.WATER)||
+                            section.getBlockState(ix,iy,iz+1).is(net.minecraft.world.level.block.Blocks.WATER))
+                        faces.put(level,pos.set(x*16+ix,y*16+iy,z*16+iz),state,brick.position()/4);
+                }
                 if((light==FILTER || light==FILTER+16) && block!=null)light+=block.get(ix,iy,iz);
                 int output=state.getLightEmission();
                 if(output>=10 && !state.is(net.minecraft.world.level.block.Blocks.LAVA))
@@ -196,6 +212,7 @@ public final class WorldBounceField {
         pool.finishLayer(iy);
         }
         brick.flip();enc.writeToTexture(texture,brick,0,0,slot%PLANE*16,slot/PLANE*256,16,256);
+        faces.upload(enc,slot);
     }
     private static int surfaceCell(BlockState state) {
         // Preserve STOP for ordinary bounce and visibility rays. Only the water
@@ -247,6 +264,7 @@ public final class WorldBounceField {
     static void close(){
         if(world==null && texture==null)return;
         if(view!=null){view.close();view=null;}if(texture!=null){texture.close();texture=null;}
+        if(faces!=null){faces.close();faces=null;}
         world=null;colors.clear();Arrays.fill(owners,ABSENT);Arrays.fill(dirty,false);cursor=0;lightAnchor=ABSENT;
         nearby.clear();FramedMapLight.clear();SectionIrradiance.close();
     }

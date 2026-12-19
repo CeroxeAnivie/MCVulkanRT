@@ -31,6 +31,9 @@ layout(std140) uniform FilterMaterial { vec4 UnitTransmission; };
 uniform sampler2D InSampler;
 uniform sampler2D ReceiverMaterialSampler;
 uniform sampler2D DepthSampler;
+uniform sampler2D BedFaceSampler;
+uniform sampler2D BedAtlasSampler;
+#moj_import <mcvulkanrt:practical_light.glsl>
 in vec3 surfaceNormal;
 float receiverGap(vec3 point, out vec2 uv) {
     // CameraFrame already moved the eye by the projection's view-bob offset.
@@ -53,9 +56,35 @@ float receiverGap(vec3 point, out vec2 uv) {
     if(point.z<viewPosition.z && zView>=viewPosition.z)return 1.e6;
     return point.z-zView;
 }
-// A single depth layer cannot show the bed under an overlapping bank. Walk
-// only confirmed water cells up to the first opaque, diffuse block face.
-bool submergedReceiver(vec3 ray,out float distance,out vec3 position,out vec3 albedo){
+vec2 bedUv(ivec2 address){
+    vec4 bytes=round(texelFetch(BedFaceSampler,address,0)*255.);
+    return (bytes.xz+256.*bytes.yw)/65535.;
+}
+// The same baked face and UV transform apply on both sides of a projected bank.
+vec3 bedMaterial(ivec3 cell,vec3 point,vec3 face,vec3 mean){
+    int slot=fieldSlot(cell/16);
+    ivec2 base=ivec2(slot%25*64,slot/25*160);
+    ivec3 b=cell%16;
+    int index=b.x+16*b.z+256*b.y;
+    vec4 model=texelFetch(BedFaceSampler,base+ivec2(index%64,index/64),0);
+    int id=int(round(model.r*255.));
+    vec3 fallback=sqrt(srgb_to_linear(mean));
+    if(id==0)return fallback;
+    int axis=face.x!=0.?0:face.y!=0.?1:2;
+    int offset=4*(id*6+axis*2+int(face[axis]>0.));
+    ivec2 addr=base+ivec2(offset%64,64+offset/64);
+    int flags=int(round(texelFetch(BedFaceSampler,addr+ivec2(3,0),0).r*255.));
+    if(flags==0)return fallback;
+    vec3 local=point-vec3(cell);
+    vec2 st=clamp(vec2(local[(axis+1)%3],local[(axis+2)%3]),.0005,.9995);
+    vec2 uv=bedUv(addr);
+    uv+=st.x*(bedUv(addr+ivec2(1,0))-uv)+st.y*(bedUv(addr+ivec2(2,0))-uv);
+    vec3 color=srgb_to_linear(textureLod(BedAtlasSampler,uv,0.).rgb);
+    return sqrt(color*(flags==2?model.abg:vec3(1.)));
+}
+// Prefer the physical water path even when the same bed is visible in screen
+// depth. Otherwise the foreground silhouette switches the lighting equation.
+bool submergedReceiver(vec3 ray,out float distance,out vec3 face,out vec3 albedo){
     mat3 toWorld=transpose(mat3(ViewRotation));
     vec3 dir=toWorld*ray,origin=EyeInField.xyz+toWorld*viewPosition;
     ivec3 cell=ivec3(floor(origin+dir*.001));
@@ -74,8 +103,8 @@ bool submergedReceiver(vec3 ray,out float distance,out vec3 position,out vec3 al
         int tag=int(round(v.a*255.));
         if(tag==65)continue;
         if(tag>=32 || all(equal(v.rgb,vec3(0,0,1./255.))))return false;
-        position=vec3(cell)+.5-dir*.5;
-        albedo=v.rgb;
+        face=-axes*stepDir;
+        albedo=bedMaterial(cell,origin+dir*distance,face,v.rgb);
         return true;
     }
     return false;
@@ -97,8 +126,14 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     float gap=receiverGap(viewPosition,probe);
     if(gap<=0.)discard;
     if(gap>1.e5)return vec3(0.);
+    float path,back=0.;vec3 face,material;
+    bool submerged=submergedReceiver(ray,path,face,material);
+    bool receiver=false;
+    hit=probe;
+    if(!submerged){
+    material=vec3(0.);
     float lo=0.,hi=min(12.,gap/max(-ray.z,.001));
-    float back=receiverGap(viewPosition+ray*hi,hit);
+    back=receiverGap(viewPosition+ray*hi,hit);
     for(int i=0;i<8 && back>0. && hi<12.;i++) {
         lo=hi;
         hi=min(12.,hi*2.);
@@ -110,7 +145,8 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
         if(separation>0.)lo=mid;
         else {hi=mid;hit=probe;back=separation;}
     }
-    float path=hi;
+    if(back>0.)return vec3(0.);
+    path=hi;
     vec3 terminal=viewPosition+ray*path;
     // Bisection also converges on depth discontinuities. Neither side of a
     // silhouette is a receiver: reusing the last clear texel extrudes its
@@ -118,19 +154,17 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     // and a few projected texels on sloping beds, capped at one block texel.
     float pixelWidth=2.*abs(terminal.z*ViewFromClip[1][1])/Viewport.y;
     float tolerance=(hi-lo)+min(4.*pixelWidth,1./16.);
-    bool receiver=back<=0. && terminal.z-back<viewPosition.z && -back<=tolerance;
-    vec3 field=vec3(0.),material=vec3(0.),diffuse=vec3(0.);
-    bool submerged=false;vec3 submergedPosition=vec3(0);
-    if(!receiver){
-        float distance;vec3 albedo;
-        submerged=submergedReceiver(ray,distance,submergedPosition,albedo);
-        if(submerged){
-            path=distance;terminal=viewPosition+ray*path;material=albedo;
-        }else if(back>0.)return vec3(0.);
+    receiver=terminal.z-back<viewPosition.z && -back<=tolerance;
     }
+    vec3 field=vec3(0.),diffuse=vec3(0.);
+    vec3 terminal=viewPosition+ray*path;
     vec3 bed=transpose(mat3(ViewRotation))*terminal+EyeInField.xyz;
     vec3 ambient=incidentField(bed,vec3(0)).rgb;
-    if(submerged)ambient=incidentField(submergedPosition,-normalize(transpose(mat3(ViewRotation))*ray)).rgb;
+    if(submerged && SectionRing.w>0){
+        vec3 direct=practicalLight(bed+face*.035,face,4)*22.;
+        vec3 local=direct/(1.+2.*max(direct.r,max(direct.g,direct.b)))*(1.-smoothstep(18.,48.,length(terminal)));
+        field=local/(1.+local);
+    }
     if(receiver){
         field=textureLod(InSampler,hit,0.).rgb;
         material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;

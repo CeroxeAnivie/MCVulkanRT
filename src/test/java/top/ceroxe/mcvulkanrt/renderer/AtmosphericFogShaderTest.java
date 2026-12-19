@@ -141,6 +141,7 @@ class AtmosphericFogShaderTest {
         // a tilted water face at z=-2 sends the centre ray towards lower screen rows.
         String fragment=WorldShaderFixture.expand(shaderResource("dielectric_composite.fsh"))
                 .replace("#version 330", "#version 330\n#define TRANSMITTED_FILL")
+                .replace("#moj_import <mcvulkanrt:practical_light.glsl>",shaderResource("practical_light.glsl"))
                 .replace("#moj_import <mcvulkanrt:bounce_field.glsl>",shaderResource("bounce_field.glsl"))
                 .replace("#moj_import <mcvulkanrt:irradiance_field.glsl>",shaderResource("irradiance_field.glsl"))
                 .replace("void main()", "void interfaceMain()") + """
@@ -175,7 +176,8 @@ class AtmosphericFogShaderTest {
         int[] buffers={bind(program,"Projection",0,projection),bind(program,"DielectricFrame",1,frame),
                 bind(program,"FilterMaterial",2,filter),bind(program,"BounceFrame",3,bounce)};
         int[] textures={texture(program,"InSampler",1,.5f,1),texture(program,"ReceiverMaterialSampler",2,1,1),
-                texture(program,"SceneSampler",3,0,1),texture(program,"HistorySampler",5,0,0),texture(program,"DepthSampler",4,0,1)};
+                texture(program,"SceneSampler",3,0,1),texture(program,"HistorySampler",5,0,0),
+                texture(program,"BedFaceSampler",6,0,0),texture(program,"BedAtlasSampler",7,0,0),texture(program,"DepthSampler",4,0,1)};
         try {
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
             if(scenario==WaterCase.HIDDEN){
@@ -185,6 +187,8 @@ class AtmosphericFogShaderTest {
                 glActiveTexture(GL_TEXTURE3);
                 float[] light=new float[8*8*8*4];java.util.Arrays.fill(light,1);
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,8,64,0,GL_RGBA,GL_FLOAT,light);
+                glActiveTexture(GL_TEXTURE6);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,160,0,GL_RGBA,GL_UNSIGNED_BYTE,new int[64*160]);
                 glActiveTexture(GL_TEXTURE5);
                 // A green bed behind water; the screen-space foreground is white.
                 int[] cells=new int[4096];
@@ -192,6 +196,12 @@ class AtmosphericFogShaderTest {
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,16,256,0,GL_RGBA,GL_UNSIGNED_BYTE,cells);
                 float[] pixel=readWaterPixel();
                 assertTrue(pixel[1]>.15f && pixel[0]<.02f,"Use the submerged receiver, never the bank");
+                // Only uncover the projection of that same bed. The refracted
+                // ray has not moved; nearby foreground light must not bleed in.
+                glActiveTexture(GL_TEXTURE4);
+                java.util.Arrays.fill(depth,1f/4.5f);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,1,64,0,GL_RED,GL_FLOAT,depth);
+                assertArrayEquals(pixel,readWaterPixel(),1e-5f,"A projected bank must not outline the bed");
                 return;
             }
             if(scenario==WaterCase.INTERRUPTED){

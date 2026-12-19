@@ -71,7 +71,9 @@ final class DielectricComposite implements AutoCloseable {
                 .withUniform("Globals",UniformType.UNIFORM_BUFFER).withUniform("Projection",UniformType.UNIFORM_BUFFER)
                 .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler");
         if(air)bindings.withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("SceneSampler");
-        if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler").withSampler("DepthSampler").withSampler("HistorySampler");
+        if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER)
+                .withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler").withSampler("DepthSampler")
+                .withSampler("HistorySampler").withSampler("BedFaceSampler").withSampler("BedAtlasSampler");
         var builder = RenderPipeline.builder()
             .withLocation(id((water?"pipeline/dielectric_water_light":air?"pipeline/dielectric_glass_air":"pipeline/dielectric_solid")+(trace?"_trace":"")))
             .withVertexShader(id("core/dielectric_composite")).withFragmentShader(id("core/dielectric_composite"))
@@ -254,6 +256,8 @@ final class DielectricComposite implements AutoCloseable {
                 pass.bindTexture("InSampler",fill,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
                 pass.bindTexture("DepthSampler",WorldAtmosphere.receiverDepth(),sampler);
                 pass.bindTexture("HistorySampler",WorldBounceField.view(),sampler);
+                pass.bindTexture("BedFaceSampler",WorldBounceField.faces(),sampler);
+                pass.bindTexture("BedAtlasSampler",BlockAtlas.get(Minecraft.getInstance()).getTextureView(),sampler);
             }
             if(local!=null){
                 pass.setUniform("BounceFrame",local);
