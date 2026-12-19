@@ -7,6 +7,7 @@ import java.util.stream.IntStream;
 import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
+import net.minecraft.client.Options;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import top.ceroxe.mcvulkanrt.bridge.CameraExposure;
@@ -28,8 +29,8 @@ final class GraphicsCatalog {
         section("general", "essentials");
         add("renderDistance", o.renderDistance());
         add("simulationDistance", o.simulationDistance());
-        add("framerateLimit", o.framerateLimit());
-        add("enableVsync", o.enableVsync());
+        add("framerateLimit", o.framerateLimit(), Options.UNLIMITED_FRAMERATE_CUTOFF);
+        add("enableVsync", o.enableVsync(), false);
         section("general", "view");
         add("guiScale", o.guiScale());
         add("gamma", o.gamma());
@@ -131,7 +132,8 @@ final class GraphicsCatalog {
             };
             session.add(new GraphicsOption<>(session, page, group, s.key(), Component.translatable("mcvulkanrt.setting." + s.key()),
                      kind, s.min(), s.max(), s::savedValue, s::fallback, null, Function.identity(), Function.identity(),
-                    v -> modValue(s, v), _ -> Component.translatable("mcvulkanrt.tip." + s.key()), s, null));
+                    v -> modValue(s, v), _ -> s == STATUS_HUD ? StatusHud.keyHint(true)
+                            : Component.translatable("mcvulkanrt.tip." + s.key()), s, null));
         }
     }
 
@@ -178,11 +180,20 @@ final class GraphicsCatalog {
             choices = IntStream.rangeClosed(0, 100).mapToObj(i -> range.fromSliderValue(i / 100.0)).distinct().toList();
             kind = RowKind.SLIDER;
         } else throw new IllegalStateException("Unsupported video option: " + id);
-        var label = id.equals("graphicsPreset") ? Component.translatable("mcvulkanrt.profile.vanilla") : access.mcvulkanrt$caption();
+        var label = switch (id) {
+            case "graphicsPreset" -> Component.translatable("mcvulkanrt.profile.vanilla");
+            case "framerateLimit" -> Component.translatable("mcvulkanrt.setting.framerateLimit");
+            default -> access.mcvulkanrt$caption();
+        };
         session.add(new GraphicsOption<>(session, page, group, id, label, kind, 0, choices.size()-1,
                 option::get, explicitDefault == null ? access::mcvulkanrt$initial : () -> explicitDefault,
                 option::set, choices::get, value -> nearest(choices, value),
-                value -> value == CloudStatus.FANCY ? Component.translatable("mcvulkanrt.clouds.fancy") : access.mcvulkanrt$format().apply(value), value -> {
+                value -> {
+                    if (value == CloudStatus.FANCY) return Component.translatable("mcvulkanrt.clouds.fancy");
+                    if (id.equals("framerateLimit")) return value.equals(Options.UNLIMITED_FRAMERATE_CUTOFF)
+                            ? Component.translatable("options.framerateLimit.max") : Component.translatable("options.framerate", value);
+                    return access.mcvulkanrt$format().apply(value);
+                }, value -> {
             var tooltip = access.mcvulkanrt$tooltip().apply(value);
             return tooltip == null ? Component.translatableWithFallback("mcvulkanrt.tip." + id, "")
                     : ((VideoTooltipAccess)(Object)tooltip).mcvulkanrt$message();

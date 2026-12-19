@@ -1121,13 +1121,16 @@ public final class McvSettingsView {
                 for (int i = 0; i < n; i++) items.add(new FlexLayout.Item(segW, sh, 0));
                 var cells = FlexLayout.layout(whole, Flex.Direction.ROW, Flex.Justify.START, Flex.Align.STRETCH, 0, items);
                 int index = row.value() - row.min();
-                for (int i = 0; i < options.size(); i++) {
-                    Rect cell = cells.get(i);
+                boolean flip = mirrored(row);
+                for (int p = 0; p < options.size(); p++) {
+                    // screen position p shows option i; the shadow scale is laid out the other way round
+                    int i = flip ? options.size() - 1 - p : p;
+                    Rect cell = cells.get(p);
                     boolean active = i == index;
                     if (active) ops.add(new Band(cell, accent(0), accent(1), accent(2)));
                     else ops.add(new Fill(cell, hover && cell.contains(hoverX, hoverY)
                             ? col(".segment:hover", "bg", 0x1CFFFFFF) : col(".segment", "bg", 0x0CFFFFFF)));
-                    if (i > 0) ops.add(new Fill(new Rect(cell.x(), cell.y(), 1, cell.h()), 0x80000000));
+                    if (p > 0) ops.add(new Fill(new Rect(cell.x(), cell.y(), 1, cell.h()), 0x80000000));
                     String label = fit(options.get(i).getString(), segW - 2);
                     ops.add(new Text(cell.x() + (segW - font.width(label)) / 2, cell.y() + (sh - 8) / 2,
                             Component.literal(label), active ? onAccent() : col(".segment", "fg", TEXT2), 1));
@@ -1444,6 +1447,15 @@ public final class McvSettingsView {
         return new Rect(r.x() - amount, r.y() - amount, r.w() + amount * 2, r.h() + amount * 2);
     }
 
+    /**
+     * Rows whose options are laid out right-to-left on screen: the shadow scale reads 1/5 … 1× from
+     * left to right while its stored options stay 1× … 1/5. Clicking and the arrow keys follow what
+     * is on screen, so the right arrow raises quality (smaller denominator).
+     */
+    private static boolean mirrored(SettingRow row) {
+        return "shadowScale".equals(row.id()) && row.kind() == RowKind.SEGMENTED;
+    }
+
     private void focus(SettingRow row) {
         focusId = row.id();
         searchFocused = false;
@@ -1482,7 +1494,7 @@ public final class McvSettingsView {
             return;
         }
         if (row.kind() == RowKind.TOGGLE) row.set(delta < 0 ? row.min() : row.max());
-        else row.set(Math.clamp(row.value() + delta, row.min(), row.max()));
+        else row.set(Math.clamp(row.value() + (mirrored(row) ? -delta : delta), row.min(), row.max()));
         pendingDirty = true;
         reveal(row.id());
     }
@@ -1504,8 +1516,9 @@ public final class McvSettingsView {
     }
 
     /**
-     * Middle click on a stepper, and Enter on any enumerated row: the next value, wrapping after the
-     * last one. The arrows step without wrapping and dim when they cannot move.
+     * Middle click on a stepper, and Enter or Space on any enumerated row: one cell to the right on
+     * screen, wrapping from the last cell back to the first. The arrows step without wrapping and dim
+     * when they cannot move.
      */
     private void cycle(SettingRow row) {
         focus(row);
@@ -1514,7 +1527,12 @@ public final class McvSettingsView {
             disabled(row);
             return;
         }
-        row.set(row.value() >= row.max() ? row.min() : row.value() + 1);
+        // Enter and Space move one cell to the right on screen and wrap from the last cell to the
+        // first; a mirrored row has its options laid out the other way round, so its index steps down
+        int next = row.value() + (mirrored(row) ? -1 : 1);
+        if (next > row.max()) next = row.min();
+        else if (next < row.min()) next = row.max();
+        row.set(next);
         pendingDirty = true;
     }
 

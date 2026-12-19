@@ -66,6 +66,42 @@ final class ZoomCheck {
             mc.player.getInventory().setSelectedSlot((int)base[3]);
         });
         MCVulkanRTClient.LOG.info("ZOOM_PASS: C=3x wheel=3.3/2.97 range=1..50 rebind=K restored=C");
+        verifyHud(context, binding);
+    }
+
+    private static void verifyHud(ClientGameTestContext context, KeyMapping zoom) {
+        var h = InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_H);
+        var j = InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_J);
+        var hud = context.computeOnClient(mc -> KeyMapping.get("key.mcvulkanrt.hud"));
+        boolean visible = RenderSettings.STATUS_HUD.enabled();
+        context.runOnClient(mc -> {
+            check(Arrays.asList(mc.options.keyMappings).contains(hud) && hud.getCategory() == zoom.getCategory() && hud.matches(h), "HUD key not grouped with zoom");
+            var controls = new KeyBindsScreen(null, mc.options);
+            mc.gui.setScreen(controls);
+            controls.selectedKey = hud;
+            controls.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE,0,0));
+            check(hud.isUnbound() && !StatusHud.keyHint(false).getString().contains(" H "), "HUD hint still shows H");
+            controls.selectedKey = hud;
+            controls.keyPressed(new KeyEvent(GLFW.GLFW_KEY_J,0,0));
+            controls.onClose();
+            mc.options.save();
+            hud.setKey(h);
+            mc.options.load();
+            KeyMapping.resetMapping();
+            check(hud.matches(j) && StatusHud.keyHint(false).getString().contains("J") && StatusHud.keyHint(true).getString().contains("J"), "HUD rebind not reflected in hints");
+            KeyMapping.click(h);
+        });
+        context.waitTicks(6);
+        check(RenderSettings.STATUS_HUD.enabled() == visible, "Old H binding still toggles HUD");
+        context.takeScreenshot("hud-rebound");
+        context.runOnClient(mc -> KeyMapping.click(j));
+        context.waitTicks(3);
+        check(RenderSettings.STATUS_HUD.enabled() != visible, "Rebound HUD key did not toggle");
+        context.runOnClient(mc -> KeyMapping.click(j));
+        context.waitTicks(3);
+        check(RenderSettings.STATUS_HUD.enabled() == visible, "HUD visibility not restored");
+        context.runOnClient(mc -> { hud.setKey(h); KeyMapping.resetMapping(); mc.options.save(); });
+        MCVulkanRTClient.LOG.info("HUD_BINDING_PASS: H -> unbound -> J -> reload -> toggle -> H");
     }
 
     private static void verify(ClientGameTestContext context, double[] base, double factor) {

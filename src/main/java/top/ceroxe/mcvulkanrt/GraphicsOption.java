@@ -89,6 +89,7 @@ final class GraphicsOption<T> implements SettingRow {
     public Component defaultText() { return formatted(initial.get()); }
     public Component valueText() { return formatted(selected()); }
     public Component rangeText() {
+        if (mod == RenderSettings.SHADOW_SCALE) return formatted(decode.apply(max)).copy().append(" – ").append(formatted(decode.apply(min)));
         return formatted(decode.apply(min)).copy().append(" – ").append(formatted(decode.apply(max)));
     }
     public boolean hero() { return mod == RenderSettings.RT; }

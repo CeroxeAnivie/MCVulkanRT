@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
 
 /** A zoom gesture belongs to one key press, never to the player's persistent camera settings. */
@@ -14,13 +13,12 @@ public final class ViewZoom extends KeyMapping {
     private static final double START = 3.0;
     private double magnification = START;
 
-    private ViewZoom() {
-        super("key.mcvulkanrt.zoom", GLFW.GLFW_KEY_C,
-                Category.register(Identifier.fromNamespaceAndPath("mcvulkanrt", "camera")));
+    private ViewZoom(Category category) {
+        super("key.mcvulkanrt.zoom", GLFW.GLFW_KEY_C, category);
     }
 
-    static void register() {
-        binding = new ViewZoom();
+    static void register(Category category) {
+        binding = new ViewZoom(category);
         KeyMappingHelper.registerKeyMapping(binding);
     }
 

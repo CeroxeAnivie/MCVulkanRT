@@ -23,6 +23,20 @@ import top.ceroxe.mcvulkanrt.ui.UiTheme;
 /** Runs only in the disposable client game-test directory. Drive the same menu button the player sees. */
 final class RenderOptionsScreenGameTest {
     static void run(ClientGameTestContext context) {
+        if (Boolean.getBoolean("mcvulkanrt.checkFirstRun") || Boolean.getBoolean("mcvulkanrt.checkReturning")) {
+            context.runOnClient(client -> {
+                boolean fresh = Boolean.getBoolean("mcvulkanrt.checkFirstRun");
+                var options = client.options;
+                MCVulkanRTClient.LOG.info("DISPLAY_STARTUP fresh={} vsync={} cap={}", fresh, options.enableVsync().get(), options.framerateLimit().get());
+                check(options.enableVsync().get() == !fresh && options.framerateLimit().get() == (fresh ? 260 : 90), "Wrong startup display settings");
+                if (fresh) {
+                    options.enableVsync().set(true);
+                    options.framerateLimit().set(90);
+                    options.save();
+                }
+            });
+            return;
+        }
         var options = context.computeOnClient(client -> {
             // The game-test runner forces a five-chunk distance. Exercise the normal player value instead.
             client.options.renderDistance().set(12);
@@ -106,6 +120,7 @@ final class RenderOptionsScreenGameTest {
         context.runOnClient(client -> client.options.guiScale().set(3));
         context.waitTicks(4);
         context.takeScreenshot("graphics-wide");
+        context.runOnClient(client -> checkShadowSteps(screen));
         context.runOnClient(client -> client.options.guiScale().set(0));
         context.waitTicks(4);
         int distance = context.computeOnClient(client -> client.options.renderDistance().get());
@@ -128,6 +143,8 @@ final class RenderOptionsScreenGameTest {
             check(client.options.renderDistance().get() == distance, "Preset escaped the staged transaction");
             check(session.require("renderDistance").selected().equals(8), "Fast preset did not update staged distance");
             session.resetAll();
+            check(session.require("enableVsync").selected().equals(false) && session.require("framerateLimit").selected().equals(260),
+                    "Display reset should be uncapped without VSync");
             check(session.menuRows().stream().anyMatch(r -> r.id().equals("qualityProfile") && r.value()==2 && !r.modified()),
                     "Reset all did not restore Balanced");
             check(session.require("cloudStatus").selected() == net.minecraft.client.CloudStatus.FANCY, "Cloud reset is not high quality");
@@ -164,6 +181,7 @@ final class RenderOptionsScreenGameTest {
         context.runOnClient(client -> {
             check(screen.view().searchQuery().equals("shadowScale") && screen.view().bounds("shadowScale") != null,
                     "Search results were lost on reload");
+            checkShadowSteps(screen);
             screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE, 0, 0));
             check(screen.view().searchQuery().isEmpty() && client.gui.screen() == screen, "Escape did not clear the search");
             click(screen, "performance");
@@ -338,7 +356,29 @@ final class RenderOptionsScreenGameTest {
         MCVulkanRTClient.LOG.info("RENDER_OPTIONS_SCREEN_SMOKE_PASS: rows={}", screen.session().rows().size());
     }
 
+    private static void checkShadowSteps(RenderOptionsScreen screen) {
+        var shadow = screen.session().require("shadowScale");
+        int previous = shadow.value();
+        int[] first = screen.view().bounds("shadowScale");
+        check(first != null, "Shadow selector not visible");
+        for (int i = 0; i < 5; i++) {
+            click(screen, first[0] + i * first[2] + first[2] / 2, first[1] + first[3] / 2);
+            check(shadow.value() == 5-i, "Shadow segment not mapped left to right: " + i);
+        }
+        screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_LEFT, 0, 0));
+        check(shadow.value() == 2, "Left did not lower quality");
+        screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_RIGHT, 0, 0));
+        check(shadow.value() == 1, "Right did not raise quality");
+        screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ENTER, 0, 0));
+        check(shadow.value() == 5, "Full resolution did not wrap back to 1/5");
+        shadow.set(previous);
+        MCVulkanRTClient.LOG.info("SHADOW_ORDER_PASS page={}", screen.view().pageIndex());
+    }
+
     private static void checkImpactLabels(GraphicsSession session) {
+        var limit = session.require("framerateLimit");
+        check(limit.label().getString().equals(session.language.chinese ? "最大渲染帧率" : "Max Render FPS"), "Wrong render cap label");
+        check(!limit.valueText().getString().contains(":"), "Render FPS value repeats the old caption");
         String[] names = session.language.chinese ? new String[]{"", "小", "中", "大"} : new String[]{"", "Low", "Medium", "High"};
         int[] totals = new int[4];
         for (var row : session.menuRows()) {

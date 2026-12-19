@@ -3,7 +3,9 @@ package top.ceroxe.mcvulkanrt;
 import java.util.Locale;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import top.ceroxe.mcvulkanrt.bridge.FrameDeliveryProbe;
 
@@ -23,11 +25,20 @@ final class StatusHud {
     private static int contentWidth;
     private static boolean slow;
     private StatusHud() {}
-    static void register() {
-        var toggle=net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.registerKeyMapping(
-            new net.minecraft.client.KeyMapping("key.mcvulkanrt.hud",org.lwjgl.glfw.GLFW.GLFW_KEY_H,net.minecraft.client.KeyMapping.Category.DEBUG));
+    private static KeyMapping toggle;
+
+    static Component keyHint(boolean menu) {
+        String key = menu ? "mcvulkanrt.tip.statusHud" : "mcvulkanrt.hud.hide";
+        return toggle.isUnbound() ? Component.translatable(key + ".unbound")
+                : Component.translatable(key, toggle.getTranslatedKeyMessage());
+    }
+
+    static void register(KeyMapping.Category category) {
+        toggle=net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.registerKeyMapping(
+            new KeyMapping("key.mcvulkanrt.hud",org.lwjgl.glfw.GLFW.GLFW_KEY_H,category));
         net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggle.consumeClick()) {
+                if (client.gui.screen() != null || client.gui.overlay() != null || client.level == null) continue;
                 try {
                     RenderSettings.STATUS_HUD.save(RenderSettings.STATUS_HUD.enabled() ? 0 : 1);
                 } catch (java.io.IOException failure) {
@@ -75,7 +86,7 @@ final class StatusHud {
                     || shownDelivery != delivery) {
                 shownDelivery = delivery;
                 first = "RT: " + state.detail();
-                hint = "按 H 隐藏 HUD";
+                hint = keyHint(false).getString();
                 second = String.format(Locale.ROOT, "渲染 %d FPS", client.getFps());
                 if (FrameDeliveryProbe.requested()) {
                     if (delivery.sampled()) {

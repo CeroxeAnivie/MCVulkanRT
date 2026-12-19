@@ -3,7 +3,6 @@ package top.ceroxe.mcvulkanrt;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import top.ceroxe.mcvulkanrt.bridge.LiquidMedia;
@@ -18,13 +17,15 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger("MCVulkanRT");
     @Override
     public void onInitializeClient() {
-        RenderSettings.load(FabricLoader.getInstance().getConfigDir().resolve("mcvulkanrt-render.properties"));
+        RenderSettings.load(FirstInstall.settingsFile());
         RenderSettingsCommand.register();
-        ViewZoom.register();
+        var cameraKeys = net.minecraft.client.KeyMapping.Category.register(
+                net.minecraft.resources.Identifier.fromNamespaceAndPath("mcvulkanrt", "camera"));
+        ViewZoom.register(cameraKeys);
         top.ceroxe.mcvulkanrt.ui.UiTheme.register();
         OpticalProfileReload.register();
         TerrainBridge.install(new TerrainRenderer());
-        StatusHud.register();
+        StatusHud.register(cameraKeys);
         ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
             TerrainBridge.clientStarted();
             LOG.info("Client started: renderDistance={}, liquidMediaEnabled={}",
