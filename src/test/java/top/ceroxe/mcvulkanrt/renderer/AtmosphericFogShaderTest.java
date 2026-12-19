@@ -120,14 +120,23 @@ class AtmosphericFogShaderTest {
     }
 
     @Test void waterDoesNotExtrudeTheLastVisibleTexelAcrossADepthStep() {
-        checkWaterRay(false);
+        checkWaterRay(WaterCase.DEPTH_STEP);
+    }
+
+    @Test void waterRefractionSkipsForegroundDepthAndReachesTheVisibleBed() {
+        checkWaterRay(WaterCase.INTERRUPTED);
+    }
+
+    @Test void submergedBedBehindAnOpaqueBankKeepsItsOwnLight() {
+        checkWaterRay(WaterCase.HIDDEN);
     }
 
     @Test void walkingCameraDoesNotMoveTheWaterRayOntoTheBankTwice() {
-        checkWaterRay(true);
+        checkWaterRay(WaterCase.WALKING);
     }
 
-    private static void checkWaterRay(boolean walking) {
+    private enum WaterCase { DEPTH_STEP, INTERRUPTED, HIDDEN, WALKING }
+    private static void checkWaterRay(WaterCase scenario) {
         // Exercise the production ray search in isolation. Reversed depth = 1/distance;
         // a tilted water face at z=-2 sends the centre ray towards lower screen rows.
         String fragment=WorldShaderFixture.expand(shaderResource("dielectric_composite.fsh"))
@@ -158,13 +167,45 @@ class AtmosphericFogShaderTest {
         var filter=ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
         filter.putFloat(0,1).putFloat(4,1).putFloat(8,1).putFloat(12,1.333f);
         var bounce=ByteBuffer.allocateDirect(48+(75+32+1)*16).order(ByteOrder.nativeOrder());
+        if(scenario==WaterCase.HIDDEN){
+            frame.putFloat(128,1).putFloat(148,1).putFloat(168,1);
+            bounce.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,10.5f).putInt(32,1);
+            bounce.putFloat(bounce.capacity()-4,1);
+        }
         int[] buffers={bind(program,"Projection",0,projection),bind(program,"DielectricFrame",1,frame),
                 bind(program,"FilterMaterial",2,filter),bind(program,"BounceFrame",3,bounce)};
         int[] textures={texture(program,"InSampler",1,.5f,1),texture(program,"ReceiverMaterialSampler",2,1,1),
-                texture(program,"SceneSampler",3,0,1),texture(program,"DepthSampler",4,0,1)};
+                texture(program,"SceneSampler",3,0,1),texture(program,"HistorySampler",5,0,0),texture(program,"DepthSampler",4,0,1)};
         try {
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
-            if(walking){
+            if(scenario==WaterCase.HIDDEN){
+                float[] depth=new float[64];java.util.Arrays.fill(depth,1f/6f);
+                java.util.Arrays.fill(depth,0,28,1f);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,1,64,0,GL_RED,GL_FLOAT,depth);
+                glActiveTexture(GL_TEXTURE3);
+                float[] light=new float[8*8*8*4];java.util.Arrays.fill(light,1);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,8,64,0,GL_RGBA,GL_FLOAT,light);
+                glActiveTexture(GL_TEXTURE5);
+                // A green bed behind water; the screen-space foreground is white.
+                int[] cells=new int[4096];
+                for(int i=0;i<cells.length;i++)cells[i]=(i/16%16<=5)?0x0000ff00:0x41010000;
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,16,256,0,GL_RGBA,GL_UNSIGNED_BYTE,cells);
+                float[] pixel=readWaterPixel();
+                assertTrue(pixel[1]>.15f && pixel[0]<.02f,"Use the submerged receiver, never the bank");
+                return;
+            }
+            if(scenario==WaterCase.INTERRUPTED){
+                // Foreground silhouettes cross the projected refracted ray
+                // before its submerged bed becomes visible again.
+                float[] depth=new float[64];java.util.Arrays.fill(depth,1f/6f);
+                java.util.Arrays.fill(depth,25,28,1f);
+                glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,1,64,0,GL_RED,GL_FLOAT,depth);
+                float[] pixel=readWaterPixel();
+                assertEquals(1f,pixel[3]);
+                assertTrue(pixel[0]>.15f,"Foreground silhouette must not hide the visible submerged bed");
+                return;
+            }
+            if(scenario==WaterCase.WALKING){
                 // CameraFrame has folded the projection translation into the eye.
                 // Only the central column is water. Correct rays stay in that
                 // column both at entry and at the refracted receiver below it.

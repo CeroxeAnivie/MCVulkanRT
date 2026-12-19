@@ -47,7 +47,38 @@ float receiverGap(vec3 point, out vec2 uv) {
     uv=origin+offset*(1.-smoothstep(.5,1.,max(fraction.x,fraction.y)));
     float z=textureLod(DepthSampler,uv,0.).r;
     vec4 receiver=ViewFromClip*vec4(uv*2.-1.,z,1.);
-    return point.z-receiver.z/receiver.w;
+    float zView=receiver.z/receiver.w;
+    // The entry test still sees foreground occlusion. Only subsequent probes
+    // can cross an unrelated silhouette projected in front of the entry.
+    if(point.z<viewPosition.z && zView>=viewPosition.z)return 1.e6;
+    return point.z-zView;
+}
+// A single depth layer cannot show the bed under an overlapping bank. Walk
+// only confirmed water cells up to the first opaque, diffuse block face.
+bool submergedReceiver(vec3 ray,out float distance,out vec3 position,out vec3 albedo){
+    mat3 toWorld=transpose(mat3(ViewRotation));
+    vec3 dir=toWorld*ray,origin=EyeInField.xyz+toWorld*viewPosition;
+    ivec3 cell=ivec3(floor(origin+dir*.001));
+    vec3 stepDir=sign(dir),stride=1./max(abs(dir),vec3(1.e-6));
+    vec3 crossing=(vec3(cell)+max(stepDir,vec3(0))-origin)*stepDir*stride;
+    crossing=mix(crossing,vec3(1.e6),equal(stepDir,vec3(0)));
+    vec4 entry=voxel(cell);
+    if(int(round(entry.a*255.))!=65 || entry.b==0.)return false;
+    for(int i=0;i<24;i++){
+        distance=min(crossing.x,min(crossing.y,crossing.z));
+        if(distance>=12.)return false;
+        vec3 axes=vec3(lessThanEqual(crossing,vec3(distance)));
+        cell+=ivec3(axes*stepDir);crossing+=axes*stride;
+        vec4 v=voxel(cell);
+        if(all(equal(v.rgb,vec3(0))))return false;
+        int tag=int(round(v.a*255.));
+        if(tag==65)continue;
+        if(tag>=32 || all(equal(v.rgb,vec3(0,0,1./255.))))return false;
+        position=vec3(cell)+.5-dir*.5;
+        albedo=v.rgb;
+        return true;
+    }
+    return false;
 }
 // Transport only the host's additional diffuse term. Reflections, direct lighting,
 // distant/off-screen terminations and absorption of the traced path stay with RT.
@@ -73,10 +104,7 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
         hi=min(12.,hi*2.);
         back=receiverGap(viewPosition+ray*hi,hit);
     }
-    if(back>0.){
-        return vec3(0.);
-    }
-    for(int i=0;i<10;i++) {
+    for(int i=0;i<10 && back<=0.;i++) {
         float mid=.5*(lo+hi);
         float separation=receiverGap(viewPosition+ray*mid,probe);
         if(separation>0.)lo=mid;
@@ -90,16 +118,25 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     // and a few projected texels on sloping beds, capped at one block texel.
     float pixelWidth=2.*abs(terminal.z*ViewFromClip[1][1])/Viewport.y;
     float tolerance=(hi-lo)+min(4.*pixelWidth,1./16.);
-    bool receiver=terminal.z-back<viewPosition.z && -back<=tolerance;
+    bool receiver=back<=0. && terminal.z-back<viewPosition.z && -back<=tolerance;
+    vec3 field=vec3(0.),material=vec3(0.),diffuse=vec3(0.);
+    bool submerged=false;vec3 submergedPosition=vec3(0);
+    if(!receiver){
+        float distance;vec3 albedo;
+        submerged=submergedReceiver(ray,distance,submergedPosition,albedo);
+        if(submerged){
+            path=distance;terminal=viewPosition+ray*path;material=albedo;
+        }else if(back>0.)return vec3(0.);
+    }
     vec3 bed=transpose(mat3(ViewRotation))*terminal+EyeInField.xyz;
     vec3 ambient=incidentField(bed,vec3(0)).rgb;
-    // A miss still has native transport and in-water scattering, but no
-    // screen-space surface term. Don't fetch either receiver texture on a miss.
-    vec3 field=vec3(0.),material=vec3(0.),diffuse=vec3(0.);
+    if(submerged)ambient=incidentField(submergedPosition,-normalize(transpose(mat3(ViewRotation))*ray)).rgb;
     if(receiver){
         field=textureLod(InSampler,hit,0.).rgb;
-        vec3 gain=field/max(1.-field,vec3(1./255.));
         material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;
+    }
+    if(receiver||submerged){
+        vec3 gain=field/max(1.-field,vec3(1./255.));
         vec3 fill=material*(gain+ambient);
         diffuse=srgb_to_linear(fill/(1.+fill))*pow(UnitTransmission.rgb,vec3(path));
     }
@@ -107,7 +144,7 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     traceHit=vec4(hit,path,back);
     traceMaterial=vec4(material,textureLod(DepthSampler,hit,0.).r);
     traceFill=vec4(field,gap);
-    traceAmbient=vec4(ambient,receiver?0.:1.);
+    traceAmbient=vec4(ambient,receiver?0.:submerged?2.:1.);
 #endif
     float cosine=clamp(-dot(incident,geometric),0.,1.);
     float r0=(1.-UnitTransmission.w)/(1.+UnitTransmission.w);
