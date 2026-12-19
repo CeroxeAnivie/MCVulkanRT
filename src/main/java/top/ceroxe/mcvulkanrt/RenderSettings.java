@@ -46,7 +46,7 @@ public enum RenderSettings {
     SUN_PENUMBRA("sunPenumbra", "disableSunPenumbra"),
     SHADOW_RECONSTRUCTION("shadowReconstruction", "disableShadowReconstruction"),
     SHADOW_MOTION("shadowMotion", "disableShadowMotion"),
-    SHADOW_SCALE("shadowScale", "shadowScale", 1, 5, 3),
+    SHADOW_SCALE("shadowScale", "shadowScale", 1, 5, 4),
     OPTICAL_DIFFUSE("opticalDiffuse", "disableOpticalDiffuse"),
     DIELECTRIC_RADIANCE("dielectricRadiance", "disableDielectricRadiance"),
     DIELECTRIC_REFINEMENT("dielectricRefinement", "disableDielectricRefinement"),

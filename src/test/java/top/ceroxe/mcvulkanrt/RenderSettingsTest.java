@@ -101,7 +101,7 @@ class RenderSettingsTest {
         Path file = directory.resolve("render.properties");
         RenderSettings.load(file);
         assertTrue(RenderSettings.SHADOW_MOTION.enabled());
-        assertEquals(3, RenderSettings.SHADOW_SCALE.value());
+        assertEquals(4, RenderSettings.SHADOW_SCALE.value());
 
         RenderSettings.SHADOW_MOTION.save(0);
         RenderSettings.SHADOW_SCALE.save(5);
@@ -116,7 +116,7 @@ class RenderSettingsTest {
         RenderSettings.SHADOW_SCALE.save(null);
         RenderSettings.load(file);
         assertTrue(RenderSettings.SHADOW_MOTION.enabled());
-        assertEquals(3, RenderSettings.SHADOW_SCALE.value());
+        assertEquals(4, RenderSettings.SHADOW_SCALE.value());
     }
 
     @Test void atmosphereDefaultsOnAndItsOverrideSurvivesRestart() throws IOException {

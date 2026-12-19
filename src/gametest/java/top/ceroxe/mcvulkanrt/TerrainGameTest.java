@@ -56,7 +56,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
             connection.sendCommand("mcvulkanrt rt reset");
         });
         context.waitFor(client -> TerrainRenderer.deliveredFrames() > unfilteredFrames
-                && TerrainRenderer.shadowWidth() == (client.getWindow().getWidth() + 2) / 3, 600);
+                && TerrainRenderer.shadowWidth() == (client.getWindow().getWidth() + 3) / 4, 600);
         if (!RenderSettings.DIRECTIONAL_SPECULAR.enabled() || !RenderSettings.SHADOW_RECONSTRUCTION.enabled()
                 || RenderSettings.SHADOW_MOTION.enabled())
             throw new AssertionError("The client command did not restore the expected lighting settings");

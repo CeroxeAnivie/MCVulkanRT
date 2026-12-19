@@ -40,7 +40,7 @@ Gradle 的 `runClient` 和 `runClientGameTest` 接收同名项目属性。例如
 
 ## 调整采样和等待
 
-阴影采样默认缩放到窗口宽高的三分之一。用 `-Dmcvulkanrt.shadowScale=<1-5>` 调整倍率，默认值为 `3`；倍率越小，采样网格越大。提交给原生渲染器的帧超时默认是 `2000` 毫秒，可用 `-Dmcvulkanrt.timeoutMs=<毫秒>` 调整，范围为 `50` 到 `30000`。Minecraft 渲染线程的单次等待不超过 `2000` 毫秒，即使帧超时设得更大。Gradle 启动可分别传 `-PshadowScale=<1-5>` 和 `-PtimeoutMs=<毫秒>`。
+阴影采样默认缩放到窗口宽高的四分之一。用 `-Dmcvulkanrt.shadowScale=<1-5>` 调整倍率，默认值为 `4`；倍率越小，采样网格越大。提交给原生渲染器的帧超时默认是 `2000` 毫秒，可用 `-Dmcvulkanrt.timeoutMs=<毫秒>` 调整，范围为 `50` 到 `30000`。Minecraft 渲染线程的单次等待不超过 `2000` 毫秒，即使帧超时设得更大。Gradle 启动可分别传 `-PshadowScale=<1-5>` 和 `-PtimeoutMs=<毫秒>`。
 
 ## 日志和阶段计时
 

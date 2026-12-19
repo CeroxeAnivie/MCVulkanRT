@@ -13,7 +13,7 @@ final class QualityProfile implements SettingRow {
     private record Recipe(int distance, int scale, int dynamic, int entities, int reflections, int refinement, int fill) {}
     private static final List<Recipe> RECIPES = List.of(
             new Recipe(8,  5, 0, 0, 0, 0, 0),
-            new Recipe(12, 3, 1, 1, 1, 1, 1),
+            new Recipe(12, 4, 1, 1, 1, 1, 1),
             new Recipe(16, 2, 1, 1, 1, 1, 1),
             new Recipe(20, 1, 1, 1, 1, 1, 1));
     private static final List<RenderSettings> KEYS = List.of(SHADOW_SCALE, DYNAMIC_LIGHTS, ENTITY_GEOMETRY,
