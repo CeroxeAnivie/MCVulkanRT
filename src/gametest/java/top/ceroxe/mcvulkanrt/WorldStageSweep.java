@@ -232,7 +232,9 @@ public final class WorldStageSweep {
         boolean third=equipment!=null && equipment.startsWith("back:");
         boolean first=output.getFileName().toString().equals(System.getProperty("mcvulkanrt.captureFirstPerson"));
         boolean visible=Boolean.getBoolean("mcvulkanrt.captureThirdPerson")&&!first;
-        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible||BANK_WALK||GRASS_STILL?"creative":"spectator")+" @a",
+        boolean flying=Boolean.getBoolean("mcvulkanrt.captureFlying");
+        if(flying)CinematicAtmosphereGameTest.command(ctx,"gamemode spectator @a");
+        CinematicAtmosphereGameTest.command(ctx,"gamemode "+(visible||BANK_WALK||GRASS_STILL||flying?"creative":"spectator")+" @a",
                 "gamerule minecraft:advance_time false","tp @a "+pose);
         if(GRASS_STILL)CinematicAtmosphereGameTest.command(ctx,"time set 10578");
         // Only the explicit private-world fixture may replace a lamp. Capturing
@@ -351,6 +353,7 @@ public final class WorldStageSweep {
             var limiter=c.getFramerateLimitTracker();
             if(limiter.getFramerateLimit()<Options.UNLIMITED_FRAMERATE_CUTOFF || c.options.enableVsync().get())
                 throw new AssertionError("Throttled sample: "+limiter.getThrottleReason()+" limit="+limiter.getFramerateLimit());
+            MCVulkanRTClient.LOG.info("FIXED_CAMERA feet={} eye={} yaw={} pitch={} flying={} simulation={} fov={} time={}",c.player.position(),c.gameRenderer.mainCamera().position(),c.player.getYRot(),c.player.getXRot(),c.player.getAbilities().flying,c.options.simulationDistance().get(),c.options.fov().get(),java.time.Instant.now());
             FrameProbe.start(true);
         });
         FrameProbe.Result result;
@@ -382,6 +385,8 @@ public final class WorldStageSweep {
         String marker=System.getProperty("mcvulkanrt.captureProfilerReadyFile");
         if(marker==null)return;
         Path ready=Path.of(marker);
+        try{ Files.writeString(ready.resolveSibling("game.pid"),Long.toString(ProcessHandle.current().pid())); }
+        catch(IOException ex){throw new UncheckedIOException(ex);}
         MCVulkanRTClient.LOG.info("BENCHMARK_PROFILER_WAIT: file={}",ready);
         ctx.waitFor(client->Files.isRegularFile(ready),1200);
         if(!Files.isRegularFile(ready))throw new IllegalStateException("VTune did not arm before the steady measurement");

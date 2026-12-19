@@ -163,6 +163,18 @@ public final class ShadowPresenter implements AutoCloseable {
         // the same frame. Present still validates the actual lease and raster target.
         prepareMask(width, height);
     }
+    private boolean dielectricValid, refinementValid;
+
+    /** Only GL-owned copies survive lease retirement. Re-light this frame's raster, never replay color. */
+    public boolean relight(CameraFrame camera) {
+        if (mask==null || !camera.sameView(currentCamera)) return false;
+        frameCamera(camera,true);
+        if(!composite())return false;
+        if(dielectricValid)LiquidMedia.publishDielectricRadiance(camera,dielectricView,
+                refinementValid?dielectricRefinementView:null);
+        return true;
+    }
+
     public boolean present(LightingFrameLease lease) {
         LiquidMedia.clearDielectricRadiance(dielectricView);
         try(lease) {
@@ -233,6 +245,8 @@ public final class ShadowPresenter implements AutoCloseable {
         specularValid=hasSpecular;
         penumbraValid=hasPenumbra;
         indirectValid=copyIndirect;
+        dielectricValid=hasDielectric;
+        refinementValid=copyRefinement;
         if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.lighting("present", frame.width(), frame.height(), copyIndirect, hasReceiverDistance,
                 useReconstruction, useMotion, currentCamera, (GlTexture)mask, copyIndirect?(GlTexture)indirect:null,
                 copyIndirect?(GlTexture)receiverDistance:null);
@@ -553,6 +567,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     private void closeMask() {
+        dielectricValid=refinementValid=false;
         specularValid=penumbraValid=indirectValid=false;
         opticalReconstruction.close();
         if(receiverDistanceView!=null){receiverDistanceView.close();receiverDistanceView=null;}

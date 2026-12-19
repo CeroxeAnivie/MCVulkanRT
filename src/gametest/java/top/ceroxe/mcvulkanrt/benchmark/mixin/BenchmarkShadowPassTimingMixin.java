@@ -37,6 +37,10 @@ abstract class BenchmarkShadowPassTimingMixin {
     private void mcvulkanrt$afterReconstruction(CallbackInfoReturnable<Boolean> ci){
         if(ENABLED)mcvulkanrt$reconstructionTimer[ShadowPathComparison.variant()].end();
     }
+    @Inject(method="composite",at=@At("RETURN"))
+    private void mcvulkanrt$endComposite(CallbackInfoReturnable<Boolean> ci){
+        top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.mark(top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.Point.AFTER_DRAW);
+    }
     @Inject(method="close",at=@At("HEAD"))
     private void mcvulkanrt$closeTimers(CallbackInfo ci){
         top.ceroxe.mcvulkanrt.benchmark.GlFrameTimeline.close();

@@ -55,6 +55,17 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private float lastRain;
     private ResourceData lastDynamic;
     private NativeLightingHostResponse lastResponse;
+    private static final int MAX_RELIGHTS=Math.clamp(Integer.getInteger("mcvulkanrt.stationaryRelights",3),0,6);
+    private TerrainFrame litTerrain;
+    private CameraFrame litCamera;
+    private int relights;
+    private long litAt;
+    private static final int LEAD=Math.clamp(Integer.getInteger("mcvulkanrt.relightLead",2),0,MAX_RELIGHTS);
+    private boolean refreshing;
+    private List<DynamicLightBuffer.Source> pendingSources=List.of();
+    private TerrainFrame reuseTerrain;
+    private CameraFrame reuseCamera;
+    private List<DynamicLightBuffer.Source> litSources=List.of();
     private record Pending(TerrainFrame terrain,CameraFrame camera,
         Future<NativeLightingDriver.Packet> future,long started,EnvironmentState environment,ResourceData dynamic,
         boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response,
@@ -108,6 +119,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             commitDisplay();
         }
         if(RenderControl.disabled()){
+            litTerrain=reuseTerrain=null;litCamera=reuseCamera=null;
             if(pending!=null&&pending.future().isDone()){
                 var stale=pending;pending=null;
                 driver.discardCompleted(stale.future());
@@ -118,7 +130,18 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         }
         long deadline=hasPresented?System.nanoTime()+Math.min(FRAME_TIMEOUT.toNanos(),MAX_PRESENTATION_WAIT_NANOS):0;
         if(!readyForFrame(terrain,camera,deadline)){if(!hasPresented)driver.reportStartup();return false;}
-        if (pending == null) prepareFrame(terrain, camera);
+        if (pending == null && (reuseTerrain!=terrain||reuseCamera!=camera)) prepareFrame(terrain, camera);
+        if (reuseTerrain==terrain && reuseCamera==camera) {
+            reuseTerrain=null;reuseCamera=null;
+            long started=System.nanoTime();
+            if(motionSettingsRevision==RenderSettings.revision() && presenter.relight(camera)) {
+                relights++;reusedFrames++;deliveredFrames++;
+                RenderStatus.active(scene.size(),(System.nanoTime()-started)/1e6);
+                return true;
+            }
+            litTerrain=null;
+            if(pending==null)prepareFrame(terrain,camera);
+        }
         if (pending == null) return false;
         var completion=pending.future();
         var timing=pending.timing();
@@ -149,6 +172,23 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private boolean readyForFrame(TerrainFrame terrain,CameraFrame camera,long deadline){
         if(driver==null)return true;
         if(!driver.warmupReady())return false;
+        if(refreshing && pending!=null
+                && sameStartupRaster(pending.terrain(),pending.camera(),terrain,camera)
+                && pending.settingsRevision()==RenderSettings.revision()
+                && pending.sourceRevision()==OffscreenTerrain.sourceRevision()
+                && pending.atlasRevision()==atlas.generation()
+                && pending.lightRevision()==ClientBlockLights.index().revision()
+                && nearResponse(pending.response(),MinecraftLighting.hostResponse())
+                && compatibleShadowSky(pending.environment(),TerrainBridge.environment())
+                && compatibleMoon(pending.moon(),TerrainBridge.moonlight())
+            && Math.abs(pending.rain()-TerrainBridge.rainAmount())<.01f){
+            ClientDynamicLights.capture(scene.lightRange());
+            if(nearSources(litSources,ClientDynamicLights.currentSources(),camera)
+                    &&nearSources(pendingSources,ClientDynamicLights.currentSources(),camera)){
+                if(relights<MAX_RELIGHTS && System.nanoTime()-litAt<70_000_000L){reuseTerrain=terrain;reuseCamera=camera;}
+                return true;
+            }
+        }
         if(pending!=null&&(pending.settingsRevision()!=RenderSettings.revision()
                 ||(!pending.belongsTo(terrain,camera)
                 &&(hasPresented||!sameStartupRaster(pending.terrain(),pending.camera(),terrain,camera))))){
@@ -156,6 +196,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             // ever importing its lighting against a different camera/depth pair.
             if(!awaitPresentation(pending.future(),deadline,"previous lighting packet"))return false;
             var stale=pending;pending=null;
+            refreshing=false;reuseTerrain=litTerrain=null;reuseCamera=litCamera=null;
             driver.discardCompleted(stale.future());
         }
         if(!driver.discarding())return true;
@@ -177,7 +218,72 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 && submitted.optics() == current.optics()
                 && submittedCamera.sameView(currentCamera);
     }
+    private boolean canRelight(TerrainFrame terrain,CameraFrame camera){
+        if(litTerrain==null||MAX_RELIGHTS==0||OpticalDiagnostics.ENABLED)return false;
+        String miss=null;
+        if(relights>=MAX_RELIGHTS||System.nanoTime()-litAt>70_000_000L)miss="refresh";
+        else if(!camera.sameView(litCamera))miss="camera";
+        else if(!sameStartupRaster(litTerrain,litCamera,terrain,camera))miss="terrain";
+        else if(OffscreenTerrain.sourceRevision()!=motionSourceRevision||atlas.generation()!=motionAtlasRevision
+                ||motionSettingsRevision!=RenderSettings.revision())miss="assets";
+        else if(ClientBlockLights.index().revision()!=motionLightRevision)miss="lights";
+        else if(!nearResponse(MinecraftLighting.hostResponse(),lastResponse))miss="lightmap";
+        else if(!compatibleShadowSky(TerrainBridge.environment(),lastEnvironment)
+                ||!compatibleMoon(TerrainBridge.moonlight(),lastMoon)||Math.abs(TerrainBridge.rainAmount()-lastRain)>=.01f)miss="sky";
+        else {
+            var range=scene.lightRange();
+            ClientDynamicLights.capture(range);
+            if(!nearSources(litSources,ClientDynamicLights.currentSources(),camera))miss="dynamic";
+        }
+        if(top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.ENABLED)
+            top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.count(miss==null?"relight.hit":"relight."+miss,1);
+        return miss==null;
+    }
+    static boolean nearResponse(NativeLightingHostResponse a,NativeLightingHostResponse b){
+        if(a==null||b==null)return false;
+        if(a==b)return true;
+        float[] x=a.values(),y=b.values();
+        if(x.length!=y.length)return false;
+        for(int i=0;i<x.length;i++)if(Math.abs(x[i]-y[i])>.035f)return false;
+        return true;
+    }
+    private static boolean distant(DynamicLightBuffer.Source s,CameraFrame c){
+        double x=s.x()-c.x(),y=s.y()-c.y(),z=s.z()-c.z();
+        return x*x+y*y+z*z>144;
+    }
+    static boolean nearSources(List<DynamicLightBuffer.Source> a,List<DynamicLightBuffer.Source> b,CameraFrame camera){
+        // Entity iteration order is not a stable identity contract. Match the
+        // admitted near sources as an unordered set, using the nearest unused
+        // source with the same authored level and color.
+        var used=new boolean[b.size()];
+        int nearA=0,nearB=0;
+        for(var u:a)if(!distant(u,camera))nearA++;
+        for(var v:b)if(!distant(v,camera))nearB++;
+        if(nearA!=nearB)return false;
+        for(var u:a){
+            if(distant(u,camera))continue;
+            double best=Double.POSITIVE_INFINITY;
+            int bestIndex=-1;
+            double dx=u.x()-camera.x(),dy=u.y()-camera.y(),dz=u.z()-camera.z();
+            double allowed=Math.min(.04,(dx*dx+dy*dy+dz*dz)*.0004);
+            for(int i=0;i<b.size();i++){
+                if(used[i])continue;
+                var v=b.get(i);
+                if(distant(v,camera)||u.level()!=v.level()||u.rgb()!=v.rgb())continue;
+                double x=u.x()-v.x(),y=u.y()-v.y(),z=u.z()-v.z();
+                double distance=x*x+y*y+z*z;
+                if(distance<best){best=distance;bestIndex=i;}
+            }
+            if(bestIndex<0||best>allowed)return false;
+            used[bestIndex]=true;
+        }
+        return true;
+    }
     private void prepareFrame(TerrainFrame terrain,CameraFrame camera){
+        reuseTerrain=null;reuseCamera=null;
+        boolean reuse=canRelight(terrain,camera);
+        if(reuse && relights<MAX_RELIGHTS-LEAD){reuseTerrain=terrain;reuseCamera=camera;return;}
+        if(!reuse){litTerrain=null;litCamera=null;}
         long prepareStart=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         if (driver == null) {
             warmup(camera.width, camera.height);
@@ -289,6 +395,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,
             moon,rain,RenderSettings.revision(),timing);
         presenter.prepareFrame(width,height);
+        pendingSources=ClientDynamicLights.currentSources();
+        refreshing=reuse;
+        if(reuse){reuseTerrain=terrain;reuseCamera=camera;}
     }
     private static boolean hasOpticalCandidate(TerrainFrame.OpticalSections optics,CameraFrame camera){
         var sections=optics.resident();
@@ -374,6 +483,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     }
     private boolean deliver(CameraFrame camera){
         var value=pending;pending=null;
+        refreshing=false;
         try {
             boolean compatible=compatibleShadowSky(value.environment(),lastEnvironment)
                 &&compatibleMoon(value.moon(),lastMoon)&&Math.abs(value.rain()-lastRain)<.01f
@@ -405,6 +515,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
             lastMoon=value.moon();lastRain=value.rain();
             motionLightRevision=value.lightRevision();motionSourceRevision=value.sourceRevision();
             motionAtlasRevision=value.atlasRevision();motionSettingsRevision=value.settingsRevision();motionHadSources=value.movingSources();
+            litTerrain=value.terrain();litCamera=camera;litAt=System.nanoTime();relights=0;
+            litSources=pendingSources;
             RenderStatus.active(scene.size(),(System.nanoTime()-value.started())/1e6);
             if(!hasPresented){MCVulkanRTClient.LOG.info("RESIDENT_RTXPT_SCENE: nativeLifecycle=true, cameraSelectionChurn=false, sections={}, extent={}x{}",scene.size(),shadowWidth,shadowHeight);hasPresented=true;}
             return true;
@@ -434,6 +546,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     @Override public void close(){
         Throwable failure=null;
         pending=null;
+        refreshing=false;litSources=pendingSources=List.of();
+        litTerrain=reuseTerrain=null;litCamera=reuseCamera=null;
         failure=cleanup(failure,presenter::close);
         if(driver!=null)failure=cleanup(failure,()->{
             nativeRetirement=driver.closeAsync();

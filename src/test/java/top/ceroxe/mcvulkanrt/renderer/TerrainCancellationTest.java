@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import top.ceroxe.mcvulkanrt.RenderSettings;
 import top.ceroxe.mcvulkanrt.bridge.*;
+import top.ceroxe.mcvulkanrt.lighting.DynamicLightBuffer;
 import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,6 +26,18 @@ class TerrainCancellationTest {
         assertTrue(TerrainRenderer.sameStartupRaster(original, first, sameTerrain, sameView));
         assertFalse(TerrainRenderer.sameStartupRaster(original, first, sameTerrain, moved));
         assertFalse(TerrainRenderer.sameStartupRaster(original, first, updated, sameView));
+    }
+    @Test void relightSourceComparisonIgnoresOrderAndDistantChangesButTracksNearChanges() {
+        var camera=CameraFrame.create(1,64,64,
+                new org.joml.Matrix4f().setPerspective(1.0f,1.0f,300,.05f,true),new org.joml.Matrix4f(),0,0,0);
+        var nearA=new DynamicLightBuffer.Source(1,0,0,12,0xffaa33);
+        var nearB=new DynamicLightBuffer.Source(2,0,0,8,0x33aaff);
+        var farA=new DynamicLightBuffer.Source(20,0,0,15,0xffffff);
+        var farB=new DynamicLightBuffer.Source(-30,0,0,1,0x123456);
+        assertTrue(TerrainRenderer.nearSources(List.of(nearA,nearB,farA),List.of(farA,nearB,nearA),camera));
+        assertTrue(TerrainRenderer.nearSources(List.of(nearA,farA),List.of(nearA,farB),camera));
+        assertFalse(TerrainRenderer.nearSources(List.of(nearA),List.of(new DynamicLightBuffer.Source(1.1,0,0,12,0xffaa33)),camera));
+        assertFalse(TerrainRenderer.nearSources(List.of(nearA),List.of(new DynamicLightBuffer.Source(1,0,0,12,0x11aa33)),camera));
     }
     private static Field field(Class<?> type,String name)throws Exception{var field=type.getDeclaredField(name);field.setAccessible(true);return field;}
     private static Class<?> pendingType(){return java.util.Arrays.stream(TerrainRenderer.class.getDeclaredClasses())
