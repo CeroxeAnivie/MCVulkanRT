@@ -1,0 +1,5 @@
+Pane 0.4.0 by EthRocky, MIT. See Pane-MIT.txt in this directory.
+https://github.com/EthRocky/Pane/tree/2c599ad3a53e06714275c403f64c41b734ccc6a7
+The core, markup, render and widget packages are vendored under
+top.ceroxe.mcvulkanrt.internal.ui.pane. The standalone mod, overlay, input
+mixins and demo are not loaded. The host owns the screen and the settings.

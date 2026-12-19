@@ -100,14 +100,17 @@ public final class TerrainDiffuseReceiver {
         if(detail!=null) {
             var mc=net.minecraft.client.Minecraft.getInstance(); var level=mc.gameRenderer.gameRenderState().levelRenderState;
             var state=level.skyRenderState;var eye=level.cameraRenderState.pos;float y=(float)Math.cos(state.sunAngle);
-            double t=Boolean.getBoolean("mcvulkanrt.freezePlantWind") ? 30.0
-                    : (level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false))*.05;
+            double ticks=level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+            boolean frozen=Boolean.getBoolean("mcvulkanrt.freezePlantWind");
+            double t=frozen ? 30.0 : WeatherClock.PLANTS.time(ticks)*.05;
             sky.clear();sky.putFloat(-(float)Math.sin(state.sunAngle)).putFloat(y).putFloat(0).putFloat(Math.clamp(y*3,0,1)*state.rainBrightness)
                     .putFloat((float)(eye.x%64)).putFloat((float)(eye.z%64)).putFloat((float)(t*.91%(2*Math.PI))).putFloat((float)(t*1.37%(2*Math.PI)));
-            float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled() ? mc.level.getRainLevel(1) : 0;
+            float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled()
+                    ? mc.level.getRainLevel(1) * top.ceroxe.mcvulkanrt.RenderSettings.WETNESS.factor() : 0;
             rainColumns=rainExposure.prepare(encoder,mc.level,level.cameraRenderState.blockPos,rain>.01f);
-            sky.putFloat((float)(eye.x%512)).putFloat((float)(eye.z%512)).putFloat(rain).putFloat((float)(t%256))
-                    .putFloat(ores?1:0).putFloat(air?1:0).putFloat(OreVeins.VEIN_RADIANCE).putFloat(OreVeins.SPRITE_RADIANCE);
+            float glow = top.ceroxe.mcvulkanrt.RenderSettings.ORE_INTENSITY.factor();
+            sky.putFloat((float)(eye.x%512)).putFloat((float)(eye.z%512)).putFloat(rain).putFloat((float)((frozen ? 30.0 : ticks*.05)%256))
+                    .putFloat(ores?1:0).putFloat(air?1:0).putFloat(OreVeins.VEIN_RADIANCE*glow).putFloat(OreVeins.SPRITE_RADIANCE*glow);
             // Transform only nocturnal skylight, not light from lamps or a camera vision effect.
             var light=mc.gameRenderer.gameRenderState().lightmapRenderState;
             float moon=air?Math.clamp(-y*4,0,1)*(1-light.nightVisionEffectIntensity):0;

@@ -1,162 +1,244 @@
 package top.ceroxe.mcvulkanrt;
 
 import java.io.IOException;
-import java.util.List;
-import java.util.stream.IntStream;
-import net.minecraft.client.Options;
+import java.util.function.Supplier;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractSliderButton;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.CycleButton;
-import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.options.OptionsSubScreen;
+import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
-import org.jspecify.annotations.Nullable;
-import top.ceroxe.mcvulkanrt.terrain.ChunkUpdateLatency;
+import top.ceroxe.mcvulkanrt.ui.UiTheme;
+import top.ceroxe.mcvulkanrt.ui.visual.McvSettingsView;
 
-public final class RenderOptionsScreen extends OptionsSubScreen {
-    private static final List<RenderSettings> OPTIMIZATIONS = List.of(
-            RenderSettings.CHUNK_BUILD_THREADS, RenderSettings.CHUNK_UPDATE_LATENCY,
-            RenderSettings.ENTITY_OCCLUSION, RenderSettings.ENTITY_TRANSLUCENT_SORTING,
-            RenderSettings.TERRAIN_TRANSLUCENT_SORTING,
-            RenderSettings.FOG_OCCLUSION, RenderSettings.BLOCK_FACE_CULLING,
-            RenderSettings.VISIBLE_TEXTURE_ANIMATIONS);
-    private static final java.util.EnumSet<RenderSettings> PHOTOGRAPHY = java.util.EnumSet.range(RenderSettings.PHOTO_LENS, RenderSettings.PHOTO_RECORDING);
-    private @Nullable Component saveError;
+/** Host only. The vanilla menu remains reachable even when a resource pack contains invalid UI. */
+public final class RenderOptionsScreen extends Screen {
+    private final Screen parent;
+    private final Supplier<Screen> vanilla;
+    private final UiTheme theme = new UiTheme(this::action);
+    private final McvSettingsView view;
+    private GraphicsSession session;
+    private int ticks;
+    private boolean applying;
+    private java.util.function.LongSupplier clock = System::nanoTime;
+    private boolean themeFailed;
+    private boolean hidHud;
 
-    public RenderOptionsScreen(Screen parent, Options options) {
-        super(parent, options, Component.translatable("mcvulkanrt.options.title"));
-        layout.setFooterHeight(50);
-    }
-
-    @Override
-    protected void addOptions() {
-        list.addHeader(Component.translatable("mcvulkanrt.options.optimization"));
-        OPTIMIZATIONS.forEach(this::addSetting);
-        list.addHeader(Component.translatable("mcvulkanrt.options.ray_tracing"));
-        for (var setting : RenderSettings.values()) {
-            if (!OPTIMIZATIONS.contains(setting) && !PHOTOGRAPHY.contains(setting)) addSetting(setting);
+    public static Screen open(Screen parent, Supplier<Screen> vanilla) {
+        try {
+            return new RenderOptionsScreen(parent, vanilla);
+        } catch (IOException | RuntimeException failure) {
+            MCVulkanRTClient.LOG.error("Could not open graphics settings; falling back to Minecraft", failure);
+            var client = net.minecraft.client.Minecraft.getInstance();
+            var message = Component.translatable("mcvulkanrt.ui.fallback");
+            return new net.minecraft.client.gui.screens.AlertScreen(() -> client.gui.setScreen(vanilla.get()),
+                    Component.translatable("options.videoTitle"), message, Component.translatable("options.video"), true) {
+                @Override public void onClose() { client.gui.setScreen(parent); }
+            };
         }
-        list.addHeader(Component.translatable("mcvulkanrt.options.camera"));
-        PHOTOGRAPHY.forEach(this::addSetting);
     }
 
-    private void addSetting(RenderSettings setting) {
-        if (setting == RenderSettings.CHUNK_BUILD_THREADS) {
-            var slider = new ThreadLimitSlider();
-            slider.setTooltip(Tooltip.create(Component.translatable("mcvulkanrt.tip." + setting.key())));
-            list.addSmall(slider, resetButton(setting, slider::restore));
+    private RenderOptionsScreen(Screen parent, Supplier<Screen> vanilla) throws IOException {
+        super(Component.translatable("options.videoTitle"));
+        this.parent = parent;
+        this.vanilla = vanilla;
+        boolean chinese = RenderSettings.language(minecraft.getLanguageManager().getSelected()).equals("zh_cn");
+        session = new GraphicsSession(minecraft, new GraphicsLanguage(minecraft, chinese), this::edited);
+        theme.reload(session.menuRows(), chinese);
+        view = new McvSettingsView(theme, theme.rows(), theme::activate);
+        var warnings = minecraft.getGpuWarnlistManager();
+        warnings.resetWarnings();
+        if (minecraft.options.improvedTransparency().get()) warnings.dismissWarning();
+        showRestart();
+    }
+
+    private void edited() { view.invalidatePending(); if (!applying && !themeFailed) showRestart(); }
+    private Component text(String key) { return session.language.local(Component.translatable(key)); }
+
+    private boolean showRestart() {
+        boolean restart = minecraft.options.isRestartRequiredToApplyVideoSettings() || RenderSettings.VANILLA_WATER.needsRestart()
+                || RenderSettings.COMPACT_LIGHTING.needsRestart();
+        if (themeFailed) view.message(text("mcvulkanrt.ui.themeError"), true);
+        else view.message(restart ? text("options.restartRequired") : null);
+        return restart || themeFailed;
+    }
+
+    private void refresh(boolean renew) {
+        try {
+            var updated = renew ? new GraphicsSession(minecraft, session.language, this::edited) : session;
+            var language = theme.stale() ? new GraphicsLanguage(minecraft, theme.chinese()) : updated.language;
+            theme.reload(updated.menuRows(), theme.chinese());
+            themeFailed = false;
+            updated.language = language;
+            session = updated;
+            view.setRows(theme.rows());
+            showRestart();
+        } catch (IOException | RuntimeException failure) {
+            MCVulkanRTClient.LOG.error("Could not reload graphics menu; keeping previous UI", failure);
+            themeFailed = true;
+            view.message(text("mcvulkanrt.ui.themeError"), true);
+        }
+    }
+
+    private void switchLanguage() {
+        boolean chinese = !theme.chinese();
+        try {
+            var language = new GraphicsLanguage(minecraft, chinese);
+            theme.reload(session.menuRows(), chinese);
+            themeFailed = false;
+            session.language = language;
+            view.setRows(theme.rows());
+            showRestart();
+            RenderSettings.saveLanguage(chinese ? "zh_cn" : "en_us");
+        } catch (IOException | RuntimeException failure) {
+            MCVulkanRTClient.LOG.error("Could not switch or remember graphics menu language", failure);
+            view.message(text("mcvulkanrt.ui.languageError"), true);
+        }
+    }
+
+    @Override public void tick() {
+        view.tick();
+        if (++ticks % 5 == 0 && theme.stale()) refresh(false);
+    }
+
+    @Override public void resize(int width, int height) {
+        super.resize(width, height);
+        if (!applying && !session.changed()) refresh(true);
+    }
+
+    private void action(String action) {
+        switch (action) {
+            case "language" -> switchLanguage();
+            case "apply" -> apply();
+            case "undo" -> { session.undo(); refresh(true); }
+            case "done" -> onClose();
+            case "reset" -> session.resetPage(theme.pages().get(view.pageIndex()), theme.rows());
+            case "resetAll" -> minecraft.gui.setScreen(new ConfirmScreen(accepted -> {
+                if (accepted) session.resetAll();
+                minecraft.gui.setScreen(this);
+            }, text("mcvulkanrt.ui.resetAll"), text("mcvulkanrt.ui.resetAllHint"), text("gui.yes"), text("gui.no")));
+            case "vanilla" -> leave(vanilla);
+            default -> throw new IllegalArgumentException(action);
+        }
+    }
+
+    private void apply() {
+        if (session.needsWarning()) {
+            var warning = minecraft.getGpuWarnlistManager();
+            var transparency = Component.translatable("options.improvedTransparency");
+            var detail = Component.translatable("options.graphics.warning.message", transparency, transparency);
+            if (warning.getRendererWarnings() != null) detail.append("\n").append(Component.translatable("options.graphics.warning.renderer", warning.getRendererWarnings()));
+            if (warning.getVendorWarnings() != null) detail.append("\n").append(Component.translatable("options.graphics.warning.vendor", warning.getVendorWarnings()));
+            if (warning.getVersionWarnings() != null) detail.append("\n").append(Component.translatable("options.graphics.warning.version", warning.getVersionWarnings()));
+            minecraft.gui.setScreen(new ConfirmScreen(accepted -> {
+                minecraft.gui.setScreen(this);
+                if (accepted) { warning.dismissWarning(); apply(); }
+            }, text("options.graphics.warning.title"), session.language.local(detail),
+                    text("options.graphics.warning.accept"), text("options.graphics.warning.cancel")));
             return;
         }
-
-        var values = setting == RenderSettings.CHUNK_UPDATE_LATENCY
-                ? List.of(ChunkUpdateLatency.VANILLA.id(), ChunkUpdateLatency.IMMEDIATE.id(),
-                        ChunkUpdateLatency.SOON.id(), ChunkUpdateLatency.DEFERRED.id())
-                : IntStream.rangeClosed(setting.min(), setting.max()).boxed().toList();
-        var cycle = CycleButton.builder((Integer value) -> valueLabel(setting, value), setting.value())
-                .withValues(values)
-                .withTooltip(value -> Tooltip.create(Component.translatable("mcvulkanrt.tip." + setting.key())))
-                .create(0, 0, 150, 20, settingName(setting), (button, value) -> {
-                    if (!save(setting, value)) button.setValue(setting.value());
-                });
-        list.addSmall(cycle, resetButton(setting, () -> cycle.setValue(setting.value())));
-    }
-
-    private Button resetButton(RenderSettings setting, Runnable refresh) {
-        return Button.builder(Component.translatable("mcvulkanrt.options.reset"), button -> {
-            if (save(setting, null)) refresh.run();
-        }).tooltip(Tooltip.create(Component.translatable("mcvulkanrt.options.reset_hint", settingName(setting))))
-                .width(60).build();
-    }
-
-    private boolean save(RenderSettings setting, @Nullable Integer value) {
-        try {
-            setting.save(value);
-            saveError = null;
-            return true;
-        } catch (IOException failure) {
-            MCVulkanRTClient.LOG.error("Could not save render setting: key={}", setting.key(), failure);
-            saveError = Component.translatable("mcvulkanrt.settings.save_failed", settingName(setting));
-            return false;
-        }
-    }
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-        if (saveError != null) {
-            graphics.centeredText(font, saveError, width / 2, height - 12, 0xFFFF5555);
-        }
-    }
-
-    private static Component settingName(RenderSettings setting) {
-        return Component.translatable("mcvulkanrt.setting." + setting.key());
-    }
-
-    private static Component valueLabel(RenderSettings setting, int value) {
-        if (setting.isToggle()) return value == 0 ? CommonComponents.OPTION_OFF : CommonComponents.OPTION_ON;
-        if (PHOTOGRAPHY.contains(setting)) return switch(setting) {
-            case PHOTO_APERTURE -> Component.literal("f/" + top.ceroxe.mcvulkanrt.bridge.CameraExposure.aperture(value));
-            case PHOTO_SHUTTER -> Component.literal(value==10 ? "1 s" : "1/" + top.ceroxe.mcvulkanrt.bridge.CameraExposure.shutterDenominator(value) + " s");
-            case PHOTO_ISO -> Component.literal("ISO " + top.ceroxe.mcvulkanrt.bridge.CameraExposure.iso(value));
-            case PHOTO_COMPENSATION -> Component.literal(top.ceroxe.mcvulkanrt.bridge.CameraExposure.compensation(value) + " EV");
-            default -> Component.translatable("mcvulkanrt.camera." + setting.key() + "." + value);
-        };
-        if (setting == RenderSettings.CHUNK_UPDATE_LATENCY) {
-            return Component.translatable("mcvulkanrt.latency." + ChunkUpdateLatency.fromId(value).key());
-        }
-        if (setting == RenderSettings.CHUNK_BUILD_THREADS && value == 0) {
-            return Component.translatable("mcvulkanrt.options.automatic");
-        }
-        return Component.literal(Integer.toString(value));
-    }
-
-    private final class ThreadLimitSlider extends AbstractSliderButton {
-        private static final RenderSettings SETTING = RenderSettings.CHUNK_BUILD_THREADS;
-
-        private ThreadLimitSlider() {
-            super(0, 0, 150, 20, Component.empty(), (double) SETTING.value() / SETTING.max());
-            updateMessage();
-        }
-
-        @Override protected void updateMessage() {
-            setMessage(CommonComponents.optionNameValue(settingName(SETTING), valueLabel(SETTING, selected())));
-        }
-
-        @Override protected void applyValue() {
-            // A drag previews the limit. Commit once when the pointer is released.
-        }
-
-        @Override public void onRelease(MouseButtonEvent event) {
-            super.onRelease(event);
-            commit();
-        }
-
-        @Override public boolean keyPressed(KeyEvent event) {
-            if (canChangeValue && (event.isLeft() || event.isRight())) {
-                int next = Math.clamp(selected() + (event.isRight() ? 1 : -1), SETTING.min(), SETTING.max());
-                value = (double) next / SETTING.max();
-                commit();
-                return true;
+        if (session.displayChanged()) {
+            if (!session.sameMonitor()) { view.message(text("mcvulkanrt.ui.monitorChanged"), true); return; }
+            try { tryDisplay(); }
+            catch (RuntimeException error) {
+                MCVulkanRTClient.LOG.warn("Display trial rejected: {}", error.getMessage());
+                session.revertDisplay();
+                view.message(text("mcvulkanrt.ui.modeError"), true);
             }
-            return super.keyPressed(event);
-        }
+        } else commit(null);
+    }
 
-        private int selected() { return (int) Math.round(value * SETTING.max()); }
+    private void tryDisplay() {
+        var dialog = DisplayTrial.begin(minecraft.getWindow(), session, accepted -> {
+            var trial = (DisplayTrial)minecraft.gui.screen();
+            minecraft.gui.setScreen(this);
+            if (accepted) commit(trial);
+            else {
+                session.revertDisplay();
+                view.message(text("mcvulkanrt.ui.reverted"), McvSettingsView.Notice.WARNING);
+            }
+        }, clock);
+        try { minecraft.gui.setScreen(dialog); }
+        catch (RuntimeException error) { dialog.rollback(); throw error; }
+    }
 
-        private void commit() {
-            int selected = selected();
-            if (selected != SETTING.value()) save(SETTING, selected);
-            restore();
-        }
+    private void commit(DisplayTrial trial) {
+        applying = true;
+        try {
+            session.apply();
+            refresh(true);
+            if (!showRestart()) view.message(text("mcvulkanrt.ui.applied"), McvSettingsView.Notice.SUCCESS);
+        } catch (IOException | RuntimeException failure) {
+            if (trial != null) trial.rollback();
+            MCVulkanRTClient.LOG.error("Could not apply graphics settings", failure);
+            view.message(text(failure.getSuppressed().length > 0 ? "mcvulkanrt.ui.restoreError" : "mcvulkanrt.ui.saveError"), true);
+        } finally { applying = false; }
+    }
 
-        private void restore() {
-            value = (double) SETTING.value() / SETTING.max();
-            updateMessage();
+    @Override public void onClose() { leave(() -> parent); }
+    @Override public void added() {
+        super.added();
+        if (minecraft.level != null && !minecraft.gui.hud.isHidden()) {
+            minecraft.gui.hud.toggle();
+            hidHud = true;
         }
     }
+    @Override public void removed() {
+        session.stopPreview();
+        if (hidHud && minecraft.gui.hud.isHidden()) minecraft.gui.hud.toggle();
+        hidHud = false;
+        super.removed();
+    }
+
+    private void leave(Supplier<Screen> destination) {
+        if (!session.changed()) {
+            minecraft.gui.setScreen(destination.get());
+            return;
+        }
+        minecraft.gui.setScreen(new ConfirmScreen(discard -> minecraft.gui.setScreen(discard ? destination.get() : this),
+                text("mcvulkanrt.ui.discard"), text("mcvulkanrt.ui.unsaved"), text("gui.yes"), text("gui.no")));
+    }
+
+    @Override public void extractBackground(GuiGraphicsExtractor g, int x, int y, float delta) {
+        if (minecraft.level == null) extractPanorama(g, delta);
+        minecraft.gui.hud.extractDeferredSubtitles();
+    }
+    @Override public void extractRenderState(GuiGraphicsExtractor g, int x, int y, float delta) {
+        view.previewActive(session.preview(view.dragging(), view.comparing()));
+        view.render(g, width, height, x, y);
+    }
+    @Override public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        return view.mouseClicked(event.x(), event.y(), event.button());
+    }
+    @Override public boolean mouseReleased(MouseButtonEvent event) {
+        return view.mouseReleased(event.x(), event.y(), event.button());
+    }
+    @Override public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        return view.mouseDragged(event.x(), event.y(), event.button());
+    }
+    @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
+        if (minecraft.hasControlDown() && vertical != 0) {
+            var scale = session.require("guiScale");
+            int current = scale.value() == 0 ? scale.max()+1 : scale.value();
+            int next = Math.clamp(current + (int)Math.signum(vertical), 1, scale.max()+1);
+            scale.set(next > scale.max() ? 0 : next);
+            return true;
+        }
+        return view.mouseScrolled(x, y, vertical);
+    }
+    @Override public boolean keyPressed(KeyEvent e) {
+        return view.keyPressed(e.key(), e.scancode(), e.modifiers()) || super.keyPressed(e);
+    }
+    @Override public boolean keyReleased(KeyEvent e) { return view.keyReleased(e.key(), e.scancode(), e.modifiers()); }
+    @Override public boolean charTyped(CharacterEvent e) {
+        if (!e.isAllowedChatCharacter()) return false;
+        boolean consumed = false;
+        for (char c : e.codepointAsString().toCharArray()) consumed |= view.charTyped(c, 0);
+        return consumed;
+    }
+
+    GraphicsSession session() { return session; }
+    void clock(java.util.function.LongSupplier clock) { this.clock = clock; }
+    McvSettingsView view() { return view; }
 }

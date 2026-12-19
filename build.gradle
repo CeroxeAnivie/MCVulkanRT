@@ -11,6 +11,7 @@ loom {
     runs {
         client {
             vmArg '-Xmx3G'
+            if (project.hasProperty('uiHotReload')) vmArg "-Dmcvulkanrt.ui.devRoot=${project.file('src/main/resources/assets/mcvulkanrt')}"
             if (project.hasProperty('jfrProfile')) {
                 vmArg "-XX:StartFlightRecording=name=MCVulkanRT,settings=profile,disk=true,dumponexit=true,maxsize=64m,filename=${project.property('jfrProfile')}.jfr"
             }

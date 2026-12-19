@@ -10,6 +10,9 @@ def verifyPlayerArchive = tasks.register('verifyPlayerArchive') {
     group = 'verification'
     inputs.file(playerJar)
     inputs.property('rendererJars', rendererJars)
+    def generated = layout.buildDirectory.dir('generated/mcvulkanrt-shaders/main')
+    inputs.dir(generated)
+    dependsOn tasks.named('compileDisplayShaders')
     doLast {
         Closure inspect
         inspect = { String path, InputStream contents ->
@@ -35,6 +38,26 @@ def verifyPlayerArchive = tasks.register('verifyPlayerArchive') {
             if (!metadata) throw new GradleException('Missing fabric.mod.json in player JAR')
             def mod = jar.getInputStream(metadata).withCloseable { new JsonSlurper().parse(it, 'UTF-8') }
             if (!mod.icon || !jar.getEntry(mod.icon)) throw new GradleException("Missing player icon: ${mod.icon}")
+            for (String path : ['META-INF/LICENSES/Pane-MIT.txt', 'META-INF/LICENSES/Pane-origin.txt',
+                    'assets/mcvulkanrt/ui/screens/graphics.pml', 'assets/mcvulkanrt/ui/styles/theme.pss',
+                    'top/ceroxe/mcvulkanrt/ui/visual/McvSettingsView.class',
+                    'top/ceroxe/mcvulkanrt/internal/ui/pane/markup/Pml.class']) {
+                if (!jar.getEntry(path)?.size) throw new GradleException("Missing private graphics UI resource: ${path}")
+            }
+            if (jar.entries().any { it.name.startsWith('net/ethrocky/pane/') || it.name.startsWith('META-INF/jars/pane-') }) {
+                throw new GradleException('The graphics menu must not install a second mod or global overlay')
+            }
+            def binaries = fileTree(generated).matching { include 'assets/mcvulkanrt/shaders/precompiled/**/*.spv' }
+            if (binaries.empty) throw new GradleException('No compiled display shaders')
+            binaries.visit { item ->
+                if (!item.directory) {
+                    def entry = jar.getEntry(item.relativePath.pathString)
+                    if (!entry || !jar.getInputStream(entry).withCloseable { Arrays.equals(it.bytes, item.file.bytes) }) {
+                        throw new GradleException("Player shader mismatch: ${item.relativePath}")
+                    }
+                }
+            }
+            logger.lifecycle("Verified ${binaries.files.size()} player shader binaries and private graphics UI")
             for (String path : rendererJars) {
                 if (!jar.getEntry(path) || mod.jars?.count { it.file == path } != 1) {
                     throw new GradleException("Expected one embedded and registered Fabric dependency: ${path}")

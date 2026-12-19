@@ -47,8 +47,9 @@ public enum PhotoOpticsLens {
                           int focus, float fallbackFStop, boolean metered, boolean reflections) {
         dst.clear();
         dst.putFloat(tanHalfX).putFloat(tanHalfY).putFloat(1 / near - 1 / far).putFloat(1 / far);
-        dst.putFloat(FOCUS[focus]).putFloat(fallbackFStop).putFloat(metered ? 1 : 0).putFloat(blur);
-        dst.putFloat(equidistant ? 1 : 0).putFloat(squeeze).putFloat(edgeStops).putFloat(colorOffset);
+        dst.putFloat(FOCUS[focus]).putFloat(fallbackFStop).putFloat(metered ? 1 : 0).putFloat(blur * RenderSettings.LENS_BLUR.factor());
+        dst.putFloat(equidistant ? 1 : 0).putFloat(squeeze).putFloat(edgeStops * RenderSettings.LENS_FALLOFF.factor())
+                .putFloat(colorOffset * RenderSettings.LENS_FRINGE.factor());
         // Fraction of linear light redistributed, then the two filter radii in pixels at 1080p.
         switch (this) {
             case DIFFUSION -> dst.putFloat(.24f).putFloat(.23f).putFloat(8).putFloat(58);

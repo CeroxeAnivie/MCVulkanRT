@@ -28,7 +28,8 @@ void main() {
         cloud *= hi>0. && lo<thickness ? portion : 0.;
     }
     float align=max(dot(ray,Sun.xyz),0.);
-    float daylight=smoothstep(-.045,.16,Sun.y)*Sun.w;
+    float dayPhase=smoothstep(-.045,.16,Sun.y);
+    float daylight=dayPhase*Sun.w;
     float shadow=depth>0. && daylight*Eye.w>0.? .16*(1.-sunThrough(point))*daylight*SunScreen.w : 0.;
     float lengthAir=min(dist,700.);
     float beam=daylight*Eye.w>0.?(.55*sunThrough(ray*(lengthAir*.28))+.45*sunThrough(ray*(lengthAir*.74))):1.;
@@ -72,6 +73,8 @@ void main() {
     vec3 haze=mix(vec3(.13,.16,.20),mix(vec3(.59,.64,.67),sunlight(),.20*align),smoothstep(-.08,.22,Sun.y));
     haze=mix(haze,vec3(.42,.50,.65),aerial/max(.0001,groundHaze+aerial));
     groundHaze=1.-(1.-groundHaze)*(1.-aerial);
+    // Scale the combined veil once. Weather still controls density, not the day/night transition.
+    groundHaze*=mix(1.,.8,dayPhase);
     vec3 color=lamp+cloud.rgb+(1.-cloud.a)*(groundHaze*haze+(1.-groundHaze)*(air*sunlight()+(1.-air)*skyWeight*sky));
     fragColor=vec4(color,1.-(1.-cloud.a)*(1.-groundHaze)*(1.-air)*(1.-shadow)*(1.-skyWeight));
 }

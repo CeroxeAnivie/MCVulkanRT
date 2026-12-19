@@ -185,9 +185,9 @@ public final class WorldAtmosphere {
         clip.transform(solar.set(sx, sy, 0, 0));
         data.clear(); clip.invert().get(0, data); data.position(64);
         // Each tile is periodic, including wind. Reduce in double before sending coordinates to the GPU.
-        double wind = Boolean.getBoolean("mcvulkanrt.freezePlantWind") ? 30.0 : (level.gameTime + (double)partial)*.022;
+        double wind = Boolean.getBoolean("mcvulkanrt.freezePlantWind") ? 30.0 : WeatherClock.CLOUD.time(level.gameTime + (double)partial)*.022;
         data.putFloat((float)((cam.pos.x + wind) % 2048.)).putFloat((float)((cam.pos.z + wind*.37) % 2048.));
-        data.putFloat((float)(cam.pos.y-level.cloudHeight)).putFloat(showClouds ? (level.cloudColor >>> 24)/255f : 0);
+        data.putFloat((float)(cam.pos.y-level.cloudHeight)).putFloat(showClouds ? (level.cloudColor >>> 24)/255f * RenderSettings.CLOUD_OPACITY.factor() : 0);
         data.putFloat(sx).putFloat(sy).putFloat(0).putFloat(Math.clamp(sky.rainBrightness,0,1));
         float invW = solar.w > .001f ? .5f/solar.w : 0f;
         data.putFloat(.5f+solar.x*invW).putFloat(.5f+solar.y*invW).putFloat(invW>0 ? 1:0).putFloat(skyLight);
@@ -208,7 +208,8 @@ public final class WorldAtmosphere {
         float access=observer!=null && !client.options.getCameraType().isFirstPerson()
                 ? AtmosphericMedium.skyAccess(client.level,observer.getEyePosition(partial),skyCell) : skyLight;
         float observerDay=access*sunStrength;
-        data.putFloat(RenderSettings.PHOTO_DETAIL.value()).putFloat(daylight).putFloat(CameraExposure.printGain(access,observerDay)).putFloat(0).flip();
+        data.putFloat(RenderSettings.PHOTO_DETAIL.value()).putFloat(daylight).putFloat(CameraExposure.printGain(access,observerDay))
+                .putFloat(RenderSettings.BLOOM.factor() - 1f).flip();
     }
 
     public static boolean replacesClouds() { return drew; }

@@ -27,6 +27,11 @@ public final class TerrainGameTest implements FabricClientGameTest {
         context.runOnClient(client -> {
             var connection = client.getConnection();
             connection.sendCommand("mcvulkanrt shadowScale 2");
+            connection.sendCommand("mvrt bloom 75");
+            connection.sendCommand("mvrt windSpeed 0");
+            connection.sendCommand("mvrt photoExposure 1");
+            connection.sendCommand("mvrt adaptation 130");
+            connection.sendCommand("mvrt photoRecording 1");
             connection.sendCommand("mcvulkanrt directionalSpecular off");
             connection.sendCommand("mcvulkanrt shadowReconstruction off");
             connection.sendCommand("mcvulkanrt rt on");
@@ -35,6 +40,9 @@ public final class TerrainGameTest implements FabricClientGameTest {
                 && TerrainRenderer.shadowWidth() == (client.getWindow().getWidth() + 1) / 2, 600);
         if (RenderSettings.DIRECTIONAL_SPECULAR.enabled() || RenderSettings.SHADOW_RECONSTRUCTION.enabled())
             throw new AssertionError("The client command did not apply the lighting settings");
+        if (RenderSettings.BLOOM.value() != 75 || RenderSettings.WIND_SPEED.value() != 0
+                || RenderSettings.ADAPTATION.value() != 130 || RenderSettings.PHOTO_RECORDING.value() != 1)
+            throw new AssertionError("New graphics parameters were not published during play");
 
         long unfilteredFrames = TerrainRenderer.deliveredFrames();
         context.runOnClient(client -> {
@@ -43,6 +51,8 @@ public final class TerrainGameTest implements FabricClientGameTest {
             connection.sendCommand("mcvulkanrt shadowReconstruction reset");
             connection.sendCommand("mcvulkanrt shadowMotion off");
             connection.sendCommand("mcvulkanrt shadowScale reset");
+            for (String key : new String[]{"bloom", "windSpeed", "photoExposure", "adaptation", "photoRecording"})
+                connection.sendCommand("mvrt " + key + " reset");
             connection.sendCommand("mcvulkanrt rt reset");
         });
         context.waitFor(client -> TerrainRenderer.deliveredFrames() > unfilteredFrames
@@ -114,6 +124,7 @@ public final class TerrainGameTest implements FabricClientGameTest {
             client.options.framerateLimit().set(260);
             client.options.enableVsync().set(false);
             client.options.cloudStatus().set(net.minecraft.client.CloudStatus.OFF);
+            if (Boolean.getBoolean("mcvulkanrt.hazeCheck")) client.options.renderDistance().set(12);
             // Vignette adapts over time and would change the sky between otherwise identical screenshots.
             client.options.vignette().set(false);
             // Falling leaf particles move between A/B screenshots and are outside the terrain shadow contract.
@@ -150,7 +161,20 @@ public final class TerrainGameTest implements FabricClientGameTest {
                         for (int dz = 10; dz <= 11; dz++) level.setBlockAndUpdate(new BlockPos(x + dx, ground + dy, z + dz), leaves);
                     player.teleportTo(level, x - 4.5, ground + 9, z + 1.5, Set.of(), 0, 25, true);
                 });
-                world.getConnection().waitForChunksRender();
+                if (Boolean.getBoolean("mcvulkanrt.hazeCheck")) {
+                    // Fixed contrast targets behind the near stone column, in the daylight haze range.
+                    world.getServer().runOnServer(server -> {
+                        var player = server.getPlayerList().getPlayers().getFirst();
+                        var level = server.overworld();
+                        var origin = player.blockPosition().offset(0, -9, 0);
+                        server.getPlayerList().setViewDistance(12);
+                        for (int d : new int[]{45,90,135}) for (int x = -40; x < 40; x++) for (int h = 0; h < 16; h++) {
+                            var block = (x & 8) == 0 ? Blocks.COAL_BLOCK : Blocks.SMOOTH_QUARTZ;
+                            level.setBlockAndUpdate(origin.offset(x, h + (d - 45) / 3, d), block.defaultBlockState());
+                        }
+                    });
+                    context.waitFor(mc -> mc.level.getBlockState(mc.player.blockPosition().offset(0, 23, 135)).is(Blocks.COAL_BLOCK), 600);
+                } else world.getConnection().waitForChunksRender();
                 context.runOnClient(client -> {
                     client.player.setXRot(25);
                     client.player.setYRot(0);
@@ -161,9 +185,28 @@ public final class TerrainGameTest implements FabricClientGameTest {
                     if (RenderStatus.current().mode() == RenderStatus.Mode.FALLBACK)
                         throw new AssertionError("RT initialization failed: " + RenderStatus.current());
                     return TerrainRenderer.deliveredFrames() >= initialFrames + 5;
-                }, renderSettingsSmoke ? 2_400 : 600);
+                }, renderSettingsSmoke ? 7_200 : 600); // A cold driver cache can spend over two minutes creating PSOs.
+                if (Boolean.getBoolean("mcvulkanrt.hazeCheck")) {
+                    world.getServer().runCommand("time set noon");
+                    context.runOnClient(mc -> mc.player.setXRot(-5));
+                    context.waitTicks(50);
+                    context.takeScreenshot("haze-noon");
+                    world.getServer().runCommand("time set midnight");
+                    context.waitTicks(50);
+                    context.takeScreenshot("haze-midnight");
+                    if (RenderStatus.current().mode() != RenderStatus.Mode.ACTIVE) throw new AssertionError(RenderStatus.current());
+                    MCVulkanRTClient.LOG.info("HAZE_CHECK_PASS: noon midnight");
+                    return;
+                }
                 if (renderSettingsSmoke) {
                     verifyRenderSettings(context);
+                    RenderOptionsScreenGameTest.verifyPreview(context);
+                    if (Boolean.getBoolean("mcvulkanrt.zoomSmoke")) {
+                        world.getServer().runCommand("gamemode creative @a");
+                        context.waitFor(mc -> mc.player.isCreative(), 100);
+                        ZoomCheck.run(context);
+                    }
+                    if (Boolean.getBoolean("mcvulkanrt.measureGraphics")) GraphicsImpactCheck.run(context);
                     return;
                 }
                 long initialTraces = TerrainRenderer.tracedFrames();

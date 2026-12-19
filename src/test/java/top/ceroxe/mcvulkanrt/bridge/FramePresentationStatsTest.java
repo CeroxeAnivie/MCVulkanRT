@@ -6,6 +6,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class FramePresentationStatsTest {
     private static final int READY = 0x500;
 
+    @Test void menuDoesNotReportTheRequestedModeAsGenerating() {
+        var meter = new FramePresentationStats("queued");
+        assertEquals("waiting", meter.state());
+        meter.record(READY | 1, 1);
+        assertEquals("ready", meter.state());
+        meter.record(READY | 2, 2);
+        assertEquals("generating", meter.state());
+        meter.record(0x100, 3);
+        assertEquals("background", meter.state());
+        meter.record(0x400, 4);
+        assertEquals("ineligible", meter.state());
+        meter.record(READY | (2 << 16), 5);
+        assertEquals("sdkError", meter.state());
+        meter.openGl("failed");
+        assertEquals("waiting", meter.state());
+    }
+
     @Test void countsActualPresentsIncludingZero() {
         var meter = new FramePresentationStats("等待交付");
         meter.record(READY, 0);

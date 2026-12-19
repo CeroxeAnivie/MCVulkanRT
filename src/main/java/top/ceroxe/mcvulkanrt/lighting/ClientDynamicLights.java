@@ -142,7 +142,7 @@ public final class ClientDynamicLights {
         }
         // The first-person camera entity is not necessarily in the render iteration in every backend.
         // ClientLevel's normal collection does include the local player; do not add it twice.
-        try (var probe = IntrinsicLightProbe.open()) {
+        if (RenderSettings.PARTICLE_LIGHTS.enabled()) try (var probe = IntrinsicLightProbe.open()) {
             for (var group : ((ParticleEngineAccess)client.particleEngine).mcvulkanrt$groups().values()) {
                 for (var particle : ((ParticleGroupAccess)group).mcvulkanrt$particles()) {
                     int before=buffer.sourceCount();
@@ -156,13 +156,14 @@ public final class ClientDynamicLights {
             }
         }
         int beforeBeams=buffer.sourceCount();
-        ClientBlockLights.captureBeams(buffer,range);
+        if (RenderSettings.BEACON_LIGHTS.enabled()) ClientBlockLights.captureBeams(buffer,range);
         beams=buffer.sourceCount()-beforeBeams;
         LightSources.capture(client.level,partial,buffer);
         currentSources=buffer.snapshot();
         return buffer;
     }
     private static void addItem(ItemStack stack, Entity owner, EquipmentSlot slot, double x, double y, double z) {
+        if (!RenderSettings.ITEM_LIGHTS.enabled()) return;
         var emission=EmissionMaterials.item(stack,owner);
         if(emission.level()==0) return;
         if(emission.level()>handLevel && owner==Minecraft.getInstance().getCameraEntity()

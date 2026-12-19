@@ -52,11 +52,32 @@ public enum RenderSettings {
     DIELECTRIC_REFINEMENT("dielectricRefinement", "disableDielectricRefinement"),
     LIQUID_MEDIA("liquidMedia", "disableLiquidMedia"),
     LIQUID_SURFACE("liquidSurface", "disableLiquidSurface"),
-    FRAME_GENERATION("frameGeneration", "frameGeneration", true);
+    FRAME_GENERATION("frameGeneration", "frameGeneration", true),
+    STATUS_HUD("statusHud", "hideHud"),
+    ITEM_LIGHTS("itemLights", "disableItemLights"),
+    PARTICLE_LIGHTS("particleLights", "disableParticleLights"),
+    BEACON_LIGHTS("beaconLights", "disableBeaconLights"),
+    PIXEL_TRANSMISSION("pixelAlignedTransmission", "pixelAlignedTransmission", 0, 1, 0, true),
+    SUN_RADIUS("sunRadius", "sunRadius", 0, 200, 100),
+    CLOUD_SPEED("cloudSpeed", "cloudSpeed", 0, 200, 100),
+    CLOUD_OPACITY("cloudOpacity", "cloudOpacity", 0, 100, 100),
+    WIND_SPEED("windSpeed", "windSpeed", 0, 200, 100),
+    ORE_INTENSITY("oreIntensity", "oreIntensity", 0, 200, 100),
+    WETNESS("wetness", "wetness", 0, 100, 100),
+    BLOOM("bloom", "bloom", 0, 200, 100),
+    LENS_BLUR("lensBlur", "lensBlur", 0, 200, 100),
+    LENS_FALLOFF("lensFalloff", "lensFalloff", 0, 200, 100),
+    LENS_FRINGE("lensFringe", "lensFringe", 0, 200, 100),
+    ADAPTATION("adaptation", "adaptation", 10, 300, 100),
+    VANILLA_WATER("vanillaWater", "vanillaWater", 0, 1, 0, true),
+    COMPACT_LIGHTING("compactLightingGain", "compactLightingGain", 0, 1, 0, true);
 
     private static volatile Map<RenderSettings, Integer> overrides = Map.of();
+    private static volatile Map<RenderSettings, Integer> preview = Map.of();
+    private static volatile Map<RenderSettings, Integer> startup = Map.of();
     private static volatile long revision;
     private static Path file;
+    private static String language;
     public static final int PRINT_COLOR = 8;
     private final String key;
     private final String property;
@@ -98,11 +119,39 @@ public enum RenderSettings {
     }
 
     public boolean enabled() { return value() != 0; }
+    public float factor() { return value() / 100f; }
     public static long revision() { return revision; }
 
     public int value() {
+        Integer staged = preview.get(this);
+        return staged != null ? staged : savedValue();
+    }
+
+    int savedValue() {
         Integer override = overrides.get(this);
         if (override != null) return override;
+        return fallback();
+    }
+
+    /** One transient layer; never serialized, even if a command or language switch saves concurrently. */
+    static synchronized void preview(Map<RenderSettings, Integer> values) {
+        if (preview.equals(values)) return;
+        values.forEach((setting, value) -> {
+            if (setting.restartOnly() || value < setting.min || value > setting.max) throw new IllegalArgumentException(setting.key);
+        });
+        preview = Map.copyOf(values);
+        revision++;
+    }
+
+    Integer override() { return overrides.get(this); }
+    boolean restartOnly() { return this == VANILLA_WATER || this == COMPACT_LIGHTING; }
+    public boolean startedEnabled() {
+        Integer initial = startup.get(this);
+        return initial == null ? enabled() : initial != 0;
+    }
+    boolean needsRestart() { return restartOnly() && startedEnabled() != enabled(); }
+
+    int fallback() {
         if (isToggle()) {
             if (propertyEnables) return Boolean.parseBoolean(System.getProperty(property, Boolean.toString(defaultValue != 0))) ? 1 : 0;
             return Boolean.getBoolean(property) ? 0 : defaultValue;
@@ -110,13 +159,16 @@ public enum RenderSettings {
         return Math.clamp(Integer.getInteger(property, defaultValue), min, max);
     }
 
-    static void load(Path path) {
+    static synchronized void load(Path path) {
         file = path;
+        preview = Map.of();
+        language = null;
         var loaded = new EnumMap<RenderSettings, Integer>(RenderSettings.class);
         if (Files.exists(path)) {
             try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
                 var properties = new Properties();
                 properties.load(reader);
+                language = properties.getProperty("uiLanguage");
                 for (var setting : values()) {
                     String raw = properties.getProperty(setting.key);
                     if (raw == null) continue;
@@ -133,18 +185,56 @@ public enum RenderSettings {
             }
         }
         overrides = Map.copyOf(loaded);
+        startup = Map.of(VANILLA_WATER, VANILLA_WATER.value(), COMPACT_LIGHTING, COMPACT_LIGHTING.value());
     }
 
     void save(Integer value) throws IOException {
-        if (value != null && (value < min || value > max)) throw new IllegalArgumentException(key);
+        saveAll(java.util.Collections.singletonMap(this, value));
+    }
+
+    /** A null entry removes just that override; untouched keys retain their current live value. */
+    static synchronized void saveAll(Map<RenderSettings, Integer> changes) throws IOException {
         var next = new EnumMap<RenderSettings, Integer>(RenderSettings.class);
         next.putAll(overrides);
-        if (value == null) next.remove(this);
-        else next.put(this, value);
+        changes.forEach((setting, value) -> {
+            if (value == null) next.remove(setting);
+            else {
+                if (value < setting.min || value > setting.max) throw new IllegalArgumentException(setting.key);
+                next.put(setting, value);
+            }
+        });
         if (next.equals(overrides)) return;
+        persist(changes, null);
+        overrides = Map.copyOf(next);
+        revision++;
+    }
 
+    static synchronized String language(String gameLanguage) {
+        if ("zh_cn".equals(language) || "en_us".equals(language)) return language;
+        return gameLanguage.startsWith("zh_") ? "zh_cn" : "en_us";
+    }
+
+    static synchronized void saveLanguage(String code) throws IOException {
+        if (!"en_us".equals(code) && !"zh_cn".equals(code)) throw new IllegalArgumentException("Unsupported menu language");
+        persist(Map.of(), code);
+        language = code;
+    }
+
+    private static void persist(Map<RenderSettings, Integer> changes, String menuLanguage) throws IOException {
         var properties = new Properties();
-        next.forEach((setting, selected) -> properties.setProperty(setting.key, Integer.toString(selected)));
+        // Keep keys from newer versions and never silently replace a damaged or unreadable file.
+        if (Files.exists(file)) {
+            try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                properties.load(reader);
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException("Invalid render settings file", invalid);
+            }
+        }
+        if (menuLanguage != null) properties.setProperty("uiLanguage", menuLanguage);
+        changes.forEach((setting, selected) -> {
+            if (selected == null) properties.remove(setting.key);
+            else properties.setProperty(setting.key, Integer.toString(selected));
+        });
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), "mcvulkanrt-render-", ".tmp");
         try {
@@ -161,8 +251,6 @@ public enum RenderSettings {
                     java.util.concurrent.locks.LockSupport.parkNanos(1_000_000L << attempt);
                 }
             }
-            overrides = Map.copyOf(next);
-            revision++;
         } finally {
             Files.deleteIfExists(temporary);
         }

@@ -20,6 +20,8 @@ public final class MCVulkanRTClient implements ClientModInitializer {
     public void onInitializeClient() {
         RenderSettings.load(FabricLoader.getInstance().getConfigDir().resolve("mcvulkanrt-render.properties"));
         RenderSettingsCommand.register();
+        ViewZoom.register();
+        top.ceroxe.mcvulkanrt.ui.UiTheme.register();
         OpticalProfileReload.register();
         TerrainBridge.install(new TerrainRenderer());
         StatusHud.register();

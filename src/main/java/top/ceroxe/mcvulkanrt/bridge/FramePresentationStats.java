@@ -23,6 +23,16 @@ final class FramePresentationStats {
     FramePresentationStats(String initialStatus) { openGl(initialStatus); }
 
     Snapshot snapshot() { return snapshot; }
+    String state() {
+        if (snapshot.generating()) return "generating";
+        if (mode == null) return "waiting";
+        return switch (mode) {
+            case READY -> "ready";
+            case BACKGROUND -> "background";
+            case INELIGIBLE -> "ineligible";
+            case SDK_ERROR -> "sdkError";
+        };
+    }
     Totals totals() { return new Totals(focusedPresents, generatedFrames); }
 
     void openGl(String reason) {

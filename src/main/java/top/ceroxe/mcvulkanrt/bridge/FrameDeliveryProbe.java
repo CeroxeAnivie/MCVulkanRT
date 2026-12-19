@@ -37,6 +37,15 @@ public final class FrameDeliveryProbe {
     private static final Snapshot DISABLED = new Snapshot(0, 0, 0, false, false, "关", "OpenGL");
     public static Snapshot stats() { return requested() ? presentation.snapshot() : DISABLED; }
     public static boolean isGenerating() { return stats().generating(); }
+    /** Read-only: opening the menu must not begin runtime installation or a DXGI session. */
+    public static String state() {
+        if (BASE_FRAMES_ONLY) return "baseOnly";
+        if (!requested()) return "off";
+        if (failedRuntime) return "deliveryFailed";
+        if (runtime == null) return "preparing";
+        if (!runtime.available()) return "runtimeMissing";
+        return presentation.state();
+    }
     public record Totals(long focusedPresents, long generatedFrames) {}
     public static Totals totals() { return presentation.totals(); }
 

@@ -3,7 +3,7 @@
   "id": "mcvulkanrt",
   "version": "${version}",
   "name": "MCVulkanRT",
-  "description": "Ray-traced lighting and shadows, light through water and stained glass, and in-game camera controls. Open Video Settings → MCVulkanRT Settings. Requires Windows x64 and an NVIDIA RTX GPU.",
+  "description": "Ray-traced lighting and shadows, light through water and stained glass, and in-game camera controls. Open Options → Video Settings. Requires Windows x64 and an NVIDIA RTX GPU.",
   "authors": ["Ceroxe"],
   "icon": "assets/mcvulkanrt/icon.png",
   "contact": {

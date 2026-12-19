@@ -99,6 +99,14 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         prepareFrame(terrain,camera);
     }
     @Override public boolean render(TerrainFrame terrain,CameraFrame camera){
+        // MC may render a world without acquiring a surface (minimized, resize or a skipped swap).
+        // In that case GlSurface.present never consumed the preceding ordered submission. Drain it
+        // before accepting another lease; an already submitted next frame can still overlap the tail.
+        if (driver != null && driver.needsDisplayCommit()) {
+            if (Boolean.getBoolean("mcvulkanrt.measureGraphics"))
+                MCVulkanRTClient.LOG.info("GRAPHICS_SKIPPED_SWAP: camera={}, previousSubmissionPending=true", camera.sequence);
+            commitDisplay();
+        }
         if(RenderControl.disabled()){
             if(pending!=null&&pending.future().isDone()){
                 var stale=pending;pending=null;
@@ -349,7 +357,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                         : NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1)
                 .withSurfaceWetness(rain)
                 .withWetFilmRoughnessResponse(.55f,.72f,1.15f)
-                .withSunAngularRadius(.00465f + .025f * rain);
+                .withSunAngularRadius((.00465f + .025f * rain) * RenderSettings.SUN_RADIUS.factor());
         return signals.contains(NativeLightingPlan.Signal.INDIRECT_DIFFUSE)
                 ? plan.withDiffuseOutput(NativeLightingPlan.DiffuseOutput.MATERIAL_INDEPENDENT) : plan;
     }

@@ -21,5 +21,5 @@ void main() {
     float flare=.081*exp2(-46.*r2)+.073*exp2(-1650.*r2);
     vec3 lens=flare*sunlight()+vec3(.010,.017,.019)*exp2(-960.*dot(ghost,ghost));
     float colour=max(glow.r,max(glow.g,glow.b))-min(glow.r,min(glow.g,glow.b));
-    fragColor=vec4((.14+mix(.46,.15,Finish.y)*smoothstep(.025,.32,colour))*glow+lensKey.x*lens,lensKey.y);
+    fragColor=vec4((.14+mix(.46,.15,Finish.y)*smoothstep(.025,.32,colour))*glow*(1.+Finish.w)+lensKey.x*lens,lensKey.y);
 }

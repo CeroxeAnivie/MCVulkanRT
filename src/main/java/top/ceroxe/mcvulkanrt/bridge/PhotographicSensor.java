@@ -69,13 +69,19 @@ final class PhotographicSensor {
                 .putFloat(1f/CameraExposure.shutterDenominator(PHOTO_SHUTTER.value())).putFloat(CameraExposure.iso(PHOTO_ISO.value())/100f)
                 .putFloat(reset?1f/60f:Math.clamp(dt,.00001f,.25f)).putFloat(reset?1:0).putFloat(PHOTO_METERING.value())
                 .putFloat(CameraExposure.compensation(PHOTO_COMPENSATION.value())).putFloat(grade).putFloat(recording)
-                .putFloat((now/33_333_333L)&0xfffff).putFloat(trails?1:0).flip();
+                .putFloat(ADAPTATION.factor()).putFloat(trails?1:0).flip();
         var encoder=RenderSystem.getDevice().createCommandEncoder();
-        frame=encoder.transientMemory().uploadGpu(controls,256,GpuBuffer.USAGE_UNIFORM);
+        var meterFrame=encoder.transientMemory().uploadGpu(controls,256,GpuBuffer.USAGE_UNIFORM);
+        // The meter does not consume the recording cadence. Never rescale the shutter clock.
+        frame = meterFrame;
+        if (recording != 0) {
+            controls.rewind().putFloat(40, (now/33_333_333L)&0xfffff);
+            frame = encoder.transientMemory().uploadGpu(controls,256,GpuBuffer.USAGE_UNIFORM);
+        }
         slot^=1;
         for(var meter:meters) meter.ensure(2,1,GpuFormat.RGBA32_FLOAT,false);
         try(var pass=encoder.createRenderPass(()->"MCVulkanRT camera metering",meters[slot].view,Optional.empty())) {
-            pass.setPipeline(METER); pass.setUniform("SensorFrame",frame);
+            pass.setPipeline(METER); pass.setUniform("SensorFrame",meterFrame);
             bind(pass,"InSampler",target.getColorTextureView()); bind(pass,"HistorySampler",meters[1-slot].view); pass.draw(3,1,0,0);
         }
         return meters[slot].view;

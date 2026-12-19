@@ -12,7 +12,6 @@ final class StatusHud {
     private static final long STARTUP_REFRESH_NANOS = 80_000_000L;
     private static final long STARTUP_DOT_INTERVAL_NANOS = 150_000_000L;
     private static final int STARTUP_TEXT_X = 28;
-    private static boolean visible = !Boolean.getBoolean("mcvulkanrt.hideHud");
     private static long refreshed;
     private static long startupRefreshed;
     private static double displayedStartupPercent;
@@ -27,9 +26,19 @@ final class StatusHud {
     static void register() {
         var toggle=net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.registerKeyMapping(
             new net.minecraft.client.KeyMapping("key.mcvulkanrt.hud",org.lwjgl.glfw.GLFW.GLFW_KEY_H,net.minecraft.client.KeyMapping.Category.DEBUG));
-        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client->{while(toggle.consumeClick())visible=!visible;});
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            while (toggle.consumeClick()) {
+                try {
+                    RenderSettings.STATUS_HUD.save(RenderSettings.STATUS_HUD.enabled() ? 0 : 1);
+                } catch (java.io.IOException failure) {
+                    MCVulkanRTClient.LOG.error("Could not save HUD visibility", failure);
+                    if (client.player != null) client.player.sendOverlayMessage(net.minecraft.network.chat.Component.translatable(
+                            "mcvulkanrt.settings.save_failed", net.minecraft.network.chat.Component.translatable("mcvulkanrt.setting.statusHud")));
+                }
+            }
+        });
         HudElementRegistry.attachElementAfter(VanillaHudElements.SUBTITLES, Identifier.fromNamespaceAndPath("mcvulkanrt", "status"), (graphics, delta) -> {
-            if(!visible)return;
+            if(!RenderSettings.STATUS_HUD.enabled())return;
             Minecraft client = Minecraft.getInstance();
             if (client.level == null || client.gui.hud.isHidden()) return;
             var state = RenderStatus.current();

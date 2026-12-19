@@ -114,9 +114,14 @@
     "AtmosphericFogMixin",
     "AtmosphereCloudMixin",
     "PhotoOpticsCameraMixin",
+    "ZoomMouseMixin",
     "FogRendererAccess",
     "LiquidPassMixin",
     "StagedBufferReuseMixin",
+    "VideoOptionAccess",
+    "VideoTooltipAccess",
+    "GraphicsPresetPreviewMixin",
+    "GraphicsSaveMixin",
     "VideoSettingsScreenMixin"
   ],
   "injectors": {

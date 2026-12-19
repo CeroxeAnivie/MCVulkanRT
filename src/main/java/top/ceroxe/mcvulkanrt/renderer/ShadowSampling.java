@@ -30,7 +30,7 @@ public final class ShadowSampling {
         // Full-raster transmission preserves exact pixel spacing at glass edges, but can
         // multiply the native lighting workload. Keep the quality mode explicit so the
         // ordinary shadow-scale path remains the default.
-        if (!indirectDiffuse || !Boolean.getBoolean("mcvulkanrt.pixelAlignedTransmission")) return false;
+        if (!indirectDiffuse || !RenderSettings.PIXEL_TRANSMISSION.enabled()) return false;
         // Native publishes gain and transmitted light on the same grid. Use
         // raster pixel centers for glass transmission so crossing a color or
         // coverage edge cannot change a sample shared by several raster pixels.

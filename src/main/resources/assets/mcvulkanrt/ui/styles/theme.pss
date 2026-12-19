@@ -1,0 +1,104 @@
+/* MCVulkanRT graphics settings theme.
+   Colours are #AARRGGBB; sizes are GUI pixels. The view reads these selectors on every frame,
+   so editing this file restyles the screen live.
+
+   Selector contract (read by McvSettingsView):
+     .screen       bg = full-screen dim behind the panels
+     .panel        bg / border-color = console glass, padding = inner margin
+     .hairline     bg = section, header and footer separators
+     .brand        height = title block height in the wide layout (screen name, version, pending count)
+     .well         bg / border-color = option info panel
+     .info         height = info panel height in the wide layout
+     .chip         bg / border-color = impact and status pills in the info card
+     .impact.high  fg = text of a large performance impact (red); .impact.mid = medium (yellow); .impact.low = small (green)
+     .preview      bg = tag plate, border-color = window frame, height
+     #peek         bg / border-color = hold-to-view tag
+     .tip          bg / border-color = floating info card in the narrow layout
+     .field        bg / border-color = search field, width, height; .field:focus border-color
+     .language     width = page-local language button (its label text comes from the PML element)
+     .tab          fg, gap, padding, height; .tab:hover and .tab.active fg
+     .row          fg, height, padding (label indent), border-color (dependency tree lines)
+     .row:hover    bg; .row:focus bg; .row:disabled fg
+     .section      fg, height
+     .hero         bg, border-color, height, width (width = master toggle width)
+     .toggle       bg, border-color, fg (knob), width, height; .toggle:hover border-color; .toggle.on fg
+     .segment      bg, fg, border-color, width, height
+     .stepper      bg, border-color, fg (arrows), width, height; .stepper:hover border-color
+     .slider       bg (track), fg (handle), width
+     .scroll       bg
+     .button       bg, fg, border-color, height, gap, padding; .button:hover, .button:disabled;
+     .button.primary fg = text on the gradient
+     .label .label.dim .label.faint .label.warn .label.danger   fg
+     .accent.a .accent.b .accent.c   bg = the three gradient stops (cyan, blue, violet)
+*/
+:root {
+  --dim: #8C000000;
+  --glass: #DC000000;
+  --glass-soft: #D0000000;
+  --hair: #1CFFFFFF;
+  --hair-soft: #10FFFFFF;
+  --text: #FFFFFFFF;
+  --text-2: #FFA3ADB8;
+  --text-3: #FF7C8794;
+  --amber: #FFFFB454;
+  --danger: #FFFF6B6B;
+  --impact-mid: #FFFFD84A;
+  --ok: #FF5FE08A;
+  --accent-a: #FF4FE3FF;
+  --accent-b: #FF6C8CFF;
+  --accent-c: #FFA47BFF;
+  --field: #50000000;
+  --ink: #FF061018;
+}
+
+.screen { bg: var(--dim); }
+.panel { bg: var(--glass); border-color: var(--hair); border-width: 1; padding: 12; }
+.hairline { bg: var(--hair-soft); }
+.brand { height: 32; }
+.well { bg: var(--glass-soft); border-color: var(--hair); border-width: 1; }
+.info { height: 104; }
+.chip { bg: #14FFFFFF; border-color: #2AFFFFFF; border-width: 1; }
+.impact.high { fg: var(--danger); }
+.impact.mid { fg: var(--impact-mid); }
+.impact.low { fg: var(--ok); }
+.preview { bg: #98000000; border-color: #40FFFFFF; border-width: 1; height: 200; }
+#peek { bg: #A8000000; border-color: #38FFFFFF; border-width: 1; }
+.tip { bg: #F2000000; border-color: #38FFFFFF; border-width: 1; }
+.field { bg: var(--field); border-color: #2AFFFFFF; border-width: 1; width: 96; height: 14; }
+.field:focus { border-color: #60FFFFFF; }
+.language { width: 26; }
+
+.tab { fg: var(--text-2); gap: 16; padding: 4; height: 20; }
+.tab:hover { fg: var(--text); }
+.tab.active { fg: var(--text); }
+
+.row { fg: var(--text); border-color: #22FFFFFF; height: 22; padding: 16; }
+.row:hover { bg: #08FFFFFF; }
+.row:focus { bg: #12FFFFFF; }
+.row:disabled { fg: var(--text-3); }
+.section { fg: var(--text-2); height: 16; }
+.hero { bg: #0AFFFFFF; border-color: var(--hair); height: 34; width: 38; }
+
+.toggle { bg: #0CFFFFFF; border-color: #2AFFFFFF; fg: #58FFFFFF; width: 24; height: 10; }
+.toggle:hover { border-color: #40FFFFFF; }
+.toggle.on { fg: var(--text); }
+.segment { bg: #0CFFFFFF; border-color: #24FFFFFF; fg: var(--text-2); width: 22; height: 12; }
+.stepper { bg: #0CFFFFFF; border-color: #24FFFFFF; fg: var(--text-3); width: 100; height: 14; }
+.stepper:hover { border-color: #40FFFFFF; }
+.slider { bg: #22FFFFFF; fg: var(--text); width: 76; }
+.scroll { bg: #30FFFFFF; }
+
+.button { bg: #0CFFFFFF; border-color: #24FFFFFF; fg: var(--text); border-width: 1; height: 18; gap: 6; padding: 8; }
+.button:hover { bg: #1AFFFFFF; border-color: #40FFFFFF; }
+.button:disabled { bg: #06FFFFFF; border-color: #14FFFFFF; fg: var(--text-3); }
+.button.primary { fg: var(--ink); }
+
+.label { fg: var(--text); }
+.label.dim { fg: var(--text-2); }
+.label.faint { fg: var(--text-3); }
+.label.warn { fg: var(--amber); }
+.label.danger { fg: var(--danger); }
+
+.accent.a { bg: var(--accent-a); }
+.accent.b { bg: var(--accent-b); }
+.accent.c { bg: var(--accent-c); }

@@ -33,7 +33,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
     private static final boolean SPECULAR_DIAGNOSTIC=Boolean.getBoolean("mcvulkanrt.debugSpecularPlane")
             && !Boolean.getBoolean("mcvulkanrt.visibleAcceptance") && !Boolean.getBoolean("mcvulkanrt.visibleMotionDemo");
-    public static final NativeLightingPlan.Encoding LIGHTING_ENCODING=Boolean.getBoolean("mcvulkanrt.compactLightingGain")
+    public static final NativeLightingPlan.Encoding LIGHTING_ENCODING=top.ceroxe.mcvulkanrt.RenderSettings.COMPACT_LIGHTING.startedEnabled()
             ?NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8:NativeLightingPlan.Encoding.HDR_FLOAT16;
     private static final boolean FLOAT_GAIN=LIGHTING_ENCODING==NativeLightingPlan.Encoding.HDR_FLOAT16;
     public static final boolean SUPPORTS_OPTICAL_DIFFUSE=FLOAT_GAIN&&!SPECULAR_DIAGNOSTIC;

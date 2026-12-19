@@ -20,7 +20,7 @@ void main() {
         logLight=s/w;
         if(Timing.y<.5) {
             float last=texelFetch(HistorySampler,ivec2(0),0).r;
-            logLight=mix(last,logLight,1.-exp2(-Timing.x*(logLight>last?3.:1.3)));
+            logLight=mix(last,logLight,1.-exp2(-Timing.x*Style.z*(logLight>last?3.:1.3)));
         }
         float desired=clamp(.18*exp2(Timing.w-logLight),.125,16.);
         // Reference exposure is f/5.6, 1/125 s, ISO 100. Priority modes solve for the other control.
