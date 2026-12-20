@@ -27,6 +27,7 @@ final class FeatureScene {
     private static final class Material {
         final long id;
         Image image;
+        SurfaceRoughness.Sample maps;
         long resolvedEpoch,imageBytes;
         boolean usesAtlas;
         Material(long id){this.id=id;}
@@ -174,7 +175,7 @@ final class FeatureScene {
             var part=selected.get(selectedIndex);var source=part.material();
             if(source!=lastSource){
                 material=materials.get(source);
-                if(material==null){material=new Material(MATERIAL_BASE+nextMaterial++);materials.put(source,material);}
+                if(material==null){material=new Material(MATERIAL_BASE+4*nextMaterial++);materials.put(source,material);}
                 lastSource=source;
             }
             if(material.resolvedEpoch!=epoch){
@@ -224,6 +225,7 @@ final class FeatureScene {
                 continue;
             }
             if(retired.image!=null){transaction.removeMaterial(retired.id);if(retired.image.rgba!=null)transaction.removeTexture(retired.id);}
+            if(retired.maps!=null)retired.maps.retire(transaction);
             if(retired.image!=null)changed=true;
             it.remove();
         }
@@ -282,7 +284,11 @@ final class FeatureScene {
         var cached=images.get(source.texture());
         var image=cached==null?null:cached.usable();
         if(image==null||!image.ready)throw new IllegalStateException("Incomplete caster image");
-        if(material.image==image)return false;
+        if(material.image==image){
+            if(material.maps==null||!material.maps.animated())return false;
+            material.maps.update(Minecraft.getInstance().level.getGameTime());
+            boolean changed=material.maps.publish(transaction);material.maps.accepted();return changed;
+        }
         var builder=source.surface().apply(MaterialAsset.builder(material.id)).doubleSided(source.doubleSided())
                 .roughness(SurfaceRoughness.fallback(source.texture())).metallic(SurfaceRoughness.metallic(source.texture()));
         if(image.rgba!=null){
@@ -290,6 +296,11 @@ final class FeatureScene {
             transaction.upsert(TextureAsset.builder(material.id,image.width,image.height).pixelsRgba8(pixels)
                     .colorSpace(TextureAsset.ColorSpace.SRGB).filter(TextureAsset.Filter.NEAREST).build());
             builder.baseColorTextureId(material.id);
+            if(source.texture()!=null&&image.gpu instanceof com.mojang.blaze3d.textures.GpuTexture gpu&&!(image.texture instanceof net.minecraft.client.renderer.texture.DynamicTexture)){
+                var maps=SurfaceRoughness.standalone(Minecraft.getInstance().getResourceManager(),source.texture(),image.width,image.height,material.id+1,gpu);
+                if(!maps.mapped())builder.roughness(maps.factor()).metallic(maps.metal());
+                maps.apply(builder);maps.publish(transaction);maps.accepted();material.maps=maps;
+            }
         }
         transaction.upsert(builder.build());material.image=image;return true;
     }

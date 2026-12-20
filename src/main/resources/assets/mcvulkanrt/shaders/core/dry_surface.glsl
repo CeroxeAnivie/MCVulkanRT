@@ -6,10 +6,9 @@ layout(std140) uniform DrySurfaceFrame {
     vec4 RainEye; // world-periodic horizontal eye, precipitation amount and age
     vec4 DryMaterial; // mineral glow enabled, atmospheric relief enabled
     vec4 NightSky;
+    vec4 LabFrame;
 };
-in vec3 dryPosition;
-in float drySkyLight;
-
+#moj_import <mcvulkanrt:lab_material.glsl>
 #ifndef ALPHA_CUTOUT
 struct RainTile { ivec4 location; uvec4 heights[32]; };
 layout(std140) uniform RainColumns { RainTile rainTiles[25]; };
@@ -43,7 +42,7 @@ vec3 rainFilm(vec3 base) {
                +.27*sin(dot(p,vec2(69,-37))+warp.y)
                +.15*cos(dot(p,vec2(14,70)));
     float puddle=smoothstep(.24,.68,shape);
-    float film=mix(.60,1.,puddle)*reach*RainEye.z;
+    float film=mix(.60,1.,puddle)*reach*RainEye.z*(1.-.8*labPorosity);
     if(film<=.001)return base;
     float grazing=1.-clamp(dot(n,-normalize(dryPosition)),0.,1.);
     float fresnel=.02+.48*grazing*grazing*grazing;
@@ -148,6 +147,13 @@ vec2 drySurface(vec2 uv,out vec3 light,out float emission,out float coat,out flo
     light=vec3(1.); emission=0.;coat=0.;phosphor=0.;
     vec3 dp=dFdx(dryPosition),dq=dFdy(dryPosition);
     vec2 du=dFdx(uv),dv=dFdy(uv);
+    if(LabFrame.x>0.){
+        ivec4 page=labPage(uv);
+        if(page.z!=0)return labSurface(uv,page,dp,dq,du,dv,light);
+    }
+    #ifdef LAB_TRANSLUCENT
+    return uv;
+    #endif
     vec2 atlas=vec2(textureSize(HistorySampler,0));
     float footprint=max(length(du*atlas),length(dv*atlas));
     float detail=(1.-smoothstep(.75,1.75,footprint))*(1.-smoothstep(14.,30.,length(dryPosition)));
@@ -155,7 +161,7 @@ vec2 drySurface(vec2 uv,out vec3 light,out float emission,out float coat,out flo
     vec4 m=textureLod(HistorySampler,uv,0.);
     int layer=int(round(m.b*255.));
     if(layer==64) { phosphor=m.a*DryMaterial.y; emission=DryMaterial.x*DryMaterial.w*(1.-.72*phosphor); return uv; }
-    if(layer==0)return uv;
+    if(layer==0 || layer==255)return uv; // 255 is a vertex wind weight, not a material.
     if(layer>=230 && layer<=254) {
         if(layer==243)emission=(1.-smoothstep(.70,1.55,footprint))*DryMaterial.x*DryMaterial.z;
         if(DryMaterial.y==0.)return uv;

@@ -71,7 +71,7 @@ public final class TerrainRoughness {
         float[] result=null;int offset=0;
         for(int slot=mapped.nextSetBit(0);slot>=0;slot=mapped.nextSetBit(slot+1),offset+=8){
             var tile=atlas.roughnessTile(sprites[slot]);
-            if(tile==null||!tile.hasRoughnessTexture())continue;
+            if(tile==null||!tile.hasMaterialTexture())continue;
             if(result==null)result=new float[vertexCount*2];
             for(int i=0;i<8;i+=2){
                 result[quads[slot]*8+i]=(uv[offset+i]-tile.u0)/(tile.u1-tile.u0);

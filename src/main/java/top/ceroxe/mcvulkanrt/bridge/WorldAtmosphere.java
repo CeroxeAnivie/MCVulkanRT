@@ -84,7 +84,7 @@ public final class WorldAtmosphere {
         uniform = null;
         bounceFrame = null;
         eligible = sky && RenderSettings.CINEMATIC_ATMOSPHERE.enabled() && RenderSettings.RT.enabled();
-        if(!eligible && (!RenderSettings.CINEMATIC_ATMOSPHERE.enabled() || !RenderSettings.RT.enabled())) {
+        if(!eligible && ((!RenderSettings.CINEMATIC_ATMOSPHERE.enabled()&&!LabPbrAtlas.present()) || !RenderSettings.RT.enabled())) {
             DrySurfaceAtlas.suspend();
         }
     }

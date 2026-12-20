@@ -23,12 +23,14 @@ public final class BlockAtlas {
     public static void beginUpload() {
         spriteFinder = null;
         DrySurfaceAtlas.close();
+        LabPbrAtlas.close();
         WorldBounceField.close();
     }
 
     public static void finishUpload(TextureAtlas atlas) {
         spriteFinder = ((FabricTextureAtlas)atlas).spriteFinder();
         DrySurfaceAtlas.prepare(atlas);
+        LabPbrAtlas.prepare(atlas);
     }
 
     public static SpriteFinder spriteFinder() {

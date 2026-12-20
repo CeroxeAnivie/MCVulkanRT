@@ -7,10 +7,14 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Unique;
 import top.ceroxe.mcvulkanrt.bridge.SpriteAnimation;
+import top.ceroxe.mcvulkanrt.bridge.MaterialSource;
 
 /** Borrow the already-decoded resource image; ownership stays entirely with Minecraft. */
 @Mixin(SpriteContents.class)
-public abstract class SpriteImageAccess implements top.ceroxe.mcvulkanrt.bridge.SpritePixels,top.ceroxe.mcvulkanrt.bridge.TerrainRoughness.Sprite {
+public abstract class SpriteImageAccess implements top.ceroxe.mcvulkanrt.bridge.SpritePixels,top.ceroxe.mcvulkanrt.bridge.TerrainRoughness.Sprite,MaterialSource.Access {
+    @Unique private MaterialSource mcvulkanrt$materialSource;
+    public void mcvulkanrt$source(MaterialSource source){mcvulkanrt$materialSource=source;}
+    public MaterialSource mcvulkanrt$source(){return mcvulkanrt$materialSource;}
     @Shadow @Final private NativeImage originalImage;
     @Shadow public abstract net.minecraft.resources.Identifier name();
     @Unique private volatile byte mcvulkanrt$roughnessKind=-1;
@@ -18,10 +22,10 @@ public abstract class SpriteImageAccess implements top.ceroxe.mcvulkanrt.bridge.
         byte kind=mcvulkanrt$roughnessKind;
         if(kind<0){
             var base=top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.spriteTexture(name());
-            var map=top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.specularTexture(base);
             var resources=net.minecraft.client.Minecraft.getInstance().getResourceManager();
-            kind=(byte)(resources.getResource(map).isPresent()?2:
-                top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.fallback(base)!=top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.UNSPECIFIED?1:0);
+            kind=(byte)(MaterialSource.mapped(resources,base,this)?2:
+                top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.fallback(base)!=top.ceroxe.mcvulkanrt.bridge.SurfaceRoughness.UNSPECIFIED
+                &&MaterialSource.vanilla(resources,base,this)?1:0);
             mcvulkanrt$roughnessKind=kind;
         }
         return kind;

@@ -1,125 +1,150 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
-import java.io.IOException;
-import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
-import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
+import top.ceroxe.rt.renderer.api.MaterialAsset;
+import top.ceroxe.rt.renderer.api.Rgb;
+import top.ceroxe.rt.renderer.api.SceneTransaction;
 import top.ceroxe.rt.renderer.api.TextureAsset;
 
-/** Solid-surface roughness. The independent liquid renderer does not use this data. */
+/** One material per sprite. All image work is confined to first use and changed frames. */
 public final class SurfaceRoughness {
-    public static final float UNSPECIFIED = .72f;
-
+    public static final float UNSPECIFIED=.72f;
     private SurfaceRoughness() {}
-
-    public static float fallback(Identifier texture) {
-        if (texture == null || !texture.getNamespace().equals("minecraft")) return UNSPECIFIED;
-        String path = texture.getPath();
-        var family=SurfaceFamily.texture(texture);
+    public static float fallback(Identifier texture){
+        if(texture==null||!texture.getNamespace().equals("minecraft"))return UNSPECIFIED;
+        String path=texture.getPath();var family=SurfaceFamily.texture(texture);
         return family==SurfaceFamily.FROZEN?FrozenSurface.forName(path.substring(15,path.length()-4)).roughness:family.roughness;
     }
-
-    public static float metallic(Identifier texture){
-        return SurfaceFamily.texture(texture).metal;
+    public static float metallic(Identifier texture){return SurfaceFamily.texture(texture).metal;}
+    public static Identifier spriteTexture(Identifier sprite){
+        return sprite.withPath(path->(path.startsWith("optifine/")?"":"textures/")+path+".png");
     }
-
-    public record Sample(float factor,float metal,TextureAsset texture,AnimatedMap animation) {}
-
-    static Sample defaults(Identifier texture){return new Sample(fallback(texture),metallic(texture),null,null);}
-
-    static final class AnimatedMap {
-        private final SpriteAnimation clock;
-        private final int width,height,sheetWidth;
-        private final long textureId;
-        private final short[] channels;
-        private final byte[] rgba;
-        private final SpritePixelWriter.Pixels pixels=this::pixel;
-        private long revision=Long.MIN_VALUE;
-        private TextureAsset pending;
-
-        AnimatedMap(SpriteAnimation clock,int width,int height,int sheetWidth,long textureId,short[] channels){
-            this.clock=clock;this.width=width;this.height=height;this.sheetWidth=sheetWidth;
-            this.textureId=textureId;this.channels=channels;
-            rgba=new byte[Math.multiplyExact(Math.multiplyExact(width,height),4)];
-        }
-        private int pixel(int x,int y){return 0xff000000|Short.toUnsignedInt(channels[y*sheetWidth+x]);}
-        TextureAsset update(){
-            long now=clock.revision();
-            if(now!=revision){
-                if(clock.writeRgba(pixels,width,height,true,rgba)) pending=texture(textureId,width,height,rgba);
-                revision=now;
-            }
-            return pending;
-        }
-        void accepted(){pending=null;}
-    }
-
-    public static Identifier spriteTexture(Identifier sprite) {
-        return sprite.withPath(path -> "textures/" + path + ".png");
-    }
-
-    public static Identifier specularTexture(Identifier baseTexture) {
-        String path = baseTexture.getPath();
-        return path.endsWith(".png") ? baseTexture.withPath(path.substring(0,path.length()-4)+"_s.png") : null;
-    }
-
-    public static Sample read(ResourceManager resources, Identifier baseTexture, int width, int height, long textureId, SpriteAnimation clock) {
-        var fallback=defaults(baseTexture);
-        if(baseTexture==null)return fallback;
-        var specularTexture=specularTexture(baseTexture);
-        if(specularTexture==null)return fallback;
-        var resource = resources.getResource(specularTexture);
-        if (resource.isEmpty()) return fallback;
-        try (var stream = resource.get().open(); var image = NativeImage.read(stream)) {
-            if (image.getWidth() != width || image.getHeight() != height) {
-                int sheetWidth=image.getWidth(),sheetHeight=image.getHeight();
-                if(clock==null||sheetWidth%width!=0||sheetWidth/width!=clock.columns()||sheetHeight%height!=0)
-                    return fallback;
-                int frames=Math.multiplyExact(clock.columns(),sheetHeight/height);
-                for(int frame:clock.frames())if(frame<0||frame>=frames)return fallback;
-                short first=surfaceChannels(image.getPixel(0,0));
-                short[] channels=null;
-                for(int y=0;y<sheetHeight;y++)for(int x=0;x<sheetWidth;x++){
-                    short value=surfaceChannels(image.getPixel(x,y));
-                    if(channels==null){
-                        if(value==first)continue;
-                        channels=new short[Math.multiplyExact(sheetWidth,sheetHeight)];
-                        java.util.Arrays.fill(channels,first);
-                    }
-                    channels[y*sheetWidth+x]=value;
-                }
-                return channels==null?uniform(first):new Sample(1,1,null,new AnimatedMap(clock,width,height,sheetWidth,textureId,channels));
-            }
-            short first=surfaceChannels(image.getPixel(0,0));
-            byte[] rgba = null;
-            for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
-                short value=surfaceChannels(image.getPixel(x,y));
-                if (rgba == null) {
-                    if (value == first) continue;
-                    rgba = new byte[Math.multiplyExact(Math.multiplyExact(width, height), 4)];
-                    for (int i = 0; i < rgba.length; i += 4) {
-                        rgba[i + 1]=(byte)(first>>8);rgba[i+2]=(byte)first;
-                        rgba[i + 3] = (byte)255;
-                    }
-                }
-                int i=(y*width+x)*4;rgba[i+1]=(byte)(value>>8);rgba[i+2]=(byte)value;
-            }
-            // LabPBR R stores perceptual smoothness. The API G channel stores perceptual
-            // roughness; the BRDF, not the importer, squares it to get microfacet alpha.
-            if (rgba == null) return uniform(first);
-            return new Sample(1,1,texture(textureId,width,height,rgba),null);
-        } catch (IOException failure) {
-            MCVulkanRTClient.LOG.warn("Ignoring invalid roughness texture for {}", baseTexture, failure);
-            return fallback;
-        }
-    }
-    // LabPBR reserves green 230..255 for conductors. Keep the authored albedo for their tint.
+    public static Identifier specularTexture(Identifier base){return LabPbr.sibling(base,"_s");}
+    public static Identifier normalTexture(Identifier base){return LabPbr.sibling(base,"_n");}
+    static Sample defaults(Identifier base){return new Sample(base,0,0,0,null,null,null,null,null);}
+    private static final float[] LINEAR=new float[256];
+    static {for(int i=0;i<256;i++){float s=i/255f;LINEAR[i]=s<=.04045f?s/12.92f:(float)Math.pow((s+.055f)/1.055f,2.4);}}
     static short surfaceChannels(int argb){return (short)(((255-(argb>>>16&255))<<8)|((argb>>>8&255)>=230?255:0));}
-    private static Sample uniform(short channels){return new Sample((channels>>>8&255)/255f,(channels&255)/255f,null,null);}
+    static int orm(int c){return (c&255)<<24|(c&0xff00)<<8|Short.toUnsignedInt(surfaceChannels(c));}
+    static int emission(int c,int a){
+        if(a==0||a==255)return 0xff000000;
+        float scale=a*(255f/254f);
+        return 0xff000000|Math.round(LINEAR[c>>>16&255]*scale)<<16|Math.round(LINEAR[c>>>8&255]*scale)<<8|Math.round(LINEAR[c&255]*scale);
+    }
+    static void put(byte[] rgba,int offset,int c){
+        rgba[offset]=(byte)(c>>>16);rgba[offset+1]=(byte)(c>>>8);rgba[offset+2]=(byte)c;rgba[offset+3]=(byte)(c>>>24);
+    }
     private static TextureAsset texture(long id,int width,int height,byte[] rgba){
-        return TextureAsset.builder(id,width,height).pixelsRgba8(rgba)
-            .addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE).filter(TextureAsset.Filter.NEAREST)
-            .colorSpace(TextureAsset.ColorSpace.LINEAR).build();
+        return TextureAsset.builder(id,width,height).pixelsRgba8(rgba).addressMode(TextureAsset.AddressMode.CLAMP_TO_EDGE)
+            .filter(TextureAsset.Filter.NEAREST).colorSpace(TextureAsset.ColorSpace.LINEAR).build();
+    }
+    public static final class Sample {
+        private final long id;
+        private final int w,h;
+        private final float factor,metal;
+        private final boolean hasSpec,hasNormal,hasEmission,uniform;
+        private LabPbr.Sheet spec,normal,base;
+        private SpritePixels sprite;
+        private Object rasterKey;
+        private TextureAsset pendingSpec,pendingNormal,pendingEmission;
+        private long specState,normalState,baseState;
+        private boolean initialized;
+        private Sample(Identifier name,long id,int w,int h,LabPbr.Sheet s,LabPbr.Sheet n,LabPbr.Sheet base,SpritePixels sprite,Object rasterKey){
+            this.rasterKey=rasterKey;
+            this.id=id;this.w=w;this.h=h;this.sprite=sprite;this.base=base;spec=s;normal=n;
+            hasSpec=s!=null;hasNormal=n!=null;hasEmission=hasSpec&&s.emitting&&(base!=null||sprite!=null);
+            uniform=hasSpec&&!s.animated()&&uniformOrm(s);
+            int first=uniform?surfaceChannels(s.data[0]):0;
+            factor=hasSpec?(uniform?(first>>>8&255)/255f:1):hasNormal?UNSPECIFIED:fallback(name);
+            metal=hasSpec?(uniform?(first&255)/255f:1):hasNormal?0:metallic(name);
+            update(animated()?LabPbr.tick():0);
+            if(!animated()){this.spec=null;this.normal=null;this.base=null;this.sprite=null;this.rasterKey=null;}
+        }
+        private static boolean uniformOrm(LabPbr.Sheet sheet){
+            int first=sheet.data[0]&0xffffff;
+            for(int c:sheet.data)if((c&0xffffff)!=first)return false;
+            return true;
+        }
+        public float factor(){return factor;}
+        public float metal(){return metal;}
+        public TextureAsset texture(){return uniform?null:pendingSpec;}
+        public TextureAsset normal(){return pendingNormal;}
+        public TextureAsset emissive(){return pendingEmission;}
+        public boolean mapped(){return hasNormal||hasSpec;}
+        public boolean animated(){return spec!=null&&spec.animated()||normal!=null&&normal.animated()||hasEmission&&(base!=null&&base.animated()||sprite!=null&&sprite.mcvulkanrt$animation()!=null);}
+        public MaterialAsset.Builder apply(MaterialAsset.Builder b){
+            if(!mapped())return b;
+            b.labPbr(true);
+            // Even a uniform map has an F0 code. Keep it in a one-pixel texture, not an inferred metal ID.
+            if(hasSpec)b.roughness(1).metallic(1).metallicRoughnessTextureId(id);
+            else b.roughness(UNSPECIFIED).metallic(0);
+            if(hasNormal)b.normalTextureId(id+1);
+            if(hasEmission)b.emissive(new Rgb(1,1,1)).emissiveTextureId(id+2);
+            return b;
+        }
+        public void retire(SceneTransaction.Builder tx){if(hasSpec)tx.removeTexture(id);if(hasNormal)tx.removeTexture(id+1);if(hasEmission)tx.removeTexture(id+2);}
+        public boolean publish(SceneTransaction.Builder tx){
+            if(pendingSpec!=null)tx.upsert(pendingSpec);
+            if(pendingNormal!=null)tx.upsert(pendingNormal);
+            if(pendingEmission!=null)tx.upsert(pendingEmission);
+            return pendingSpec!=null||pendingNormal!=null||pendingEmission!=null;
+        }
+        public void accepted(){pendingSpec=pendingNormal=pendingEmission=null;}
+        public void update(long ticks){
+            if(initialized&&spec==null&&normal==null)return;
+            long s=spec==null?0:spec.state(ticks),n=normal==null?0:normal.state(ticks);
+            long b=!hasEmission?0:sprite!=null?sprite.mcvulkanrt$revision():base.state(ticks);
+            boolean ds=spec!=null&&(!initialized||s!=specState);
+            byte[] rasterSpec=null,rasterNormal=null;
+            int depth=0;
+            if(ds){
+                int sw=uniform?1:w,sh=uniform?1:h;
+                byte[] bytes=new byte[Math.multiplyExact(sw*sh,4)];
+                if(LabPbrAtlas.contains(rasterKey))rasterSpec=new byte[Math.multiplyExact(w*h,4)];
+                for(int y=0,i=0;y<h;y++)for(int x=0;x<w;x++,i+=4){
+                    int raw=spec.sample(x,y,w,h,s);
+                    if(rasterSpec!=null)put(rasterSpec,i,raw);
+                    if(!uniform||i==0)put(bytes,i,orm(raw));
+                }
+                pendingSpec=SurfaceRoughness.texture(id,sw,sh,bytes);
+            }
+            if(normal!=null&&(!initialized||n!=normalState)){
+                byte[] bytes=new byte[Math.multiplyExact(w*h,4)];
+                depth=normal.writeNormal(bytes,w,h,n);
+                pendingNormal=SurfaceRoughness.texture(id+1,w,h,bytes);
+                rasterNormal=bytes;
+            }
+            if(rasterNormal!=null||rasterSpec!=null)LabPbrAtlas.queue(rasterKey,rasterNormal,rasterSpec,depth);
+            if(hasEmission&&(ds||!initialized||b!=baseState)){
+                byte[] bytes=new byte[Math.multiplyExact(w*h,4)];
+                if(sprite!=null)sprite.mcvulkanrt$writeRgba(w,h,true,bytes);
+                for(int y=0,i=0;y<h;y++)for(int x=0;x<w;x++,i+=4){
+                    int color=sprite==null?base.sample(x,y,w,h,b):(bytes[i]&255)<<16|(bytes[i+1]&255)<<8|(bytes[i+2]&255);
+                    put(bytes,i,emission(color,spec.sample(x,y,w,h,s)>>>24));
+                }
+                pendingEmission=SurfaceRoughness.texture(id+2,w,h,bytes);
+            }
+            initialized=true;specState=s;normalState=n;baseState=b;
+        }
+    }
+    public static Sample read(ResourceManager resources,Identifier base,int width,int height,long id,SpriteAnimation clock){
+        return read(resources,base,width,height,id,clock,null);
+    }
+    static Sample read(ResourceManager resources,Identifier base,int width,int height,long id,SpriteAnimation clock,SpritePixels sprite){
+        var source=MaterialSource.of(sprite);
+        var s=LabPbr.sidecar(resources,base,width,height,clock,true,source);
+        var n=LabPbr.sidecar(resources,base,width,height,clock,false,source);
+        if(s==null&&n==null)return defaults(MaterialSource.vanilla(resources,base,sprite)?base:null);
+        var color=s!=null&&s.emitting&&sprite==null?LabPbr.load(resources,base,width,height,clock,false):null;
+        return new Sample(base,id,width,height,s,n,color,sprite,sprite);
+    }
+    public static Sample standalone(ResourceManager resources,Identifier base,int w,int h,long id,com.mojang.blaze3d.textures.GpuTexture gpu){
+        var s=LabPbr.load(resources,specularTexture(base),w,h,null,true);
+        var n=LabPbr.load(resources,normalTexture(base),w,h,null,false);
+        if(s==null&&n==null)return defaults(MaterialSource.vanilla(resources,base,null)?base:null);
+        LabPbrAtlas.standalone(gpu,w,h);
+        var color=s!=null&&s.emitting?LabPbr.load(resources,base,w,h,null,false):null;
+        return new Sample(base,id,w,h,s,n,color,null,gpu);
     }
 }

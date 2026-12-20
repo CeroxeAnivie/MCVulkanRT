@@ -47,6 +47,7 @@ MCVulkanRT 不替换 Minecraft 的渲染窗口。它通过 [RTRendererAPI](https
 ## 开发参考
 
 - [游戏内渲染设置与摄影](docs/render-settings.md)：视频设置里的选项、`/mcvulkanrt` 命令和拍照参数。
+- [LabPBR 资源包](docs/lab-pbr.md)：法线、高度、材质参数、发光与动画的贴图约定。
 - [透光材质资源包](docs/optical-resource-pack-profiles.md)：资源包如何声明玻璃、冰和水的折射与吸收。
 - [逐项关闭效果与阶段计时](docs/developer-debugging.md)：启动参数、采样倍率和各阶段的 CPU 耗时。
 - [单 JAR 渲染验收范围](docs/renderer-parity.md)：只装这一个 JAR 时要对照的功能清单。

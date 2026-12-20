@@ -84,8 +84,17 @@ public final class OfflineShaders {
         for (String stage : List.of("vsh","fsh")) {
             shader("model_receiver", stage);
             shader("model_receiver", stage, Map.of(), Set.of("NO_OVERLAY"));
-            for (var flags : List.of(Set.<String>of(),Set.of("PER_FACE_LIGHTING"),Set.of("NO_OVERLAY","PER_FACE_LIGHTING")))
+            shader("model_receiver", stage, Map.of(), Set.of("LAB_MODEL"));
+            shader("model_receiver", stage, Map.of(), Set.of("NO_OVERLAY","LAB_MODEL"));
+            shader("model_receiver", stage, Map.of(), Set.of("LAB_MODEL","LAB_ONLY"));
+            shader("model_receiver", stage, Map.of(), Set.of("NO_OVERLAY","LAB_MODEL","LAB_ONLY"));
+            for (var flags : List.of(Set.<String>of(),Set.of("PER_FACE_LIGHTING"),Set.of("NO_OVERLAY","PER_FACE_LIGHTING"))){
                 shader("model_receiver", stage, Map.of("ALPHA_CUTOUT","0.1"), flags);
+                var labFlags=new java.util.HashSet<>(flags);labFlags.add("LAB_MODEL");
+                shader("model_receiver",stage,Map.of("ALPHA_CUTOUT","0.1"),labFlags);
+                labFlags.add("LAB_ONLY");
+                shader("model_receiver",stage,Map.of("ALPHA_CUTOUT","0.1"),labFlags);
+            }
         }
         for (String stage : List.of("cloud_layer", "cloud_resolve", "diffuse_fill", "highlight_filter", "highlight_resolve", "highlight_add", "image_finish")) shader(stage, "fsh");
         for (String stage : List.of("print_resolve", "sensor_meter", "sensor_integrate", "sensor_latch", "sensor_columns", "sensor_finish", "photo_optics")) shader(stage, "fsh");
@@ -119,6 +128,7 @@ public final class OfflineShaders {
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF"));
             shader("terrain_diffuse_receiver", stage, Map.of(), Set.of("DRY_RELIEF", "COLOR_ONLY"));
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF", "COLOR_ONLY"));
+            shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.1"), Set.of("DRY_RELIEF", "COLOR_ONLY", "LAB_TRANSLUCENT"));
             for(var defines:List.of(Map.<String,String>of(),Map.of("ALPHA_CUTOUT","0.5")))
                 for(var flags:List.of(Set.of("GRASS_DIAGNOSTIC"),Set.of("DRY_RELIEF","GRASS_DIAGNOSTIC")))
                     shader("terrain_diffuse_receiver",stage,defines,flags);
@@ -174,6 +184,7 @@ public final class OfflineShaders {
                     ? minecraftShader("include/" + imports.group(2))
                     : Files.readString(sources.resolve(imports.group(2)), UTF_8);
             include = VERSION.matcher(include).replaceFirst("");
+            if(imports.group(2).equals("dry_surface.glsl"))include=requireReplace(include,"#moj_import <mcvulkanrt:lab_material.glsl>",Files.readString(sources.resolve("lab_material.glsl"),UTF_8));
             imports.appendReplacement(expanded, Matcher.quoteReplacement(include + '\n'));
         }
         source = imports.appendTail(expanded).toString();
@@ -188,17 +199,28 @@ public final class OfflineShaders {
         source=source.replaceAll("(?ms)^#ifdef DISSOLVE\\R.*?^#endif\\R", "");
         if(stage.equals("vsh")){
             source=requireReplace(source,"void main() {","""
+                    #ifndef LAB_ONLY
                     #moj_import <mcvulkanrt:weather_field.glsl>
                     #moj_import <mcvulkanrt:bounce_field.glsl>
                     #moj_import <mcvulkanrt:irradiance_field.glsl>
                     #moj_import <mcvulkanrt:receiver_irradiance.glsl>
                     #moj_import <mcvulkanrt:practical_light.glsl>
+                    #endif
                     out vec3 modelReturn;
+                    #ifdef LAB_MODEL
+                    out vec3 dryPosition;
+                    out float drySkyLight;
+                    #endif
                     void main() {""");
             return requireReplace(source,"lightMapColor = sample_lightmap(Sampler2, UV2);","""
                     lightMapColor = sample_lightmap(Sampler2, UV2);
                     // World model vertices are already posed relative to the camera, before ModelViewMat.
                     modelReturn=vec3(0.);
+                    #ifdef LAB_MODEL
+                    dryPosition=Position;
+                    drySkyLight=clamp(float(UV2.y)/240.,0.,1.);
+                    #endif
+                    #ifndef LAB_ONLY
                     if (any(lessThan(UV2,ivec2(240)))) {
                         float cameraDistance2=dot(Position,Position);
                         vec3 n=Normal*inversesqrt(max(1.e-8,dot(Normal,Normal)));
@@ -219,17 +241,50 @@ public final class OfflineShaders {
                             modelReturn+=Color.rgb*(1.-lightMapColor.rgb)*incident
                                 *(1.-smoothstep(24.,32.,cameraDistance));
                         }
-                    }""");
+                    }
+                    #endif
+                    """);
         }
         source=requireReplace(source,"in vec2 texCoord0;","in vec2 texCoord0;\nin vec3 modelReturn;");
-        source=requireReplace(source,"vec4 color = texture(Sampler0, texCoord0);","vec4 texel = texture(Sampler0, texCoord0);\n    vec4 color=texel;");
+        source=requireReplace(source,"void main() {","""
+                #ifdef LAB_MODEL
+                #ifdef LAB_ONLY
+                layout(std140) uniform DrySurfaceFrame { vec4 DrySun; vec4 WindEye; vec4 RainEye; vec4 DryMaterial; vec4 NightSky; vec4 LabFrame; };
+                #else
+                #moj_import <mcvulkanrt:weather_field.glsl>
+                #define DrySun Sun
+                #endif
+                #moj_import <mcvulkanrt:lab_material.glsl>
+                #endif
+                void main() {""");
+        source=requireReplace(source,"vec4 color = texture(Sampler0, texCoord0);","""
+                #ifdef LAB_MODEL
+                vec2 uv=fract(texCoord0),du=dFdx(texCoord0),dv=dFdy(texCoord0);
+                vec3 dp=dFdx(dryPosition),dq=dFdy(dryPosition),labLight=vec3(1.);
+                ivec4 page=labPage(uv);
+                if(page.z!=0)uv=labSurface(uv,page,dp,dq,du,dv,labLight);
+                vec4 texel=textureGrad(Sampler0,uv,du,dv);
+                if(labDisplaced){
+                    vec4 coverage=textureGrad(Sampler0,texCoord0,du,dv);
+                    if(texel.a<=0.)texel.rgb=coverage.rgb;
+                    texel.a=coverage.a;
+                }
+                #else
+                vec4 texel=texture(Sampler0,texCoord0);
+                #endif
+                vec4 color=texel;""");
         return requireReplace(source,"color *= lightMapColor;","""
                 color *= lightMapColor;
                 vec3 reflected=texel.rgb*ColorModulator.rgb*modelReturn;
                 #ifndef NO_OVERLAY
                 reflected*=overlayColor.a;
                 #endif
-                color.rgb+=reflected;""");
+                color.rgb+=reflected;
+                #ifdef LAB_MODEL
+                color.rgb=color.rgb*labLight+labReflection;
+                color.rgb+=max(vec3(0.),texel.rgb*ColorModulator.rgb-color.rgb)*labEmission;
+                #endif
+                """);
     }
 
     // Keep vanilla's texture filtering, discard and fog in the very same draw. The extra
@@ -244,6 +299,7 @@ public final class OfflineShaders {
             source=requireReplace(source, "vertexColor = Color *", "#ifdef DRY_RELIEF\n    dryPosition = pos; drySkyLight = clamp(float(UV2.y) / 240., 0., 1.);\n#endif\n    receiverTint = Color.rgb;\n    vertexColor = Color *");
             return requireReplace(source,"texCoord0 = UV0;", """
                     #ifdef DRY_RELIEF
+                    #ifndef LAB_TRANSLUCENT
                     if(NightSky.x>0. && UV2.y>0){
                         // Same installed lightmap and receiver, with only the sky coordinate removed.
                         // Lamp light survives a moonlit exterior; there is no night-time colour filter over the scene.
@@ -265,11 +321,12 @@ public final class OfflineShaders {
                     vec3 room=max(Color.rgb-vertexColor.rgb,vec3(0.));
                     vertexColor.rgb+=room*lift/(room+lift+vec3(.00001));
                     #endif
+                    #endif
                     texCoord0 = UV0;""");
         }
         source = requireReplace(source, "in vec4 vertexColor;", "in vec4 vertexColor;\nin vec3 receiverTint;");
         source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:dry_surface.glsl>\nvoid main() {\n#ifdef DRY_RELIEF\n    vec3 dryLight; float mineralLight,coat,phosphor; vec2 materialUv = drySurface(texCoord0, dryLight, mineralLight,coat,phosphor);\n#else\n    vec2 materialUv = texCoord0;\n#endif");
-        // Relief moves the sample within one texel; it does not change the triangle's footprint.
+        // Relief moves the sample within the sprite, not the triangle's footprint.
         // Differentiating the displaced coordinates instead jumps mip levels at relief/mask boundaries.
         source = requireReplace(source, "(sampler2D source, vec2 uv, vec2 pixelSize) {\n    vec2 du = dFdx(uv);\n    vec2 dv = dFdy(uv);",
                 "(sampler2D source, vec2 uv, vec2 pixelSize, vec2 du, vec2 dv) {");
@@ -287,7 +344,29 @@ public final class OfflineShaders {
                 #endif
                 """);
         source = requireReplace(source, "vec4 color = (UseRgss", "vec4 material = (UseRgss");
-        source = requireReplace(source, ") * vertexColor;", ");\n    vec4 color = material * vertexColor;\n#ifdef DRY_RELIEF\n    color.rgb = color.rgb*dryLight + vertexColor.rgb*coat*(1.-material.rgb*.65) + material.rgb*phosphor*vec3(.34,1.26,.92);\n#ifndef ALPHA_CUTOUT\n    color.rgb = rainFilm(color.rgb);\n#endif\n#endif");
+        source = requireReplace(source, ") * vertexColor;", """
+                );
+                #if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)
+                    // Keep vanilla coverage on the original primitive, as in RT traversal.
+                    // Displacing a leaf texel must not punch a hole through its neighbour.
+                    vec2 baseDu=dFdx(texCoord0),baseDv=dFdy(texCoord0);
+                    if(labDisplaced){
+                        vec4 coverage=UseRgss==1?sampleRGSS(Sampler0,texCoord0,1./TextureSize,baseDu,baseDv)
+                            :sampleNearest(Sampler0,texCoord0,1./TextureSize,baseDu,baseDv);
+                        if(material.a<ALPHA_CUTOUT)material.rgb=coverage.rgb;
+                        material.a=coverage.a;
+                    }
+                #endif
+                    vec4 color = material * vertexColor;
+                #ifdef DRY_RELIEF
+                    color.rgb = color.rgb*dryLight + vertexColor.rgb*coat*(1.-material.rgb*.65)
+                              + material.rgb*phosphor*vec3(.34,1.26,.92) + labReflection;
+                #ifndef ALPHA_CUTOUT
+                    color.rgb = rainFilm(color.rgb);
+                #endif
+                    color.rgb += max(vec3(0.),material.rgb*receiverTint-color.rgb)*labEmission;
+                #endif
+                """);
         return requireReplace(source, "    fragColor = apply_fog", """
                     #ifndef COLOR_ONLY
                     vec3 base = mix(material.rgb / 12.92, pow((material.rgb + .055) / 1.055, vec3(2.4)), greaterThan(material.rgb, vec3(.04045)));
@@ -347,7 +426,7 @@ public final class OfflineShaders {
         };
         var varyings = switch (name) {
             case "highlight_resolve" -> List.of("texCoord","lensKey");
-            case "model_receiver" -> List.of("sphericalVertexDistance","cylindricalVertexDistance","vertexColor","vertexPerFaceColorBack","vertexPerFaceColorFront","lightMapColor","overlayColor","texCoord0","modelReturn");
+            case "model_receiver" -> List.of("sphericalVertexDistance","cylindricalVertexDistance","vertexColor","vertexPerFaceColorBack","vertexPerFaceColorFront","lightMapColor","overlayColor","texCoord0","modelReturn","dryPosition","drySkyLight");
             case "terrain_diffuse_receiver" -> List.of("sphericalVertexDistance", "cylindricalVertexDistance", "vertexColor", "texCoord0", "receiverTint", "dryPosition", "drySkyLight", "receiverShift", "receiverRest");
             case "liquid_boundary", "liquid_surface" -> List.of("extinction", "relativePosition", "fluidUv", "fluidColor",
                     "fluidLight", "fluidOptics", "surfaceSlope", "rasterPosition", "physicalPosition");

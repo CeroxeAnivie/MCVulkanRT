@@ -33,6 +33,7 @@ public final class TerrainDiffuseReceiver {
     private static final RenderPipeline SOLID = variant(RenderPipelines.SOLID_TERRAIN, false, false,true), CUTOUT = variant(RenderPipelines.CUTOUT_TERRAIN, true, false,true);
     private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
     private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
+    private static final RenderPipeline TRANSLUCENT_MAPPED=variant(RenderPipelines.TRANSLUCENT_TERRAIN,true,true,false);
     public static void precompileSteadyPipelines(){
         var device=RenderSystem.getDevice();
         device.precompilePipeline(SOLID);device.precompilePipeline(CUTOUT);
@@ -44,7 +45,7 @@ public final class TerrainDiffuseReceiver {
     private static GpuBuffer rainColumns;
     private static final GpuBufferSlice[] drySurfaceFrames = new GpuBufferSlice[2];
     private static int nextDrySurfaceFrame;
-    private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(80).order(java.nio.ByteOrder.nativeOrder());
+    private static final java.nio.ByteBuffer sky=java.nio.ByteBuffer.allocateDirect(96).order(java.nio.ByteOrder.nativeOrder());
     private static GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
@@ -95,9 +96,11 @@ public final class TerrainDiffuseReceiver {
     public static void prepareDetail(CommandEncoder encoder, GpuTextureView color) {
         boolean air=WorldAtmosphere.airView();
         boolean ores=top.ceroxe.mcvulkanrt.RenderSettings.ORE_GLOW.enabled() && WorldAtmosphere.dryMineralView();
-        detail=(air || ores) && top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE ? DrySurfaceAtlas.ready():null;
+        LabPbrAtlas.flush();
+        boolean rendering=top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE;
+        detail=(air || ores || LabPbrAtlas.present()) && rendering ? DrySurfaceAtlas.ready():null;
         mineralReceiver = ores && detail != null;
-        if(detail!=null) {
+        if(detail!=null||rendering&&LabPbrAtlas.modelsPresent()) {
             var mc=net.minecraft.client.Minecraft.getInstance(); var level=mc.gameRenderer.gameRenderState().levelRenderState;
             var state=level.skyRenderState;var eye=level.cameraRenderState.pos;float y=(float)Math.cos(state.sunAngle);
             double ticks=level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
@@ -115,7 +118,8 @@ public final class TerrainDiffuseReceiver {
             var light=mc.gameRenderer.gameRenderState().lightmapRenderState;
             float moon=air?Math.clamp(-y*4,0,1)*(1-light.nightVisionEffectIntensity):0;
             int zenith=state.skyColor;
-            sky.putFloat(moon).putFloat((zenith>>16&255)/255f).putFloat((zenith>>8&255)/255f).putFloat((zenith&255)/255f).flip();
+            sky.putFloat(moon).putFloat((zenith>>16&255)/255f).putFloat((zenith>>8&255)/255f).putFloat((zenith&255)/255f);
+            sky.putFloat(LabPbrAtlas.ready()?1:0).putFloat(0).putFloat(0).putFloat(0).flip();
             long uploadStarted=ComponentTiming.start();
             var upload = uploadStarted != 0 && ComponentTiming.windowActive() ? new DrySurfaceUpload() : null;
             if (upload != null) upload.startNs = uploadStarted;
@@ -123,7 +127,7 @@ public final class TerrainDiffuseReceiver {
                 if (color.texture() instanceof GlTexture) {
                     // Match the encoder's existing two-frame rotation; don't extend it. GL orders
                     // bufferSubData with draws even if multiple opaque groups run in one frame.
-                    // Keep these two 80 B blocks out of the shared transient allocator's growth path.
+                    // Keep both blocks out of the shared transient allocator's growth path.
                     int slot = nextDrySurfaceFrame;
                     nextDrySurfaceFrame = 1 - slot;
                     illumination = drySurfaceFrames[slot];
@@ -154,7 +158,9 @@ public final class TerrainDiffuseReceiver {
         }
     }
 
+    static GpuBufferSlice materialFrame(){return illumination;}
     public static RenderPipeline pipeline(RenderPipeline original) {
+        if(original==RenderPipelines.TRANSLUCENT_TERRAIN&&detail!=null&&LabPbrAtlas.ready())return TRANSLUCENT_MAPPED;
         if (!active) {
             if(detail!=null && original==RenderPipelines.SOLID_TERRAIN) return DRY_ONLY;
             if(detail!=null && original==RenderPipelines.CUTOUT_TERRAIN) return FOLIAGE_ONLY;
@@ -166,17 +172,23 @@ public final class TerrainDiffuseReceiver {
     }
 
     public static void bindDetail(RenderPass pass,RenderPipeline selected) {
-        if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY)return;
+        if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY&&selected!=TRANSLUCENT_MAPPED)return;
         pass.setUniform("DrySurfaceFrame",illumination);
         if(selected==DRY || selected==DRY_ONLY)pass.setUniform("RainColumns",rainColumns);
-        pass.bindTexture("HistorySampler",detail,RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
+        var nearest=RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST);
+        pass.bindTexture("HistorySampler",detail,nearest);
+        pass.bindTexture("LabPageSampler",LabPbrAtlas.table(detail),nearest);
+        pass.bindTexture("LabBoundsSampler",LabPbrAtlas.bounds(detail),nearest);
+        pass.bindTexture("LabNormalSampler",LabPbrAtlas.normals(detail),RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.LINEAR,true));
+        pass.bindTexture("LabSpecSampler",LabPbrAtlas.specular(detail),RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST,true));
     }
     static void captureDiagnostics(String stage){
         if(!GRASS_DIAGNOSTICS||!active)return;
         for(int i=0;i<grassDiagnostics.length;i++)WorldFrameCapture.signal(stage+"-grass-"+(i+1),grassDiagnostics[i]);
     }
     private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
-        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")))
+        boolean translucent=original==RenderPipelines.TRANSLUCENT_TERRAIN;
+        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (translucent?"translucent":cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")))
                 .withVertexShader(SHADER).withFragmentShader(SHADER)
                 .withPrimitiveTopology(original.getPrimitiveTopology()).withCull(original.isCull())
                 .withDepthStencilState(original.getDepthStencilState())
@@ -190,10 +202,12 @@ public final class TerrainDiffuseReceiver {
         } else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
         if(detail){var bindings=com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
+                .withSampler("LabPageSampler").withSampler("LabBoundsSampler").withSampler("LabNormalSampler").withSampler("LabSpecSampler")
                 .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             if(!cutout)bindings.withUniform("RainColumns",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(bindings.build());}
-        if (cutout) builder.withShaderDefine("ALPHA_CUTOUT", .5f);
+        if (cutout) builder.withShaderDefine("ALPHA_CUTOUT",translucent?.1f:.5f);
+        if(translucent)builder.withShaderDefine("LAB_TRANSLUCENT");
         if(GRASS_DIAGNOSTICS&&receiver)builder.withShaderDefine("GRASS_DIAGNOSTIC");
         return builder.build();
     }

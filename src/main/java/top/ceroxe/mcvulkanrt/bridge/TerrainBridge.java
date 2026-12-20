@@ -242,6 +242,7 @@ public final class TerrainBridge {
         clearPresentedWorld();
         clientStarted = false;
         DrySurfaceAtlas.close();
+        LabPbrAtlas.close();
         Throwable failure=null;
         try{LiquidMedia.close();}catch(RuntimeException|Error e){failure=e;}
         var active=sink;sink=null;

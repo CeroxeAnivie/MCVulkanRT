@@ -29,6 +29,11 @@ public record SpriteAnimation(int[] frames, int[] durations, int columns, boolea
         return ((long)frame<<32) | (interpolate ? clock.mcvulkanrt$subFrame() : 0);
     }
     public int currentFrameIndex() { return frames[clock.mcvulkanrt$frame()]; }
+    long materialState(){
+        int frame=clock.mcvulkanrt$frame();
+        int fraction=interpolate?(int)(256L*clock.mcvulkanrt$subFrame()/durations[frame]):0;
+        return LabPbr.Sheet.pack(frames[frame],frames[(frame+1)%frames.length],fraction);
+    }
     public int columns() { return columns; }
     public boolean writeRgba(SpritePixelWriter.Pixels pixels,int width,int height,boolean rgb,byte[] destination) {
         int frame=clock.mcvulkanrt$frame(),current=frames[frame],next=frames[(frame+1)%frames.length];

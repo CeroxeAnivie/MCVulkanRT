@@ -47,5 +47,25 @@ final class ReceiverAppearanceFixture {
                 "fill 137 282 137 141 282 137 minecraft:oak_leaves[persistent=true]",
                 "setblock 128 280 132 minecraft:sea_lantern","setblock 132 280 132 minecraft:glowstone",
                 "setblock 136 280 132 minecraft:shroomlight","setblock 140 280 132 minecraft:jack_o_lantern[facing=north]");
+        if(Boolean.getBoolean("mcvulkanrt.materialFixture")){
+            // Only the isolated acceptance save. Faces at x=138 share the same grazing
+            // camera and see the same directional light, irrespective of pack resolution.
+            if(!java.nio.file.Files.isRegularFile(java.nio.file.Path.of("material-test.fixture")))
+                throw new IllegalStateException("Missing private material fixture marker");
+            CinematicAtmosphereGameTest.command(ctx,
+                "fill 137 280 113 137 282 117 minecraft:stone_bricks",
+                "fill 137 280 118 137 282 122 minecraft:cobblestone",
+                "fill 137 280 123 137 282 126 minecraft:oak_planks",
+                "fill 138 279 113 148 279 119 minecraft:cobblestone",
+                "fill 138 279 120 148 279 122 minecraft:oak_planks",
+                "fill 139 280 126 140 281 126 minecraft:gold_block",
+                "fill 141 280 126 142 281 126 minecraft:iron_block",
+                "fill 143 280 126 144 281 126 minecraft:diamond_block",
+                "fill 145 280 126 146 281 126 minecraft:glass",
+                "setblock 145 280 127 minecraft:sea_lantern",
+                "setblock 140 280 122 minecraft:red_concrete",
+                "setblock 143 280 122 minecraft:blue_concrete",
+                "setblock 141 280 122 minecraft:glowstone");
+        }
     }
 }

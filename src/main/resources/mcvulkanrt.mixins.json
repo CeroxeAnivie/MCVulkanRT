@@ -42,6 +42,8 @@
     "TextureAtlasAccessor",
     "TextureAtlasReloadMixin",
     "MaterialAtlasReloadMixin",
+    "MaterialDirectoryMixin",
+    "MaterialSourceMixin",
     "BlockEmissionMixin",
     "EntityLightAccess",
     "EntityLightMixin",

@@ -36,6 +36,10 @@ public final class DisplayShaderLayout {
             case "Sampler0" -> "InSampler";
             case "Sampler1" -> "DepthSampler";
             case "Sampler2" -> "NativeSampler";
+            case "LabPageSampler" -> "ReconstructionSampler";
+            case "LabBoundsSampler" -> "OpticalDepthSampler";
+            case "LabNormalSampler" -> "PenumbraSampler";
+            case "LabSpecSampler" -> "SpecularSampler";
             case "DissolveMaskSampler" -> "SpecularSampler";
             case "ReceiverMotionSampler" -> "LightSampler";
             case "ReceiverMaterialSampler" -> "OpticalDepthSampler";
