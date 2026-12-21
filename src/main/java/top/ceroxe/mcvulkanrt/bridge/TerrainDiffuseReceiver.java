@@ -26,7 +26,9 @@ import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 
 /** Captures the appearance of the exact raster receiver during the existing opaque draw. */
 public final class TerrainDiffuseReceiver {
-    private static final boolean GRASS_DIAGNOSTICS=Boolean.getBoolean("mcvulkanrt.diagnoseGrassSurface");
+    static final boolean PBR_TRACE=Boolean.getBoolean("mcvulkanrt.tracePbrReceiver");
+    private static final boolean GRASS_DIAGNOSTICS=PBR_TRACE||Boolean.getBoolean("mcvulkanrt.diagnoseGrassSurface");
+    private static final GpuFormat TRACE_FORMAT=PBR_TRACE?GpuFormat.RGBA32_FLOAT:GpuFormat.RGBA16_FLOAT;
     private static final Identifier SHADER = id("core/terrain_diffuse_receiver");
     private static final GpuTexture[] grassDiagnostics=new GpuTexture[5];
     private static final GpuTextureView[] grassDiagnosticViews=new GpuTextureView[5];
@@ -81,7 +83,7 @@ public final class TerrainDiffuseReceiver {
                 final int index=i;
                 grassDiagnostics[i]=device.createTexture(()->"MCVulkanRT grass receiver diagnostic "+index,
                         GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING|GpuTexture.USAGE_COPY_SRC,
-                        GpuFormat.RGBA16_FLOAT,width,height,1,1);
+                        TRACE_FORMAT,width,height,1,1);
                 grassDiagnosticViews[i]=device.createTextureView(grassDiagnostics[i]);
             }
         }
@@ -119,7 +121,7 @@ public final class TerrainDiffuseReceiver {
             float moon=air?Math.clamp(-y*4,0,1)*(1-light.nightVisionEffectIntensity):0;
             int zenith=state.skyColor;
             sky.putFloat(moon).putFloat((zenith>>16&255)/255f).putFloat((zenith>>8&255)/255f).putFloat((zenith&255)/255f);
-            sky.putFloat(LabPbrAtlas.ready()?1:0).putFloat(0).putFloat(0).putFloat(0).flip();
+            sky.putFloat(LabPbrAtlas.ready()?1:0).putFloat(PBR_TRACE?1:0).putFloat(0).putFloat(0).flip();
             long uploadStarted=ComponentTiming.start();
             var upload = uploadStarted != 0 && ComponentTiming.windowActive() ? new DrySurfaceUpload() : null;
             if (upload != null) upload.startNs = uploadStarted;
@@ -184,7 +186,7 @@ public final class TerrainDiffuseReceiver {
     }
     static void captureDiagnostics(String stage){
         if(!GRASS_DIAGNOSTICS||!active)return;
-        for(int i=0;i<grassDiagnostics.length;i++)WorldFrameCapture.signal(stage+"-grass-"+(i+1),grassDiagnostics[i]);
+        for(int i=0;i<grassDiagnostics.length;i++)WorldFrameCapture.signal(stage+(PBR_TRACE?"-pbr-":"-grass-")+(i+1),grassDiagnostics[i]);
     }
     private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
         boolean translucent=original==RenderPipelines.TRANSLUCENT_TERRAIN;
@@ -198,7 +200,7 @@ public final class TerrainDiffuseReceiver {
             builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
                     .withColorTargetState(2,new ColorTargetState(Optional.empty(),GpuFormat.RG16_FLOAT,ColorTargetState.WRITE_ALL));
             if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++)
-                builder.withColorTargetState(3+i,new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL));
+                builder.withColorTargetState(3+i,new ColorTargetState(Optional.empty(),TRACE_FORMAT,ColorTargetState.WRITE_ALL));
         } else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
         if(detail){var bindings=com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")

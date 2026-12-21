@@ -36,4 +36,8 @@ public final class BlockAtlas {
     public static SpriteFinder spriteFinder() {
         return spriteFinder;
     }
+
+    public static boolean hasMappedMaterials() {
+        return LabPbrAtlas.present() || LabPbrAtlas.modelsPresent();
+    }
 }

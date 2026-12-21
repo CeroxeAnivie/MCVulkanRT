@@ -50,8 +50,8 @@ final class LightingFrameCopy implements AutoCloseable {
     private void owner() {
         if(Thread.currentThread()!=owner || closed) throw new IllegalStateException("Lighting imports require their live GL owner thread");
     }
-    void copy(LightingFrameLease lease,int gain) {copy(lease,gain,0,0,0,0,0,0);}
-    void copy(LightingFrameLease lease,int gain,int specular,int penumbra,int dielectric,int refinement,int indirect,int normalDistance) {
+    void copy(LightingFrameLease lease,int gain) {copy(lease,gain,0,0,0,0,0,0,0);}
+    void copy(LightingFrameLease lease,int gain,int specular,int penumbra,int dielectric,int refinement,int indirect,int normalDistance,int directRefinement) {
         owner();
         try(lease) {
             var frame=lease.frame();
@@ -96,6 +96,10 @@ final class LightingFrameCopy implements AutoCloseable {
                     if(imported.refinement==0)throw new IllegalArgumentException("Missing dielectric refinement plane");
                     glCopyImageSubData(imported.refinement,GL_TEXTURE_2D,0,0,0,0,refinement,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
                 }
+                if(directRefinement!=0){
+                    if(imported.directRefinement==0)throw new IllegalArgumentException("Missing direct gain refinement plane");
+                    glCopyImageSubData(imported.directRefinement,GL_TEXTURE_2D,0,0,0,0,directRefinement,GL_TEXTURE_2D,0,0,0,0,frame.width(),frame.height(),1);
+                }
                 if(indirect!=0){
                     if(imported.indirect==0||imported.normalDistance==0||normalDistance==0)
                         throw new IllegalArgumentException("Indirect lighting requires its receiver distance plane");
@@ -138,7 +142,7 @@ final class LightingFrameCopy implements AutoCloseable {
     private static final class Imported implements AutoCloseable {
         final int semaphore=glGenSemaphoresEXT();
         final int[] textures,memory,layouts;
-        int gain,specular,penumbra,dielectric,refinement,indirect,normalDistance;
+        int gain,specular,penumbra,dielectric,refinement,indirect,normalDistance,directRefinement;
         Imported(LightingFrameLease.Frame frame) {
             textures=new int[frame.planes().size()];memory=new int[textures.length];layouts=new int[textures.length];
             java.util.Arrays.fill(layouts,GL_LAYOUT_GENERAL_EXT);
@@ -150,7 +154,8 @@ final class LightingFrameCopy implements AutoCloseable {
                     boolean refinementPlane=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT;
                     boolean distancePlane=plane.signal()==NativeLightingPlan.Signal.NORMAL_DISTANCE;
                     boolean indirectPlane=plane.signal()==NativeLightingPlan.Signal.INDIRECT_DIFFUSE;
-                    boolean wide=dielectricPlane||refinementPlane||distancePlane;
+                    boolean directDetail=plane.signal()==NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT;
+                    boolean wide=dielectricPlane||refinementPlane||distancePlane||directDetail;
                     boolean floating=(plane.signal()!=NativeLightingPlan.Signal.DIRECT_GAIN&&!indirectPlane)
                             ||frame.encoding()==NativeLightingPlan.Encoding.HDR_FLOAT16;
                     var expected=wide?LightingFrameLease.Format.RGBA32_FLOAT:
@@ -167,6 +172,7 @@ final class LightingFrameCopy implements AutoCloseable {
                     else if((plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA||plane.signal()==NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS) && penumbra==0) penumbra=textures[i];
                     else if(dielectricPlane && dielectric==0) dielectric=textures[i];
                     else if(refinementPlane && refinement==0) refinement=textures[i];
+                    else if(directDetail && directRefinement==0) directRefinement=textures[i];
                     else if(indirectPlane && indirect==0) indirect=textures[i];
                     else if(distancePlane && normalDistance==0) normalDistance=textures[i];
                     else throw new IllegalArgumentException("Missing or duplicate lighting plane");

@@ -34,7 +34,10 @@ final class GraphicsFeedback {
                 case 2 -> Impact.MEDIUM_MIXED;
                 default -> Impact.HIGH_MIXED;
             };
-            case "shadowScale" -> value == 1 ? Impact.HIGH_GPU : value <= 3 ? Impact.MEDIUM_GPU : Impact.LOW_GPU;
+            // Every tier still runs the full native RT lighting path. The
+            // smaller grid lowers quality and cost, but it remains a major GPU
+            // control rather than a low-impact UI tweak.
+            case "shadowScale" -> Impact.HIGH_GPU;
             case "rt", "pixelAlignedTransmission", "fullscreenResolution", "improvedTransparency" -> Impact.HIGH_GPU;
             case "renderDistance", "graphicsPreset", "entityDistanceScaling", "entityGeometry", "localLights" -> Impact.HIGH_MIXED;
             case "simulationDistance", "chunkBuildThreads" -> Impact.HIGH_CPU;

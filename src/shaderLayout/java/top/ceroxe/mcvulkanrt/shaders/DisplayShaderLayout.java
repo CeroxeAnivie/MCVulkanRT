@@ -33,6 +33,8 @@ public final class DisplayShaderLayout {
             // Terrain composition never binds the reconstruction pass's history or the liquid scene snapshot.
             case "ReceiverDistanceSampler", "ReceiverPlaneSampler" -> "HistorySampler";
             case "IndirectSampler" -> "SceneSampler";
+            // Direct and dielectric atlases are consumed by separate draws.
+            case "DirectRefinementSampler" -> "DielectricRefinementSampler";
             case "Sampler0" -> "InSampler";
             case "Sampler1" -> "DepthSampler";
             case "Sampler2" -> "NativeSampler";

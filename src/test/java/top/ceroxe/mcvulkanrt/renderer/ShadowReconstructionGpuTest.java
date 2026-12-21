@@ -39,6 +39,70 @@ class ShadowReconstructionGpuTest {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);return texture;
     }
     private static void bind(int unit,int texture){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,texture);}
+    @Test void reliefAtlasUsesDisplayCentresAndRejectsForeignHits() throws Exception {
+        assertTrue(ShadowSampling.canRefineDirect(640,374,2560,1494));
+        assertFalse(ShadowSampling.canRefineDirect(2560,1494,2560,1494));
+        assertFalse(ShadowSampling.canRefineDirect(640,373,2560,1494));
+        assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
+        long window=GLFW.glfwCreateWindow(32,30,"Display-centre direct refinement",0,0);assertNotEquals(0,window);
+        GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
+        try {
+            int pipeline=program(source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define FLOAT_GAIN 1"));
+            glUseProgram(pipeline);glUniform1i(glGetUniformLocation(pipeline,"DirectRefinementSampler"),4);
+            float[] matrices=new float[52];for(int i=0;i<4;i++)matrices[5*i]=1;
+            int buffer=glGenBuffers();glBindBuffer(GL_UNIFORM_BUFFER,buffer);glBufferData(GL_UNIFORM_BUFFER,matrices,GL_STATIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER,2,buffer);glUniformBlockBinding(pipeline,glGetUniformBlockIndex(pipeline,"OpticalFrame"),2);
+            // Grid row 3 begins at display row 11, not 12. The second site sees a foreign receiver.
+            var atlas=ByteBuffer.allocateDirect(8*8*16).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            atlas.put(3*8+2,1);atlas.position(16*4);
+            float distance=(float)Math.sqrt(.5*.5+Math.pow(17./32-1,2)+Math.pow(1-23./30,2));
+            atlas.put(.294f).put(.4f).put(.5f).put(distance).put(.294f).put(.4f).put(.5f).put(distance+2);atlas.rewind();
+            int detail=texture(8,8,GL_RGBA32F,GL_RGBA,GL_FLOAT,atlas);
+            var depths=ByteBuffer.allocateDirect(32*30*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            var white=ByteBuffer.allocateDirect(32*30*4);
+            for(int i=0;i<32*30;i++){depths.put(.5f);white.putInt(-1);}depths.flip();white.flip();
+            int depth=texture(32,30,GL_R32F,GL_RED,GL_FLOAT,depths),nativeColor=texture(32,30,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,white);
+            int mask=texture(8,8,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,white),target=texture(32,30,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
+            glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+            bind(0,mask);bind(1,depth);bind(2,nativeColor);bind(4,detail);glViewport(0,0,32,30);glDrawArrays(GL_TRIANGLES,0,3);
+            float[] result=new float[32*30*4];glReadPixels(0,0,32,30,GL_RGBA,GL_FLOAT,result);
+            assertEquals(GL_NO_ERROR,glGetError());
+            for(int i=0;i<32*30;i++)assertEquals(i==18*32+8?.294:1,result[i*4],1e-5,"display pixel "+i);
+        } finally {GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();}
+    }
+    @Test void mappedNormalCannotTiltVerifiedRasterPlaneOrBorrowAcrossSilhouette() throws Exception {
+        assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR,4);GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR,5);
+        long window=GLFW.glfwCreateWindow(8,4,"Receiver plane",0,0);assertNotEquals(0,window);
+        GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
+        try {
+            String shader=source("optical_receiver.fsh")
+                    .replace("#moj_import <mcvulkanrt:receiver_geometry.glsl>",source("receiver_geometry.glsl"))
+                    .replace("#moj_import <mcvulkanrt:receiver_plane.glsl>",source("receiver_plane.glsl"));
+            int pipeline=program(shader);glUseProgram(pipeline);
+            String[] samplers={"ReceiverDistanceSampler","ReceiverMotionSampler","DepthSampler"};
+            for(int i=0;i<3;i++)glUniform1i(glGetUniformLocation(pipeline,samplers[i]),i);
+            float[] matrices=new float[32];for(int i=0;i<2;i++)for(int j=0;j<4;j++)matrices[i*16+j*5]=1;
+            int buffer=glGenBuffers();glBindBuffer(GL_UNIFORM_BUFFER,buffer);glBufferData(GL_UNIFORM_BUFFER,matrices,GL_STATIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER,0,buffer);glUniformBlockBinding(pipeline,glGetUniformBlockIndex(pipeline,"OpticalFrame"),0);
+            // With identity view-from-clip the two rays hit z=.5 at x=+/- .25.
+            FloatBuffer hit=ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            for(int i=0;i<2;i++)hit.put(.6f).put(0).put(.8f).put((float)Math.sqrt(.3125));hit.flip();
+            FloatBuffer geometry=ByteBuffer.allocateDirect(8*4*8).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            FloatBuffer depths=ByteBuffer.allocateDirect(8*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            for(int i=0;i<32;i++){geometry.put(1.5f).put(900);depths.put(i%8<4?.5f:.75f);}geometry.flip();depths.flip();
+            int distances=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,hit),motion=texture(8,4,GL_RG16F,GL_RG,GL_FLOAT,geometry);
+            int depth=texture(8,4,GL_R32F,GL_RED,GL_FLOAT,depths),target=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
+            glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+            bind(0,distances);bind(1,motion);bind(2,depth);glViewport(0,0,2,1);glDrawArrays(GL_TRIANGLES,0,3);
+            float[] result=new float[8];glReadPixels(0,0,2,1,GL_RGBA,GL_FLOAT,result);
+            assertEquals(GL_NO_ERROR,glGetError());
+            assertEquals(0,result[0],1.e-5,"The normal map must not tilt the receiver");
+            assertEquals(.5,result[2],1.e-5);assertEquals(-.75,result[4],1.e-5,"Foreground raster must not replace the RT hit");
+        } finally {GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();}
+    }
     private static double area(double d,double a,double b) {
         if(Math.min(a,b)<1e-8)return Math.clamp(.5+d/Math.max(a,b),0,1);
         double z=Math.clamp(d+(a+b)*.5,0,a+b),x=Math.max(0,z-a),y=Math.max(0,z-b),q=Math.max(0,z-a-b);

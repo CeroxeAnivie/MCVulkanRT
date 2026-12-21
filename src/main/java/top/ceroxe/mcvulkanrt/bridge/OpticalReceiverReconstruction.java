@@ -23,6 +23,7 @@ import org.joml.Matrix4d;
 final class OpticalReceiverReconstruction implements AutoCloseable {
     private static final RenderPipeline RECEIVER = pass("optical_receiver", "optical_receiver", GpuFormat.RGBA32_FLOAT)
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("ReceiverDistanceSampler")
+                    .withSampler("ReceiverMotionSampler").withSampler("DepthSampler")
                     .withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER).build()).build();
     private final ByteBuffer frame = ByteBuffer.allocateDirect(208).order(ByteOrder.nativeOrder());
     private final Matrix4d transform = new Matrix4d();
@@ -38,6 +39,9 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
 
     GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera) {
+        return cameraUniform(encoder,camera,0);
+    }
+    GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera,int probe) {
         frame.clear();
         // RT input is forward [0,1]; the depth attachment is reverse [0,1].
         double[] projection = camera.projection();
@@ -47,11 +51,11 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
         putMatrix(transform.invert());
         putMatrix(camera.worldToViewRotation(transform));
         putMatrix(clipFromView.mul(transform));
-        frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(0).putFloat(0).putFloat(0);
+        frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(probe).putFloat(0).putFloat(0);
         return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
     }
 
-    void prepare(CommandEncoder encoder, GpuBufferSlice uniform, GpuTextureView distance) {
+    void prepare(CommandEncoder encoder, GpuBufferSlice uniform, GpuTextureView distance, GpuTextureView depth) {
         if (receiver == null) {
             int width = distance.getWidth(0), height = distance.getHeight(0);
             receiver = new Attachment("optical receiver planes", GpuFormat.RGBA32_FLOAT, width, height);
@@ -61,6 +65,8 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
             pass.setPipeline(RECEIVER);
             pass.setUniform("OpticalFrame", uniform);
             pass.bindTexture("ReceiverDistanceSampler", distance, sampler);
+            pass.bindTexture("ReceiverMotionSampler", TerrainDiffuseReceiver.motion(), sampler);
+            pass.bindTexture("DepthSampler", depth, sampler);
             pass.draw(3, 1, 0, 0);
         }
     }

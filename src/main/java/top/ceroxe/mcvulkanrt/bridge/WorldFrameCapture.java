@@ -9,6 +9,8 @@ import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 public final class WorldFrameCapture {
     private static final boolean PHOTON_ONLY = Boolean.getBoolean("mcvulkanrt.capturePhotonOnly");
     private static final boolean GRASS = Boolean.getBoolean("mcvulkanrt.grassStill") && Boolean.getBoolean("mcvulkanrt.debugReceiverTrace");
+    private static final boolean PBR_DIAGNOSTICS = Boolean.getBoolean("mcvulkanrt.tracePbrReceiver");
+    private static final int EVENT_ROWS = Integer.getInteger("mcvulkanrt.tracePhotonRows",0);
     private static final boolean OPTICAL_COMPARISON = System.getProperty("mcvulkanrt.opticalMotionCapture") != null;
     static final boolean WATER = PHOTON_ONLY && Boolean.getBoolean("mcvulkanrt.debugWaterPhotonPath");
     private static final boolean BANK_MOTION = Boolean.getBoolean("mcvulkanrt.waterBankMotion") || Boolean.getBoolean("mcvulkanrt.waterBankWalk");
@@ -92,12 +94,16 @@ public final class WorldFrameCapture {
     static void signal(String stage, GpuTexture texture) {
         if (active==null || texture==null)return;
         if(BANK_MOTION && !stage.startsWith("08b-") && !stage.startsWith("08c-"))return;
-        if(GRASS && REGION.length!=0){
+        if((GRASS||PBR_DIAGNOSTICS) && REGION.length!=0){
             if(!stage.startsWith("01")&&!stage.startsWith("02"))return;
             var c=TerrainBridge.cameraFrame();
             boolean top=stage.matches("01[a-g]-.*");
             int[] r=map(REGION,c.width,c.height,texture.getWidth(0),texture.getHeight(0),top);
-            MCVulkanRTClient.LOG.info("GRASS_PLANE cameraSeq={} stage={} topFirst={} extent={}x{} readRect={}",c.sequence,stage,top,texture.getWidth(0),texture.getHeight(0),java.util.Arrays.toString(r));
+            if(PBR_DIAGNOSTICS && EVENT_ROWS>0 && stage.equals("01a-direct-gain")){
+                if(EVENT_ROWS>r[1])throw new IllegalArgumentException("Trace storage overlaps lighting ROI");
+                DielectricProbe.writePlane(active,"01-native-events",texture,false,0,0,texture.getWidth(0),EVENT_ROWS);
+            }
+            MCVulkanRTClient.LOG.info("WORLD_PLANE cameraSeq={} stage={} topFirst={} extent={}x{} readRect={}",c.sequence,stage,top,texture.getWidth(0),texture.getHeight(0),java.util.Arrays.toString(r));
             DielectricProbe.writePlane(active,stage,texture,false,r[0],r[1],r[2],r[3]);
         }else if(WATER){
             // RT planes start at the top; GL raster attachments start at the bottom. The packed

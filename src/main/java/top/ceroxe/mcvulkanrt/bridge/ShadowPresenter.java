@@ -59,6 +59,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
     private static RenderPipeline compositePipeline(boolean specular,boolean penumbra,boolean opticalDiffuse,boolean reconstruction,boolean mineralOnly,int trace,boolean inlineReceiver){
         var bindings=BindGroupLayout.builder().withSampler("InSampler").withSampler("DepthSampler").withSampler("NativeSampler")
+                .withSampler("DirectRefinementSampler")
                 .withUniform("Fog", UniformType.UNIFORM_BUFFER).withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER);
         if(reconstruction)bindings.withSampler("ReconstructionSampler");
         if(specular)bindings.withSampler("SpecularSampler");
@@ -81,7 +82,7 @@ public final class ShadowPresenter implements AutoCloseable {
             .withShaderDefine("SUN_PENUMBRA",penumbra?1:0)
             .withShaderDefine("OPTICAL_DIFFUSE",opticalDiffuse?1:0)
             .withColorTargetState(new ColorTargetState(Optional.empty(),
-                    trace==0?GpuFormat.RGBA8_UNORM:GpuFormat.RGBA16_FLOAT, trace==0?ColorTargetState.WRITE_COLOR:ColorTargetState.WRITE_ALL))
+                    trace==0?GpuFormat.RGBA8_UNORM:ReceiverTrace.FORMAT, trace==0?ColorTargetState.WRITE_COLOR:ColorTargetState.WRITE_ALL))
             .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false).build();
     }
     private static final RenderPipeline SPATIAL_PIPELINE=reconstructionPipeline(false);
@@ -116,6 +117,9 @@ public final class ShadowPresenter implements AutoCloseable {
     private GpuTextureView dielectricView;
     private GpuTexture dielectricRefinement;
     private GpuTextureView dielectricRefinementView;
+    private GpuTexture directRefinement;
+    private GpuTextureView directRefinementView;
+    private boolean directRefinementValid;
     private GpuTexture indirect,receiverDistance;
     private GpuTextureView indirectView,receiverDistanceView;
     private boolean indirectValid;
@@ -182,14 +186,15 @@ public final class ShadowPresenter implements AutoCloseable {
         if(frame.encoding()!=LIGHTING_ENCODING)throw new IllegalArgumentException("Lighting plane encoding differs from its composite pipeline");
         if (!prepareMask(frame.width(), frame.height())) return false;
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
-        specularValid=penumbraValid=indirectValid=false;
+        specularValid=penumbraValid=indirectValid=directRefinementValid=false;
         boolean hasSpecular=false,hasPenumbra=false,hasDielectric=false,hasRefinement=false;
-        boolean hasIndirect=false,hasReceiverDistance=false;
+        boolean hasIndirect=false,hasReceiverDistance=false,hasDirectRefinement=false;
         for(var plane:frame.planes()){
             hasSpecular|=plane.signal()==NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR;
             hasPenumbra|=plane.signal()==NativeLightingPlan.Signal.SUN_SHADOW_PENUMBRA||plane.signal()==NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS;
             hasDielectric|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_RADIANCE;
             hasRefinement|=plane.signal()==NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT;
+            hasDirectRefinement|=plane.signal()==NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT;
             hasIndirect|=plane.signal()==NativeLightingPlan.Signal.INDIRECT_DIFFUSE;
             hasReceiverDistance|=plane.signal()==NativeLightingPlan.Signal.NORMAL_DISTANCE;
         }
@@ -218,6 +223,12 @@ public final class ShadowPresenter implements AutoCloseable {
             dielectricRefinementView=device.createTextureView(dielectricRefinement);
         }
         boolean copyIndirect=SUPPORTS_OPTICAL_DIFFUSE&&currentCamera!=null&&hasIndirect&&hasReceiverDistance;
+        if(hasDirectRefinement&&directRefinement==null){
+            var device=RenderSystem.getDevice();
+            directRefinement=device.createTexture(()->"MCVulkanRT relief direct gain",
+                GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,GpuFormat.RGBA32_FLOAT,frame.width(),frame.height(),1,1);
+            directRefinementView=device.createTextureView(directRefinement);
+        }
         if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("native-output-frame",
                 "sequence",frame.sequence(),"generation",frame.generation(),"sceneRevision",frame.sceneRevision(),
                 "attributeGeneration",frame.attributeGeneration(),"extent",frame.width()+"x"+frame.height(),
@@ -238,7 +249,9 @@ public final class ShadowPresenter implements AutoCloseable {
         gpu.copy(lease,((GlTexture)mask).glId(),hasSpecular?((GlTexture)specular).glId():0,
                 hasPenumbra?((GlTexture)penumbra).glId():0,hasDielectric?((GlTexture)dielectric).glId():0,
                 copyRefinement?((GlTexture)dielectricRefinement).glId():0,
-                copyIndirect?((GlTexture)indirect).glId():0,copyIndirect?((GlTexture)receiverDistance).glId():0);
+                copyIndirect?((GlTexture)indirect).glId():0,copyIndirect?((GlTexture)receiverDistance).glId():0,
+                hasDirectRefinement?((GlTexture)directRefinement).glId():0);
+        directRefinementValid=hasDirectRefinement;
         if(hasDielectric&&DielectricProbe.ENABLED)
             LiquidMedia.probeDielectricRadiance(frame.sequence(),frame.sceneRevision(),currentCamera,dielectricView,
                     copyRefinement?dielectricRefinementView:null);
@@ -265,7 +278,7 @@ public final class ShadowPresenter implements AutoCloseable {
 
     public boolean present(ByteBuffer rgba, int width, int height) {
         LiquidMedia.clearDielectricRadiance(dielectricView);
-        specularValid=penumbraValid=indirectValid=false;
+        specularValid=penumbraValid=indirectValid=directRefinementValid=false;
         if(FLOAT_GAIN)throw new IllegalArgumentException("Byte lighting input requires the compact gain pipeline");
         if (!prepareMask(width, height)) return false;
         int bytes = Math.multiplyExact(Math.multiplyExact(width, height), 4);
@@ -378,7 +391,7 @@ public final class ShadowPresenter implements AutoCloseable {
         }
         var cameraUniform = opticalReconstruction.cameraUniform(encoder, currentCamera);
         if(useIndirect&&(!inlineReceiver||captureReceiver)){
-            opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView);
+            opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView,target.getDepthTextureView());
             WorldFrameCapture.signal("01d-receiver-plane",opticalReconstruction.planes().texture());
         }
         if(barrier){
@@ -400,7 +413,7 @@ public final class ShadowPresenter implements AutoCloseable {
             WorldFrameCapture.signal("01e-indirect",indirect);
             if(useSpecular)WorldFrameCapture.signal("01f-specular",specular);
             if(useReconstruction)WorldFrameCapture.signal("01g-reconstruction",reconstruction);
-            try(var traceTexture=RenderSystem.getDevice().createTexture(()->"MCVulkanRT receiver trace",GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_COPY_SRC|GpuTexture.USAGE_COPY_DST,GpuFormat.RGBA16_FLOAT,target.width,target.height,1,1);
+            try(var traceTexture=RenderSystem.getDevice().createTexture(()->"MCVulkanRT receiver trace",GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_COPY_SRC|GpuTexture.USAGE_COPY_DST,ReceiverTrace.FORMAT,target.width,target.height,1,1);
                 var traceView=RenderSystem.getDevice().createTextureView(traceTexture)){
                 for(int plane=1;plane<=ReceiverTrace.STAGES.length;plane++){
                     encoder.clearColorTexture(traceTexture,new Vector4f(-1));
@@ -408,6 +421,14 @@ public final class ShadowPresenter implements AutoCloseable {
                     WorldFrameCapture.signal(ReceiverTrace.STAGES[plane-1],traceTexture);
                     if (OpticalDiagnostics.ENABLED)
                         OpticalDiagnostics.receiverTrace(ReceiverTrace.STAGES[plane-1],(GlTexture)traceTexture,currentCamera);
+                }
+                if(TerrainDiffuseReceiver.PBR_TRACE && WorldFrameCapture.requested()){
+                    for(int i=0;i<ReceiverTrace.EXTRA.length;i++){
+                        encoder.clearColorTexture(traceTexture,new Vector4f(-1));
+                        drawLighting(encoder,target,traceView,input,useSpecular,indirectView,
+                                opticalReconstruction.cameraUniform(encoder,currentCamera,i+1),5);
+                        WorldFrameCapture.signal("01p-"+ReceiverTrace.EXTRA[i],traceTexture);
+                    }
                 }
             }
             if(barrier)nativeColorBarrier();
@@ -490,7 +511,9 @@ public final class ShadowPresenter implements AutoCloseable {
 
     // Loaded only for an explicitly requested diagnostic world-stage frame.
     private static final class ReceiverTrace {
-        static final boolean ENABLED=Boolean.getBoolean("mcvulkanrt.debugReceiverTrace") || OpticalDiagnostics.ENABLED;
+        static final boolean ENABLED=TerrainDiffuseReceiver.PBR_TRACE || Boolean.getBoolean("mcvulkanrt.debugReceiverTrace") || OpticalDiagnostics.ENABLED;
+        static final GpuFormat FORMAT=TerrainDiffuseReceiver.PBR_TRACE?GpuFormat.RGBA32_FLOAT:GpuFormat.RGBA16_FLOAT;
+        static final String[] EXTRA={"grid","screen","gain-r","gain-g","gain-b","bilinear","match","weighted","edge","lighting","specular","indirect"};
         static final String[] STAGES={"01h-base-gain-weight","01i-final-gain-path","01j-four-taps","01k-support-ring","01l-anchor"};
         static final RenderPipeline[][] pipelines=new RenderPipeline[STAGES.length][8];
         static RenderPipeline pipeline(int plane,boolean spec,boolean pen,boolean recon){
@@ -533,6 +556,9 @@ public final class ShadowPresenter implements AutoCloseable {
             pass.bindTexture("InSampler", maskView, sampler);
             pass.bindTexture("DepthSampler", target.getDepthTextureView(), sampler);
             pass.bindTexture("NativeSampler", input, sampler);
+            // Full-size depth is a non-atlas sentinel (the shader checks the grid extent).
+            boolean refined=directRefinementValid&&currentCamera!=null&&currentCamera.width==target.width&&currentCamera.height==target.height;
+            pass.bindTexture("DirectRefinementSampler",refined?directRefinementView:target.getDepthTextureView(),sampler);
             if(reconstruction&&!inlineReceiver)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
             if(useSpecular)pass.bindTexture("SpecularSampler",specularView,sampler);
             if(penumbraValid)pass.bindTexture("PenumbraSampler",penumbraView,sampler);
@@ -568,7 +594,9 @@ public final class ShadowPresenter implements AutoCloseable {
 
     private void closeMask() {
         dielectricValid=refinementValid=false;
-        specularValid=penumbraValid=indirectValid=false;
+        specularValid=penumbraValid=indirectValid=directRefinementValid=false;
+        if(directRefinementView!=null){directRefinementView.close();directRefinementView=null;}
+        if(directRefinement!=null){directRefinement.close();directRefinement=null;}
         opticalReconstruction.close();
         if(receiverDistanceView!=null){receiverDistanceView.close();receiverDistanceView=null;}
         if(receiverDistance!=null){receiverDistance.close();receiverDistance=null;}

@@ -10,9 +10,9 @@ import top.ceroxe.rt.renderer.api.LightingFrameLease;
 
 @Mixin(targets="top.ceroxe.mcvulkanrt.bridge.LightingFrameCopy",remap=false)
 abstract class GlInteropTimingMixin {
-    private static final String COPY="copy(Ltop/ceroxe/rt/renderer/api/LightingFrameLease;IIIIIII)V";
+    private static final String COPY="copy(Ltop/ceroxe/rt/renderer/api/LightingFrameLease;IIIIIIII)V";
     @Inject(method=COPY,at=@At("HEAD"))
-    private void identify(LightingFrameLease lease,int gain,int specular,int penumbra,int dielectric,int refinement,int indirect,int distance,CallbackInfo ci){
+    private void identify(LightingFrameLease lease,int gain,int specular,int penumbra,int dielectric,int refinement,int indirect,int distance,int directRefinement,CallbackInfo ci){
         long sequence = lease.frame().sequence();
         CpuFrameTimeline.sequence(sequence);
         GlFrameTimeline.sequence(sequence);

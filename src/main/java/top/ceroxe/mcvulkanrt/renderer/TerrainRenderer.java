@@ -12,6 +12,7 @@ import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
 /** Persistent chunk scene and current-frame RT lighting; MC retains exact color and depth. */
 public final class TerrainRenderer implements TerrainBridge.Sink {
     private static final boolean SPARSE_DIRECT_VISIBILITY = Boolean.getBoolean("mcvulkanrt.sparseDirectVisibility");
+    private static final boolean REFINE_RELIEF = !Boolean.getBoolean("mcvulkanrt.disableReliefRefinement");
     // Startup remains nonblocking while native pipelines are created. After startup,
     // retain the exact world/RT pair instead of alternating with unlit world frames.
     private static final long MAX_PRESENTATION_WAIT_NANOS=Duration.ofSeconds(2).toNanos();
@@ -150,6 +151,16 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         boolean ready;
         try {
             ready=awaitPresentation(driver.outputReady(completion),deadline,"current lighting packet");
+        } catch (IllegalStateException timeout) {
+            if (timeout.getMessage()!=null && timeout.getMessage().startsWith("RTXPT presentation timed out:")) {
+                // A shadow-grid change can compile a new native PSO on the
+                // first frame. Keep the RTXPT owner alive and let the next
+                // frame retry instead of permanently switching the world to
+                // vanilla after the presentation guard expires.
+                RenderStatus.waiting("等待 RTXPT 光照完成");
+                return false;
+            }
+            throw timeout;
         } finally {
             if(timing!=null)timing.waitEnd=System.nanoTime();
             top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("shared.traceWait",waitStart);
@@ -444,6 +455,10 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var style = new NativeLightingStyle(NativeLightingStyle.AdditionMode.HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1,
                 0, 0, MinecraftLighting.DAYLIGHT_DIMMING, MinecraftLighting.MOONLIGHT_DIMMING, .8f, .9f, 1, 0, 255, 1);
         var signals=java.util.EnumSet.of(NativeLightingPlan.Signal.DIRECT_GAIN);
+        if(REFINE_RELIEF&&ShadowSampling.canRefineDirect(width,height,viewportWidth,viewportHeight)&&BlockAtlas.hasMappedMaterials()){
+            signals.add(NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT);
+            signals.add(NativeLightingPlan.Signal.NORMAL_DISTANCE);
+        }
         if(RenderSettings.DIRECTIONAL_SPECULAR.enabled())signals.add(NativeLightingPlan.Signal.DIRECTIONAL_SPECULAR);
         if(RenderSettings.SHADOW_RECONSTRUCTION.enabled()&&RenderSettings.SUN_PENUMBRA.enabled())
             signals.add(NativeLightingPlan.Signal.DIRECT_SHADOW_CONTOURS);

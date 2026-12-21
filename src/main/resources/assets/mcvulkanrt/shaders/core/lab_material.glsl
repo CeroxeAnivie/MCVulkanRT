@@ -7,6 +7,9 @@ in float drySkyLight;
 float labEmission=0.,labPorosity=0.;
 bool labDisplaced=false;
 vec3 labReflection=vec3(0.);
+#ifdef GRASS_DIAGNOSTIC
+vec4 pbrLod=vec4(-1.),pbrUv=vec4(-1.),pbrHit=vec4(-1.),pbrNormal=vec4(0.);
+#endif
 
 ivec4 labPage(vec2 uv){return ivec4(round(textureLod(LabPageSampler,uv,0.)*65535.));}
 vec3 labF0(int code){
@@ -102,6 +105,10 @@ vec2 labSurface(vec2 uv,ivec4 page,vec3 dp,vec3 dq,vec2 du,vec2 dv,out vec3 ligh
     bool hasN=(page.z&1)!=0,hasS=(page.z&2)!=0;
     float footprint=max(length(du*atlas),length(dv*atlas));
     int mip=min(textureQueryLevels(LabNormalSampler)-1,int(log2(max(1.,footprint))+.5));
+    #ifdef GRASS_DIAGNOSTIC
+    pbrLod=vec4(page.w|(((page.z>>2)&63)<<16),page.z,footprint,mip);
+    pbrUv=vec4(uv*atlas+vec2(offset),uv*atlas+vec2(offset));
+    #endif
     vec4 m=hasN?texelFetch(LabNormalSampler,pixel>>mip,mip):vec4(.5,.5,1.,1.);
     vec3 area=cross(dp,dq),eye=-normalize(dryPosition);
     float det=du.x*dv.y-du.y*dv.x;
@@ -122,6 +129,9 @@ vec2 labSurface(vec2 uv,ivec4 page,vec3 dp,vec3 dq,vec2 du,vec2 dv,out vec3 ligh
             vec2 invSize=1./vec2(textureSize(LabNormalSampler,0));
             vec2 p=uv*atlas+vec2(offset);
             float start=labDepth(p,bounds,invSize);
+            #ifdef GRASS_DIAGNOSTIC
+            pbrHit.xy=vec2(start,0.);
+            #endif
             if(start>0.){
                 // World-space depth is a fraction of the mapped side, not a fixed texel
                 // count. The dual basis also handles mirroring, non-square and sheared UVs.
@@ -132,6 +142,9 @@ vec2 labSurface(vec2 uv,ivec4 page,vec3 dp,vec3 dq,vec2 du,vec2 dv,out vec3 ligh
                 float depth=labTrace(p,travel,float(page.z>>8)/255.,start,bounds,invSize);
                 vec2 hit=labTile(p+travel*depth,bounds);
                 p=clamp(hit,bounds.xy,bounds.zw);
+                #ifdef GRASS_DIAGNOSTIC
+                pbrHit.y=depth;pbrUv.zw=p;
+                #endif
                 labDisplaced=true;
                 uv=(p-vec2(offset))/atlas;
                 pixel=ivec2(p);
@@ -155,6 +168,9 @@ vec2 labSurface(vec2 uv,ivec4 page,vec3 dp,vec3 dq,vec2 du,vec2 dv,out vec3 ligh
         normal=normalize(mix(n,normalize(tx*xy.x-ty*xy.y+n*sqrt(max(0.,1.-dot(xy,xy)))),detail));
     }
     float ndl=dot(normal,DrySun.xyz);
+    #ifdef GRASS_DIAGNOSTIC
+    pbrHit.zw=vec2(shade,cavity);pbrNormal=vec4(normal,m.b);
+    #endif
     float diffuse=(.32+.68*max(ndl,0.))/(.32+.68*max(0.,dot(n,DrySun.xyz)));
     light=vec3(mix(1.,diffuse*(1.-.72*shade),sky)*sqrt(m.b)*(1.-cavity));
     if(hasS){

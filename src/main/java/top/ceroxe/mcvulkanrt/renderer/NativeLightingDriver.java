@@ -221,7 +221,8 @@ final class NativeLightingDriver implements AutoCloseable {
             var diagnostics=renderer.extension(RtxptDiagnosticAccess.class).orElseThrow();
             if(slowFrames!=null)slowFrames.initialize(diagnostics,owner);
             else if(!OpticalDiagnostics.ENABLED)
-                diagnostics.diagnosticLevel(RtxptDiagnostics.Level.OFF);
+                diagnostics.diagnosticLevel(Boolean.getBoolean("mcvulkanrt.nativeGpuTiming")
+                        ?RtxptDiagnostics.Level.SUMMARY:RtxptDiagnostics.Level.OFF);
             if(OpticalDiagnostics.ENABLED){
                 diagnostics.diagnosticLevel(RtxptDiagnostics.Level.DEEP);
                 opticalDiagnosticAccess=diagnostics;

@@ -1,6 +1,6 @@
 #version 330
 #moj_import <minecraft:fog.glsl>
-layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; float OpenSkyGainFloor; };
+layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; float OpenSkyGainFloor; float ProbePlane; };
 #ifndef SHADOW_RECONSTRUCTION
 #define SHADOW_RECONSTRUCTION 0
 #endif
@@ -10,6 +10,7 @@ layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4
 uniform sampler2D InSampler;
 uniform sampler2D DepthSampler;
 uniform sampler2D NativeSampler;
+uniform sampler2D DirectRefinementSampler;
 #if DIRECTIONAL_SPECULAR
 uniform sampler2D SpecularSampler;
 #endif
@@ -40,6 +41,11 @@ out vec4 fragColor;
 #endif
 #if RECEIVER_TRACE
 vec4 traceTaps=vec4(0.),traceRing=vec4(0.),traceAnchor=vec4(-1.);
+#if RECEIVER_TRACE == 5
+vec4 probeGrid,probeScreen,probeR=vec4(0.),probeG=vec4(0.),probeB=vec4(0.);
+vec4 probeBilinear=vec4(0.),probeMatch=vec4(0.),probeWeighted,probeEdge=vec4(0.);
+vec4 probeLight,probeSpecular,probeIndirect;
+#endif
 float tracePath=0.;
 #define PATH(id) tracePath=float(id);
 #else
@@ -53,6 +59,28 @@ vec3 decodeGain(vec3 encoded) {
     if(all(lessThanEqual(code,vec3(128.0)))) return code/128.0;
     return mix(code/128.0,exp2((code-128.0)*(log2(255.0)/127.0)),greaterThan(code,vec3(128.0)));
 #endif
+}
+// The atlas is row-major, top down. A cell owns pixel *centres*, not a fixed
+// 4x4 rectangle: ceil(viewport/4) can give shorter rows at either end.
+vec3 displayDirectGain(vec3 coarse,ivec2 grid,ivec2 viewport,vec2 ndc,float depth){
+    if(any(notEqual(textureSize(DirectRefinementSampler,0),grid)))return coarse;
+    ivec2 pixel=ivec2(int(gl_FragCoord.x),viewport.y-1-int(gl_FragCoord.y));
+    ivec2 cell=((2*pixel+1)*grid)/(2*viewport);
+    int index=cell.y*grid.x+cell.x,header=index/4;
+    vec4 pointers=texelFetch(DirectRefinementSampler,ivec2(header%grid.x,header/grid.x),0);
+    int job=int(pointers[index%4])-1;
+    if(job<0)return coarse;
+    ivec2 first=(2*cell*viewport+grid-1)/(2*grid),offset=pixel-first;
+    ivec2 stride=(viewport+grid-1)/grid;
+    int address=(grid.x*grid.y+3)/4+job*stride.x*stride.y+offset.y*stride.x+offset.x;
+    if(address>=grid.x*grid.y)return coarse;
+    vec4 detail=texelFetch(DirectRefinementSampler,ivec2(address%grid.x,address/grid.x),0);
+    vec4 v=ViewFromClip*vec4(ndc,depth,1.);
+    float distance=length(v.xyz/v.w);
+    if(detail.w<=0.)return coarse;
+    if(abs(detail.w-distance)>max(.00025,.0002*distance))return coarse;
+    PATH(25)
+    return detail.rgb;
 }
 float lineCoverage(float distance,vec2 width) {
     float a=width.x,b=width.y;
@@ -565,6 +593,18 @@ vec4 traceOutput(vec3 gain,vec3 base,float weight){
 #elif RECEIVER_TRACE == 4
     return traceRing;
 #else
+    if(ProbePlane==1.)return probeGrid;
+    if(ProbePlane==2.)return probeScreen;
+    if(ProbePlane==3.)return probeR;
+    if(ProbePlane==4.)return probeG;
+    if(ProbePlane==5.)return probeB;
+    if(ProbePlane==6.)return probeBilinear;
+    if(ProbePlane==7.)return probeMatch;
+    if(ProbePlane==8.)return probeWeighted;
+    if(ProbePlane==9.)return probeEdge;
+    if(ProbePlane==10.)return probeLight;
+    if(ProbePlane==11.)return probeSpecular;
+    if(ProbePlane==12.)return probeIndirect;
     return traceAnchor;
 #endif
 }
@@ -609,6 +649,10 @@ void main() {
     vec4 sunEvidence=texelFetch(PenumbraSampler,sunAnchor,0);
     vec2 sunSample=maskUv*vec2(maskSize)-vec2(.5);
 #endif
+#if RECEIVER_TRACE == 5
+    probeGrid=vec4(maskUv*vec2(maskSize)-.5,vec2(maskSize));
+    probeScreen=vec4(gl_FragCoord.xy,visibleDepth,centerDepth);
+#endif
     if (sameSize) {
 #if OPTICAL_DIFFUSE
         ivec2 point=ivec2(maskUv*vec2(maskSize));
@@ -635,6 +679,13 @@ void main() {
         gain=softenSunEdge(gain,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
 #if RECEIVER_TRACE
+        #if RECEIVER_TRACE == 5
+        vec3 raw=decodeGain(texelFetch(InSampler,inner,0).rgb);
+        probeGrid.xy=vec2(inner);probeR.x=raw.r;probeG.x=raw.g;probeB.x=raw.b;
+        probeBilinear.x=1.;probeMatch.x=match;probeWeighted=vec4(baseGain,match);
+        probeSpecular=vec4(specular,0.);probeIndirect=vec4(indirect,0.);
+        probeLight=vec4(lightRasterReceiver(nativeColor,gain,specular,indirect,visibleNdc,visibleDepth),1.);
+        #endif
         fragColor=traceOutput(gain,baseGain,match);
         return;
 #endif
@@ -670,6 +721,12 @@ void main() {
         float weight=bilinear*receiverWeight(p,rasterNdc,centerDepth);
 #if RECEIVER_TRACE
         traceTaps[2*y+x]=weight;
+        #if RECEIVER_TRACE == 5
+        int k=2*y+x;
+        vec3 raw=decodeGain(texelFetch(InSampler,p,0).rgb);
+        probeR[k]=raw.r;probeG[k]=raw.g;probeB[k]=raw.b;
+        probeBilinear[k]=bilinear;probeMatch[k]=receiverWeight(p,rasterNdc,centerDepth);
+        #endif
 #endif
         if(weight<=0.0) continue;
 #if SUN_PENUMBRA
@@ -743,6 +800,9 @@ void main() {
     float support=smoothstep(0.0,.4,weights);
     float normalization=support/max(weights,1e-6);
     vec3 factor=vec3(1.0-support)+sum*normalization;
+#if RECEIVER_TRACE == 5
+    probeWeighted=vec4(factor,weights);
+#endif
 #if SUN_PENUMBRA
     if(hasOwner&&foreignWeight>0.&&weights-foreignWeight>1.e-5)
         factor=vec3(1.0-support)+(sum-foreignGain)*(support/(weights-foreignWeight));
@@ -842,6 +902,9 @@ void main() {
         line.z=stableDistance/stableWeight;
         vec2 width=abs(line.xy)*vec2(maskSize)/vec2(nativeSize);
         factor=mix(low,high,lineCoverage(line.z,width));
+        #if RECEIVER_TRACE == 5
+        probeEdge=vec4(line,lineCoverage(line.z,width));
+        #endif
     }
 #else
     if(lineDistance<1e10 && weights>1e-6 && bestDifference<.03) {
@@ -870,6 +933,11 @@ void main() {
 #endif
     factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
 #endif
+#if OPTICAL_DIFFUSE
+    // A shifted or cutout receiver does not own the static display-centre ray.
+    if(!cutout&&all(equal(shift,vec2(0.))))
+#endif
+        factor=displayDirectGain(factor,maskSize,nativeSize,visibleNdc,visibleDepth);
 #if DIRECTIONAL_SPECULAR
     specular/=max(specularWeights,1.0e-6);
 #if OPTICAL_DIFFUSE
@@ -881,6 +949,10 @@ void main() {
     return;
 #endif
 #if RECEIVER_TRACE
+    #if RECEIVER_TRACE == 5
+    probeSpecular=vec4(specular,0.);probeIndirect=vec4(indirect,0.);
+    probeLight=vec4(lightRasterReceiver(nativeColor,factor,specular,indirect,visibleNdc,visibleDepth),1.);
+    #endif
     fragColor=traceOutput(factor,baseGain,weights);
     return;
 #endif

@@ -42,8 +42,14 @@ public final class OfflineShaders {
         if (compiler == 0) throw new IllegalStateException("Could not initialize the build-time shader compiler");
         try (var minecraft = new ZipFile(args[2])) {
             Path output = Path.of(args[1]);
-            clearOutput(output);
             var build = new OfflineShaders(Path.of(args[0]), output, minecraft, compiler);
+            if (args[3].equals("terrain-shadow")) {
+                // Targeted rebuild against the existing, matching world-fog fixture.
+                build.worldFog = Files.readString(output.resolve("fixtures/assets/minecraft/shaders/include/fog.glsl"), UTF_8);
+                build.terrainShadows();
+                return;
+            }
+            clearOutput(output);
             if (args[3].equals("benchmark")) {
                 build.shader("shadow_reconstruct_before", "fsh");
             } else {
@@ -137,6 +143,12 @@ public final class OfflineShaders {
             for (String motion : List.of("0", "1")) {
                 shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
             }
+        }
+        terrainShadows();
+    }
+
+    private void terrainShadows() throws IOException {
+        for (String gain : List.of("0", "1")) {
             for (int mask = 0; mask < 16; mask++) {
                 var defines = new HashMap<>(Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
                         "SHADOW_RECONSTRUCTION", bit(mask, 1), "DIRECTIONAL_SPECULAR", bit(mask, 2),
@@ -396,6 +408,12 @@ public final class OfflineShaders {
                     #endif
                     grassDiagFinal=color;
                     grassDiagCoverage=vec4(vertexColor.a,material.a,texture(Sampler0,materialUv).a,color.a);
+                    #ifdef DRY_RELIEF
+                    if(LabFrame.y==1.){
+                        grassDiagMaterial=pbrLod;grassDiagVertex=pbrUv;grassDiagTerms=pbrHit;
+                        grassDiagFinal=pbrNormal;grassDiagCoverage=vec4(dryLight,gl_FragCoord.z);
+                    }
+                    #endif
                     #endif
                     fragColor = apply_fog""");
     }

@@ -26,6 +26,11 @@ public final class ShadowSampling {
         return texels-(texels+3)/4>=rays && (long)viewportWidth*viewportHeight>=32*rays;
     }
 
+    static boolean canRefineDirect(int width,int height,int viewportWidth,int viewportHeight) {
+        return width==extent(viewportWidth,4,false)&&height==extent(viewportHeight,4,false)
+                &&canRefineDielectric(width,height,viewportWidth,viewportHeight);
+    }
+
     static boolean pixelAlignedTransmission(TerrainFrame.OpticalSections optics,boolean indirectDiffuse) {
         // Full-raster transmission preserves exact pixel spacing at glass edges, but can
         // multiply the native lighting workload. Keep the quality mode explicit so the

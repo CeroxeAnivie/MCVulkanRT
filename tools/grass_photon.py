@@ -62,11 +62,13 @@ def shader_variant(container, replacement=None):
     return matches[0] if replacement is None else bytes(result)
 
 
-def photon_variant(container, pixel, window, area_reference):
+def photon_variant(container, pixel, window, area_reference, grid=(854,498), capacity=TRACE_CELL_CAPACITY):
     if not container.startswith(b'NVSP'):
         raise ValueError('Expected a direct-light shader permutation container')
     expected=set(KEY.decode().split()) | {f'RTR_PHOTON_X={pixel[0]}',f'RTR_PHOTON_Y={pixel[1]}',
-        f'RTR_PHOTON_WIDTH={window[0]}',f'RTR_PHOTON_HEIGHT={window[1]}'}
+        f'RTR_PHOTON_WIDTH={window[0]}',f'RTR_PHOTON_HEIGHT={window[1]}',
+        f'RTR_PHOTON_TRACE_WIDTH={grid[0]}',f'RTR_PHOTON_GRID_WIDTH={grid[0]}',f'RTR_PHOTON_GRID_HEIGHT={grid[1]}',
+        f'RTR_PHOTON_CELL_CAPACITY={capacity}'}
     if area_reference: expected.add('RTR_PHOTON_AREA_REFERENCE=1')
     pos=4;matches=[]
     while pos<len(container):
@@ -79,11 +81,11 @@ def photon_variant(container, pixel, window, area_reference):
     return matches[0]
 
 
-def build_probe(api, base, work, pixel, window=(1,1), area_reference=False):
+def build_probe(api, base, work, pixel, window=(1,1), area_reference=False, grid=(854,498), runtime_file=None, capacity=TRACE_CELL_CAPACITY, reference_local=False):
     x, y = pixel
     w,h = window
-    if not (1 <= w*h <= 32 and min(w,h)>0 and 0 <= x <= 854-w and 0 <= y <= 498-h and (y >= w*h or x >= 800)):
-        raise ValueError('Choose an 854×498 shadow pixel outside the first 800 event texels of row zero')
+    if not (1 <= w*h <= 32 and min(w,h)>0 and 0 <= x <= grid[0]-w and y <= grid[1]-h and capacity>=3 and y*grid[0]>=w*h*capacity):
+        raise ValueError(f'Choose a {grid[0]}×{grid[1]} shadow pixel outside the event reservation')
     work.mkdir(parents=True)
     src = api/'renderer-rtxpt/src/main/cpp'
     sdk = api/'build/upstream-rtxpt/source'
@@ -100,7 +102,10 @@ def build_probe(api, base, work, pixel, window=(1,1), area_reference=False):
         options+='-D RTR_ANALYTIC_LIGHTS=1 -D RTR_WORK_STATISTICS=0 -D RTR_MAX_COMPOSITION=2'
         if photon:
             options+=f' -D RTR_PHOTON_X={x} -D RTR_PHOTON_Y={y} -D RTR_PHOTON_WIDTH={w} -D RTR_PHOTON_HEIGHT={h}'
+            options+=f' -D RTR_PHOTON_TRACE_WIDTH={grid[0]} -D RTR_PHOTON_GRID_WIDTH={grid[0]} -D RTR_PHOTON_GRID_HEIGHT={grid[1]}'
+            options+=f' -D RTR_PHOTON_CELL_CAPACITY={capacity}'
             if area_reference: options+=' -D RTR_PHOTON_AREA_REFERENCE=1'
+            if reference_local: options+=' -D RTR_PHOTON_REFERENCE_LOCAL=1'
         config.write_text('"'+str((src/ENTRY).resolve()).replace('\\','/')+'"'+options+'\n',encoding='utf-8')
         args=[api/'build/upstream-rtxpt/source/bin/ShaderMake.exe','--config',config,
               '--out',work/name,'--platform','DXIL','--binaryBlob','--outputExt','.bin',
@@ -109,10 +114,12 @@ def build_probe(api, base, work, pixel, window=(1,1), area_reference=False):
               '--jobs','1','--retryCount','0','--project','AdapterShaders','-D','TARGET_D3D12','-D','ENABLE_DEBUG_PRINT']
         for include in includes: args.extend(['-I',include])
         subprocess.run([str(v) for v in args],check=True,cwd=src)
-        return (work/name/'app/ProcessingPasses/RtrSingleGroupLighting.bin').read_bytes()
-    runtime_file=api/'build/upstream-rtxpt/runtime/rtxpt_v.1.9.0_binaries'/DIRECT
+        return (work/name/'app/ProcessingPasses'/Path(DIRECT).name).read_bytes()
+    runtime_file=runtime_file or (api/'build/upstream-rtxpt/runtime/rtxpt_v.1.9.0_binaries'/DIRECT)
     if not runtime_file.is_file(): raise FileNotFoundError(f'Active runtime shader is missing: {runtime_file}')
     packed=runtime_file.read_bytes()
+    if runtime_file.name!=Path(DIRECT).name: raise ValueError(f'Wrong shader target: {runtime_file}')
+    shader_variant(packed)
     ordinary=make_container('ordinary',False)
     # The active source runtime can contain adapter changes newer than Maven
     # Local. We retain its NVSP container and replace only the selected KEY;
@@ -121,21 +128,22 @@ def build_probe(api, base, work, pixel, window=(1,1), area_reference=False):
     if not ordinary_blob:
         raise ValueError('Selected source produced an empty ordinary permutation.')
     trace=make_container('photon',True)
-    trace_blob=photon_variant(trace,(x,y),(w,h),area_reference)
+    trace_blob=photon_variant(trace,(x,y),(w,h),area_reference,grid,capacity)
     if trace_blob == shader_variant(ordinary):
         raise ValueError('Selected source did not compile photon instrumentation for the requested pixel.')
     runtime_file.write_bytes(shader_variant(packed,trace_blob))
+    if shader_variant(runtime_file.read_bytes())!=trace_blob: raise ValueError('Probe installation failed')
     return runtime_file,packed
 
 
-def decode(folder, pixel, window=(1,1), frames=7):
+def decode(folder, pixel, window=(1,1), frames=7, plane_extent=(854,498)):
     x,y = pixel
     captured = []
     for i in range(frames):
         path = folder/'game/world-stages'/f'frame-{i}'/'01a-direct-gain.f32'
         with path.open('rb') as stream:
             width,height,channels = struct.unpack('<3i',stream.read(12))
-        if (width,height,channels)!=(854,498,4) or path.stat().st_size!=12+width*height*channels*4:
+        if (width,height,channels)!=(*plane_extent,4) or path.stat().st_size!=12+width*height*channels*4:
             raise ValueError(f'Invalid direct-light plane in {path}')
         plane = np.memmap(path,'<f4','r',12,(height,width,channels))
         cells = []
@@ -146,13 +154,14 @@ def decode(folder, pixel, window=(1,1), frames=7):
                 first=cell*TRACE_CELL_CAPACITY
                 row=plane.reshape(-1,4)[first:first+TRACE_CELL_CAPACITY]
                 ends=np.flatnonzero(row[:,3]==99)
-                overflow=np.flatnonzero(row[:,3]==98)
+                overflow=np.flatnonzero(row[:ends[0]+1,3]==98) if len(ends) else []
                 if list(row[0])!=[cx,cy,1,1] or not len(ends):
                     raise ValueError(f'Frame {i} incomplete trace at {(cx,cy)}')
                 if len(overflow):
                     marker=row[overflow[0]].tolist()
                     raise ValueError(f'Frame {i} trace overflow at {(cx,cy)}: dropped={marker[0]} next_event={marker[1]}')
                 gain_matches_plane=bool(np.array_equal(row[ends[0],:3],plane[cy,cx,:3]))
+                if not gain_matches_plane: raise ValueError(f'Frame {i} direct gain mismatch at {(cx,cy)}')
                 cells.append({'cell':[cx,cy], 'gainMatchesDirectPlane':gain_matches_plane,
                     'directPlane':plane[cy,cx,:3].tolist(),
                     'events':[{'event':EVENTS.get(int(v[3]),int(v[3])),'value':v[:3].tolist()} for v in row[:ends[0]+1]]})
