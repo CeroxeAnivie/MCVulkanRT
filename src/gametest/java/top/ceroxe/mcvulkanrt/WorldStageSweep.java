@@ -35,6 +35,7 @@ public final class WorldStageSweep {
     }
     private final float yaw, yawStep;
     private static final boolean HOLD_CAMERA=Boolean.getBoolean("mcvulkanrt.captureHoldCamera");
+    private static final boolean DISTANT=Boolean.getBoolean("mcvulkanrt.distantTest");
     private static final boolean BANK_MOTION=Boolean.getBoolean("mcvulkanrt.waterBankMotion");
     private static final boolean BANK_WALK=Boolean.getBoolean("mcvulkanrt.waterBankWalk");
     private static final boolean GRASS_STILL=Boolean.getBoolean("mcvulkanrt.grassStill");
@@ -52,17 +53,20 @@ public final class WorldStageSweep {
         }
         if(!Double.isFinite(forward))throw new IllegalArgumentException("Invalid captureForwardStep");
         if(GLASS_TURN && frames!=4+3*TURN.length)throw new IllegalArgumentException("Glass turn requires 43 frames");
-        lateral=HOLD_CAMERA || GLASS_TURN || yawStep!=0 ? Vec3.ZERO : forward==0 ? new Vec3(-Math.cos(radians)*.075,0,-Math.sin(radians)*.075)
+        boolean stationary=DISTANT && output.getFileName().toString().equals("hold");
+        lateral=HOLD_CAMERA || stationary || GLASS_TURN || yawStep!=0 ? Vec3.ZERO : forward==0 ? new Vec3(-Math.cos(radians)*.075,0,-Math.sin(radians)*.075)
                 : new Vec3(-Math.sin(radians)*forward,0,Math.cos(radians)*forward);
     }
     private Path frame(int i){return frames==1?output:output.resolve("frame-"+i);}
     public static float yaw(float original){
         if(active!=null && GLASS_TURN)return active.yaw+turnOffset(active.next-1,true);
+        if(active!=null&&DISTANT)return active.yaw+active.yawStep*active.phase();
         return active==null||active.yawStep==0?original:active.yaw+(active.next-1)*active.yawStep;
     }
     public static float pitch(float original){
         return active!=null && GLASS_TURN?original+turnOffset(active.next-1,false):original;
     }
+    private float phase(){return (float)Math.sin(2*Math.PI*(next-1)/Math.max(1,frames-1));}
     public static Vec3 nextPosition(){
         var s=active;
         if (CorridorCrossing.active()) return CorridorCrossing.camera();
@@ -99,6 +103,7 @@ public final class WorldStageSweep {
             return s.eye.add(s.lateral.scale(step));
         }
         // Hidden receiver-motion fixture: identical camera poses on the way back.
+        if(DISTANT)return s.eye.add(s.lateral.scale(s.phase()*(s.frames-1)/4.));
         double offset=HOLD_CAMERA ? 0 : Boolean.getBoolean("mcvulkanrt.captureReceiverStrafe") ? Math.min(i,s.frames-1-i)*(.02/.075) : i;
         return s.eye.add(s.lateral.scale(offset));
     }
@@ -122,6 +127,28 @@ public final class WorldStageSweep {
         int frames=Integer.getInteger("mcvulkanrt.captureFrames",1);
         if(frames<1 || frames>120)throw new IllegalArgumentException("captureFrames must be 1..120");
         Path root=Path.of("world-stages").toAbsolutePath();
+        if(DISTANT){
+            if(!Files.isRegularFile(root.getParent().resolve("distant.fixture")))throw new IllegalStateException("Missing private fixture marker");
+            CinematicAtmosphereGameTest.command(ctx,"gamemode spectator @a","gamerule minecraft:advance_time false","weather clear","time set 6000","tp @a "+pose);
+            ctx.waitFor(c->TerrainBridge.worldPresented()&&c.levelRenderer.hasRenderedAllSections()
+                    &&AcceptanceBenchmark.missingViewChunks(c)==0,12000);
+            ctx.waitTicks(50);
+            if(Boolean.getBoolean("mcvulkanrt.distantFloor")){
+                CinematicAtmosphereGameTest.command(ctx,"fill 145 269 160 215 269 240 minecraft:smooth_quartz",
+                    "fill 169 280 176 192 280 178 minecraft:stone","fill 162 280 192 196 280 194 minecraft:stone",
+                    "fill 157 280 216 205 280 219 minecraft:stone","fill 177 280 201 178 280 212 minecraft:stone",
+                    "fill 182 280 203 184 280 206 minecraft:stone","fill 171 280 222 191 280 222 minecraft:stone");
+                ctx.waitFor(c->c.level.getBlockState(new net.minecraft.core.BlockPos(180,280,216)).is(net.minecraft.world.level.block.Blocks.STONE),600);
+                ctx.waitTicks(65);
+            }
+            String[] modes=System.getProperty("mcvulkanrt.distantModes","hold,yaw,side,dolly").split(",");
+            for(String mode:modes){
+                if(!mode.matches("hold|yaw|side|dolly"))throw new IllegalArgumentException("Unknown distant route: "+mode);
+                capture(ctx,pose,mode.equals("hold")?Math.min(frames,6):frames,root.resolve(mode),
+                        mode.equals("yaw")?.20f:0,mode.equals("dolly")?.18:0);
+            }
+            return;
+        }
         if(Boolean.getBoolean("mcvulkanrt.surfaceCheck")){
             surfaceCheck(ctx,root,pose);
             return;
@@ -315,7 +342,7 @@ public final class WorldStageSweep {
         }else if(waterBank||GRASS_STILL){
             ctx.waitFor(c->TerrainBridge.worldPresented() && top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.pendingChunks()==0
                     && c.gameRenderer.mainCamera().position().distanceToSqr(c.player.getEyePosition())<.001,600);
-            ctx.waitTicks(24);
+            ctx.waitTicks(DISTANT?80:24);
         }else ctx.waitTicks(160);
         String probeReadyFile=System.getProperty("mcvulkanrt.captureDielectricProbeReadyFile");
         if(probeReadyFile!=null && !GLASS_TURN){

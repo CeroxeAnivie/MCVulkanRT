@@ -108,6 +108,119 @@ float receiverWeight(ivec2 samplePixel, vec2 rasterNdc, float depth) {
     return 1.0 - smoothstep(tolerance * .4, tolerance, error);
 }
 #if SUN_PENUMBRA
+// Signed face codes -5..-7 carry a unit emitter centre relative to a
+// coplanar RT tap. Plane agreement alone cannot distinguish the next block.
+bool onEmitterFace(vec4 face,ivec2 tap,ivec2 size,vec2 ndc,float depth){
+    vec2 uv=(vec2(tap)+.5)/vec2(size)*vec2(2.,-2.)+vec2(-1.,1.);
+    vec4 a=ViewFromClip*vec4(uv,loadReceiverPlane(tap).w,1.);
+    vec4 b=ViewFromClip*vec4(ndc,depth,1.);
+    vec3 delta=transpose(mat3(ViewRotation))*(b.xyz/b.w-a.xyz/a.w);
+    vec2 offset=face.g==-5.?delta.yz:face.g==-6.?delta.xz:delta.xy;
+    return all(lessThanEqual(abs(offset-face.ba),vec2(.5)));
+}
+float sunDiskCoverage(float distance,float radius);
+// Nine visibility bits cover eight subintervals. Integrate actual lit runs,
+// not the colours on either side of the low-resolution shadow boundary.
+float segmentLight(int bits,float u,float halfWidth){
+    float a=clamp((u-halfWidth)*8.+.5,0.,9.);
+    float b=clamp((u+halfWidth)*8.+.5,0.,9.);
+    float total=0.;
+    for(int k=int(a);k<9 && float(k)<b;k++){
+        if((bits&(1<<k))!=0)total+=min(b,float(k+1))-max(a,float(k));
+    }
+    return total/max(b-a,1.e-6);
+}
+
+// Each single crossing is halfway between its bracketing samples. Only
+// extrapolate between crossings of like orientation. At a corner, connect
+// the two adjacent edges rather than interpolating a whole row's brightness.
+float crossingPosition(int bits){
+    int transitions=(bits^(bits>>1))&255;
+    if(transitions==0||(transitions&(transitions-1))!=0)return -1.;
+    return (log2(float(transitions))+.5)/8.;
+}
+float profileCoverage(vec4 states,vec4 runs,vec2 uv,vec2 pixel,float radius){
+    float top=crossingPosition(int(runs.x)),bottom=crossingPosition(int(runs.y));
+    float left=crossingPosition(int(runs.z)),right=crossingPosition(int(runs.w));
+    // A nonempty multi-crossing profile is not a missing link. Collapsing
+    // it into an adjacent-edge corner would connect two separate shadows.
+    if(any(notEqual(greaterThan(runs,vec4(0.)),greaterThan(vec4(top,bottom,left,right),vec4(0.)))))return -1.;
+    vec2 a,b,inside;
+    if(top>0.&&bottom>0.&&states.x*states.z>0.){
+        a=vec2(top,0.);b=vec2(bottom,1.);inside=vec2(0.);
+    }else if(left>0.&&right>0.&&states.x*states.y>0.){
+        a=vec2(0.,left);b=vec2(1.,right);inside=vec2(0.);
+    }else if((top>0.)!=(bottom>0.)&&(left>0.)!=(right>0.)){
+        inside=vec2(float(right>0.),float(bottom>0.));
+        a=vec2(max(top,bottom),inside.y);b=vec2(inside.x,max(left,right));
+    }else return -1.;
+    vec2 n=normalize(vec2(a.y-b.y,b.x-a.x));
+    float side=states[int(inside.x)+2*int(inside.y)];
+    float d=dot(uv-a,n)*sign(side*dot(inside-a,n));
+    vec2 footprint=abs(n)*pixel;
+    float coverage=lineCoverage(d,footprint);
+    // A profile certifies the two sides only in this cell. A disk wider
+    // than its support used to average the entire cell to a grey plateau.
+    float pixelRadius=.5*(footprint.x+footprint.y);
+    radius=min(radius,2.*pixelRadius);
+    if(radius>pixelRadius)coverage=mix(coverage,sunDiskCoverage(d,radius),smoothstep(pixelRadius,2.*pixelRadius,radius));
+    return coverage;
+}
+
+vec3 resolveSegments(vec3 fallback,ivec2 base,vec2 uv,ivec2 size,ivec2 display,vec2 ndc,float depth){
+    if(any(lessThan(base,ivec2(0)))||any(greaterThanEqual(base+1,size)))return fallback;
+    vec4 p=texelFetch(PenumbraSampler,base,0);
+    vec4 q=texelFetch(PenumbraSampler,base+ivec2(1,0),0);
+    vec4 r=texelFetch(PenumbraSampler,base+ivec2(0,1),0);
+    vec4 s=texelFetch(PenumbraSampler,base+1,0);
+    bool across=abs(p.r)==1.5&&p.b!=0.;bool below=abs(p.r)==1.5&&p.a!=0.;
+    bool right=abs(q.r)==1.5&&q.a!=0.;bool bottom=abs(r.r)==1.5&&r.b!=0.;
+    if(!across&&!below&&!right&&!bottom)return fallback;
+    vec4 states=vec4(p.r,q.r,r.r,s.r);
+    if(any(lessThan(abs(states),vec4(1.)))||any(greaterThan(abs(states),vec4(1.5))))return fallback;
+    bool vertical=(below&&right)||(!(across&&bottom)&&(below||right));
+    ivec2 step=vertical?ivec2(0,1):ivec2(1,0);
+    float u=vertical?uv.y:uv.x,v=vertical?uv.x:uv.y;
+    vec2 bits=vertical?vec2(p.a,q.a):vec2(p.b,r.b);
+    if(vertical){if(!below)bits.x=0.;if(!right)bits.y=0.;}
+    else{if(!across)bits.x=0.;if(!bottom)bits.y=0.;}
+    float width=dot(vec2(step),vec2(size)/vec2(display));
+    float radius=max(p.g,vertical?q.g:r.g);
+    vec4 runs=vec4(across?p.b:0.,bottom?r.b:0.,below?p.a:0.,right?q.a:0.);
+    float coverage=profileCoverage(states,runs,uv,vec2(size)/vec2(display),radius);
+    if(coverage<0.){
+        float extent=max(.5*width,min(.7*radius,width));
+        float a=bits.x==0.?float(p.r>0.):segmentLight(int(bits.x),u,extent);
+        float b=bits.y==0.?float((vertical?q.r:r.r)>0.):segmentLight(int(bits.y),u,extent);
+        coverage=mix(a,b,v);
+    }
+    vec3 dark=vec3(0.),lit=vec3(0.);float wd=0.,wl=0.;
+    for(int i=0;i<4;i++){
+        ivec2 offset=ivec2(i&1,i>>1),tap=base+offset;
+        if(receiverWeight(tap,ndc,depth)<.999)return fallback;
+        vec2 w=mix(1.-uv,uv,vec2(offset));float weight=max(.001,w.x*w.y);
+        vec3 gain=decodeGain(texelFetch(InSampler,tap,0).rgb);
+        if(states[i]>0.){lit+=weight*gain;wl+=weight;}else{dark+=weight*gain;wd+=weight;}
+    }
+    // A thin shadow can have two lit endpoints. Reuse a missing gain only
+    // from a certified neighbour of the same receiver plane.
+    if(wl==0.||wd==0.){
+        for(int i=0;i<4;i++){
+            ivec2 tap=base+step*(i<2?-1:2)+step.yx*(i&1);
+            if(any(lessThan(tap,ivec2(0)))||any(greaterThanEqual(tap,size)))continue;
+            float state=texelFetch(PenumbraSampler,tap,0).r;
+            if(abs(state)>1.5||state*states.x>=0.||receiverWeight(tap,ndc,depth)<.999)continue;
+            vec3 gain=decodeGain(texelFetch(InSampler,tap,0).rgb);
+            if(state>0.){lit=gain;wl=1.;}else{dark=gain;wd=1.;}
+            break;
+        }
+    }
+    if(wl==0.||wd==0.)return fallback;
+    dark/=wd;lit/=wl;
+    if(any(lessThan(lit-dark,vec3(-.015))))return fallback;
+    PATH(14)
+    return mix(dark,lit,coverage);
+}
 // A sub-cell sliver can have no same-plane sample anywhere. A null estimate
 // is not full illumination: use only mutually consistent attenuation measured
 // on nearby cutout sheets. Never transfer albedo, positive light or a wall's
@@ -373,7 +486,7 @@ vec3 softenSunEdge(vec3 factor,ivec2 anchor,vec4 evidence,vec2 samplePosition,iv
     }
 #endif
     // Legacy edge filtering still owns the continuous-coordinate contour.
-    if(evidence.r < -2.)return factor;
+    if(evidence.r < -2.||abs(evidence.r)==1.5)return factor;
 #if OPTICAL_DIFFUSE
     if(evidence.r>=2.){
         // A footprint belongs to its own raster pixels, never to a neighboring
@@ -700,6 +813,8 @@ void main() {
     float bestContourWeight=0.;ivec2 receiverAnchor=sunAnchor;
     bool hasOwner=false;
     float foreignWeight=0.;vec3 foreignGain=vec3(0.);
+    float emitterWeight=0.;vec3 emitterGain=vec3(0.);
+    bool segments=false;
 #endif
 #if !OPTICAL_DIFFUSE
     vec3 nearest=vec3(1.0); float bestDifference=1.0e20;
@@ -753,8 +868,16 @@ void main() {
         // A cell containing distinct display samples is not a bilinear tap for
         // adjacent cells. Exclude its gain only; indirect light, specular and
         // receiver support still use the normal reconstruction weights.
-        if(sunEvidence.r<2.&&any(notEqual(p,sunAnchor))&&texelFetch(PenumbraSampler,p,0).r>=2.){
-            foreignWeight+=weight;foreignGain+=factor*weight;
+        if(sunEvidence.r<2.){
+            vec4 packet=all(equal(p,sunAnchor))?sunEvidence:texelFetch(PenumbraSampler,p,0);
+            segments=segments||abs(packet.r)==1.5;
+            // Preserve the continuous incident field outside the emitter.
+            // Removing a row of taps when its centres cross the face would
+            // discontinuously renormalize the neighbouring receiver.
+            if(packet.r==0.&&packet.g<=-5.&&packet.g>=-7.&&onEmitterFace(packet,p,maskSize,rasterNdc,centerDepth)){
+                emitterWeight+=weight;emitterGain+=factor*weight;
+            }
+            if(packet.r>=2.){foreignWeight+=weight;foreignGain+=factor*weight;}
         }
 #endif
 #else
@@ -932,6 +1055,11 @@ void main() {
     traceAnchor=vec4(vec2(sunAnchor),hasOwner?1.:0.,bestContourWeight);
 #endif
     factor=softenSunEdge(factor,sunAnchor,sunEvidence,sunSample,maskSize,nativeSize,centerDepth,rasterNdc);
+#if OPTICAL_DIFFUSE
+    if(segments&&!cutout)factor=resolveSegments(factor,base,fraction,maskSize,nativeSize,rasterNdc,centerDepth);
+    // Only direct gain belongs to the emitter; keep incident fill and specular.
+    if(emitterWeight>1.e-5)factor=emitterGain/emitterWeight;
+#endif
 #endif
 #if OPTICAL_DIFFUSE
     // A shifted or cutout receiver does not own the static display-centre ray.
