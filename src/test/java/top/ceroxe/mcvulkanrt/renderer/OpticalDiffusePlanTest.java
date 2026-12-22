@@ -100,6 +100,11 @@ class OpticalDiffusePlanTest {
         assertEquals(181,ShadowSampling.extent(541,3,false));
     }
 
+    @Test void missingTerrainSnapshotNeverForcesPixelAlignedCutoutGrid() {
+        assertFalse(ShadowSampling.pixelAlignedCutout(null,true));
+        assertFalse(ShadowSampling.pixelAlignedCutout(null,false));
+    }
+
     private static TerrainFrame.OpticalSections optics(String profile) {
         var sections=profile==null ? List.<TerrainFrame.OpticalSection>of() : List.of(
                 new TerrainFrame.OpticalSection(64,0,0,List.of(new OpticalMediumMesh(profile,Medium.vacuum(),

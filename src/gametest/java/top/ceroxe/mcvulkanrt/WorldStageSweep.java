@@ -36,6 +36,34 @@ public final class WorldStageSweep {
     private final float yaw, yawStep;
     private static final boolean HOLD_CAMERA=Boolean.getBoolean("mcvulkanrt.captureHoldCamera");
     private static final boolean DISTANT=Boolean.getBoolean("mcvulkanrt.distantTest");
+    private record Travel(Vec3 displacement, float startPitch, float yawDelta, float pitchDelta) {
+        static Travel fromSettings(int frames, Path output) {
+            String distance=System.getProperty("mcvulkanrt.captureLinearDolly");
+            String end=System.getProperty("mcvulkanrt.captureEndPose");
+            if(distance==null&&end==null)return null;
+            if(!DISTANT||!output.getFileName().toString().equals("dolly")||frames<2||distance!=null&&end!=null)
+                throw new IllegalArgumentException("Expected one linear dolly route in the private fixture");
+            var start=pose(System.getProperty("mcvulkanrt.capturePose"));
+            if(end!=null){
+                var target=pose(end);
+                return new Travel(new Vec3(target[0]-start[0],target[1]-start[1],target[2]-start[2]),
+                        (float)start[4],(float)Math.IEEEremainder(target[3]-start[3],360),(float)(target[4]-start[4]));
+            }
+            double length=Double.parseDouble(distance), yaw=Math.toRadians(start[3]), pitch=Math.toRadians(start[4]);
+            if(!Double.isFinite(length)||length<=0)throw new IllegalArgumentException("Invalid travel length");
+            return new Travel(new Vec3(-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)).scale(length),
+                    (float)start[4],0,0);
+        }
+        static double[] pose(String value){
+            double[] p=java.util.Arrays.stream(value.trim().split("\\s+")).mapToDouble(Double::parseDouble).toArray();
+            if(p.length!=5||!java.util.Arrays.stream(p).allMatch(Double::isFinite))throw new IllegalArgumentException("Invalid camera pose");
+            return p;
+        }
+    }
+    private final Travel travel;
+    private final int firstCapture;
+    private final int lastCapture;
+    private double progress(){return (next-1)/(double)(frames-1);}
     private static final boolean BANK_MOTION=Boolean.getBoolean("mcvulkanrt.waterBankMotion");
     private static final boolean BANK_WALK=Boolean.getBoolean("mcvulkanrt.waterBankWalk");
     private static final boolean GRASS_STILL=Boolean.getBoolean("mcvulkanrt.grassStill");
@@ -46,6 +74,10 @@ public final class WorldStageSweep {
     private WorldStageSweep(Vec3 eye,float yaw,int frames,Path output,float yawStep,double forward,boolean opticalMotion){
         this.eye=eye; this.frames=frames;this.output=output;this.yaw=yaw;this.yawStep=yawStep;
         this.opticalMotion=opticalMotion;
+        travel=Travel.fromSettings(frames,output);
+        firstCapture=travel==null?0:Integer.getInteger("mcvulkanrt.captureFirstFrame",0);
+        lastCapture=travel==null?frames-1:Integer.getInteger("mcvulkanrt.captureLastFrame",frames-1);
+        if(firstCapture<0||firstCapture>lastCapture||lastCapture>=frames)throw new IllegalArgumentException("Invalid capture range");
         double radians=Math.toRadians(yaw);
         if(BANK_MOTION){
             if(frames<5 || frames%4!=1)throw new IllegalArgumentException("Water bank sweep requires 4n+1 frames");
@@ -59,11 +91,13 @@ public final class WorldStageSweep {
     }
     private Path frame(int i){return frames==1?output:output.resolve("frame-"+i);}
     public static float yaw(float original){
+        if(active!=null&&active.travel!=null)return (float)(active.yaw+active.travel.yawDelta*active.progress());
         if(active!=null && GLASS_TURN)return active.yaw+turnOffset(active.next-1,true);
         if(active!=null&&DISTANT)return active.yaw+active.yawStep*active.phase();
         return active==null||active.yawStep==0?original:active.yaw+(active.next-1)*active.yawStep;
     }
     public static float pitch(float original){
+        if(active!=null&&active.travel!=null)return (float)(active.travel.startPitch+active.travel.pitchDelta*active.progress());
         return active!=null && GLASS_TURN?original+turnOffset(active.next-1,false):original;
     }
     private float phase(){return (float)Math.sin(2*Math.PI*(next-1)/Math.max(1,frames-1));}
@@ -96,12 +130,13 @@ public final class WorldStageSweep {
             }
             top.ceroxe.mcvulkanrt.bridge.DielectricSweepProbe.frame("glass-turn",i);
         }
-        WorldFrameCapture.request(s.frame(i));
+        if(i>=s.firstCapture&&i<=s.lastCapture)WorldFrameCapture.request(s.frame(i));
         if(BANK_MOTION){
             int quarter=s.frames/4;
             int step=i<=quarter?i:i<=3*quarter?2*quarter-i:i-4*quarter;
             return s.eye.add(s.lateral.scale(step));
         }
+        if(s.travel!=null)return s.eye.add(s.travel.displacement.scale(s.progress()));
         // Hidden receiver-motion fixture: identical camera poses on the way back.
         if(DISTANT)return s.eye.add(s.lateral.scale(s.phase()*(s.frames-1)/4.));
         double offset=HOLD_CAMERA ? 0 : Boolean.getBoolean("mcvulkanrt.captureReceiverStrafe") ? Math.min(i,s.frames-1-i)*(.02/.075) : i;
@@ -125,7 +160,8 @@ public final class WorldStageSweep {
         if(pose==null)throw new IllegalArgumentException("Missing capturePose: x y z yaw pitch");
         if (Boolean.getBoolean("mcvulkanrt.corridorProbe")) { CorridorCrossing.run(ctx,pose); return; }
         int frames=Integer.getInteger("mcvulkanrt.captureFrames",1);
-        if(frames<1 || frames>120)throw new IllegalArgumentException("captureFrames must be 1..120");
+        int limit=DISTANT&&System.getProperty("mcvulkanrt.captureEndPose")!=null?360:120;
+        if(frames<1 || frames>limit)throw new IllegalArgumentException("captureFrames must be 1.."+limit);
         Path root=Path.of("world-stages").toAbsolutePath();
         if(DISTANT){
             if(!Files.isRegularFile(root.getParent().resolve("distant.fixture")))throw new IllegalStateException("Missing private fixture marker");
@@ -364,8 +400,8 @@ public final class WorldStageSweep {
         if(Files.exists(sweep.output))throw new IllegalStateException("Use an empty capture directory: "+sweep.output);
         try {
             ctx.runOnClient(c->active=sweep);
-            ctx.waitFor(c->Files.isRegularFile(sweep.frame(frames-1).resolve("13-world-final.png")),1200);
-            for(int i=0;i<frames;i++)if(!Files.isRegularFile(sweep.frame(i).resolve("camera.json")))throw new AssertionError("Missing RT frame "+i);
+            ctx.waitFor(c->Files.isRegularFile(sweep.frame(sweep.lastCapture).resolve("13-world-final.png")),1200);
+            for(int i=sweep.firstCapture;i<=sweep.lastCapture;i++)if(!Files.isRegularFile(sweep.frame(i).resolve("camera.json")))throw new AssertionError("Missing RT frame "+i);
         } finally {ctx.runOnClient(c->{
             active=null;
             if(BANK_WALK){c.options.keyUp.setDown(false);c.options.keyDown.setDown(false);}

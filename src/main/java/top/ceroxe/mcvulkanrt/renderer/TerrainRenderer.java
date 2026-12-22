@@ -313,7 +313,8 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         long started=System.nanoTime();
         boolean diffuseRequested=requiresDiffuseMaterial(terrain);
         int divisor=RenderSettings.SHADOW_SCALE.value();
-        boolean pixelAligned=divisor>1 && ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested);
+        boolean pixelAligned=divisor>1 && (ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested)
+                || ShadowSampling.pixelAlignedCutout(terrain,diffuseRequested));
         int width=ShadowSampling.extent(camera.width,divisor,pixelAligned);
         int height=ShadowSampling.extent(camera.height,divisor,pixelAligned);
         shadowWidth=width;shadowHeight=height;

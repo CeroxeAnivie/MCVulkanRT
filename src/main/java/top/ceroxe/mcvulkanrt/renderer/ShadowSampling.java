@@ -48,4 +48,18 @@ public final class ShadowSampling {
         }
         return false;
     }
+
+    /**
+     * Alpha-tested terrain is not spatially band-limited: a moving leaf can fall
+     * between two coarse RT samples while still covering the native receiver.
+     * Keep the ordinary reduced grid for solid-only scenes, but use native pixel
+     * centres whenever a cutout section is present in the published terrain.
+     */
+    static boolean pixelAlignedCutout(TerrainFrame terrain,boolean indirectDiffuse) {
+        if (!indirectDiffuse || terrain == null) return false;
+        for (var section : terrain.sections()) {
+            if (section.mesh().cutout) return true;
+        }
+        return false;
+    }
 }

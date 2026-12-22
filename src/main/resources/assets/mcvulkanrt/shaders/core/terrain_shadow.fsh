@@ -60,6 +60,17 @@ vec3 decodeGain(vec3 encoded) {
     return mix(code/128.0,exp2((code-128.0)*(log2(255.0)/127.0)),greaterThan(code,vec3(128.0)));
 #endif
 }
+// A negative contour profile stores one measured interior dark gain in the
+// otherwise unused axis. Invalid payloads leave ordinary reconstruction intact.
+vec3 unpackInteriorGain(float payload){
+    if(payload>=0.)return vec3(-1.);
+    uint code=packHalf2x16(vec2(-payload,0.))&65535u;
+    if(code<0x400u)return vec3(-1.);
+    code-=0x400u;
+    if(code>30302u)return vec3(-1.);
+    if(code>=29791u)return vec3(float(code-29791u)/511.);
+    return vec3(uvec3(code,code/31u,code/961u)%31u)/30.;
+}
 // The atlas is row-major, top down. A cell owns pixel *centres*, not a fixed
 // 4x4 rectangle: ceil(viewport/4) can give shorter rows at either end.
 vec3 displayDirectGain(vec3 coarse,ivec2 grid,ivec2 viewport,vec2 ndc,float depth){
@@ -173,8 +184,8 @@ vec3 resolveSegments(vec3 fallback,ivec2 base,vec2 uv,ivec2 size,ivec2 display,v
     vec4 q=texelFetch(PenumbraSampler,base+ivec2(1,0),0);
     vec4 r=texelFetch(PenumbraSampler,base+ivec2(0,1),0);
     vec4 s=texelFetch(PenumbraSampler,base+1,0);
-    bool across=abs(p.r)==1.5&&p.b!=0.;bool below=abs(p.r)==1.5&&p.a!=0.;
-    bool right=abs(q.r)==1.5&&q.a!=0.;bool bottom=abs(r.r)==1.5&&r.b!=0.;
+    bool across=abs(p.r)==1.5&&p.b>0.;bool below=abs(p.r)==1.5&&p.a>0.;
+    bool right=abs(q.r)==1.5&&q.a>0.;bool bottom=abs(r.r)==1.5&&r.b>0.;
     if(!across&&!below&&!right&&!bottom)return fallback;
     vec4 states=vec4(p.r,q.r,r.r,s.r);
     if(any(lessThan(abs(states),vec4(1.)))||any(greaterThan(abs(states),vec4(1.5))))return fallback;
@@ -201,6 +212,12 @@ vec3 resolveSegments(vec3 fallback,ivec2 base,vec2 uv,ivec2 size,ivec2 display,v
         vec2 w=mix(1.-uv,uv,vec2(offset));float weight=max(.001,w.x*w.y);
         vec3 gain=decodeGain(texelFetch(InSampler,tap,0).rgb);
         if(states[i]>0.){lit+=weight*gain;wl+=weight;}else{dark+=weight*gain;wd+=weight;}
+    }
+    if(wd==0.){
+        vec3 gp=unpackInteriorGain(vertical?p.b:p.a);
+        vec3 other=unpackInteriorGain(vertical?q.b:r.a);
+        if(bits.x!=0.&&gp.x>=0.){dark+=gp*(1.-v);wd+=1.-v;}
+        if(bits.y!=0.&&other.x>=0.){dark+=other*v;wd+=v;}
     }
     // A thin shadow can have two lit endpoints. Reuse a missing gain only
     // from a certified neighbour of the same receiver plane.
@@ -305,6 +322,7 @@ vec3 cornerGain(ivec2 base, ivec2 size, vec2 ndc, float depth) {
     if(!bracket || depth<farZ-depth*2e-4 || depth>nearZ+depth*2e-4 || any(greaterThan(high-low,.06+.12*low)))return vec3(1.);
     return sum*.25;
 }
+
 #endif
 #if SUN_PENUMBRA
 // Approximate the visible area of a uniform circular source clipped by an edge.
@@ -814,7 +832,7 @@ void main() {
     bool hasOwner=false;
     float foreignWeight=0.;vec3 foreignGain=vec3(0.);
     float emitterWeight=0.;vec3 emitterGain=vec3(0.);
-    bool segments=false;
+    bool segments=false, outsideEmitter=false;
 #endif
 #if !OPTICAL_DIFFUSE
     vec3 nearest=vec3(1.0); float bestDifference=1.0e20;
@@ -871,13 +889,15 @@ void main() {
         if(sunEvidence.r<2.){
             vec4 packet=all(equal(p,sunAnchor))?sunEvidence:texelFetch(PenumbraSampler,p,0);
             segments=segments||abs(packet.r)==1.5;
-            // Preserve the continuous incident field outside the emitter.
-            // Removing a row of taps when its centres cross the face would
-            // discontinuously renormalize the neighbouring receiver.
-            if(packet.r==0.&&packet.g<=-5.&&packet.g>=-7.&&onEmitterFace(packet,p,maskSize,rasterNdc,centerDepth)){
-                emitterWeight+=weight;emitterGain+=factor*weight;
+            bool foreign=packet.r>=2.;
+            if(packet.r==0.&&packet.g<=-5.&&packet.g>=-7.){
+                if(onEmitterFace(packet,p,maskSize,rasterNdc,centerDepth)){
+                    emitterWeight+=weight;emitterGain+=factor*weight;
+                }else if(!cutout){
+                    foreign=true;outsideEmitter=true;
+                }
             }
-            if(packet.r>=2.){foreignWeight+=weight;foreignGain+=factor*weight;}
+            if(foreign){foreignWeight+=weight;foreignGain+=factor*weight;}
         }
 #endif
 #else
@@ -927,7 +947,7 @@ void main() {
     probeWeighted=vec4(factor,weights);
 #endif
 #if SUN_PENUMBRA
-    if(hasOwner&&foreignWeight>0.&&weights-foreignWeight>1.e-5)
+    if(hasOwner&&!outsideEmitter&&foreignWeight>0.&&weights-foreignWeight>1.e-5)
         factor=vec3(1.0-support)+(sum-foreignGain)*(support/(weights-foreignWeight));
 #endif
     // Normalize with the edge-aware luminance weights rather than receiver
@@ -946,6 +966,12 @@ void main() {
             if(x>=0&&x<=1&&y>=0&&y<=1)continue;
             ivec2 p=base+ivec2(x,y);
             if(any(lessThan(p,ivec2(0)))||any(greaterThanEqual(p,maskSize)))continue;
+#if SUN_PENUMBRA
+            vec4 packet=texelFetch(PenumbraSampler,p,0);
+            // A coplanar luminous face is not a lit sample of the receiver
+            // behind it. Never let the sparse receiver fallback borrow it.
+            if(packet.r==0.&&packet.g<=-5.&&packet.g>=-7.)continue;
+#endif
             vec2 distance=abs(vec2(x,y)-fraction);
             vec2 kernel=max(vec2(1.0)-.5*distance,vec2(0.0));
             float w=kernel.x*kernel.y*receiverWeight(p,rasterNdc,centerDepth);
@@ -1037,6 +1063,12 @@ void main() {
         factor=mix(low,high,coverage);
     }
 #endif
+#endif
+#if OPTICAL_DIFFUSE && SUN_PENUMBRA
+    // A coplanar emitter produces a gain discontinuity, not a shadow line.
+    // Resolve its actual face before applying independent shadow evidence.
+    if(outsideEmitter&&weights-foreignWeight>1.e-5)
+        factor=vec3(1.0-support)+(sum-foreignGain)*(support/(weights-foreignWeight));
 #endif
 #if RECEIVER_TRACE
     vec3 baseGain=factor;
