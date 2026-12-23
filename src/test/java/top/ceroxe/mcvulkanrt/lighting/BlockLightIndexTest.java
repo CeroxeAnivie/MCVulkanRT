@@ -9,6 +9,32 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlockLightIndexTest {
+    @Test void postShapeOnlyInvalidatesDisplayMetadata(){
+        var index=new BlockLightIndex();
+        int torch=0xffaf30|BlockLightIndex.TORCH_SUPPORT;
+        index.set(-1,16,-33,14,torch);
+        var before=index.pack();
+        index.set(-1,16,-33,14,torch|BlockLightIndex.POST_TORCH);
+        assertEquals(before.revision()+1,index.revision());
+        assertArrayEquals(before.bytes(),index.pack().bytes());
+        var cells=new java.util.ArrayList<String>();
+        index.visitDisplayEmitters((x,y,z,kind)->cells.add(x+","+y+","+z+":"+kind));
+        assertEquals(java.util.List.of("-1,16,-33:2"),cells);
+        index.set(-1,16,-33,14,torch);
+        index.visitDisplayEmitters((x,y,z,post)->fail("stale post"));
+    }
+    @Test void hangingLanternKeepsTheSameNativeBox(){
+        var index=new BlockLightIndex();
+        index.set(166,106,132,15,0xffbb44);
+        var before=index.pack();
+        index.set(166,106,132,15,0xffbb44|BlockLightIndex.HANGING_LANTERN);
+        assertArrayEquals(before.bytes(),index.pack().bytes());
+        var kinds=new java.util.ArrayList<Integer>();
+        index.visitDisplayEmitters((x,y,z,kind)->kinds.add(kind));
+        assertEquals(java.util.List.of(3),kinds);
+        index.set(166,106,132,0);
+        index.visitDisplayEmitters((x,y,z,kind)->fail("stale hanging lantern"));
+    }
     @Test void rgbUpdatesInvalidateDataWithoutChangingTheSourceCount() {
         var lights=new BlockLightIndex(); lights.set(-1,5,16,15,0x01acfe);
         long revision=lights.revision();

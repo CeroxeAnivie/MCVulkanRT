@@ -50,8 +50,22 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
         clipFromView.set(transform);
         putMatrix(transform.invert());
         putMatrix(camera.worldToViewRotation(transform));
+        // Rotation is read as mat3. Keep the integral and fractional origins
+        // separate so an emitter boundary preserves subpixel precision.
+        frame.putFloat(76,(int)Math.floor(camera.x())&65535);
+        frame.putFloat(92,(int)Math.floor(camera.y())&65535);
+        frame.putFloat(108,(int)Math.floor(camera.z())&65535);
+        frame.putFloat(112,(float)(camera.x()-Math.floor(camera.x())));
+        frame.putFloat(116,(float)(camera.y()-Math.floor(camera.y())));
+        frame.putFloat(120,(float)(camera.z()-Math.floor(camera.z())));
+        // The fourth row/column is metadata, never part of the mat3 rotation.
+        frame.putFloat(124,MinecraftLighting.sunAngularRadius(TerrainBridge.rainAmount()));
         putMatrix(clipFromView.mul(transform));
-        frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(probe).putFloat(0).putFloat(0);
+        var sun=TerrainBridge.environment();
+        float gain=MinecraftLighting.overheadGain();
+        frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(probe)
+                .putFloat(sun.sunIntensity()>0 && sun.sunDirectionY()<0 && sun.sunDirectionZ()==0
+                        ? sun.sunDirectionX()/sun.sunDirectionY() : 0).putFloat(gain);
         return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
     }
 

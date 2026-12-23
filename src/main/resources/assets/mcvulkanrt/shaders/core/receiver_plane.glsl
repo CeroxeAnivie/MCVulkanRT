@@ -20,7 +20,7 @@ vec4 opticalReceiverPlane(sampler2D distances, ivec2 pixel) {
         ivec2 dst=clamp(ivec2((ndc*.5+.5)*vec2(raster)),ivec2(0),raster-1);
         vec2 packet=texelFetch(ReceiverMotionSampler,dst,0).rg;
         vec3 axis=receiverNormal(receiverAxis(packet));
-        if(packet.x==0. && dot(axis,axis)>.5 && abs(dot(axis,hit.xyz))<.9999999){
+        if(staticReceiver(packet) && dot(axis,axis)>.5 && abs(dot(axis,hit.xyz))<.9999999){
             vec3 face=mat3(ViewRotation)*axis;
             vec4 candidate=vec4(face,-dot(face,point))*ViewFromClip;
             vec2 centre=(vec2(dst)+.5)*2./vec2(raster)-1.;

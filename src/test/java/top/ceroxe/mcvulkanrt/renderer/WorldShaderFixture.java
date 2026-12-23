@@ -25,6 +25,11 @@ final class WorldShaderFixture {
     }
 
     static String expand(String source) {
+        // OfflineShaders compiles for GLSL 450. Keep the raw 330 fixtures (and their
+        // injected defines), but require the same native half packing for contour payloads.
+        if (source.contains("packHalf2x16(")) {
+            source = source.replaceFirst("(?m)^#version 330$", "$0\n#extension GL_ARB_shading_language_packing : require");
+        }
         return IMPORT.matcher(source).replaceAll(m -> Matcher.quoteReplacement(resource("include/" + m.group(1))
                 .replaceFirst("(?m)^#version [^\\r\\n]+", "")));
     }
@@ -37,7 +42,8 @@ final class WorldShaderFixture {
         if (glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, binding) == 0) {
             int buffer = glGenBuffers();
             glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-            glBufferData(GL_UNIFORM_BUFFER, new float[32], GL_STATIC_DRAW);
+            // The shared zero block must also cover OpticalFrame's three mat4s and four scalars.
+            glBufferData(GL_UNIFORM_BUFFER, new float[3 * 16 + 4], GL_STATIC_DRAW);
             glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
         }
         glUniformBlockBinding(program, fog, binding);

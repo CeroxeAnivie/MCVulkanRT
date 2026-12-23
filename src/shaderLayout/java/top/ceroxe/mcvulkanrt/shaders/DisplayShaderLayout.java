@@ -35,6 +35,7 @@ public final class DisplayShaderLayout {
             case "IndirectSampler" -> "SceneSampler";
             // Direct and dielectric atlases are consumed by separate draws.
             case "DirectRefinementSampler" -> "DielectricRefinementSampler";
+            case "EmitterCellSampler" -> "ParticleDepthSampler";
             case "Sampler0" -> "InSampler";
             case "Sampler1" -> "DepthSampler";
             case "Sampler2" -> "NativeSampler";

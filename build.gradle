@@ -215,6 +215,8 @@ def registerShaders = { taskName, shaders, output, mode ->
         mainClass = 'top.ceroxe.mcvulkanrt.shaders.OfflineShaders'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
+        // shaderc encodes the expanded GLSL source on LWJGL's temporary stack (KiB).
+        systemProperty 'org.lwjgl.system.stackSize', '256'
         inputs.dir(shaders)
         inputs.files(sourceSets.shaderBuild.allSource)
         inputs.files(mcShaderInputs)

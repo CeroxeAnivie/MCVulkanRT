@@ -13,6 +13,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -41,6 +43,9 @@ public final class ClientBlockLights {
     }
     private ClientBlockLights() {}
     public static BlockLightIndex index() { return INDEX; }
+    private static final long[] columnChanges=new long[256];
+    private static int columnSlot(int x,int z){return (x&15)+16*(z&15);}
+    public static long columnRevision(int x,int z){return columnChanges[columnSlot(x,z)];}
     public static int pendingChunks() { return pending.size(); }
     public static void captureBeams(DynamicLightBuffer buffer, BlockLightIndex.SectionRange range) {
         if(range==null) return;
@@ -67,6 +72,7 @@ public final class ClientBlockLights {
             top.ceroxe.mcvulkanrt.bridge.WorldBounceField.invalidateColumn(level,chunk.getPos().x(),chunk.getPos().z());
             if (level != world) { reset(); world = level; }
             chunks.put(chunk.getPos(), chunk);
+            columnChanges[columnSlot(chunk.getPos().x(),chunk.getPos().z())]++;
             refreshBeacons(chunk);
             INDEX.removeChunk(chunk.getPos().x(), chunk.getPos().z(), chunk.getMinSectionY(), chunk.getSections().length);
             pending.put(chunk.getPos(), new Scan(chunk));
@@ -88,6 +94,7 @@ public final class ClientBlockLights {
     private static void retireColumn(ClientLevel level, LevelChunk chunk) {
         var pos = chunk.getPos();
         pending.remove(pos);
+        columnChanges[columnSlot(pos.x(),pos.z())]++;
         top.ceroxe.mcvulkanrt.bridge.WorldBounceField.invalidateColumn(level,pos.x(),pos.z());
         beaconChunks.remove(pos);
         INDEX.removeChunk(pos.x(),pos.z(),chunk.getMinSectionY(),chunk.getSections().length);
@@ -95,6 +102,7 @@ public final class ClientBlockLights {
 
     public static void refreshAfterBlockChange(ClientLevel level, BlockPos position) {
         if (level != world) return;
+        columnChanges[columnSlot(position.getX()>>4,position.getZ()>>4)]++;
         var chunk = chunks.get(new ChunkPos(position.getX() >> 4, position.getZ() >> 4));
         if (chunk != null) refreshBeacons(chunk);
         var neighbor = new BlockPos.MutableBlockPos();
@@ -117,12 +125,20 @@ public final class ClientBlockLights {
         var state = world.getBlockState(position);
         var emission = EmissionMaterials.block(state);
         int level = emission.level() > 0 && buriedMedium(position, state, neighbor) ? 0 : emission.level();
-        INDEX.set(position.getX(), position.getY(), position.getZ(), level, sourceColor(state, emission.rgb()));
+        INDEX.set(position.getX(), position.getY(), position.getZ(), level, sourceColor(position,state,emission.rgb()));
     }
 
-    private static int sourceColor(BlockState state, int rgb) {
+    private static int sourceColor(BlockPos position,BlockState state,int rgb) {
         int support = state.getBlock() instanceof net.minecraft.world.level.block.BaseTorchBlock ? BlockLightIndex.TORCH_SUPPORT
-                : state.is(Blocks.LAVA) ? BlockLightIndex.LAVA_PATCH : 0;
+                : state.is(Blocks.LAVA) ? BlockLightIndex.LAVA_PATCH : state.isSolidRender() ? BlockLightIndex.SOLID_EMITTER : 0;
+        if(state.is(Blocks.LANTERN) && state.getValue(LanternBlock.HANGING) && !state.getValue(LanternBlock.WATERLOGGED))
+            support=BlockLightIndex.HANGING_LANTERN;
+        if(state.is(Blocks.TORCH)){
+            var post=world.getBlockState(position.below());
+            if(post.getBlock() instanceof FenceBlock && !post.getValue(FenceBlock.WATERLOGGED)
+                    && !post.getValue(FenceBlock.NORTH) && !post.getValue(FenceBlock.SOUTH)
+                    && !post.getValue(FenceBlock.EAST) && !post.getValue(FenceBlock.WEST))support|=BlockLightIndex.POST_TORCH;
+        }
         return (rgb & 0xffffff) | support;
     }
 
@@ -172,7 +188,7 @@ public final class ClientBlockLights {
                         if(level!=0){
                             position.set(ox+x,oy+y,oz+z);
                             if(buriedMedium(position,state,neighbor))level=0;
-                            else colors[local]=sourceColor(state,emission.rgb());
+                            else colors[local]=sourceColor(position,state,emission.rgb());
                         }
                         // All levels are overwritten; colors are read only for nonzero levels.
                         levels[local]=(byte)level;

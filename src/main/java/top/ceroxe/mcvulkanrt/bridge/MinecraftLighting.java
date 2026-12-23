@@ -19,6 +19,23 @@ public final class MinecraftLighting {
     private static volatile String diagnosticCaptureState = "uninitialized";
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     public static float skyFactor(){return skyFactor;}
+    // Keep the contour reconstruction and the submitted sun disk in sync.
+    public static float sunAngularRadius(float rain){
+        return (.00465f+.025f*rain)*top.ceroxe.mcvulkanrt.RenderSettings.SUN_RADIUS.factor();
+    }
+    // Midpoint between a sky-15 vertex and its sheltered neighbour. Used only
+    // when the entire native footprint misses a narrow opaque overhang.
+    static float overheadGain(){
+        var sun=TerrainBridge.environment();
+        if(hostResponse==null || sun.sunIntensity()<=0 || sun.sunDirectionY()>-.99f || sun.sunDirectionZ()!=0)return 0;
+        float sky=14.5f,shade=sky*(1-DAYLIGHT_DIMMING*sun.sunIntensity());
+        return skyResponse(shade)/Math.max(.001f,skyResponse(sky));
+    }
+    private static float skyResponse(float sky){
+        int i=(int)sky;
+        int a=cache.texel(0,i),b=cache.texel(0,i+1);
+        return (a&255)+(sky-i)*((b&255)-(a&255));
+    }
     // HOST_VERTEX_RESPONSE_PARTIAL_SKY_V1: even total occlusion leaves this
     // much sky on a sky-15 vertex. The denominator cannot exceed one. Take
     // the minimum over all local levels (including a fully blocked lamp),

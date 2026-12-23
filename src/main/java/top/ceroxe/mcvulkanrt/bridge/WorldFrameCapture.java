@@ -90,6 +90,10 @@ public final class WorldFrameCapture {
         if (active != null && texture != null && (!PHOTON_ONLY || stage.equals("13-world-final"))) DielectricProbe.writeImage(active, stage, texture);
     }
     static boolean requested() { return active != null; }
+    static void emitterCells(GpuTexture texture) {
+        if(active==null || !PBR_DIAGNOSTICS)return;
+        DielectricProbe.writePlane(active,"01-emitter-cells",texture,false,0,0,texture.getWidth(0),texture.getHeight(0));
+    }
     static boolean opticalComparison() { return (GRASS || OPTICAL_COMPARISON) && active != null; }
     static void signal(String stage, GpuTexture texture) {
         if (active==null || texture==null)return;

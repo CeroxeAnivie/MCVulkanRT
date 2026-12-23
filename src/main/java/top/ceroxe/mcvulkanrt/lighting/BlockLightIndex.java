@@ -12,7 +12,12 @@ public final class BlockLightIndex {
     // The high bits travel with the color but are not color channels.
     public static final int LAVA_PATCH=1<<24;
     public static final int TORCH_SUPPORT=1<<25;
-    private static final int SOURCE_BITS=0xffffff|LAVA_PATCH|TORCH_SUPPORT;
+    public static final int SOLID_EMITTER=1<<26;
+    public static final int POST_TORCH=1<<27;
+    private static final int DISPLAY_BITS=SOLID_EMITTER|POST_TORCH;
+    // Display bits are a two-bit kind, independent of the native support flags.
+    public static final int HANGING_LANTERN=DISPLAY_BITS;
+    private static final int SOURCE_BITS=0xffffff|LAVA_PATCH|TORCH_SUPPORT|DISPLAY_BITS;
     public static final int MAGIC = 0x4d434c32;
     private final Map<Section, Short2IntOpenHashMap> sections = new HashMap<>();
     private long revision;
@@ -36,6 +41,19 @@ public final class BlockLightIndex {
     public long revision() { return revision; }
     public int sourceCount() { return sources; }
     public int sectionCount() { return sections.size(); }
+    @FunctionalInterface public interface EmitterVisitor { void accept(int x,int y,int z,int kind); }
+    public void visitDisplayEmitters(EmitterVisitor visitor){
+        for(var entry:sections.entrySet()){
+            var s=entry.getKey();
+            for(var it=Short2IntMaps.fastIterator(entry.getValue());it.hasNext();){
+                var e=it.next();
+                int display=(e.getIntValue()>>>4)&DISPLAY_BITS;
+                if(display==0)continue;
+                int local=e.getShortKey();
+                visitor.accept(s.x*16+(local&15),s.y*16+((local>>4)&15),s.z*16+(local>>8),display>>>26);
+            }
+        }
+    }
     public int level(int x, int y, int z) {
         var data = sections.get(new Section(x >> 4, y >> 4, z >> 4));
         return data == null ? 0 : data.get((short)((x & 15) | ((y & 15) << 4) | ((z & 15) << 8))) & 15;
@@ -131,7 +149,7 @@ public final class BlockLightIndex {
                 var light = lights.next();
                 int level = light.getIntValue() & 15; maximum = Math.max(maximum, level);
                 output.putInt(cursor++ * 4, Short.toUnsignedInt(light.getShortKey()) | (level << 12));
-                output.putInt(cursor++ * 4, light.getIntValue() >>> 4);
+                output.putInt(cursor++ * 4, (light.getIntValue() >>> 4)&~DISPLAY_BITS);
             }
             output.putInt(base + 20, maximum);
         }

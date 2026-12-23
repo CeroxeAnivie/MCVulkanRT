@@ -29,6 +29,8 @@ class ShadowReconstructionGpuTest {
         WorldShaderFixture.bindNeutralFog(p);
         glUseProgram(p);String[] names={"InSampler","DepthSampler","NativeSampler","ReconstructionSampler"};
         for(int unit=0;unit<names.length;unit++)glUniform1i(glGetUniformLocation(p,names[unit]),unit);
+        // Match ShadowPresenter's no-atlas binding; unit 0 is the coarse gain, not a pointer table.
+        glUniform1i(glGetUniformLocation(p,"DirectRefinementSampler"),1);
         return p;
     }
     private static int texture(int width,int height,int format,int channels,int type,Buffer pixels) {
@@ -91,7 +93,9 @@ class ShadowReconstructionGpuTest {
             for(int i=0;i<2;i++)hit.put(.6f).put(0).put(.8f).put((float)Math.sqrt(.3125));hit.flip();
             FloatBuffer geometry=ByteBuffer.allocateDirect(8*4*8).order(ByteOrder.nativeOrder()).asFloatBuffer();
             FloatBuffer depths=ByteBuffer.allocateDirect(8*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-            for(int i=0;i<32;i++){geometry.put(1.5f).put(900);depths.put(i%8<4?.5f:.75f);}geometry.flip();depths.flip();
+            // RG16F: zero wind, opaque Z face (axis 3) with full support. Only depth differs.
+            int zFace=(3<<8)|255;
+            for(int i=0;i<32;i++){geometry.put(0).put(zFace);depths.put(i%8<4?.5f:.75f);}geometry.flip();depths.flip();
             int distances=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,hit),motion=texture(8,4,GL_RG16F,GL_RG,GL_FLOAT,geometry);
             int depth=texture(8,4,GL_R32F,GL_RED,GL_FLOAT,depths),target=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
             glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
@@ -99,8 +103,10 @@ class ShadowReconstructionGpuTest {
             bind(0,distances);bind(1,motion);bind(2,depth);glViewport(0,0,2,1);glDrawArrays(GL_TRIANGLES,0,3);
             float[] result=new float[8];glReadPixels(0,0,2,1,GL_RGBA,GL_FLOAT,result);
             assertEquals(GL_NO_ERROR,glGetError());
-            assertEquals(0,result[0],1.e-5,"The normal map must not tilt the receiver");
-            assertEquals(.5,result[2],1.e-5);assertEquals(-.75,result[4],1.e-5,"Foreground raster must not replace the RT hit");
+            // xyz are affine depth coefficients, w is depth evaluated at the coarse NDC centre.
+            // At right the RT plane through (.25,0,.5) is z=.6875-.75*x, evaluated at x=.5.
+            assertArrayEquals(new float[]{0,0,.5f,.5f, -.75f,0,.6875f,.3125f},result,1.e-5f,
+                    "Only the depth-matched left receiver may replace the mapped RT normal");
         } finally {GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();}
     }
     private static double area(double d,double a,double b) {

@@ -100,9 +100,13 @@ class OpticalDiffusePlanTest {
         assertEquals(181,ShadowSampling.extent(541,3,false));
     }
 
-    @Test void missingTerrainSnapshotNeverForcesPixelAlignedCutoutGrid() {
-        assertFalse(ShadowSampling.pixelAlignedCutout(null,true));
-        assertFalse(ShadowSampling.pixelAlignedCutout(null,false));
+    @Test void quarterGridRoundsEachAxisUpWithoutLosingOpticalDiffuse() {
+        int width=ShadowSampling.extent(2560,4,false),height=ShadowSampling.extent(1494,4,false);
+        assertEquals(640,width);
+        assertEquals(374,height);
+        var plan=TerrainRenderer.directPlan(width,height,2560,1494,EnvironmentState.neutral(),null,0,true,true,HDR_FLOAT16);
+        assertTrue(plan.signals().contains(INDIRECT_DIFFUSE));
+        assertTrue(plan.signals().contains(NORMAL_DISTANCE));
     }
 
     private static TerrainFrame.OpticalSections optics(String profile) {

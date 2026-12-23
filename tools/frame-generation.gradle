@@ -87,10 +87,14 @@ def playerEntry = { String name -> playerFiles.contains(name) || name == 'Assets
         name ==~ /bin\/(AdapterShaders|ShaderPrecompiled)\/[A-Za-z0-9_.\/-]+\.bin/ ||
         name ==~ /bin\/PrecompiledShaders\/blobs\/[0-9a-f]{64}\.bin/ }
 def patchedJar = layout.buildDirectory.file("frame-generation/renderer-rtxpt-${rendererVersion}.jar")
+def contourTool = file('tools/contour_contract.py')
+def contourDxc = file(providers.gradleProperty('contourDxc').getOrElse('../APIs/RTRendererAPI/build/toolchain/dxc-1.10.2611/bin/x64'))
+def contourExec = project.services.get(org.gradle.process.ExecOperations)
 def bundle = tasks.register('bundleFrameGeneration') {
     dependsOn(buildBridge)
     inputs.files(fgRenderer)
     inputs.file(bridge)
+    inputs.files(contourTool, new File(contourDxc,'dxc.exe'), new File(contourDxc,'dxcompiler.dll'), new File(contourDxc,'dxil.dll'))
     inputs.files(sdkRoot.map { new File(file(it), 'license.txt') })
     outputs.file(patchedJar)
     doLast {
@@ -101,6 +105,13 @@ def bundle = tasks.register('bundleFrameGeneration') {
         def archive = new File(temporaryDir, 'rtxpt-runtime.zip')
         def output = new File(temporaryDir, patchedJar.get().asFile.name)
         def sha256 = { byte[] bytes -> MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString() }
+        def contours = new File(temporaryDir,'contours')
+        contourExec.exec {
+            commandLine 'python', '-B', contourTool, contourDxc, fgRenderer.singleFile, contours
+        }
+        def replacements = ['RtrApertureContour.bin','RtrSingleGroupPenumbra.bin'].collectEntries { name ->
+            [("bin/AdapterShaders/app/ProcessingPasses/" + name):new File(contours,name).bytes]
+        }
         def entry = { String name ->
             def result = new ZipEntry(name)
             result.setTimeLocal(java.time.LocalDateTime.of(1980, 2, 1, 0, 0))
@@ -133,7 +144,8 @@ def bundle = tasks.register('bundleFrameGeneration') {
                                 // RTXPT compares shader and source timestamps after extraction.
                                 if (next.lastModifiedTime != null) copied.setLastModifiedTime(next.lastModifiedTime)
                                 zip.putNextEntry(copied)
-                                source.transferTo(zip)
+                                if (replacements.containsKey(next.name)) zip.write(replacements[next.name])
+                                else source.transferTo(zip)
                                 zip.closeEntry()
                             }
                         }
@@ -142,7 +154,10 @@ def bundle = tasks.register('bundleFrameGeneration') {
                 }
                 if (!retained.containsAll(playerFiles)) throw new GradleException("Missing player runtime files: ${playerFiles - retained}")
                 def manifest = original.getInputStream(original.getEntry(filesHash)).withCloseable {
-                    it.readLines('US-ASCII').findAll { line -> line.size() > 66 && retained.remove(line.substring(66)) }.join('\n') + '\n'
+                    it.readLines('US-ASCII').findAll { line -> line.size() > 66 && retained.remove(line.substring(66)) }.collect { line ->
+                        def name = line.substring(66)
+                        replacements.containsKey(name) ? "${sha256(replacements[name])}  ${name}" : line
+                    }.join('\n') + '\n'
                 }
                 if (!retained.empty) throw new GradleException("Missing upstream file hashes: ${retained}")
                 manifest += added.collect { name, bytes -> "${sha256(bytes)}  ${name}\n" }.join('')

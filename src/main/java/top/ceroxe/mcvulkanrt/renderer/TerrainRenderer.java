@@ -313,8 +313,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         long started=System.nanoTime();
         boolean diffuseRequested=requiresDiffuseMaterial(terrain);
         int divisor=RenderSettings.SHADOW_SCALE.value();
-        boolean pixelAligned=divisor>1 && (ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested)
-                || ShadowSampling.pixelAlignedCutout(terrain,diffuseRequested));
+        boolean pixelAligned=divisor>1 && ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested);
         int width=ShadowSampling.extent(camera.width,divisor,pixelAligned);
         int height=ShadowSampling.extent(camera.height,divisor,pixelAligned);
         shadowWidth=width;shadowHeight=height;
@@ -482,7 +481,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                         : NativeLightingPlan.DirectAlphaMode.RECONSTRUCTION_COVERAGE_V1)
                 .withSurfaceWetness(rain)
                 .withWetFilmRoughnessResponse(.55f,.72f,1.15f)
-                .withSunAngularRadius((.00465f + .025f * rain) * RenderSettings.SUN_RADIUS.factor());
+                .withSunAngularRadius(MinecraftLighting.sunAngularRadius(rain));
         return signals.contains(NativeLightingPlan.Signal.INDIRECT_DIFFUSE)
                 ? plan.withDiffuseOutput(NativeLightingPlan.DiffuseOutput.MATERIAL_INDEPENDENT) : plan;
     }
@@ -505,7 +504,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 &&compatibleMoon(value.moon(),lastMoon)&&Math.abs(value.rain()-lastRain)<.01f
                 &&motionLightRevision==value.lightRevision()&&motionSourceRevision==value.sourceRevision()
                 &&motionAtlasRevision==value.atlasRevision()&&motionSettingsRevision==value.settingsRevision()
-                &&lastResponse==value.response()
+                // History stores geometry, not last frame's colour. Vanilla torch
+                // flicker republishes the LUT even when the shadow has not moved.
+                &&nearResponse(value.response(),lastResponse)
                 &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
             presenter.frameCamera(camera,compatible);
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();

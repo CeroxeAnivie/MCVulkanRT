@@ -370,6 +370,16 @@ public final class OfflineShaders {
                     }
                 #endif
                     vec4 color = material * vertexColor;
+                #if defined(ALPHA_CUTOUT) && !defined(COLOR_ONLY)
+                    // Before discard, the paired invocation still knows both the
+                    // filtered alpha and the mip-zero texel seen by the ray.
+                    float gap=0.;
+                    if((orientation==4 || orientation==5) && receiverShift.x==0. && color.a<ALPHA_CUTOUT){
+                        ivec2 texel=ivec2(texCoord0*vec2(textureSize(Sampler0,0)));
+                        gap=float(texelFetch(Sampler0,texel,0).a*vertexColor.a>=ALPHA_CUTOUT);
+                    }
+                    bool pairedGap=abs(dFdxFine(gap))>0.;
+                #endif
                 #ifdef DRY_RELIEF
                     color.rgb = color.rgb*dryLight + vertexColor.rgb*coat*(1.-material.rgb*.65)
                               + material.rgb*phosphor*vec3(.34,1.26,.92) + labReflection;
@@ -393,6 +403,8 @@ public final class OfflineShaders {
                     float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
                     receiverMotion=vec2(receiverShift.x,float(orientation*256)+round(support*255.));
                     #ifdef ALPHA_CUTOUT
+                    if(pairedGap && receiverShift.x==0. && (orientation==4 || orientation==5))
+                        receiverMotion.x=POINT_MASK_GAP;
                     if(receiverShift.z>=14.999 && (orientation==4 || orientation==5))
                         receiverMotion.y=float(orientation*256+OPEN_SKY_CUTOUT);
                     receiverMotion.y=-receiverMotion.y;

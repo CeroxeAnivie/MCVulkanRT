@@ -26,6 +26,7 @@ import top.ceroxe.mcvulkanrt.MCVulkanRTClient;
 
 /** GPU-first shadow-mask delivery and native-color composition, with scoped CPU fallback. */
 public final class ShadowPresenter implements AutoCloseable {
+    private final EmitterCells emitters=new EmitterCells();
     private static boolean omitSpecularForComparison;
 
     public static void omitSpecularForComparison(boolean omit) {
@@ -62,6 +63,7 @@ public final class ShadowPresenter implements AutoCloseable {
                 .withSampler("DirectRefinementSampler")
                 .withUniform("Fog", UniformType.UNIFORM_BUFFER).withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER);
         if(reconstruction)bindings.withSampler("ReconstructionSampler");
+        if(reconstruction&&opticalDiffuse&&penumbra)bindings.withSampler("EmitterCellSampler");
         if(specular)bindings.withSampler("SpecularSampler");
         if(penumbra)bindings.withSampler("PenumbraSampler");
         if(opticalDiffuse)bindings.withSampler("IndirectSampler")
@@ -390,6 +392,10 @@ public final class ShadowPresenter implements AutoCloseable {
             nativeView = RenderSystem.getDevice().createTextureView(nativeColor);
         }
         var cameraUniform = opticalReconstruction.cameraUniform(encoder, currentCamera);
+        if(useReconstruction&&useIndirect&&penumbraValid){
+            emitters.prepare(encoder,top.ceroxe.mcvulkanrt.lighting.ClientBlockLights.index(),currentCamera);
+            WorldFrameCapture.emitterCells(emitters.view().texture());
+        }
         if(useIndirect&&(!inlineReceiver||captureReceiver)){
             opticalReconstruction.prepare(encoder,cameraUniform,receiverDistanceView,target.getDepthTextureView());
             WorldFrameCapture.signal("01d-receiver-plane",opticalReconstruction.planes().texture());
@@ -560,6 +566,8 @@ public final class ShadowPresenter implements AutoCloseable {
             boolean refined=directRefinementValid&&currentCamera!=null&&currentCamera.width==target.width&&currentCamera.height==target.height;
             pass.bindTexture("DirectRefinementSampler",refined?directRefinementView:target.getDepthTextureView(),sampler);
             if(reconstruction&&!inlineReceiver)pass.bindTexture("ReconstructionSampler",reconstructionView,sampler);
+            if(reconstruction&&!inlineReceiver&&opticalDiffuse!=null&&penumbraValid)
+                pass.bindTexture("EmitterCellSampler",emitters.view(),sampler);
             if(useSpecular)pass.bindTexture("SpecularSampler",specularView,sampler);
             if(penumbraValid)pass.bindTexture("PenumbraSampler",penumbraView,sampler);
             if(opticalDiffuse!=null){
@@ -582,6 +590,7 @@ public final class ShadowPresenter implements AutoCloseable {
     }
 
     @Override public void close() {
+        emitters.close();
         if (gpu != null) { gpu.close(); gpu = null; }
         closeMask();
         closeNative();

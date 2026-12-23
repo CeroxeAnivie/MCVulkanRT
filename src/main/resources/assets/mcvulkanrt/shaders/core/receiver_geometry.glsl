@@ -3,7 +3,11 @@
 // negative for cutouts, 3 bits of rest-plane identity + 8 bits of incident support.
 // Zero is reserved for clear pixels and passes without an authored receiver.
 const vec2 WIND_AXIS=vec2(.024,.011);
-vec2 receiverOffset(vec2 packet){return packet.x*WIND_AXIS;}
+// Static crossed sheets can report a filtered gap at their horizontal quad
+// partner. Wind amplitude is at most 1.32; the marker is exact in RG16F.
+const float POINT_MASK_GAP=2.;
+bool staticReceiver(vec2 packet){return packet.x==0. || packet.x==POINT_MASK_GAP;}
+vec2 receiverOffset(vec2 packet){return packet.x==POINT_MASK_GAP?vec2(0.):packet.x*WIND_AXIS;}
 int receiverAxis(vec2 packet){return int(abs(packet.y))>>8;}
 // Ordinary support starts at .09 (code 23). Code 1 retains full support
 // and certifies a sky-15 cutout without another attachment.

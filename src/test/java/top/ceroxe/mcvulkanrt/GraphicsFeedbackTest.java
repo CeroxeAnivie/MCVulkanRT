@@ -16,8 +16,10 @@ class GraphicsFeedbackTest {
         assertEquals(1, GraphicsFeedback.impact("statusHud", 1).level);
     }
 
-    @Test void shadowCostFallsAsSamplingIsReduced() {
-        assertArrayEquals(new int[]{3,2,2,1,1}, java.util.stream.IntStream.rangeClosed(1,5)
-                .map(value -> GraphicsFeedback.impact("shadowScale", value).level).toArray());
+    @Test void shadowGridRemainsAHighImpactGpuControlAtEveryTier() {
+        var grid = RenderSettings.SHADOW_SCALE;
+        for (int value = grid.min(); value <= grid.max(); value++) {
+            assertEquals(GraphicsFeedback.Impact.HIGH_GPU, GraphicsFeedback.impact(grid.key(), value));
+        }
     }
 }
