@@ -433,6 +433,12 @@ public final class AtlasReader implements AutoCloseable {
     public static final class Tile{
         public final long id;public final float u0,v0,u1,v1;
         private final int width,height;private final SpritePixels pixels;private byte[] rgba;
+        double coverageAlpha(double u,double v){
+            if(rgba==null)return 1;
+            int x=Math.clamp((int)Math.floor((u-u0)*width/(u1-u0)),0,width-1);
+            int y=Math.clamp((int)Math.floor((v-v0)*height/(v1-v0)),0,height-1);
+            return (rgba[(y*width+x)*4+3]&255)/255.;
+        }
         private final Identifier spriteName;
         private final boolean glass,stainedGlass,blocksLight,torchFlame;
         private Map<FeatureGeometry.Material,Long> surfaces;

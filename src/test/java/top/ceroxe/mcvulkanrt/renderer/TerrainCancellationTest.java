@@ -82,7 +82,7 @@ class TerrainCancellationTest {
         var pendingType=pendingType();
         var constructor=pendingType.getDeclaredConstructors()[0];constructor.setAccessible(true);
         var pending=constructor.newInstance(null,null,future,0,null,null,false,0,0,0,null,null,0f,
-                RenderSettings.revision(),null);
+                RenderSettings.revision(),null,new top.ceroxe.mcvulkanrt.bridge.FeatureShadowMask());
         field(TerrainRenderer.class,"driver").set(terrain,driver);
         field(TerrainRenderer.class,"pending").set(terrain,pending);
         try {

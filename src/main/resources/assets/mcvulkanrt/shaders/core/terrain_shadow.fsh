@@ -1,6 +1,15 @@
 #version 330
 #moj_import <minecraft:fog.glsl>
-layout(std140) uniform OpticalFrame { mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector; float OpenSkyGainFloor; float ProbePlane; float SunSlope; float OverheadGain; };
+layout(std140) uniform OpticalFrame {
+    mat4 ViewFromClip; mat4 ViewRotation; mat4 ClipFromWorldVector;
+    float OpenSkyGainFloor; float ProbePlane; float SunSlope; float OverheadGain;
+#ifdef WORLD_OCCLUSION
+    vec4 ReceiverSun;
+    uvec4 LightResponse[64];
+    vec4 CasterU,CasterV;
+    uvec4 FeatureBits[512];
+#endif
+};
 #ifndef SHADOW_RECONSTRUCTION
 #define SHADOW_RECONSTRUCTION 0
 #endif
@@ -14,7 +23,7 @@ uniform sampler2D DirectRefinementSampler;
 #if DIRECTIONAL_SPECULAR
 uniform sampler2D SpecularSampler;
 #endif
-#if SHADOW_RECONSTRUCTION
+#if SHADOW_RECONSTRUCTION && !defined(WORLD_OCCLUSION)
 uniform sampler2D ReconstructionSampler;
 #endif
 #if SUN_PENUMBRA
@@ -509,6 +518,92 @@ float crossingPosition(int bits){
     if(transitions==0||(transitions&(transitions-1))!=0)return -1.;
     return (log2(float(transitions))+.5)/8.;
 }
+// Direct light has a different basis from irradiance. A ray on either side
+// of a measured discontinuity is an endpoint, not a sample of a smooth field.
+// Keep the link in receiver space even when a foreground surface hides the
+// parallel row. A plain +/-1 peer can confirm the last bit without owning
+// any outgoing link. Never extrapolate over an unknown *visible* corner.
+struct DirectFootprint {
+    vec4 state;
+    vec4 runs; // horizontal top/bottom, vertical left/right
+    int mask;
+};
+void recordDirectTap(inout DirectFootprint f,int i,float match,vec4 packet){
+    if(match<.999)return;
+    f.mask|=1<<i;
+    f.state[i]=packet.r;
+    if(abs(packet.r)!=1.5)return;
+    if((i&1)==0)f.runs[i>>1]=packet.b;
+    if(i<2)f.runs[2+i]=packet.a;
+}
+#if SHADOW_RECONSTRUCTION
+// The sun moves in XY. An axis-aligned Z face therefore casts at constant
+// world Z, even for a grazing view where a screen-column step also changes Z.
+// Anchor only inside a measured 1/8 interval; every other same-sheet witness
+// has veto power. No cached colour or dependence on a previous camera.
+float groundLinkCoverage(DirectFootprint f,int i,int j,float crossing,vec2 uv,
+                         vec2 pixel,vec2 ndc,float depth,vec2 grid){
+    vec3 ray=relativePoint(ndc,depth);
+    if(ray.y>=0.)return -1.;
+    vec2 stepNdc=vec2(2.,-2.)/grid;
+    vec3 dx=relativePoint(ndc+vec2(stepNdc.x,0.),depth)-ray;
+    vec3 dy=relativePoint(ndc+vec2(0.,stepNdc.y),depth)-ray;
+    // Z on the ground is rational in screen XY. Its signed distance from
+    // any world-Z plane has a linear numerator, so integrate that line in
+    // the display pixel, rather than interpolating a screen-space crossing.
+    vec2 start=vec2(i&1,i>>1)-uv,stepUV=vec2(j-i==1,j-i==2);
+    vec2 hit=start+stepUV*crossing;
+    vec3 v=ray+dx*hit.x+dy*hit.y;
+    if(v.y>=0.)return -1.;
+    float origin=ViewRotation[3].z;
+    float edge=round(origin+v.z*(ray.y/v.y));
+    vec2 gradient=vec2(dx.z,dy.z)+(origin-edge)/ray.y*vec2(dx.y,dy.y);
+    float distance=origin+ray.z-edge;
+    float change=dot(gradient,stepUV);
+    if(abs(change)<1.e-5 || abs(distance+dot(gradient,hit))>abs(change)*.0625)return -1.;
+    float direction=sign(change*f.state[j]);
+    for(int k=0;k<4;k++)if((f.mask&(1<<k))!=0){
+        vec2 d=vec2(k&1,k>>1)-uv;
+        if(ray.y+dx.y*d.x+dy.y*d.y>=0. ||
+                (distance+dot(gradient,d))*direction*f.state[k]<=0.)return -1.;
+    }
+    return lineCoverage(distance*direction,abs(gradient)*pixel);
+}
+#endif
+// Returns an actual display-pixel coverage pair or no estimate. No dependence
+// on the relative amount of surviving bilinear support in the other axis.
+vec4 directBasis(DirectFootprint f,vec2 uv,vec2 pixel,vec2 ndc,float depth,vec2 grid,int faceAxis){
+    vec4 basis=vec4(0.);
+    for(int axis=0;axis<2;axis++)for(int lane=0;lane<2;lane++){
+        int bits=int(f.runs[2*axis+lane]);
+        if(bits<=0 || bits>511)continue;
+        int i=lane<<(1-axis),j=i+(1<<axis);
+        int pair=(1<<i)|(1<<j);
+        if((f.mask&pair)!=pair)continue;
+        float a=f.state[i],b=f.state[j];
+        if(a*b>=0. || abs(b)<1. || abs(b)>1.5 || ((bits&1)!=0)!=(a>0.) ||
+                ((bits&256)!=0)!=(b>0.) || crossingPosition(bits)<0.)continue;
+        int across=i^(1<<(1-axis)),opposite=j^(1<<(1-axis));
+        // A complete quad needs its two-dimensional contour. For a clipped
+        // quad, a third sample must agree with the side it would extend.
+        if(f.mask!=pair){
+            if(abs(b)!=1.)continue;
+            int third=(f.mask&(1<<across))!=0?across:opposite;
+            if(f.mask!=(pair|(1<<third)) || abs(f.state[third])!=1. ||
+                    f.state[third]*(third==across?a:b)<=0.)continue;
+        }
+        if(any(greaterThan(basis,vec4(0.))))return vec4(0.);
+        float lit=-1.;
+#if SHADOW_RECONSTRUCTION
+        if(faceAxis==2 && (SunSlope!=0. || OverheadGain!=0.))
+            lit=groundLinkCoverage(f,i,j,crossingPosition(bits),uv,pixel,ndc,depth,grid);
+#endif
+        if(lit<0.)lit=segmentLight(bits,uv[axis],.5*pixel[axis]);
+        basis[i]=a>0.?lit:1.-lit;
+        basis[j]=1.-basis[i];
+    }
+    return basis;
+}
 #if SHADOW_RECONSTRUCTION
 // A vertical sun plane preserves Z. Test both measured crossing brackets
 // against the projected block faces before treating a chord as a corner.
@@ -615,7 +710,28 @@ vec3 resolveSegments(vec3 fallback,ivec2 base,vec2 uv,ivec2 size,ivec2 display,v
         right=below=down;bottom=across=east;
     }
     vec4 states=vec4(p.r,q.r,r.r,s.r);
-    if(any(lessThan(abs(states),vec4(1.)))||any(greaterThan(abs(states),vec4(1.5))))return fallback;
+    if(any(greaterThan(abs(states),vec4(1.5))))return fallback;
+    if(any(lessThan(abs(states),vec4(1.)))){
+        // A single link measures only its own row or column. It cannot
+        // determine the slope of the boundary across a missing corner.
+        if(int(across)+int(bottom)+int(below)+int(right)!=1)return fallback;
+        bool alongY=below||right;
+        if((alongY?uv.x:uv.y)>=.5 != (right||bottom))return fallback;
+        ivec2 step=alongY?ivec2(0,1):ivec2(1,0);
+        ivec2 owner=base+ivec2(right,bottom),peer=owner+step;
+        vec4 packet=right?q:(bottom?r:p);
+        float other=right||bottom?s.r:(alongY?r.r:q.r);
+        int pattern=int(alongY?packet.a:packet.b);
+        if(other!=-packet.r || crossingPosition(pattern)<0. || ((pattern&1)!=0)!=(packet.r>0.) ||
+                receiverWeight(owner,ndc,depth)<.999 || receiverWeight(peer,ndc,depth)<.999)return fallback;
+        float width=dot(vec2(step),vec2(size)/vec2(display));
+        float extent=clamp(.7*packet.g,.5*width,width);
+        float coverage=segmentLight(pattern,alongY?uv.y:uv.x,extent);
+        vec3 a=decodeGain(texelFetch(InSampler,owner,0).rgb);
+        vec3 b=decodeGain(texelFetch(InSampler,peer,0).rgb);
+        PATH(26)
+        return packet.r>0.?mix(b,a,coverage):mix(a,b,coverage);
+    }
     bool vertical=(below&&right)||(!(across&&bottom)&&(below||right));
     ivec2 step=vertical?ivec2(0,1):ivec2(1,0);
     float u=vertical?uv.y:uv.x,v=vertical?uv.x:uv.y;
@@ -898,7 +1014,7 @@ vec3 shelfShadow(vec3 fallback,vec2 ndc,float depth,ivec2 size){
         if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,extent)))return fallback;
         float z=texelFetch(DepthSampler,p,0).r;
         vec2 m=texelFetch(ReceiverMotionSampler,p,0).rg;
-        if(z<=0. || m.x!=0. || m.y<=0. || receiverAxis(m)!=(front.x!=0?1:3))return fallback;
+        if(z<=0. || !staticReceiver(m) || m.y<=0. || receiverAxis(m)!=(front.x!=0?1:3))return fallback;
         vec2 uv=(vec2(p)+.5)*2./vec2(extent)-1.;
         if(abs(dot(relativePoint(uv,z)+ViewRotation[3].xyz-wall,vec3(front)))>.002)return fallback;
     }
@@ -1374,6 +1490,9 @@ vec4 traceOutput(vec3 gain,vec3 base,float weight){
 #endif
 }
 #endif
+#ifdef WORLD_OCCLUSION
+#moj_import <mcvulkanrt:world_occlusion.glsl>
+#endif
 void main() {
     // Minecraft uses reverse depth: untouched sky has zero depth.
     float centerDepth = texture(DepthSampler, texCoord).r;
@@ -1392,12 +1511,17 @@ void main() {
 #if OPTICAL_DIFFUSE
     // RT sees the rest mesh. Undo the visible fragment's interpolated vertex
     // displacement before choosing taps AND comparing receiver planes.
-    vec2 geometry=texelFetch(ReceiverMotionSampler,ivec2(gl_FragCoord.xy),0).rg;
+    vec4 receiverPacket=texelFetch(ReceiverMotionSampler,ivec2(gl_FragCoord.xy),0);
+    vec2 geometry=receiverPacket.rg;
     bool cutout=geometry.y<0.;
     int faceAxis=receiverAxis(geometry);
     bool crossed=cutout && (faceAxis==4 || faceAxis==5);
     bool solidFace=!cutout && faceAxis>=1 && faceAxis<=3;
+#ifdef WORLD_OCCLUSION
+    vec3 sheet=receiverNormal(faceAxis);
+#else
     vec3 sheet=crossed || solidFace ? receiverNormal(faceAxis) : vec3(0.);
+#endif
 #if SUN_PENUMBRA
     cutoutFloor=openSkyCutout(geometry)?OpenSkyGainFloor:0.;
 #endif
@@ -1422,6 +1546,7 @@ void main() {
     probeGrid=vec4(maskUv*vec2(maskSize)-.5,vec2(maskSize));
     probeScreen=vec4(gl_FragCoord.xy,visibleDepth,centerDepth);
 #endif
+#ifndef WORLD_OCCLUSION
     if (sameSize) {
 #if OPTICAL_DIFFUSE
         ivec2 point=ivec2(maskUv*vec2(maskSize));
@@ -1461,9 +1586,20 @@ void main() {
         fragColor = vec4(lightRasterReceiver(nativeColor,gain,specular,indirect,visibleNdc,visibleDepth),1.0);
         return;
     }
+#endif
     vec2 samplePosition = maskUv * vec2(maskSize) - vec2(0.5);
     ivec2 base = ivec2(floor(samplePosition));
     vec2 fraction = fract(samplePosition);
+    vec3 factor;
+#if RECEIVER_TRACE
+    vec3 baseGain;
+#endif
+#ifdef WORLD_OCCLUSION
+    vec3 worldRay=relativePoint(visibleNdc,visibleDepth);
+    vec3 physicalNormal=cross(dFdxFine(worldRay),dFdyFine(worldRay));
+    vec3 facing=dot(sheet,sheet)>0.?sheet:normalize(physicalNormal);
+    if(dot(facing,worldRay)>0.)facing=-facing;
+#endif
     vec3 sum=vec3(0.0); float weights=0.0,indirectWeights=0.0;
 #if OPTICAL_DIFFUSE && SUN_PENUMBRA
     float bestContourWeight=0.;ivec2 receiverAnchor=sunAnchor;
@@ -1471,6 +1607,7 @@ void main() {
     float foreignWeight=0.;vec3 foreignGain=vec3(0.);
     float emitterWeight=0.;vec3 emitterGain=vec3(0.);
     bool segments=false, outsideEmitter=false;
+    DirectFootprint footprint=DirectFootprint(vec4(0.),vec4(0.),0);
 #endif
 #if !OPTICAL_DIFFUSE
     vec3 nearest=vec3(1.0); float bestDifference=1.0e20;
@@ -1489,14 +1626,25 @@ void main() {
 #if OPTICAL_DIFFUSE
         // All planes come from the RT receiver. Raster depth at the tap can
         // belong to a different surface (e.g. a cutout or a thin silhouette).
-        float weight=bilinear*sheetWeight(p,rasterNdc,centerDepth,sheet);
+#ifdef WORLD_OCCLUSION
+        float match;
+        if(fieldControl.z>0.){
+            vec2 uv=(vec2(p)+.5)/vec2(maskSize);
+            float d=textureLod(DepthSampler,vec2(uv.x,1.-uv.y),0.).r;
+            float relative=abs(d-centerDepth)/max(d,centerDepth);
+            match=relative<.03?exp2(-64.*relative):0.;
+        }else match=sheetWeight(p,rasterNdc,centerDepth,sheet);
+#else
+        float match=sheetWeight(p,rasterNdc,centerDepth,sheet);
+#endif
+        float weight=bilinear*match;
 #if RECEIVER_TRACE
         traceTaps[2*y+x]=weight;
         #if RECEIVER_TRACE == 5
         int k=2*y+x;
         vec3 raw=decodeGain(texelFetch(InSampler,p,0).rgb);
         probeR[k]=raw.r;probeG[k]=raw.g;probeB[k]=raw.b;
-        probeBilinear[k]=bilinear;probeMatch[k]=sheetWeight(p,rasterNdc,centerDepth,sheet);
+        probeBilinear[k]=bilinear;probeMatch[k]=match;
         #endif
 #endif
         if(weight<=0.0) continue;
@@ -1505,7 +1653,17 @@ void main() {
         if(weight>bestContourWeight){bestContourWeight=weight;receiverAnchor=p;}
 #endif
         float indirectWeight=weight;
-        indirect+=texelFetch(IndirectSampler,p,0).rgb*indirectWeight;indirectWeights+=indirectWeight;
+#ifdef WORLD_OCCLUSION
+        if(fieldControl.z==0.)
+#endif
+        {indirect+=texelFetch(IndirectSampler,p,0).rgb*indirectWeight;indirectWeights+=indirectWeight;}
+#ifdef WORLD_OCCLUSION
+        weights+=weight;
+#if DIRECTIONAL_SPECULAR
+        vec4 reflection=texelFetch(SpecularSampler,p,0);
+        specular+=reflection.rgb*(reflection.a*weight);specularWeights+=weight;
+#endif
+#else
         vec3 factor=decodeGain(texelFetch(InSampler,p,0).rgb);
 #if SHADOW_RECONSTRUCTION
 #if SUN_PENUMBRA
@@ -1530,6 +1688,7 @@ void main() {
         // receiver support still use the normal reconstruction weights.
         if(sunEvidence.r<2.){
             vec4 packet=all(equal(p,sunAnchor))?sunEvidence:texelFetch(PenumbraSampler,p,0);
+            if(solidFace)recordDirectTap(footprint,2*y+x,match,packet);
             segments=segments||abs(packet.r)==1.5;
             bool foreign=packet.r>=2.;
             if(packet.r==0.&&packet.g<=-5.&&packet.g>=-7.){
@@ -1541,6 +1700,7 @@ void main() {
             }
             if(foreign){foreignWeight+=weight;foreignGain+=factor*weight;}
         }
+#endif
 #endif
 #else
         vec2 uv = (vec2(p)+vec2(0.5))/vec2(maskSize);
@@ -1567,6 +1727,7 @@ void main() {
         if (difference < bestDifference) { bestDifference = difference; nearest = factor; }
         float weight = bilinear*exp2(-64.0*difference);
 #endif
+#ifndef WORLD_OCCLUSION
         sum += factor*weight; weights += weight;
 #if DIRECTIONAL_SPECULAR
 #if !OPTICAL_DIFFUSE
@@ -1578,13 +1739,44 @@ void main() {
         }
 #endif
 #endif
+#endif
     }
 #if OPTICAL_DIFFUSE
     // Tiny amounts of valid support fade to neutral instead of flashing to a
     // full-strength sample as it enters/leaves the reconstruction footprint.
     float support=smoothstep(0.0,.4,weights);
+    indirect*=support/max(indirectWeights,1e-6);
+#ifdef WORLD_OCCLUSION
+    Surface surface=surfaceAt(visibleNdc,visibleDepth,facing,nativeSize);
+    factor=worldDirect(surface,receiverPacket.ba);
+#if RECEIVER_TRACE
+    baseGain=factor;
+#if RECEIVER_TRACE == 5
+    probeWeighted=vec4(factor,weights);
+#endif
+#endif
+#else
     float normalization=support/max(weights,1e-6);
-    vec3 factor=vec3(1.0-support)+sum*normalization;
+    factor=vec3(1.0-support)+sum*normalization;
+#if SUN_PENUMBRA
+    bool measuredDirect=false;
+    if(solidFace && segments && footprint.mask!=15 && !outsideEmitter && foreignWeight==0. && emitterWeight==0.){
+        vec4 basis=directBasis(footprint,fraction,vec2(maskSize)/vec2(nativeSize),
+                               rasterNdc,centerDepth,vec2(maskSize),faceAxis);
+        measuredDirect=any(greaterThan(basis,vec4(0.)));
+        if(measuredDirect){
+            factor=vec3(0.);
+            for(int i=0;i<4;i++)if(basis[i]>0.){
+                ivec2 p=clamp(base+ivec2(i&1,i>>1),ivec2(0),maskSize-1);
+                factor+=basis[i]*decodeGain(texelFetch(InSampler,p,0).rgb);
+            }
+            PATH(27)
+#if RECEIVER_TRACE
+            traceTaps=basis;
+#endif
+        }
+    }
+#endif
 #if RECEIVER_TRACE == 5
     probeWeighted=vec4(factor,weights);
 #endif
@@ -1595,7 +1787,6 @@ void main() {
     // Normalize with the edge-aware luminance weights rather than receiver
     // support. The denominator is accumulated separately to avoid frame-rate
     // or sub-pixel camera motion changing caustic brightness.
-    indirect*=support/max(indirectWeights,1e-6);
     // A thin silhouette can hide every coarse tap while leaving parts of
     // the surface visible. Recover direct light from the surrounding ring,
     // using the same plane test; never borrow the foreground or widen flux.
@@ -1605,7 +1796,11 @@ void main() {
 #if SHADOW_RECONSTRUCTION && SUN_PENUMBRA
     vec3 edgeLow=low,edgeHigh=high;
 #endif
-    if(weights<.4){
+    if(weights<.4
+#if SUN_PENUMBRA
+            && !measuredDirect
+#endif
+    ){
         vec3 outer=vec3(0.0);float outerWeight=0.0;
         for(int y=-1;y<=2;++y)for(int x=-1;x<=2;++x){
             // A narrow sheet or rod can have just one valid tap. Retain it
@@ -1758,9 +1953,11 @@ void main() {
         }
         if(missing>.001 && !cutout)factor+=missing*(cornerGain(base,maskSize,rasterNdc,centerDepth)-1.);
     }
-#else
-    vec3 factor = weights > 1.0e-6 ? sum/weights : nearest;
 #endif
+#else
+    factor = weights > 1.0e-6 ? sum/weights : nearest;
+#endif
+#ifndef WORLD_OCCLUSION
 #if SHADOW_RECONSTRUCTION
 #if OPTICAL_DIFFUSE
     if(lineDistance<1e10 && weights>1e-6 && stableWeight>1e-5) {
@@ -1809,7 +2006,7 @@ void main() {
 #endif
 #endif
 #if RECEIVER_TRACE
-    vec3 baseGain=factor;
+    baseGain=factor;
 #endif
 #if SUN_PENUMBRA
     // At a silhouette the nearest coarse ray can belong to the back wall.
@@ -1834,6 +2031,7 @@ void main() {
 #endif
     // Only direct gain belongs to the emitter; keep incident fill and specular.
     if(emitterWeight>1.e-5)factor=emitterGain/emitterWeight;
+#endif
 #endif
 #endif
 #if OPTICAL_DIFFUSE

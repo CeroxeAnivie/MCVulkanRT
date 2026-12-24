@@ -117,6 +117,9 @@ public final class OfflineShaders {
             shader("dielectric_composite",stage,Map.of(),Set.of("WATER_PATH_TRACE","TRANSMITTED_FILL"));
         }
         shader("frame_generation_motion", "comp");
+        shader("caster_depth", "vsh");
+        shader("caster_depth", "vsh",Map.of(),Set.of("LAMP_BATCH"));
+        shader("caster_depth", "fsh");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
             shader("liquid_boundary", "vsh", batch, Set.of());
@@ -158,10 +161,16 @@ public final class OfflineShaders {
                 if (gain.equals("1") && (mask & 1) == 0) {
                     defines.put("OPTICAL_DIFFUSE", "1");
                     shader("terrain_shadow", "fsh", defines, Set.of());
+                    if ((mask & 10) == 10) {
+                        shader("terrain_shadow", "fsh", defines, Set.of("WORLD_OCCLUSION"));
+                    }
                     if ((mask & 2) == 0) shader("terrain_shadow", "fsh", defines, Set.of("INLINE_RECEIVER_PLANE"));
                     for (int plane = 1; plane <= 5; plane++) {
                         defines.put("RECEIVER_TRACE", Integer.toString(plane));
                         shader("terrain_shadow", "fsh", defines, Set.of());
+                        if ((mask & 10) == 10) {
+                            shader("terrain_shadow", "fsh", defines, Set.of("WORLD_OCCLUSION"));
+                        }
                     }
                 }
             }
@@ -201,7 +210,7 @@ public final class OfflineShaders {
         }
         source = imports.appendTail(expanded).toString();
         compile("gl", name, stage, openGlSource(name, stage, source), defines, flags);
-        if (!stage.equals("comp")) {
+        if (!stage.equals("comp") && !name.equals("caster_depth") && !flags.contains("WORLD_OCCLUSION")) {
             compile("vk", name, stage, VERSION.matcher(source).replaceFirst("#version 450\n"), defines, flags);
         }
     }
@@ -345,7 +354,7 @@ public final class OfflineShaders {
         source = requireReplace(source, "(Sampler0, texCoord0, 1.0f / TextureSize)",
                 "(Sampler0, materialUv, 1.0f / TextureSize, dFdx(texCoord0), dFdy(texCoord0))");
         source = requireReplace(source, "pixelSize / texelScreenSize", "pixelSize / max(texelScreenSize, vec2(1.e-12))");
-        source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\nlayout(location=2) out vec2 receiverMotion;\nin vec3 receiverShift;\nin vec3 receiverRest;\n#endif\n#ifdef GRASS_DIAGNOSTIC\nlayout(location=3) out vec4 grassDiagMaterial;\nlayout(location=4) out vec4 grassDiagVertex;\nlayout(location=5) out vec4 grassDiagTerms;\nlayout(location=6) out vec4 grassDiagFinal;\nlayout(location=7) out vec4 grassDiagCoverage;\n#endif");
+        source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\nlayout(location=2) out vec4 receiverMotion;\nin vec3 receiverShift;\nin vec3 receiverRest;\n#endif\n#ifdef GRASS_DIAGNOSTIC\nlayout(location=3) out vec4 grassDiagMaterial;\nlayout(location=4) out vec4 grassDiagVertex;\nlayout(location=5) out vec4 grassDiagTerms;\nlayout(location=6) out vec4 grassDiagFinal;\nlayout(location=7) out vec4 grassDiagCoverage;\n#endif");
         source = requireReplace(source, "void main() {", """
                 #moj_import <mcvulkanrt:receiver_geometry.glsl>
                 void main() {
@@ -401,7 +410,8 @@ public final class OfflineShaders {
                     #endif
                     receiverMaterial = vec4(sqrt(base * receiverTint), response);
                     float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
-                    receiverMotion=vec2(receiverShift.x,float(orientation*256)+round(support*255.));
+                    // Preserve the smoothly interpolated UV2 block and sky levels (0..15) independently of the XY tags.
+                    receiverMotion=vec4(receiverShift.x,float(orientation*256)+round(support*255.),receiverShift.yz);
                     #ifdef ALPHA_CUTOUT
                     if(pairedGap && receiverShift.x==0. && (orientation==4 || orientation==5))
                         receiverMotion.x=POINT_MASK_GAP;

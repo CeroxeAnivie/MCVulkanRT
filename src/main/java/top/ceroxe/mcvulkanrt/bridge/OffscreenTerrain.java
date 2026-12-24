@@ -1,5 +1,9 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
+import com.mojang.blaze3d.PrimitiveTopology;
+import com.mojang.blaze3d.opengl.GlBuffer;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.IdentityHashMap;
@@ -14,6 +18,7 @@ import net.minecraft.client.RotatingSectionStorage;
 import net.minecraft.client.SectionUpdateTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher.RenderSection;
@@ -41,6 +46,7 @@ public final class OffscreenTerrain {
     private static final ShadowCasterVolume.Box[] NO_BOUNDS=new ShadowCasterVolume.Box[0];
     private static final ShadowCasterVolume.Certificate[] NO_PROOFS=new ShadowCasterVolume.Certificate[0];
     private static final ArrayList<Entry> compiled=new ArrayList<>();
+    private static final ArrayList<Entry> nativeCasters=new ArrayList<>();
     private static final Long2ObjectOpenHashMap<CasterColumn> casterColumnsByNode=new Long2ObjectOpenHashMap<>();
     private static final ArrayList<CasterColumn> casterColumns=new ArrayList<>();
     private static final ArrayList<CasterColumn> casterIndexDirty=new ArrayList<>();
@@ -129,7 +135,7 @@ public final class OffscreenTerrain {
         opticalNodes.clear();residentOptics=TerrainFrame.OpticalSections.EMPTY;
         residentVisibleSections=List.of();previousFades=java.util.Map.of();
         for(var entry:slots.values())expireLayerLifetimes(entry);
-        dirty.clear();updates.clear();slots.clear();compiled.clear();selected.clear();extras.clear();
+        dirty.clear();updates.clear();slots.clear();compiled.clear();nativeCasters.clear();selected.clear();extras.clear();
         workingSelected.clear();selectedReceiverKeys.clear();receiverSelection.clear();casterColumnsByNode.clear();casterColumns.clear();columnReadiness.clear();
         casterIndexDirty.clear();casterIndexRemoved.clear();casterIndex=new ShadowCasterVolume.CasterIndex();
         nodes.clear();columns.clear();changedColumns.clear();compilePending.clear();sourceChanges.clear();compileVisible.clear();
@@ -156,6 +162,7 @@ public final class OffscreenTerrain {
             moveColumn(entry,column(node));entry.node=node;nodes.put(node,entry);
         }
         entry.mesh=mesh;entry.x=x;entry.y=y;entry.z=z;
+        if(meshChanged)refreshNativeCaster(entry,mesh);
         if(meshChanged)entry.sealInvalidated=false;
         boolean complete=mesh==CompiledSectionMesh.EMPTY||mesh instanceof CompiledTerrain terrain&&terrain.mcvulkanrt$complete();
         if(!complete&&!entry.incomplete)incompleteSlots++;
@@ -192,6 +199,17 @@ public final class OffscreenTerrain {
         if((meshChanged||originChanged)&&(hadGeometry||entry.meshes.length!=0||hadOptics||!entry.optics.isEmpty()))
             residentDirty.put(entry,Boolean.TRUE);
         revision++;
+    }
+    private static void refreshNativeCaster(Entry entry,SectionMesh mesh){
+        // Native raster layers may exist even when the CPU copy has no RT meshes.
+        if(mesh instanceof CompiledSectionMesh nativeMesh&&nativeMesh.hasRenderableLayers()){
+            if(entry.nativeCasterIndex<0){entry.nativeCasterIndex=nativeCasters.size();nativeCasters.add(entry);}
+        }else if(entry.nativeCasterIndex>=0){
+            int index=entry.nativeCasterIndex,last=nativeCasters.size()-1;
+            var moved=nativeCasters.remove(last);
+            if(index!=last){nativeCasters.set(index,moved);moved.nativeCasterIndex=index;}
+            entry.nativeCasterIndex=-1;
+        }
     }
     private static void updateCasterColumn(Entry entry) {
         CasterColumn previous=entry.casterColumn,next=null;
@@ -427,6 +445,52 @@ public final class OffscreenTerrain {
             return residentVisibleSections;
         }finally{ComponentTiming.end("offscreen.residentPublication",started);}
     }
+
+    @FunctionalInterface
+    interface CasterVisitor {
+        void accept(int x,int y,int z,ChunkSectionLayer layer,int vertexBuffer,int firstVertex,int indexCount,Object meshIdentity);
+    }
+
+    /** Render-thread only. Keep callbacks short and never cache borrowed GL handles across frames. */
+    static void visitCasters(CasterVisitor visitor) {
+        if(!RenderSystem.isOnRenderThread()||owner==null)return;
+        var client=Minecraft.getInstance();
+        if(client.level!=ownerLevel)return;
+        var dispatcher=client.levelRenderer.sectionRenderDispatcher();
+        if(dispatcher==null)return;
+        drain();
+        if(nativeCasters.isEmpty())return;
+        var layers=ChunkSectionLayer.values();
+        int blockQuadLayers=0;
+        for(var layer:layers){
+            if(layer!=ChunkSectionLayer.SOLID&&layer!=ChunkSectionLayer.CUTOUT&&layer!=ChunkSectionLayer.TRANSLUCENT)continue;
+            var format=layer.vertexFormat();
+            if(DefaultVertexFormat.BLOCK.equals(format)&&format.getVertexSize()==28
+                    &&layer.pipeline().getPrimitiveTopology()==PrimitiveTopology.QUADS)blockQuadLayers|=1<<layer.ordinal();
+        }
+        dispatcher.lock();
+        try{
+            for(var entry:nativeCasters){
+                var section=entry.nativeSection;
+                if(!(entry.mesh instanceof CompiledSectionMesh mesh)||section.getSectionNode()!=entry.node
+                        ||section.getSectionMesh()!=mesh)continue;
+                for(var layer:layers){
+                    if((blockQuadLayers&(1<<layer.ordinal()))==0)continue;
+                    var draw=mesh.getSectionDraw(layer);
+                    if(draw==null||draw.indexCount()<=0||draw.indexCount()%6!=0||!mesh.isVertexBufferUploaded(layer))continue;
+                    var slice=dispatcher.getRenderSectionSlice(mesh,layer);
+                    if(slice==null||!(slice.vertexBuffer() instanceof GlBuffer buffer)||buffer.isClosed())continue;
+                    long offset=slice.vertexBufferOffset();
+                    long vertexBytes=draw.indexCount()/6L*4*28;
+                    if(offset<0||offset%28!=0||offset/28>Integer.MAX_VALUE||offset>buffer.size()-vertexBytes)continue;
+                    if(section.getSectionNode()!=entry.node||section.getSectionMesh()!=mesh)break;
+                    // The consumer generates sequential quad indices; no native IB is needed.
+                    visitor.accept(entry.x,entry.y,entry.z,layer,buffer.handle(),(int)(offset/28),draw.indexCount(),mesh);
+                }
+            }
+        }finally{dispatcher.unlock();}
+    }
+
     private static void publishOpticalSections(java.util.Map<Long,ViewAreaDepartures.Ticket> rotations){
         LongOpenHashSet removals=null;
         ArrayList<TerrainFrame.OpticalSection> upserts=null;
@@ -720,6 +784,7 @@ public final class OffscreenTerrain {
         ShadowCasterVolume.Certificate[] meshProofs=NO_PROOFS;
         CasterColumn casterColumn;int casterIndex=-1;
         CompileColumn compileColumn;
+        int nativeCasterIndex=-1;
         int x,y,z,index=-1,pendingIndex=-1,columnIndex=-1,waitReason;
         long column;
         long node=Long.MIN_VALUE;

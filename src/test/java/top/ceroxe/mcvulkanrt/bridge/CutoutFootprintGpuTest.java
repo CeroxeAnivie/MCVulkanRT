@@ -42,6 +42,10 @@ class CutoutFootprintGpuTest {
     }
 
     private static void withReceiver(boolean reconstruction,int side,Runnable test){
+        withReceiver(reconstruction,side,Set.of(),test);
+    }
+
+    private static void withReceiver(boolean reconstruction,int side,Set<String> flags,Runnable test){
         assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
         long window=GLFW.glfwCreateWindow(9,9,"Cutout footprint",0,0);assertNotEquals(0,window);
         try {
@@ -49,7 +53,7 @@ class CutoutFootprintGpuTest {
             if(!RenderSystem.isOnRenderThread())RenderSystem.initRenderThread();
             int program=glCreateProgram();
             var defines=new ShaderDefines(Map.of("FLOAT_GAIN","1","DEBUG_SPECULAR","0","DIRECTIONAL_SPECULAR","0",
-                    "OPTICAL_DIFFUSE","1","SHADOW_RECONSTRUCTION",reconstruction?"1":"0","SUN_PENUMBRA","1","RECEIVER_TRACE","2"),Set.of());
+                    "OPTICAL_DIFFUSE","1","SHADOW_RECONSTRUCTION",reconstruction?"1":"0","SUN_PENUMBRA","1","RECEIVER_TRACE","2"),flags);
             for(var stage:ShaderType.values()){
                 var id=Identifier.fromNamespaceAndPath("mcvulkanrt",stage==ShaderType.VERTEX?"core/screenquad":"core/terrain_shadow");
                 try(var shader=PrecompiledDisplayShaders.loadOpenGl(id,stage,defines)){glAttachShader(program,shader.getShaderId());}
@@ -57,7 +61,7 @@ class CutoutFootprintGpuTest {
             glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
             glUseProgram(program);glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture(null,side,0,0,0,0),0);glViewport(0,0,side,side);
-            float[] frame=new float[52];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
+            float[] frame=new float[312+FeatureShadowMask.BYTES/4];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
             frame[48]=.60f;
             int buffer=glCreateBuffers();glNamedBufferData(buffer,frame,GL_STATIC_DRAW);
             glBindBufferBase(GL_UNIFORM_BUFFER,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"),buffer);
@@ -163,6 +167,7 @@ class CutoutFootprintGpuTest {
 
     @Test void horizontalAndVerticalThinShadowUsePackedInteriorGain(){
         withReceiver(false,16,()->{
+            int path=14;
             texture("ReceiverPlaneSampler",4,0,0,.02f,.02f);
             texture("ReceiverMotionSampler",16,0,1023,0,0);
             texture("IndirectSampler",4,0,0,0,0);
@@ -173,15 +178,15 @@ class CutoutFootprintGpuTest {
                 glTextureSubImage2D(packets,0,x,1,1,1,GL_RGBA,GL_FLOAT,new float[]{1.5f,.17f,271,-packed});
             float[] color=directAt(8,7);
             float darkWeight=3f/8f;
-            assertArrayEquals(new float[]{1-.6f*darkWeight,1-.5f*darkWeight,1-.4f*darkWeight,14},color,1e-5f,"partially covered horizontal shadow");
+            assertArrayEquals(new float[]{1-.6f*darkWeight,1-.5f*darkWeight,1-.4f*darkWeight,path},color,1e-5f,"partially covered horizontal shadow");
             glTextureSubImage2D(packets,0,1,2,1,1,GL_RGBA,GL_FLOAT,new float[]{1.5f,.17f,271,-packed});
             color=directAt(8,7);
-            assertArrayEquals(new float[]{.4f,.5f,.6f,14},color,1e-5f,"both receiver rows shadowed");
+            assertArrayEquals(new float[]{.4f,.5f,.6f,path},color,1e-5f,"both receiver rows shadowed");
             glClearTexImage(packets,0,GL_RGBA,GL_FLOAT,new float[]{1,0,0,0});
             for(int x=1;x<=2;x++)
                 glTextureSubImage2D(packets,0,x,1,1,1,GL_RGBA,GL_FLOAT,new float[]{1.5f,.17f,-packed,271});
             color=directAt(8,7);
-            assertArrayEquals(new float[]{.4f,.5f,.6f,14},color,1e-5f,"vertical dark run");
+            assertArrayEquals(new float[]{.4f,.5f,.6f,path},color,1e-5f,"vertical dark run");
             for(float value:new float[]{-42624f,0f,-65504f}){
                 for(int x=1;x<=2;x++)
                     glTextureSubImage2D(packets,0,x,1,1,1,GL_RGBA,GL_FLOAT,new float[]{1.5f,.17f,value,271});
@@ -219,6 +224,306 @@ class CutoutFootprintGpuTest {
             float[] color=directAt(292,650);
             assertEquals(14,color[3]);
             assertEquals(.41723633f,color[0],.025f,"interior must not be cut away by the chord");
+        });
+    }
+
+    @Test void partialCellUsesItsOnlyCertifiedReceiverBoundary(){
+        withReceiver(false,32,()->{
+            int planes=texture("ReceiverPlaneSampler",8,0,0,.02f,.02f);
+            texture("ReceiverMotionSampler",32,0,1023,0,0);
+            texture("IndirectSampler",8,0,0,0,0);
+            int gain=texture("InSampler",8,1,1,1,1);
+            int packets=texture("PenumbraSampler",8,0,0,0,0);
+            // Only q->s has a measured crossing. Both endpoints are on the
+            // target receiver; p/r have no contour information.
+            put(packets,4,3,1.5f,.03f,0,3);
+            put(packets,4,4,-1.5f,.03f,0,0);
+            put(gain,4,4,.47f,.47f,.47f,1);
+            assertEquals(26,directAt(17,14)[3]);
+            assertEquals(.47f,directAt(17,14)[0],1e-3f,"measured boundary resolves the dark side in its own column");
+            put(planes,4,4,0,0,0,0);
+            assertEquals(1f,directAt(17,14)[0],1e-4f,"reject a link whose endpoint is not the target receiver");
+        });
+    }
+
+    private static void reviewCamera(){
+            // sheetWeight reconstructs the world normal with the vector projection.
+            float[] frame={
+                1.3629959f,0,0,0,0,.7954358f,0,0,0,0,0,19.999512f,0,0,-1,.00048828125f,
+                -.024432063f,.35010284f,-.93639255f,193,0,.93667215f,.35020739f,128,
+                .9997015f,.0085562915f,-.022884846f,329,.81869649f,.23246989f,.43181757f,.00465f,
+                -.0179252653f,.440139653f,-2.28617052e-5f,.936392546f,0,1.17755844f,8.55019414e-6f,-.350207388f,
+                .733458921f,.010756734f,-5.58725716e-7f,.0228848457f,0,0,.0500012226f,0,.3849694f,0,0,0};
+            int buffer=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(buffer,0,frame);
+    }
+
+    @Test void measuredGroundFootprintDoesNotPumpAgainstAnOccludingWall(){
+        withReceiver(true,9,()->{
+            reviewCamera();
+            int depth=plane("DepthSampler",2560,1494,.0011407788f,0,0,0);
+            plane("ReceiverMotionSampler",2560,1494,0,767,0,1);
+            int planes=plane("ReceiverPlaneSampler",640,374,0,0,0,0);
+            int gain=plane("InSampler",640,374,1,1,1,1);
+            int packets=plane("PenumbraSampler",640,374,0,0,0,0);
+            for(String name:new String[]{"IndirectSampler","ReconstructionSampler"})plane(name,640,374,0,0,0,0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,plane(null,2560,1494,0,0,0,0),0);
+            glViewport(0,0,2560,1494);glEnable(GL_SCISSOR_TEST);
+            put(planes,268,199,-.008080233f,-.000040359864f,-.00016012315f,.0011429871f);
+            put(planes,269,199,0,-.0021618512f,.00099173666f,.0011362454f);
+            put(planes,268,200,0,-.0021618516f,.00099173677f,.0011478064f);
+            put(planes,269,200,0,-.0021618512f,.00099173666f,.0011478062f);
+            put(packets,269,199,1,0,0,0);
+            put(packets,268,200,-1.5f,.030792236f,384,0);
+            put(packets,269,200,1,0,0,0);
+            float dark=.47045898f;
+            put(gain,268,200,dark,dark,dark,.5019531f);
+            // Freeze the entire frame-53 footprint, including the measured crossing.
+            // Move only the query on Y=111; the second phase uses frame 54's raster depth.
+            put(depth,1074,693,.0011465701f,0,0,0);
+            glScissor(1074,693,5,3);
+            float a=directAt(1075,695)[0],b=directAt(1074,693)[0],lit=directAt(1078,695)[0];
+            put(planes,268,200,0,0,0,0);
+            float rejected=directAt(1075,695)[0];
+            assertAll(()->assertEquals(a,b,.0001f,"same shadow, different phase"),
+                    ()->assertEquals(dark,a,.0001f,"no gray band on the dark side"),
+                    ()->assertEquals(1f,lit,.0001f,"retain daylight"),
+                    ()->assertEquals(1f,rejected,.0001f,"no borrowing from a foreign plane"));
+        });
+    }
+
+    @Test void grazingGroundCrossingStaysOnTheProjectedBlockFace(){
+        withReceiver(true,9,()->{
+            reviewCamera();
+            int frame=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(frame,19*4,new float[]{194});
+            glNamedBufferSubData(frame,50*4,new float[]{-.18457307f});
+            int depth=plane("DepthSampler",2560,1494,.0007124613f,0,0,0);
+            plane("ReceiverMotionSampler",2560,1494,0,767,0,1);
+            int planes=plane("ReceiverPlaneSampler",640,374,0,0,0,0);
+            int gain=plane("InSampler",640,374,1,1,1,1);
+            int packets=plane("PenumbraSampler",640,374,0,0,0,0);
+            for(String name:new String[]{"IndirectSampler","ReconstructionSampler"})plane(name,640,374,0,0,0,0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,plane(null,2560,1494,0,0,0,0),0);
+            glViewport(0,0,2560,1494);glEnable(GL_SCISSOR_TEST);
+            // 57/58: both crossing brackets include Z=343. The screen-space
+            // ordinate of the same ground point moves by a display pixel.
+            put(planes,361,162,0,-.0021618516f,.00099173677f,.0007085f);
+            put(planes,362,162,0,-.0021618516f,.00099173677f,.0007085f);
+            put(planes,361,163,0,-.0021618516f,.00099173677f,.00072006f);
+            put(planes,362,163,0,-.00229503f,.00105434f,.00076592f);
+            put(packets,361,162,-1.5f,.012550354f,0,480);
+            put(packets,362,162,-1,0,0,0);
+            put(packets,361,163,1,0,0,0);
+            put(packets,362,163,-1,0,0,0);
+            put(gain,361,162,.4411621f,.4416504f,.4416504f,1);
+            put(gain,362,162,.4387207f,.43896484f,.439209f,1);
+            put(gain,361,163,.9990234f,.9995117f,.9995117f,1);
+            put(gain,362,163,.4526367f,.4526367f,.4526367f,.25097656f);
+            put(depth,1446,842,.0007153552f,0,0,0);
+            glScissor(1446,842,1,2);
+            glNamedBufferSubData(frame,28*4,new float[]{.48516415f,.23246989f,.44810569f});
+            float a=directAt(1446,843)[0];
+            glNamedBufferSubData(frame,28*4,new float[]{.65178107f,.23246989f,.45217772f});
+            float b=directAt(1446,842)[0];
+            assertEquals(.4411621f,a,.001f);
+            assertTrue(b-a<.06f && b>=a-.001f,"only the pixel footprint that straddles Z=343 may brighten: "+a+" -> "+b);
+        });
+    }
+
+    // World visibility is a function of the current caster depth, not an
+    // observation published by the first invocation to win a screen cell.
+    private static void withWorld(java.util.function.BiConsumer<Integer,Integer> test){
+        withReceiver(true,9,Set.of("WORLD_OCCLUSION"),()->{
+            int frame=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(frame,208,new float[]{0,1,0,.5f});
+            int[] table=new int[256];for(int i=0;i<256;i++)table[i]=0xff000000|(i/16)*0x111111;
+            glNamedBufferSubData(frame,224,table);
+            int params=glCreateBuffers();
+            glNamedBufferData(params,new float[]{0,1,0,0,0,1,0,1, 0,0,0,0, 1,8,4096,0, 0,0,0,0},GL_DYNAMIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER,DisplayShaderLayout.BLOCKS.indexOf("ShadowMotion"),params);
+            int depth=glCreateTextures(GL_TEXTURE_2D_ARRAY);glTextureStorage3D(depth,1,GL_DEPTH_COMPONENT32F,16,16,2);
+            glTextureParameteri(depth,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTextureParameteri(depth,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            glBindTextureUnit(DirectionalCasterField.UNIT,depth);
+            glClearTexImage(depth,0,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{.51f});
+            texture("ReceiverMotionSampler",9,0,767,0,15);
+            texture("ReceiverPlaneSampler",3,0,0,.02f,.02f);
+            texture("InSampler",3,1,1,1,1);texture("PenumbraSampler",3,1,0,0,0);
+            texture("IndirectSampler",3,0,0,0,0);
+            test.accept(depth,params);
+        });
+    }
+    @Test void staticSkyUsesRasterResponseThroughGridTurnover(){
+        withWorld((depth,params)->{
+            assertEquals(.5f,directAt(4,4)[0],1e-4f);
+            texture("InSampler",3,.2f,.7f,.9f,1);texture("PenumbraSampler",3,-1,0,0,0);
+            assertEquals(.5f,directAt(4,4)[0],1e-4f,"changing RT lattice cannot move the shadow");
+            int frame=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(frame,208,new float[]{0,1,0,.25f});
+            assertEquals(.75f,directAt(4,4)[0],1e-4f,"light source updates without rebuilding geometry");
+            texture("ReceiverMotionSampler",9,0,767,3,15);
+            assertEquals(.8f,directAt(4,4)[0],1e-4f,"current block light shields sky");
+            glClearTexImage(depth,0,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{0});
+            assertEquals(1f,directAt(4,4)[0],1e-4f,"removed obstruction cannot leave history");
+        });
+    }
+    @Test void colouredTransmissionOnlyFiltersUnblockedSky(){
+        withWorld((depth,params)->{
+            int filter=glCreateTextures(GL_TEXTURE_2D_ARRAY);
+            glTextureStorage3D(filter,1,GL_RGBA8,16,16,2);
+            glTextureParameteri(filter,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glTextureParameteri(filter,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glBindTextureUnit(14,filter);
+            glNamedBufferSubData(params,60,new float[]{1});
+            glClearTexImage(filter,0,GL_RGBA,GL_FLOAT,new float[]{1,.5f,0,1});
+            assertEquals(.5f,directAt(4,4)[0],.001f,"an opaque surface still blocks filtered light");
+            glClearTexImage(depth,0,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{0});
+            float[] pixel=directAt(4,4);
+            assertEquals(1f,pixel[0],.001f);assertEquals(.75f,pixel[1],.002f);assertEquals(.5f,pixel[2],.001f);
+        });
+    }
+    @Test void localLightQueriesItsOwnProjectionEvenWithoutScreenSupport(){
+        withWorld((depth,params)->{
+            int frame=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            int[] table=new int[256];for(int i=0;i<256;i++)table[i]=0xff000000|(i%16+1)*0x0f0f0f;
+            glNamedBufferSubData(frame,224,table);
+            glNamedBufferSubData(frame,112,new float[]{.5f,.5f,.5f});
+            glNamedBufferSubData(params,72,new float[]{1,1});
+            texture("ReceiverMotionSampler",9,0,767,5,0);
+            // One box two blocks above the horizontal receiver. Face -Y.
+            int array=glCreateTextures(GL_TEXTURE_2D_ARRAY);
+            glTextureStorage3D(array,1,GL_DEPTH_COMPONENT16,48,32,1);
+            glTextureParameteri(array,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glBindTextureUnit(LocalCasterField.UNIT,array);
+            glClearTexImage(array,0,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{0});
+            int grid=glCreateBuffers();float[] data=new float[23];
+            data[0]=Float.intBitsToFloat(1);data[1]=Float.intBitsToFloat(11);data[2]=Float.intBitsToFloat(1);
+            data[5]=Float.intBitsToFloat(10);data[6]=Float.intBitsToFloat(1);data[10]=Float.intBitsToFloat(11);
+            data[11]=data[13]=.5f;data[12]=2.5f;data[14]=15;data[15]=data[16]=data[17]=.5f;data[18]=data[19]=1;data[20]=.5f;data[21]=.25f;data[22]=Float.intBitsToFloat(1);
+            glNamedBufferData(grid,data,GL_STATIC_DRAW);glBindBufferBase(GL_SHADER_STORAGE_BUFFER,3,grid);
+            float[] first=directAt(4,4);
+            assertTrue(first[0]>2 && first[0]>first[1] && first[1]>first[2]);
+            texture("InSampler",3,.1f,.2f,.3f,1);texture("PenumbraSampler",3,-1,0,0,0);
+            assertArrayEquals(first,directAt(4,4),.00001f);
+            glClearTexSubImage(array,0,16,16,0,16,16,1,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{.125f});
+            assertEquals(1f/6,directAt(4,4)[0],.001f,"a real blocker must replace baked host light");
+            // Just below a campfire, the supporting stair occludes -Y but
+            // not +X. The same receiver footprint straddles the two faces.
+            glNamedBufferSubData(grid,44,new float[]{-1.49999f});
+            float left=directAt(4,4)[0];
+            glNamedBufferSubData(grid,44,new float[]{-1.50001f});
+            float right=directAt(4,4)[0];
+            assertEquals(left,right,.002f,"a one-sided cube edge must not switch the whole footprint");
+            assertTrue(left>.5f&&left<first[0]-.1f);
+            glNamedBufferSubData(params,76,new float[]{0});
+            assertEquals(1f,directAt(4,4)[0],.001f,"no registered source: preserve unrelated light");
+        });
+    }
+    @Test void grazingAndBackFacesDoNotAcquireAnExtraSkyShadow(){
+        withWorld((depth,params)->{
+            texture("ReceiverMotionSampler",9,0,1023,0,15);
+            assertEquals(1f,directAt(4,4)[0],1e-4f,"sun parallel to wall");
+            texture("ReceiverMotionSampler",9,0,767,0,15);
+            assertEquals(1f,directAt(4,6)[0],1e-4f,"underside facing away from sun");
+            assertEquals(.5f,directAt(4,2)[0],1e-4f,"top still receives shadow");
+        });
+    }
+    @Test void allReceiversUseTheSameContinuousGeometryQuery(){
+        withWorld((depth,params)->{
+            glClearTexSubImage(depth,0,0,0,1,16,16,1,GL_DEPTH_COMPONENT,GL_FLOAT,new float[]{0});
+            for(int code:new int[]{767,1023,-767,-1279,-1535,-1791,1791}){
+                texture("ReceiverMotionSampler",9,code<0?.28f:0,code,0,15);
+                int frame=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+                glNamedBufferSubData(frame,208,new float[]{.6f,.8f,-.2f,.5f});
+                for(int i=0;i<=8;i++){
+                    glNamedBufferSubData(params,44,new float[]{i/8f});
+                    float[] pixel=directAt(3,3);
+                    assertEquals(40f,pixel[3]);assertEquals(.5f+i/16f,pixel[0],1e-4f,"face "+code+" step "+i);
+                }
+            }
+        });
+    }
+    @Test void worldLatticeSurvivesNegativeAndLongRangeRebasing(){
+        for(int x:new int[]{-29999968,-96,0,192,29999936})for(int k:new int[]{-1200,-1,0,711}){
+            var a=new DirectionalCasterField.Page();var b=new DirectionalCasterField.Page();
+            a.set(k,x,96,16);b.set(k,x+32,128,16);
+            double delta=16.*(32.*a.sy-32.*a.sx+a.phase-b.phase);
+            assertEquals(Math.rint(delta),delta,1e-5);
+            double angle=(k+.3)*DirectionalCasterField.STEP;
+            assertEquals(k,DirectionalCasterField.lower(Math.sin(angle),Math.cos(angle)));
+        }
+    }
+
+    @Test void casterMembershipDoesNotMoveWhenOnlyTheCameraMoves(){
+        var mask=new FeatureShadowMask();
+        var words=java.nio.ByteBuffer.allocate(FeatureShadowMask.BYTES).order(java.nio.ByteOrder.nativeOrder());
+        for(int i=0;i<=16;i++){
+            float shift=i/16f;
+            mask.begin(shift,0,0,0,1,0,0);
+            mask.add(new double[]{.1,1,-.3,.2,2,-.2});
+            words.clear();mask.writeTo(words,false);
+            // Same light-space address as the caster, independent of view origin.
+            int cell=(int)Math.floor(.8-shift+(words.getFloat(12)-1));
+            int word=words.getInt(32+4*((cell&255)>>5));
+            assertNotEquals(0,word&(1<<(cell&31)),"phase "+shift);
+        }
+    }
+
+    @Test void projectedGeometrySeparatesTwoReceiversInOneCell(){
+        var field=new FeatureProjection();
+        field.begin(0,0,0,0,1,0);
+        float[] positions={0,2,0,1,2,0,0,2,-1};
+        var mesh=new FeatureVertices(positions,new float[]{0,0,1,0,0,1},new float[6],new float[9],
+                new int[]{-1,-1,-1},new int[]{0,1,2});
+        var material=new FeatureGeometry.Material(null,true,false);
+        field.add(mesh,top.ceroxe.rt.renderer.api.AffineTransform.identity(),material,null,
+                new byte[]{0,0,0,-1,0,0,0,0},2,1);
+        assertTrue(field.covers(.25,.25,1),"opaque triangle interior");
+        assertFalse(field.covers(.6,.25,1),"transparent texel");
+        assertFalse(field.covers(.35,.85,1),"empty part of the same cell");
+        assertFalse(field.covers(.25,.25,3),"receiver in front of the caster");
+        field.begin(0,0,0,0,1,0);
+        assertFalse(field.covers(.25,.25,1),"no stale geometry after departure");
+    }
+
+    @Test void recordedPartialCellsRespectTheOwnerColumnAndShadowPolarity(){
+        withReceiver(true,9,()->{
+            reviewCamera();
+            int depth=plane("DepthSampler",2560,1494,.0011407788f,0,0,0);
+            plane("ReceiverMotionSampler",2560,1494,0,767,0,1);
+            int planes=plane("ReceiverPlaneSampler",640,374,0,0,0,0);
+            int gain=plane("InSampler",640,374,1,1,1,1);
+            int packets=plane("PenumbraSampler",640,374,0,0,0,0);
+            for(String name:new String[]{"IndirectSampler","ReconstructionSampler"})plane(name,640,374,0,0,0,0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,plane(null,2560,1494,0,0,0,0),0);
+            glViewport(0,0,2560,1494);glEnable(GL_SCISSOR_TEST);
+            // Dolly 53: left column, top tap on the wall. Only the right column has a link.
+            put(planes,268,199,-.008080233f,-.000040359864f,-.00016012315f,.0011429871f);
+            put(planes,269,199,0,-.0021618512f,.00099173666f,.0011362454f);
+            put(planes,268,200,0,-.0021618516f,.00099173677f,.0011478064f);
+            put(planes,269,200,0,-.0021618512f,.00099173666f,.0011478062f);
+            put(packets,269,199,1.5f,.01499176f,0,127);
+            put(packets,268,200,-1,0,0,0);
+            put(packets,269,200,-1.5f,0,510,510);
+            put(gain,268,200,.47045898f,.47045898f,.47045898f,.5019531f);
+            put(gain,269,200,.47705078f,.47705078f,.47705078f,.5019531f);
+            glScissor(1075,695,1,1);float[] left=directAt(1075,695);
+            // Dolly 88: the first seven bits are dark. Zero lit coverage must select q, not s.
+            int buffer=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(buffer,19*4,new float[]{199});
+            glNamedBufferSubData(buffer,28*4,new float[]{.65028852f,.23246989f,.57433861f});
+            put(depth,1404,840,.00072114187f,0,0,0);
+            for(int x=350;x<=351;x++)for(int y=163;y<=164;y++)
+                put(planes,x,y,0,-.0021618512f,.00099173666f,y==163?.00072006f:.00073162f);
+            put(gain,350,163,.60498047f,.60498047f,.60498047f,0);
+            put(gain,351,163,.50878906f,.50878906f,.50878906f,1);
+            put(packets,351,163,-1.5f,.23327637f,0,384);
+            put(packets,350,164,1,0,0,0);
+            put(packets,351,164,1.5f,.78710938f,3,0);
+            glScissor(1404,840,1,1);float[] right=directAt(1404,840);
+            assertAll(()->assertEquals(0,left[3]),()->assertEquals(26,right[3]),
+                      ()->assertEquals(.66661375f,left[0],.0002f,"keep the same-plane fallback outside the measured column"),
+                      ()->assertEquals(.50878906f,right[0],.0002f,"dark owner supplies the dark endpoint"));
         });
     }
 

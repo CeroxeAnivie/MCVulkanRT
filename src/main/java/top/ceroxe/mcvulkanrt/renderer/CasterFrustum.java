@@ -29,17 +29,31 @@ public final class CasterFrustum {
     }
     /** The optical primary ray begins at the eye, not at the raster near plane. */
     boolean mayHitSection(int x,int y,int z){
+        return mayHitSection(x,y,z,0);
+    }
+    public boolean mayHitSection(int x,int y,int z,double padding){
         if(!sidePlanesValid)return true;
         for(int i=0;i<4;i++){
             var p=planes[i];
             double support=p[3]+p[0]*(x+(p[0]>=0?16.0:0))+p[1]*(y+(p[1]>=0?16.0:0))+p[2]*(z+(p[2]>=0?16.0:0));
-            if(support<-.001)return false;
+            if(support<-.001-padding*(Math.abs(p[0])+Math.abs(p[1])+Math.abs(p[2])))return false;
         }
         return true;
     }
     public boolean mayCast(double[] box,ShadowCasterVolume.Direction sun,ShadowCasterVolume.Direction moon){
         if(!valid)return true;for(int i=0;i<6;i++)if(!Double.isFinite(box[i]))return true;
         return intersects(box,ShadowCasterVolume.LOCAL_REACH,null)||sun.active()&&intersects(box,.004,sun)||moon.active()&&intersects(box,.004,moon);
+    }
+    /** A BOX source reaches the Minkowski sum of its box and an L1 ball.
+     * Cull only that complete support, never the emitter itself. */
+    public boolean reachesView(top.ceroxe.rt.renderer.api.SparseLightSource source){
+        if(!valid)return true;
+        for(var p:planes){
+            double x=Math.abs(p[0]),y=Math.abs(p[1]),z=Math.abs(p[2]);
+            double d=p[3]+p[0]*source.x()+p[1]*source.y()+p[2]*source.z();
+            if(d+x*source.halfX()+y*source.halfY()+z*source.halfZ()+Math.max(x,Math.max(y,z))*source.range()<-.1)return false;
+        }
+        return true;
     }
     private boolean intersects(double[] box,double padding,ShadowCasterVolume.Direction towardsLight){
         double near=0,far=Double.POSITIVE_INFINITY;

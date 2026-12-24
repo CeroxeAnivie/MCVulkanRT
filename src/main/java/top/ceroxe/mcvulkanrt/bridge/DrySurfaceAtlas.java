@@ -50,7 +50,7 @@ final class DrySurfaceAtlas {
         }
         pending=CompletableFuture.supplyAsync(()->build(resources,tiles,w,h,id));
     }
-    private static boolean stalk(String path){
+    static boolean stalk(String path){
         return path.endsWith("/fern")||path.endsWith("/short_grass")||path.endsWith("/tall_grass_top")||path.endsWith("/large_fern_top")
                 ||path.endsWith("/tall_grass_bottom")||path.endsWith("/large_fern_bottom");
     }

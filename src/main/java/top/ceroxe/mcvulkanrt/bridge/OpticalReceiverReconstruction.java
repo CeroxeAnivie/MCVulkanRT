@@ -25,7 +25,10 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("ReceiverDistanceSampler")
                     .withSampler("ReceiverMotionSampler").withSampler("DepthSampler")
                     .withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER).build()).build();
-    private final ByteBuffer frame = ByteBuffer.allocateDirect(208).order(ByteOrder.nativeOrder());
+    private final ByteBuffer frame = ByteBuffer.allocateDirect(208+16+256*4+FeatureShadowMask.BYTES).order(ByteOrder.nativeOrder());
+    private FeatureShadowMask casters;
+    private boolean movingLights;
+    void featureShadows(FeatureShadowMask mask,boolean moving){casters=mask;movingLights=moving;}
     private final Matrix4d transform = new Matrix4d();
     private final Matrix4d clipFromView=new Matrix4d();
     private Attachment receiver;
@@ -40,6 +43,9 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
 
     GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera) {
         return cameraUniform(encoder,camera,0);
+    }
+    void captureDirectReplay(GpuTexture refinement) {
+        WorldFrameCapture.directReplay(frame,refinement);
     }
     GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera,int probe) {
         frame.clear();
@@ -66,6 +72,15 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
         frame.putFloat(MinecraftLighting.openSkyGainFloor()).putFloat(probe)
                 .putFloat(sun.sunIntensity()>0 && sun.sunDirectionY()<0 && sun.sunDirectionZ()==0
                         ? sun.sunDirectionX()/sun.sunDirectionY() : 0).putFloat(gain);
+        MinecraftLighting.writeReceiverResponse(frame);
+        if(casters!=null){
+            casters.writeTo(frame,movingLights);
+            if(probe==0 && WorldFrameCapture.requested()){
+                WorldFrameCapture.casterSubmissions(casters.submissions());
+                casters.captureSources();
+            }
+        }
+        else {frame.putLong(0).putLong(0).putLong(0).putLong(0);frame.position(frame.capacity());}
         return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
     }
 

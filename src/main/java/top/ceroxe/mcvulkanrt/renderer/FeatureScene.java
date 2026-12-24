@@ -50,6 +50,9 @@ final class FeatureScene {
     private final int parkedSlotLimit;
     private final double[] localBounds=new double[6];
     private final double[] transformedBounds=new double[6];
+    private final FeatureShadowMask[] shadowMasks={new FeatureShadowMask(),new FeatureShadowMask()};
+    private int shadowSlot;
+    FeatureShadowMask shadowMask(){return shadowMasks[shadowSlot];}
     private final Map<Identifier,Image> images=new HashMap<>();
     private final Map<FeatureGeometry.Material,Material> materials=new HashMap<>();
     private final List<FeatureGeometry.Part> selected=new ArrayList<>();
@@ -88,6 +91,11 @@ final class FeatureScene {
         var moon=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.shadowMoon();
         selected.clear();selectedPoses.clear();atlasParts.clear();
         if(!frame.complete())return false;
+        shadowSlot^=1;
+        var direction=!sun.active() && moon.active()?moon:sun;
+        shadowMask().begin(camera==null?0:camera.x(),camera==null?0:camera.y(),camera==null?0:camera.z(),
+                direction.x(),direction.y(),direction.z(),
+                MinecraftLighting.sunAngularRadius(TerrainBridge.rainAmount()));
         Set<Identifier> seen=new HashSet<>();
         int sealedCasters=0;
         AffineTransform sectionOrigin=null;
@@ -140,6 +148,8 @@ final class FeatureScene {
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.selectTextures",started);}
     }
     private void select(FeatureGeometry.Part part,AffineTransform pose){
+        shadowMask().addMesh(transformedBounds,part.vertices(),pose);
+        shadowMask().local(part,pose,transformedBounds);
         selected.add(part);
         selectedPoses.add(pose);
     }
@@ -173,6 +183,11 @@ final class FeatureScene {
         long stage=ComponentTiming.start();
         for(int selectedIndex=0;selectedIndex<selected.size();selectedIndex++){
             var part=selected.get(selectedIndex);var source=part.material();
+            var texture=images.get(source.texture());
+            var imageData=texture==null?null:texture.usable();
+            shadowMask().projection.add(part.vertices(),selectedPoses.get(selectedIndex),source,
+                    atlas!=null&&atlas.contains(source.texture())?atlas:null,
+                    imageData==null?null:imageData.rgba,imageData==null?0:imageData.width,imageData==null?0:imageData.height);
             if(source!=lastSource){
                 material=materials.get(source);
                 if(material==null){material=new Material(MATERIAL_BASE+4*nextMaterial++);materials.put(source,material);}

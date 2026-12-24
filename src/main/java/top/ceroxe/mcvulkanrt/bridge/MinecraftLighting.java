@@ -19,6 +19,14 @@ public final class MinecraftLighting {
     private static volatile String diagnosticCaptureState = "uninitialized";
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     public static float skyFactor(){return skyFactor;}
+    static void writeReceiverResponse(ByteBuffer target){
+        var sun=TerrainBridge.environment();
+        var moon=TerrainBridge.moonlight();
+        if(sun.sunIntensity()<=0 && moon!=null)target.putFloat(moon.x()).putFloat(moon.y()).putFloat(moon.z()).putFloat(0);
+        else target.putFloat(-sun.sunDirectionX()).putFloat(-sun.sunDirectionY()).putFloat(-sun.sunDirectionZ())
+                .putFloat(hostResponse==null?0:DAYLIGHT_DIMMING*sun.sunIntensity());
+        cache.writeTo(target);
+    }
     // Keep the contour reconstruction and the submitted sun disk in sync.
     public static float sunAngularRadius(float rain){
         return (.00465f+.025f*rain)*top.ceroxe.mcvulkanrt.RenderSettings.SUN_RADIUS.factor();

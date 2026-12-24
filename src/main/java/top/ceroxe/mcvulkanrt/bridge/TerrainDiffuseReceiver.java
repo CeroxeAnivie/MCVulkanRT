@@ -77,7 +77,7 @@ public final class TerrainDiffuseReceiver {
             texture = device.createTexture(() -> "MCVulkanRT raster diffuse receiver", GpuTexture.USAGE_RENDER_ATTACHMENT
                     | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
             view = device.createTextureView(texture);
-            motion = device.createTexture(() -> "MCVulkanRT receiver displacement", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RG16_FLOAT,width,height,1,1);
+            motion = device.createTexture(() -> "MCVulkanRT receiver displacement", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT,width,height,1,1);
             motionView = device.createTextureView(motion);
             if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++){
                 final int index=i;
@@ -161,6 +161,7 @@ public final class TerrainDiffuseReceiver {
     }
 
     static GpuBufferSlice materialFrame(){return illumination;}
+    static GpuTextureView windAtlas(){return detail;}
     public static RenderPipeline pipeline(RenderPipeline original) {
         if(original==RenderPipelines.TRANSLUCENT_TERRAIN&&detail!=null&&LabPbrAtlas.ready())return TRANSLUCENT_MAPPED;
         if (!active) {
@@ -198,7 +199,7 @@ public final class TerrainDiffuseReceiver {
                 .withVertexBinding(0, original.getVertexFormatBinding(0));
         if(receiver) {
             builder.withColorTargetState(1, new ColorTargetState(Optional.empty(), GpuFormat.RGBA8_UNORM, ColorTargetState.WRITE_ALL))
-                    .withColorTargetState(2,new ColorTargetState(Optional.empty(),GpuFormat.RG16_FLOAT,ColorTargetState.WRITE_ALL));
+                    .withColorTargetState(2,new ColorTargetState(Optional.empty(),GpuFormat.RGBA16_FLOAT,ColorTargetState.WRITE_ALL));
             if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++)
                 builder.withColorTargetState(3+i,new ColorTargetState(Optional.empty(),TRACE_FORMAT,ColorTargetState.WRITE_ALL));
         } else builder.withShaderDefine("COLOR_ONLY");

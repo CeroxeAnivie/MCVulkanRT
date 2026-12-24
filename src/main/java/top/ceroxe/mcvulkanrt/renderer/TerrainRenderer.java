@@ -70,7 +70,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
     private record Pending(TerrainFrame terrain,CameraFrame camera,
         Future<NativeLightingDriver.Packet> future,long started,EnvironmentState environment,ResourceData dynamic,
         boolean movingSources,long sourceRevision,long lightRevision,long atlasRevision,NativeLightingHostResponse response,
-        NativeLightingPlan.Directional moon,float rain,long settingsRevision,LightingFrameTiming timing) {
+        NativeLightingPlan.Directional moon,float rain,long settingsRevision,LightingFrameTiming timing,FeatureShadowMask shadowMask) {
         boolean belongsTo(TerrainFrame terrain, CameraFrame camera) {
             return this.terrain == terrain && this.camera == camera;
         }
@@ -311,7 +311,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         if(!atlas.poll(terrain,features.atlasParts())){RenderStatus.waiting("等待镂空纹理");return;}
         if(MinecraftLighting.hostResponse()==null){RenderStatus.waiting("等待原生光照表");return;}
         long started=System.nanoTime();
-        boolean diffuseRequested=requiresDiffuseMaterial(terrain);
+        boolean diffuseRequested=opticalDiffuseRequested(terrain);
         int divisor=RenderSettings.SHADOW_SCALE.value();
         boolean pixelAligned=divisor>1 && ShadowSampling.pixelAlignedTransmission(terrain.optics(),diffuseRequested);
         int width=ShadowSampling.extent(camera.width,divisor,pixelAligned);
@@ -358,6 +358,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var publication=attributes(currentResponse);
         var blockSources=sources.blocks(blocks);
         var dynamicSources=sources.dynamic(dynamic);
+        features.shadowMask().sources(blockSources,dynamicSources);
         if (OpticalDiagnostics.ENABLED) {
             String cameraToWorld = Arrays.toString(camera.cameraToWorld());
             String projectionText = Arrays.toString(camera.projection());
@@ -404,7 +405,7 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         var future=driver.prepare(request,requested,publication,blockSources,dynamicSources,range,FRAME_TIMEOUT,timing);
         previousClock=clock;pending=new Pending(terrain,camera,future,started,environment,dynamic,
             ClientDynamicLights.hasMovingSources(),OffscreenTerrain.sourceRevision(),lightRevision,atlasRevision,currentResponse,
-            moon,rain,RenderSettings.revision(),timing);
+            moon,rain,RenderSettings.revision(),timing,features.shadowMask());
         presenter.prepareFrame(width,height);
         pendingSources=ClientDynamicLights.currentSources();
         refreshing=reuse;
@@ -443,6 +444,13 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
         return lightData.getFirst();
     }
     @Override public boolean requiresDiffuseMaterial(TerrainFrame terrain) {
+        // The material and light coordinates belong to the visible fragment,
+        // regardless of whether this dimension has any refracting media.
+        return opticalDiffuseRequested(terrain)||(!RenderControl.disabled() && ShadowPresenter.SUPPORTS_OPTICAL_DIFFUSE
+                && RenderSettings.SHADOW_SCALE.value()>1 && RenderSettings.SHADOW_RECONSTRUCTION.enabled()
+                && RenderSettings.SUN_PENUMBRA.enabled());
+    }
+    private static boolean opticalDiffuseRequested(TerrainFrame terrain){
         return !RenderControl.disabled() && RenderSettings.OPTICAL_DIFFUSE.enabled()
                 && ShadowPresenter.SUPPORTS_OPTICAL_DIFFUSE && !terrain.optics().resident().isEmpty();
     }
@@ -508,7 +516,9 @@ public final class TerrainRenderer implements TerrainBridge.Sink {
                 // flicker republishes the LUT even when the shadow has not moved.
                 &&nearResponse(value.response(),lastResponse)
                 &&lastDynamic!=null&&(value.dynamic()==lastDynamic||(!value.movingSources()&&!motionHadSources));
+            if(motionAtlasRevision!=value.atlasRevision())presenter.invalidateVisibility();
             presenter.frameCamera(camera,compatible);
+            presenter.featureShadows(value.shadowMask(),value.movingSources());
             long deliveryStarted=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
             var packet=driver.takeOutput(value.future());
             var timing=value.timing();
