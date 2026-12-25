@@ -25,6 +25,9 @@ final class WorldShaderFixture {
     }
 
     static String expand(String source) {
+        // The raw terrain fixtures bypass OfflineShaders, including its recursive mod imports.
+        if(source.contains("#moj_import <mcvulkanrt:surface_correspondence.glsl>")
+                ||source.contains("#moj_import <mcvulkanrt:receiver_fill.glsl>"))source=expandMod(source,0);
         // OfflineShaders compiles for GLSL 450. Keep the raw 330 fixtures (and their
         // injected defines), but require the same native half packing for contour payloads.
         if (source.contains("packHalf2x16(")) {
@@ -32,6 +35,18 @@ final class WorldShaderFixture {
         }
         return IMPORT.matcher(source).replaceAll(m -> Matcher.quoteReplacement(resource("include/" + m.group(1))
                 .replaceFirst("(?m)^#version [^\\r\\n]+", "")));
+    }
+
+    private static final Pattern MOD_IMPORT=Pattern.compile("(?m)^#moj_import <mcvulkanrt:([a-z0-9_]+\\.glsl)>$");
+    private static String expandMod(String source,int depth){
+        if(depth>16)throw new AssertionError("Recursive shader import");
+        return MOD_IMPORT.matcher(source).replaceAll(m->{
+            var path="assets/mcvulkanrt/shaders/core/"+m.group(1);
+            try(var in=WorldShaderFixture.class.getClassLoader().getResourceAsStream(path)){
+                if(in==null)throw new AssertionError("Missing shader resource "+path);
+                return Matcher.quoteReplacement(expandMod(new String(in.readAllBytes(),StandardCharsets.UTF_8),depth+1));
+            }catch(IOException failure){throw new UncheckedIOException(failure);}
+        });
     }
 
     static void bindNeutralFog(int program) {
@@ -42,8 +57,8 @@ final class WorldShaderFixture {
         if (glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, binding) == 0) {
             int buffer = glGenBuffers();
             glBindBuffer(GL_UNIFORM_BUFFER, buffer);
-            // The shared zero block must also cover OpticalFrame's three mat4s and four scalars.
-            glBufferData(GL_UNIFORM_BUFFER, new float[3 * 16 + 4], GL_STATIC_DRAW);
+            // OpticalFrame includes the evidence flags after its scalar row.
+            glBufferData(GL_UNIFORM_BUFFER, new float[3 * 16 + 8], GL_STATIC_DRAW);
             glBindBufferBase(GL_UNIFORM_BUFFER, binding, buffer);
         }
         glUniformBlockBinding(program, fog, binding);

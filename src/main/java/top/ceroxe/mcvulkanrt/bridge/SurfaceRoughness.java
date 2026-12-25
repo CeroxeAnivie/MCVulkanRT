@@ -83,7 +83,13 @@ public final class SurfaceRoughness {
             if(hasEmission)b.emissive(new Rgb(1,1,1)).emissiveTextureId(id+2);
             return b;
         }
-        public void retire(SceneTransaction.Builder tx){if(hasSpec)tx.removeTexture(id);if(hasNormal)tx.removeTexture(id+1);if(hasEmission)tx.removeTexture(id+2);}
+        public void retire(SceneTransaction.Builder tx){retireReplaced(tx,null);}
+        /** In-place material updates must not remove texture IDs that the replacement also upserts. */
+        public void retireReplaced(SceneTransaction.Builder tx,Sample replacement){
+            if(hasSpec&&(replacement==null||!replacement.hasSpec))tx.removeTexture(id);
+            if(hasNormal&&(replacement==null||!replacement.hasNormal))tx.removeTexture(id+1);
+            if(hasEmission&&(replacement==null||!replacement.hasEmission))tx.removeTexture(id+2);
+        }
         public boolean publish(SceneTransaction.Builder tx){
             if(pendingSpec!=null)tx.upsert(pendingSpec);
             if(pendingNormal!=null)tx.upsert(pendingNormal);

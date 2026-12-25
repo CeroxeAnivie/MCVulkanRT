@@ -141,7 +141,6 @@ class AtmosphericFogShaderTest {
         // a tilted water face at z=-2 sends the centre ray towards lower screen rows.
         String fragment=WorldShaderFixture.expand(shaderResource("dielectric_composite.fsh"))
                 .replace("#version 330", "#version 330\n#define TRANSMITTED_FILL")
-                .replace("#moj_import <mcvulkanrt:practical_light.glsl>",shaderResource("practical_light.glsl"))
                 .replace("#moj_import <mcvulkanrt:bounce_field.glsl>",shaderResource("bounce_field.glsl"))
                 .replace("#moj_import <mcvulkanrt:irradiance_field.glsl>",shaderResource("irradiance_field.glsl"))
                 .replace("void main()", "void interfaceMain()") + """
@@ -167,7 +166,7 @@ class AtmosphericFogShaderTest {
         frame.putFloat(192,1).putFloat(196,1);
         var filter=ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
         filter.putFloat(0,1).putFloat(4,1).putFloat(8,1).putFloat(12,1.333f);
-        var bounce=ByteBuffer.allocateDirect(48+(75+32+1)*16).order(ByteOrder.nativeOrder());
+        var bounce=ByteBuffer.allocateDirect(48+(32+1)*16).order(ByteOrder.nativeOrder());
         if(scenario==WaterCase.HIDDEN){
             frame.putFloat(128,1).putFloat(148,1).putFloat(168,1);
             bounce.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,10.5f).putInt(32,1);
@@ -176,9 +175,21 @@ class AtmosphericFogShaderTest {
         int[] buffers={bind(program,"Projection",0,projection),bind(program,"DielectricFrame",1,frame),
                 bind(program,"FilterMaterial",2,filter),bind(program,"BounceFrame",3,bounce)};
         int[] textures={texture(program,"InSampler",1,.5f,1),texture(program,"ReceiverMaterialSampler",2,1,1),
+                texture(program,"ReceiverMotionSampler",8,0,0),
                 texture(program,"SceneSampler",3,0,1),texture(program,"HistorySampler",5,0,0),
                 texture(program,"BedFaceSampler",6,0,0),texture(program,"BedAtlasSampler",7,0,0),texture(program,"DepthSampler",4,0,1)};
         try {
+            // Isolate the water-ray test with co-sited light, depth and material
+            // evidence. A single arbitrary low-res texel cannot certify a bed.
+            int w=scenario==WaterCase.WALKING?65:1,h=scenario==WaterCase.WALKING?1:64;
+            float[] fill=new float[w*h*4],geometry=new float[fill.length];
+            for(int i=0;i<w*h;i++){
+                fill[4*i]=fill[4*i+1]=fill[4*i+2]=.5f;fill[4*i+3]=1;
+                geometry[4*i+1]=1023;geometry[4*i+2]=Float.float16ToFloat((short)0x401);
+            }
+            glActiveTexture(GL_TEXTURE1);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,w,h,0,GL_RGBA,GL_FLOAT,fill);
+            glActiveTexture(GL_TEXTURE8);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,w,h,0,GL_RGBA,GL_FLOAT,geometry);
+            glActiveTexture(GL_TEXTURE4);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
             if(scenario==WaterCase.HIDDEN){
                 float[] depth=new float[64];java.util.Arrays.fill(depth,1f/6f);
@@ -335,7 +346,7 @@ class AtmosphericFogShaderTest {
             textures = new int[]{texture(program,"DielectricSampler",1,new float[]{transport[0],transport[1],transport[2],sphere})};
             if(glassAir){
                 textures=new int[]{textures[0],texture(program,"SceneSampler",3,new float[4])};
-                var field=ByteBuffer.allocateDirect(48+(75+32+1)*16).order(ByteOrder.nativeOrder());
+                var field=ByteBuffer.allocateDirect(48+(32+1)*16).order(ByteOrder.nativeOrder());
                 fieldBuffer=bind(program,"BounceFrame",6,field);
             }
         }

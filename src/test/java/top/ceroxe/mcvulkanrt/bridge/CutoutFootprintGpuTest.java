@@ -273,7 +273,7 @@ class CutoutFootprintGpuTest {
             if(!RenderSystem.isOnRenderThread())RenderSystem.initRenderThread();
             int program=glCreateProgram();
             var values=new java.util.HashMap<>(Map.of("FLOAT_GAIN","1","DEBUG_SPECULAR","0","DIRECTIONAL_SPECULAR","0",
-                    "OPTICAL_DIFFUSE",optical?"1":"0","SHADOW_RECONSTRUCTION","0","SUN_PENUMBRA","1"));
+                     "OPTICAL_DIFFUSE",optical?"1":"0","SUN_PENUMBRA","1"));
             if(trace)values.put("RECEIVER_TRACE","2");
             var defines=new ShaderDefines(values,flags);
             for(var stage:ShaderType.values()){
@@ -284,7 +284,7 @@ class CutoutFootprintGpuTest {
             glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
             glUseProgram(program);glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture(null,side,0,0,0,0),0);glViewport(0,0,side,side);
-            float[] frame=new float[312+FeatureShadowMask.BYTES/4];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
+            float[] frame=new float[312];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
             frame[48]=.60f;
             frame[53]=Float.intBitsToFloat(reconstruction?1:0); // EvidenceFlags.y
             int buffer=glCreateBuffers();glNamedBufferData(buffer,frame,GL_STATIC_DRAW);
@@ -402,7 +402,8 @@ class CutoutFootprintGpuTest {
                 texture("InSampler",side,.2f,.2f,.2f,1);
                 texture("PenumbraSampler",side,-1,0,0,0);
                 texture("IndirectSampler",side,0,0,0,0);
-                for(float[] test:new float[][]{{0,-1279,-1,1},{encoded,-1791,.75f,0},{0,-1023,0,.75f}}){
+                for(float[] test:new float[][]{{0,-1279,-1,1},{encoded,-1791,.75f,0},
+                        {encoded,-2047,.75f,0},{0,-1023,0,.75f}}){
                     put(motion,8,8,test[0],test[1],SHEET_TAG,DARK_UV2);
                     put(planes,mid,mid,test[2],0,.02f,.02f);
                     assertEquals(.2f,directAt(8,8)[0],.001f,"same plane, grid="+side+" packet="+test[1]);
@@ -464,6 +465,42 @@ class CutoutFootprintGpuTest {
                 last=gain;
             }
             assertEquals(.2f,last,.001f,"the fully supported ray still owns its shadow");
+        });
+    }
+
+    @Test void aNinthWitnessIsUsableOnlyIfItWinsItsCoplanarTie(){
+        withReceiver(true,3,Set.of("CUTOUT_LAYERS"),true,false,()->{
+            int fog=glCreateBuffers();glNamedBufferData(fog,new float[64],GL_STATIC_DRAW);
+            glBindBufferBase(GL_UNIFORM_BUFFER,DisplayShaderLayout.BLOCKS.indexOf("Fog"),fog);
+            texture("DepthSampler",3,.01f,0,0,0);texture("NativeSampler",3,0,0,0,1);
+            texture("ReceiverMotionSampler",3,0,0,0,0);texture("ReceiverMaterialSampler",3,0,0,0,0);
+            texture("ReceiverPlaneSampler",2,0,0,.02f,.02f);texture("InSampler",2,.2f,.2f,.2f,1);
+            texture("IndirectSampler",2,0,0,0,0);texture("PenumbraSampler",2,0,0,0,0);
+            int[] heads=new int[4+9+1],nodes=new int[6*(1+8*10)];
+            heads[0]=heads[1]=3;heads[heads.length-1]=1;
+            int foreign=(SHEET_LIGHT&0xffff0000)|0x402;
+            for(boolean same:new boolean[]{true,false,true}){
+                int n=0;
+                for(int p=0;p<9;p++){
+                    int count=p==4?1:10;
+                    heads[4+p]=(count<<24)|(n+1);
+                    for(int i=0;i<count;i++,n++){
+                        int offset=6*n;
+                        nodes[offset]=i+1<count?n+2:0;
+                        nodes[offset+1]=Float.floatToIntBits(p==4||i>=8?.02f:.03f+(8-i)*.001f);
+                        nodes[offset+2]=p==4||i==8?0x800000ff:0x01000000;
+                        nodes[offset+4]=SHEET_GEOMETRY;
+                        // The lower-alpha coplanar loser must not supply a witness.
+                        nodes[offset+5]=p!=4&&i==8&&!same?foreign:SHEET_LIGHT;
+                    }
+                }
+                heads[2]=n;layerBuffer(4,heads);layerBuffer(5,nodes);
+                glDrawArrays(GL_TRIANGLES,0,6);glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+                float[] result=new float[4];glReadPixels(1,1,1,1,GL_RGBA,GL_FLOAT,result);
+                double expected=((same?.2:1)+.055)*Math.pow(128./255.,1./2.4)-.055;
+                assertEquals(expected,result[0],.003,"ninth layer, same winner="+same);
+                assertEquals(GL_NO_ERROR,glGetError());
+            }
         });
     }
 
@@ -697,6 +734,35 @@ class CutoutFootprintGpuTest {
         });
     }
 
+    @Test void shortLinksNeedTwoMeasuredCrossingsAndAnUnbrokenFootprint(){
+        withReceiver(true,16,()->{
+            texture("ReceiverPlaneSampler",4,0,0,.02f,.02f);
+            texture("ReceiverMotionSampler",16,0,1023,SHEET_TAG,DARK_UV2);
+            texture("IndirectSampler",4,0,0,0,0);
+            int gain=texture("InSampler",4,1,1,1,1);
+            int links=texture("PenumbraSampler",4,0,0,0,0);
+            // Display (8,7) -> top-down (1.625,1.625). A crossing at
+            // 79.5/128 is half a bracket to the lit side of the pixel centre.
+            for(boolean alongX:new boolean[]{false,true})for(int sign:new int[]{1,-1}){
+                for(int lane=1;lane<=2;lane++)for(int x=1;x<=2;x++){
+                    int u=alongX?x:lane,v=alongX?lane:x;
+                    float side=(x==1?-1:1)*sign,g=side<0?.4f:1f;
+                    put(gain,u,v,g,g,g,1);
+                    put(links,u,v,side*(x==1?1.5f:1f),0,alongX&&x==1?-80:0,!alongX&&x==1?-80:0);
+                }
+                float[] sample=directAt(8,7);
+                assertEquals(27,sample[3]);assertEquals(.7f+sign*.6f/64,sample[0],1.e-5f);
+                put(links,alongX?1:2,alongX?2:1,-sign,0,0,0);
+                assertEquals(.7f+sign*.075f,directAt(8,7)[0],1.e-5f,"missing crossing");
+                // A saddle can have two partial links with no unique line.
+                put(links,2,2,-sign,0,0,0);
+                put(links,1,1,-sign*1.5f,0,-80,-80);
+                put(links,alongX?1:2,alongX?2:1,sign,0,0,0);
+                assertEquals(.7f+sign*.075f,directAt(8,7)[0],1.e-5f,"broken saddle");
+            }
+        });
+    }
+
     @Test void adjacentCrossingsKeepTheInteriorOfAProjectedBlockCorner(){
         withReceiver(true,9,()->{
             // Recorded on a horizontal sandstone receiver. One crossing is on
@@ -864,49 +930,6 @@ class CutoutFootprintGpuTest {
             put(gain,362,163,3,3,3,1);
             assertEquals(b[0],directAt(1446,842)[0],.0001f,"raised face cannot light the ground");
         });
-    }
-
-    @Test void worldLatticeSurvivesNegativeAndLongRangeRebasing(){
-        for(int x:new int[]{-29999968,-96,0,192,29999936})for(int k:new int[]{-1200,-1,0,711}){
-            var a=new DirectionalCasterField.Page();var b=new DirectionalCasterField.Page();
-            a.set(k,x,96,16);b.set(k,x+32,128,16);
-            double delta=16.*(32.*a.sy-32.*a.sx+a.phase-b.phase);
-            assertEquals(Math.rint(delta),delta,1e-5);
-            double angle=(k+.3)*DirectionalCasterField.STEP;
-            assertEquals(k,DirectionalCasterField.lower(Math.sin(angle),Math.cos(angle)));
-        }
-    }
-
-    @Test void casterMembershipDoesNotMoveWhenOnlyTheCameraMoves(){
-        var mask=new FeatureShadowMask();
-        var words=java.nio.ByteBuffer.allocate(FeatureShadowMask.BYTES).order(java.nio.ByteOrder.nativeOrder());
-        for(int i=0;i<=16;i++){
-            float shift=i/16f;
-            mask.begin(shift,0,0,0,1,0,0);
-            mask.add(new double[]{.1,1,-.3,.2,2,-.2});
-            words.clear();mask.writeTo(words,false);
-            // Same light-space address as the caster, independent of view origin.
-            int cell=(int)Math.floor(.8-shift+(words.getFloat(12)-1));
-            int word=words.getInt(32+4*((cell&255)>>5));
-            assertNotEquals(0,word&(1<<(cell&31)),"phase "+shift);
-        }
-    }
-
-    @Test void projectedGeometrySeparatesTwoReceiversInOneCell(){
-        var field=new FeatureProjection();
-        field.begin(0,0,0,0,1,0);
-        float[] positions={0,2,0,1,2,0,0,2,-1};
-        var mesh=new FeatureVertices(positions,new float[]{0,0,1,0,0,1},new float[6],new float[9],
-                new int[]{-1,-1,-1},new int[]{0,1,2});
-        var material=new FeatureGeometry.Material(null,true,false);
-        field.add(mesh,top.ceroxe.rt.renderer.api.AffineTransform.identity(),material,null,
-                new byte[]{0,0,0,-1,0,0,0,0},2,1);
-        assertTrue(field.covers(.25,.25,1),"opaque triangle interior");
-        assertFalse(field.covers(.6,.25,1),"transparent texel");
-        assertFalse(field.covers(.35,.85,1),"empty part of the same cell");
-        assertFalse(field.covers(.25,.25,3),"receiver in front of the caster");
-        field.begin(0,0,0,0,1,0);
-        assertFalse(field.covers(.25,.25,1),"no stale geometry after departure");
     }
 
     @Test void recordedPartialCellsRespectTheOwnerColumnAndShadowPolarity(){

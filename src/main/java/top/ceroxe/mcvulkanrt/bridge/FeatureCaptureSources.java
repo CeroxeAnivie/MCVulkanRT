@@ -17,11 +17,14 @@ final class FeatureCaptureSources {
     private static final IdentityHashMap<VertexConsumer,ArrayList<RetainedFeatureCapture.Span>> batches=new IdentityHashMap<>();
     private static final ArrayDeque<Scope> scopes=new ArrayDeque<>();
     private static Object capturing;
+    private static Object submitting;
     private static List<RetainedFeatureCapture.Span> flushing=List.of();
 
     private FeatureCaptureSources() {}
-    static void clear(){nodes.clear();starts.clear();batches.clear();scopes.clear();capturing=null;flushing=List.of();}
+    static void clear(){nodes.clear();starts.clear();batches.clear();scopes.clear();capturing=null;submitting=null;flushing=List.of();}
+    static Object submitting(Object owner){var previous=submitting;submitting=owner;return previous;}
     static void mark(Object node,Object owner){
+        if(owner==null)owner=submitting;
         if(FeatureGeometry.worldFrame()&&owner!=null&&nodes.size()<MAX_NODES)nodes.put(node,owner);
     }
     static Object owner(Object node){return nodes.get(node);}

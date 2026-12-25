@@ -42,7 +42,9 @@ public final class TerrainBridge {
     public static long missedAfterTakeover(){return missedAfterTakeover;}
     public static void beginWorld(){worldPresented=false;opaqueReached=false;TerrainDiffuseReceiver.beginFrame();}
     public static boolean writesDiffuseReceiver(){return !resourceReloading&&sink!=null&&frame!=null&&frame.complete()&&sink.requiresDiffuseMaterial(frame);}
+    public static boolean capturesVisibleSurface(){return sink!=null&&sink.capturesVisibleSurface();}
     static boolean alignedLightingGrid(int width,int height){return sink!=null&&sink.alignedLightingGrid(width,height);}
+    static boolean hasOpticalReceivers(){return frame!=null&&!frame.optics().resident().isEmpty();}
     private static boolean complete;
     private static Sink sink;
     private static Sink pendingShutdown;
@@ -57,6 +59,7 @@ public final class TerrainBridge {
         default void atlasesReady() {}
         default boolean requiresDiffuseMaterial(TerrainFrame frame) { return false; }
         default boolean alignedLightingGrid(int width,int height) { return false; }
+        default boolean capturesVisibleSurface() { return false; }
         default void warmup(int framebufferWidth,int framebufferHeight) {}
         default boolean reportWarmup() { return false; }
         default boolean startupReady() { return false; }
@@ -101,7 +104,6 @@ public final class TerrainBridge {
         float lunarWeight=overworld ? Math.max(0,moonY)*skyFactor*phase : 0f;
         moonlight=lunarWeight>0 ? new NativeLightingPlan.Directional(moonX,moonY,0,lunarWeight,.8f,.9f,1f) : null;
         top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.moon(moonX,moonY,0,lunarWeight);
-        OffscreenTerrain.lighting(sunX,sunY,0,daylight>0,moonX,moonY,0,lunarWeight>0);
         var f = state.cameraRenderState.fogData;
         var air = f.getData(AtmosphericMedium.KEY);
         boolean fogEnabled = FogRendererAccess.mcvulkanrt$fogEnabled();
@@ -138,6 +140,7 @@ public final class TerrainBridge {
     }
     public static void endSelection() {
         frame = OffscreenTerrain.residentFrame(++frameSequence,complete,selected);
+        TerrainDiffuseReceiver.latchDetail();
         if(!resourceReloading&&frame.complete()&&camera!=null&&sink!=null&&Minecraft.getInstance().level==world&&world!=null) {
             try{sink.prepare(frame,camera);}
             catch(RuntimeException|LinkageError failure){stopFailedSink("early-preparation",failure);}

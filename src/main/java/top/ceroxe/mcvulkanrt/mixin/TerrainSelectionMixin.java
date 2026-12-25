@@ -5,6 +5,10 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.chunk.*;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -88,7 +92,7 @@ abstract class TerrainSelectionMixin {
         TerrainBridge.beginWorld(); TerrainBridge.camera(camera); TerrainBridge.lighting(levelRenderState);
         top.ceroxe.mcvulkanrt.bridge.WorldAtmosphere.begin(sky);
         top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.begin(camera);
-        top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta);
+        top.ceroxe.mcvulkanrt.bridge.ShadowEntityGeometry.capture(camera,delta,levelRenderState.blockEntityRenderStates);
         top.ceroxe.mcvulkanrt.bridge.LiquidMedia.begin(camera);
         // A saturated terrain fragment has the clear fog color. Keep silhouettes in front
         // of a visible sky, and keep the terrain depth needed by the submerged composite.
@@ -97,6 +101,18 @@ abstract class TerrainSelectionMixin {
         mcvulkanrt$fogOcclusion = RenderSettings.FOG_OCCLUSION.enabled() && fogBackdrop
                 && FogRendererAccess.mcvulkanrt$fogEnabled() && !LiquidMedia.submerged()
                 ? TerrainFogOcclusion.create(camera.pos, camera.fogData) : null;
+    }
+
+    @WrapOperation(method="submitBlockEntities", at=@At(value="INVOKE", target=
+            "Lnet/minecraft/client/renderer/blockentity/BlockEntityRenderDispatcher;submit(Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V"))
+    private void mcvulkanrt$ownBlockEntitySubmit(BlockEntityRenderDispatcher dispatcher, BlockEntityRenderState state,
+            PoseStack pose, SubmitNodeCollector nodes, CameraRenderState camera, Operation<Void> submit) {
+        if(!RenderSettings.ENTITY_GEOMETRY.enabled()){
+            submit.call(dispatcher,state,pose,nodes,camera);return;
+        }
+        var level=Minecraft.getInstance().level;
+        var owner=level==null?null:level.getBlockEntity(state.blockPos);
+        top.ceroxe.mcvulkanrt.bridge.FeatureGeometry.submitFrom(owner,()->submit.call(dispatcher,state,pose,nodes,camera));
     }
 
     @WrapOperation(method = "render", at = @At(value = "INVOKE", target =

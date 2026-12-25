@@ -8,6 +8,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Invoked by enabled @Test methods in VisualCorrectnessSmokeTest. */
 final class AtlasOpacityGpuChecks {
+    // NativeTestRenderer requests RECONSTRUCTION_COVERAGE_V1. An absent caster
+    // and a masked one that passes the ray have identical RGB, not identical
+    // reconstruction metadata. A change to metadata alone is never a shadow.
+    private static int shadowPixels(byte[] clear,byte[] actual){
+        assertEquals(clear.length,actual.length);
+        int changed=0;int[] coverage=new int[256];
+        for(int i=0;i<actual.length;i+=4){
+            coverage[actual[i+3]&255]++;
+            if(actual[i]!=clear[i]||actual[i+1]!=clear[i+1]||actual[i+2]!=clear[i+2])changed++;
+        }
+        assertEquals(actual.length/4,coverage[0]+coverage[64]+coverage[128]+coverage[255],"Unexpected coverage code");
+        System.out.printf("ATLAS_SHADOW_CHECK rgbChanged=%d unresolved=%d integrated=%d dynamic=%d ordinary=%d%n",
+                changed,coverage[0],coverage[64],coverage[128],coverage[255]);
+        return changed;
+    }
     static void animatedMaskedAlpha()throws Exception{
         try(var clock=new NativeSpriteClockFixture(true);var nativeMix=new NativeSpriteMixGpuOracle();var fixture=new AtlasShadowGpuFixture()){
             var mesh=AtlasShadowGpuFixture.blocker(2,2,new int[0]);var silhouettes=new HashSet<Integer>();int compared=0;
@@ -23,8 +38,8 @@ final class AtlasOpacityGpuChecks {
             }
             assertTrue(silhouettes.size()>=3,"Native animation must produce distinct real shadow silhouettes");
             byte[] empty=new byte[4*4*4];for(int p=0;p<empty.length;p+=4)empty[p]=empty[p+1]=empty[p+2]=(byte)255;
-            assertArrayEquals(fixture.clear(),fixture.shadow(mesh,empty,4),"All alpha-zero pixels must uncover every receiver pixel");
-            byte[] opaque=AtlasTestAccess.pattern(4,3);assertTrue(AtlasShadowGpuFixture.differentPixels(fixture.clear(),fixture.shadow(mesh,opaque,4))>20,"Opaque endpoints must really shadow");
+            assertEquals(0,shadowPixels(fixture.clear(),fixture.shadow(mesh,empty,4)),"All alpha-zero pixels must uncover every receiver pixel");
+            byte[] opaque=AtlasTestAccess.pattern(4,3);assertTrue(shadowPixels(fixture.clear(),fixture.shadow(mesh,opaque,4))>20,"Opaque endpoints must really shadow");
             System.out.println("ATLAS_NATIVE_CLOCK_GPU_ALPHA_PIXELS_OK nativeTicks=16 sourceTexels=256 shadowPixels="+compared+" distinct="+silhouettes.size());
         }
     }
@@ -44,8 +59,8 @@ final class AtlasOpacityGpuChecks {
                 var reference=AtlasShadowGpuFixture.blocker(2,2,referenceColors);byte[] texture=AtlasTestAccess.pattern(4,3);
                 byte[] expected=fixture.shadow(reference,texture,4),actual=fixture.shadow(exported,texture,4);
                 assertArrayEquals(expected,actual,"Native vertex alpha differs at every-pixel comparison sample="+sample);
-                if(sample==1||sample==4)assertArrayEquals(fixture.clear(),actual,"Zero/below-cutoff native alpha must pass rays");
-                if(sample==0||sample==5)assertTrue(AtlasShadowGpuFixture.differentPixels(fixture.clear(),actual)>20,"Opaque/above-cutoff native alpha must cast");
+                if(sample==1||sample==4)assertEquals(0,shadowPixels(fixture.clear(),actual),"Zero/below-cutoff native alpha must pass rays");
+                if(sample==0||sample==5)assertTrue(shadowPixels(fixture.clear(),actual)>20,"Opaque/above-cutoff native alpha must cast");
                 distinct.add(Arrays.hashCode(actual));compared+=AtlasShadowGpuFixture.SIZE*AtlasShadowGpuFixture.SIZE;
             }
             assertTrue(distinct.size()>=3,"Vertex fixture must exercise gradients as well as opaque/pass endpoints");

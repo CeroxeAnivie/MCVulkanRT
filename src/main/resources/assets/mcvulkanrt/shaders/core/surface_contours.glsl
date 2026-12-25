@@ -4,15 +4,36 @@ vec3 contourGain(DirectFootprint f,vec3 baseGain,ivec2 anchor,vec2 position,vec2
     int k=footprintIndex(f,anchor);
     if(k<0||!(mass>0.))return baseGain;
     vec4 e=f.contour[k];
-    if(abs(e.r)==1.5){
+    // A pair of measured crossings, not an intensity gradient, defines a
+    // line through this cell. Either crossing may be owned by a non-anchor.
+    // Do not fit a line to a saddle, a broken link or a multi-run profile.
+    if(abs(e.r)==1.5||abs(e.r)==1.){
         vec3 sum=vec3(0.);float total=0.;
         vec2 uv=position-vec2(f.base);
+        vec2 first=vec2(0.),last=vec2(0.),toward=vec2(0.);
+        vec3 low=vec3(0.),high=vec3(0.);
+        int crosses=0;float radius=0.;bool simple=true;
         for(int axis=0;axis<2;axis++)for(int lane=0;lane<2;lane++){
             int i=lane<<(1-axis),j=i+(1<<axis);
             vec4 link=f.contour[i];float peer=f.contour[j].r;
-            if(abs(link.r)!=1.5||abs(peer)<1.||abs(peer)>1.5||link.r*peer>=0.)continue;
-            float pattern=link[2+axis];
-            if(pattern<1.||pattern>511.||floor(pattern)!=pattern)continue;
+            bool endpoints=(abs(link.r)==1.||abs(link.r)==1.5)&&(abs(peer)==1.||abs(peer)==1.5);
+            float pattern=abs(link.r)==1.5?link[2+axis]:0.;
+            bool crossing=link.r*peer<0.;
+            // Check all four sides, including missing links. Two remaining
+            // brackets of a saddle do not identify a unique lit half-plane.
+            if(!endpoints||pattern>0.||floor(pattern)!=pattern||crossing!=(pattern<0.))simple=false;
+            if(!endpoints||pattern==0.||!crossing||floor(pattern)!=pattern)continue;
+            if(pattern<0.){
+                if(pattern< -128.||link.g<0.)return baseGain;
+                vec2 hit=vec2(i&1,i>>1);
+                hit[axis]=(-pattern-.5)/128.;
+                if(crosses==0)first=hit;else last=hit;
+                crosses++;toward[axis]+=sign(peer);
+                low+=f.gain[link.r<0.?i:j];high+=f.gain[link.r<0.?j:i];
+                radius=max(radius,link.g);
+                continue;
+            }
+            if(pattern>511.)continue;
             int bits=int(pattern);
             if(((bits&1)!=0)!=(link.r>0.)||((bits&256)!=0)!=(peer>0.))continue;
             float crossWeight=lane==0?1.-uv[1-axis]:uv[1-axis];
@@ -22,9 +43,28 @@ vec3 contourGain(DirectFootprint f,vec3 baseGain,ivec2 anchor,vec2 position,vec2
             sum+=w*mix(f.gain[i],f.gain[j],link.r>0.?1.-lit:lit);
             total+=w;
         }
-        if(total<=0.)return baseGain;
-        PATH(26)
-        return mix(baseGain,sum/max(total,1.e-6),evidenceSupport(min(mass,total)));
+        if(simple&&crosses==2){
+            float support=min(min(f.support.x,f.support.y),min(f.support.z,f.support.w));
+            if(!(support>0.)||any(lessThan(high-low,vec3(-.03))))return baseGain;
+            vec2 tangent=last-first;
+            vec2 normal=normalize(vec2(-tangent.y,tangent.x));
+            normal*=sign(dot(normal,toward));
+            if(dot(normal,normal)<.5)return baseGain;
+            float d=dot(uv-first,normal);
+            vec2 width=abs(normal)*pixel;
+            float halfPixel=.5*(width.x+width.y);
+            float fraction=lineCoverage(d,width);
+            if(radius>halfPixel)fraction=mix(fraction,sunDiskCoverage(d,radius),smoothstep(halfPixel,2.*halfPixel,radius));
+            PATH(27)
+            return mix(baseGain,.5*mix(low,high,fraction),support*evidenceSupport(mass));
+        }
+        // A multi-run profile needs a linked anchor. Only the two-crossing
+        // fit above can establish a boundary from non-anchor links alone.
+        if(abs(e.r)==1.5&&total>0.){
+            PATH(26)
+            return mix(baseGain,sum/max(total,1.e-6),evidenceSupport(min(mass,total)));
+        }
+        if(abs(e.r)==1.5)return baseGain;
     }
     if(!(f.support[k]>0.)||e.r< -2.||e.r>=2.||e.g==0.)return baseGain;
     float magnitude=length(e.ba);

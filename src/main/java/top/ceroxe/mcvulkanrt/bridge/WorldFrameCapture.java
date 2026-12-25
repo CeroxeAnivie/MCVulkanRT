@@ -10,7 +10,7 @@ public final class WorldFrameCapture {
     private static final boolean PHOTON_ONLY = Boolean.getBoolean("mcvulkanrt.capturePhotonOnly");
     private static final boolean GRASS = Boolean.getBoolean("mcvulkanrt.grassStill") && Boolean.getBoolean("mcvulkanrt.debugReceiverTrace");
     private static final boolean PBR_DIAGNOSTICS = Boolean.getBoolean("mcvulkanrt.tracePbrReceiver");
-    static final boolean FIELD = Boolean.getBoolean("mcvulkanrt.traceWorldOcclusion");
+    static final boolean NATIVE_EVIDENCE = Boolean.getBoolean("mcvulkanrt.traceNativeEvidence");
     private static final int EVENT_ROWS = Integer.getInteger("mcvulkanrt.tracePhotonRows",0);
     private static final boolean OPTICAL_COMPARISON = System.getProperty("mcvulkanrt.opticalMotionCapture") != null;
     static final boolean WATER = PHOTON_ONLY && Boolean.getBoolean("mcvulkanrt.debugWaterPhotonPath");
@@ -131,83 +131,8 @@ public final class WorldFrameCapture {
         if (active != null && texture != null && (!PHOTON_ONLY || stage.equals("13-world-final"))) DielectricProbe.writeImage(active, stage, texture);
     }
     static boolean requested() { return active != null; }
-    static void casterSubmissions(CharSequence boxes){
-        if(active==null || boxes==null || !(PBR_DIAGNOSTICS||FIELD))return;
-        try { java.nio.file.Files.writeString(active.resolve("01-feature-bounds.txt"),boxes); }
-        catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-    }
-    static void sourceRecords(CharSequence sources){
-        if(active==null || !(PBR_DIAGNOSTICS||FIELD))return;
-        try { java.nio.file.Files.writeString(active.resolve("01-light-sources.txt"),sources); }
-        catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-    }
-    static void featureOwners(CharSequence materials,java.nio.ByteBuffer cells){
-        if(active==null || !(FIELD||PBR_DIAGNOSTICS) || materials==null)return;
-        try {
-            java.nio.file.Files.writeString(active.resolve("01-feature-materials.txt"),materials);
-            try(var output=java.nio.channels.FileChannel.open(active.resolve("01-feature-owners.bin"),
-                    java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
-                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)){
-                while(cells.hasRemaining())output.write(cells);
-            }
-        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-    }
-    static void projectedFeatures(java.nio.ByteBuffer data){
-        if(active==null || !(FIELD || PBR_DIAGNOSTICS && Boolean.getBoolean("mcvulkanrt.captureDirectReplay")))return;
-        try(var output=java.nio.channels.FileChannel.open(active.resolve("01-feature-projection.bin"),
-                java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
-                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)){
-            var bytes=data.duplicate();while(bytes.hasRemaining())output.write(bytes);
-        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-    }
-    // Explicitly bounded light-space readback, bottom row first, two physical
-    // layers. The header is 20 float UBO values, then x,y,size,draws as ints.
-    static void casterField(java.nio.ByteBuffer uniforms,int texture,int side,int draws,int filter,LocalCasterField local,int lampDepth,int lampFilter){
-        if(!FIELD||active==null)return;
-        int size=Math.min(side,Integer.getInteger("mcvulkanrt.fieldTraceSize",2048));
-        if(size<=0||size>4096)throw new IllegalArgumentException("Invalid field trace extent");
-        int start=(side-size)/2;
-        var bytes=org.lwjgl.system.MemoryUtil.memAlloc(96+size*size*8);
-        try(var output=java.nio.channels.FileChannel.open(active.resolve("01-field.bin"),
-                java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
-                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)){
-            bytes.put(uniforms.duplicate().flip()).putInt(start).putInt(start).putInt(size).putInt(draws);
-            org.lwjgl.opengl.GL45C.glGetTextureSubImage(texture,0,start,start,0,size,size,2,
-                    org.lwjgl.opengl.GL45C.GL_DEPTH_COMPONENT,org.lwjgl.opengl.GL45C.GL_FLOAT,bytes);
-            bytes.rewind();
-            while(bytes.hasRemaining())output.write(bytes);
-            bytes.clear();
-            org.lwjgl.opengl.GL45C.glGetTextureSubImage(filter,0,start,start,0,size,size,2,
-                    org.lwjgl.opengl.GL45C.GL_RGBA,org.lwjgl.opengl.GL45C.GL_UNSIGNED_BYTE,bytes);
-            writeField("01-sky-filter.bin",bytes.limit(size*size*8));
-            writeField("01-grid.bin",ReceiverLightGrid.pack(local.lights(),local));
-            int width=3*local.faceSize(),height=2*local.faceSize();
-            var page=org.lwjgl.system.MemoryUtil.memAlloc(width*height*6+4);
-            try(var stream=java.nio.channels.FileChannel.open(active.resolve("01-lamps.bin"),
-                    java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
-                    java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)){
-                for(var light:local.lights()){
-                    int layer=local.slot(light);if(layer<0)continue;
-                    page.clear().putInt(layer);
-                    org.lwjgl.opengl.GL45C.glGetTextureSubImage(lampDepth,0,0,0,layer,width,height,1,
-                            org.lwjgl.opengl.GL45C.GL_DEPTH_COMPONENT,org.lwjgl.opengl.GL45C.GL_UNSIGNED_SHORT,page);
-                    page.position(4+width*height*2);
-                    org.lwjgl.opengl.GL45C.glGetTextureSubImage(lampFilter,0,0,0,layer,width,height,1,
-                            org.lwjgl.opengl.GL45C.GL_RGBA,org.lwjgl.opengl.GL45C.GL_UNSIGNED_BYTE,page);
-                    page.rewind();while(page.hasRemaining())stream.write(page);
-                }
-            }finally{org.lwjgl.system.MemoryUtil.memFree(page);}
-        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
-        finally{org.lwjgl.system.MemoryUtil.memFree(bytes);}
-    }
-    private static void writeField(String file,java.nio.ByteBuffer data)throws java.io.IOException{
-        try(var output=java.nio.channels.FileChannel.open(active.resolve(file),java.nio.file.StandardOpenOption.CREATE,
-                java.nio.file.StandardOpenOption.WRITE,java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)){
-            while(data.hasRemaining())output.write(data);
-        }
-    }
     static void directReplay(java.nio.ByteBuffer frame,GpuTexture refinement) {
-        if(active==null || !(FIELD || PBR_DIAGNOSTICS && Boolean.getBoolean("mcvulkanrt.captureDirectReplay")))return;
+        if(active==null || !(NATIVE_EVIDENCE || PBR_DIAGNOSTICS && Boolean.getBoolean("mcvulkanrt.captureDirectReplay")))return;
         try(var output=java.nio.channels.FileChannel.open(active.resolve("01-optical-frame.bin"),
                 java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
                 java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)) {
@@ -225,7 +150,7 @@ public final class WorldFrameCapture {
     static void signal(String stage, GpuTexture texture) {
         if (active==null || texture==null)return;
         if(BANK_MOTION && !stage.startsWith("08b-") && !stage.startsWith("08c-"))return;
-        if((SETTLED_CAPTURE||!LIGHTING_SERIES.isBlank()||GRASS||PBR_DIAGNOSTICS||FIELD&&!stage.equals("01a-direct-gain")) && REGION.length!=0){
+        if((SETTLED_CAPTURE||!LIGHTING_SERIES.isBlank()||GRASS||PBR_DIAGNOSTICS||NATIVE_EVIDENCE&&!stage.equals("01a-direct-gain")) && REGION.length!=0){
             if(!stage.startsWith("01")&&!stage.startsWith("02"))return;
             var c=TerrainBridge.cameraFrame();
             boolean top=stage.matches("01[a-g]-.*");

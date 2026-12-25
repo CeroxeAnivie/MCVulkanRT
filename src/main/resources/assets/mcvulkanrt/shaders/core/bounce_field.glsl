@@ -1,9 +1,8 @@
 uniform sampler2D HistorySampler;
 layout(std140) uniform BounceFrame {
-    vec4 EyeInField;
+    vec4 EyeInField; // w: primary terrain already received native bounce
     ivec4 SectionRing;
     ivec4 ReadySections;
-    vec4 PoolFaces[75]; // representative exposed face in field coordinates, area in square blocks
     vec4 Luminaires[32]; // w: RGB24, level in bits 24..27, small aperture in bit 28, sign for a filter exit
     vec4 ToIrradiance; // fine-field to irradiance-field offset in blocks; w is publication state
 };

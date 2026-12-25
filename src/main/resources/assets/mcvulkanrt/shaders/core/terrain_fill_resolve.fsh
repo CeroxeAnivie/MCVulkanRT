@@ -8,6 +8,7 @@ uniform sampler2D DepthSampler;
 #moj_import <mcvulkanrt:receiver_geometry.glsl>
 uniform sampler2D ReceiverMotionSampler;
 uniform sampler2D ReceiverMaterialSampler;
+#moj_import <mcvulkanrt:receiver_fill.glsl>
 in vec2 texCoord;
 out vec4 fragColor;
 const float LOCAL_DIFFUSE_FILL_STRENGTH = 0.5;
@@ -56,45 +57,14 @@ void main() {
     vec3 pos=worldRelative(texCoord,max(z,1.e-8));
     float dist=length(pos);
     if(z<=0. || dist>=92.)discard;
-    ivec2 fillSize=textureSize(InSampler,0);
-    vec2 samplePosition=texCoord*vec2(fillSize)-.5;
-    ivec2 base=ivec2(floor(samplePosition));
-    vec2 fraction=fract(samplePosition);
-    float guide=diffuseGuide(dist),totalWeight=0.;
-    vec3 gain=vec3(0.);
-    for(int y=0;y<2;y++) for(int x=0;x<2;x++) {
-        ivec2 p=clamp(base+ivec2(x,y),ivec2(0),fillSize-1);
-        vec4 tap=texelFetch(InSampler,p,0);
-        if(tap.a<=0.) continue;
-        vec2 axis=mix(vec2(1.)-fraction,fraction,vec2(x,y));
-        float spatial=axis.x*axis.y;
-        float match=1.-smoothstep(.006,.026,abs(tap.a-guide));
-        float sampleWeight=spatial*match;
-        gain+=tap.rgb/max(1.-tap.rgb,vec3(1./255.))*sampleWeight;
-        totalWeight+=sampleWeight;
-    }
-    if(totalWeight>1.e-5) gain/=totalWeight;
-    if(totalWeight<.02){
-        float fallbackWeight=0.;
-        vec3 fallbackGain=vec3(0.);
-        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
-            ivec2 p=clamp(base+ivec2(x,y),ivec2(0),fillSize-1);
-            vec4 tap=texelFetch(InSampler,p,0);
-            if(tap.a<=0.) continue;
-            float guideMatch=1.-smoothstep(.006,.026,abs(tap.a-guide));
-            vec2 delta=samplePosition-(vec2(p)+.5);
-            float sampleWeight=guideMatch/(1.+dot(delta,delta));
-            fallbackGain+=tap.rgb/max(1.-tap.rgb,vec3(1./255.))*sampleWeight;
-            fallbackWeight+=sampleWeight;
-        }
-        if(fallbackWeight>1.e-5) gain=fallbackGain/fallbackWeight;
-    }
+    vec4 packet=texelFetch(ReceiverMotionSampler,pixel,0);
+    vec3 gain=dist<16.&&EyeInField.w==0.?receiverFill(pixel,packet,WorldFromClip):vec3(0.);
     // Only illumination is interpolated. A thin cutout keeps its own atlas texel.
     vec3 albedo=texelFetch(ReceiverMaterialSampler,pixel,0).rgb;
     // Consume only remaining display headroom. An additive UNORM write flattened
     // both sides of high-contrast texels to 255 before the print could see them.
     vec3 incident=vec3(0.);
-    vec2 geometry=texelFetch(ReceiverMotionSampler,pixel,0).rg;
+    vec2 geometry=packet.rg;
     vec3 plane=receiverSheet(geometry);
     if(plane==vec3(0.))plane=fallbackPlane(pixel,z,pos);
     if(ToIrradiance.w!=0. && dot(plane,plane)>1.e-15){

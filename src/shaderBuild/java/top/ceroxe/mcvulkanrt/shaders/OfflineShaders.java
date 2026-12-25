@@ -22,7 +22,7 @@ import static org.lwjgl.util.spvc.Spv.*;
 /** Builds all supported display variants without a game process or GPU. */
 public final class OfflineShaders {
     private static final Pattern VERSION = Pattern.compile("(?m)^#version [^\\r\\n]+\\R");
-    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <(minecraft|mcvulkanrt):([a-z_.]+)>\\R");
+    private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <(minecraft|mcvulkanrt):([a-z0-9_.]+)>(?:\\R|\\z)");
     private static final Pattern INTERFACE = Pattern.compile("(?m)^((?:flat )?)(in|out) [a-z0-9]+ (\\w+);");
     private static final Pattern SAMPLER = Pattern.compile("(?m)^uniform u?sampler2D (\\w+);");
     private static final Pattern BLOCK = Pattern.compile("(?m)^layout\\(std140\\) uniform (\\w+)");
@@ -46,6 +46,10 @@ public final class OfflineShaders {
         try (var minecraft = new ZipFile(args[2])) {
             Path output = Path.of(args[1]);
             var build = new OfflineShaders(Path.of(args[0]), output, minecraft, compiler);
+            if (args[3].equals("visible-surface")) {
+                build.shader("visible_surface_hint", "comp");
+                return;
+            }
             if (args[3].equals("terrain-shadow")) {
                 // Targeted rebuild against the existing, matching world-fog fixture.
                 build.worldFog = Files.readString(output.resolve("fixtures/assets/minecraft/shaders/include/fog.glsl"), UTF_8);
@@ -60,8 +64,6 @@ public final class OfflineShaders {
             }
             try (var files = Files.list(build.sources)) {
                 var unbuilt = files.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
-                        // Legacy replays read this source directly from the fixture classpath.
-                        .filter(name -> !name.equals("shadow_reconstruct.fsh"))
                         .filter(name -> name.matches(".*\\.(vsh|fsh|comp)") && !build.processedSources.contains(name)).toList();
                 if (!unbuilt.isEmpty()) throw new IllegalStateException("Unpackaged shader sources: " + unbuilt);
             }
@@ -125,9 +127,7 @@ public final class OfflineShaders {
             shader("dielectric_composite",stage,Map.of(),Set.of("WATER_PATH_TRACE","TRANSMITTED_FILL"));
         }
         shader("frame_generation_motion", "comp");
-        shader("caster_depth", "vsh");
-        shader("caster_depth", "vsh",Map.of(),Set.of("LAMP_BATCH"));
-        shader("caster_depth", "fsh");
+        shader("visible_surface_hint", "comp");
         for (var batch : List.<Map<String, String>>of(Map.of(),
                 Map.of("BATCH_SECTIONS", Integer.toString(DisplayShaderLayout.LIQUID_BATCH_SECTIONS)))) {
             shader("liquid_boundary", "vsh", batch, Set.of());
@@ -160,7 +160,7 @@ public final class OfflineShaders {
         for (String gain : List.of("0", "1")) {
             for (int mask = 0; mask < 8; mask++) {
                 var defines = new HashMap<>(Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
-                        "SHADOW_RECONSTRUCTION", "0", "DIRECTIONAL_SPECULAR", bit(mask, 1),
+                        "DIRECTIONAL_SPECULAR", bit(mask, 1),
                         "SUN_PENUMBRA", bit(mask, 2),"OPTICAL_DIFFUSE","0"));
                 shader("terrain_shadow", "fsh", defines, Set.of());
                 if ((mask & 1) == 0) {
@@ -205,25 +205,29 @@ public final class OfflineShaders {
             source = Files.readString(sources.resolve(file), UTF_8);
             processedSources.add(file);
         }
-        var imports = IMPORT.matcher(source);
-        var expanded = new StringBuilder();
-        while (imports.find()) {
-            String include = imports.group(1).equals("minecraft")
-                    ? minecraftShader("include/" + imports.group(2))
-                    : Files.readString(sources.resolve(imports.group(2)), UTF_8);
-            include = VERSION.matcher(include).replaceFirst("");
-            if(imports.group(2).equals("dry_surface.glsl"))include=requireReplace(include,"#moj_import <mcvulkanrt:lab_material.glsl>",Files.readString(sources.resolve("lab_material.glsl"),UTF_8));
-            if(imports.group(2).equals("cutout_layers.glsl"))include=requireReplace(include,"#moj_import <mcvulkanrt:cutout_spill.glsl>",Files.readString(sources.resolve("cutout_spill.glsl"),UTF_8));
-            imports.appendReplacement(expanded, Matcher.quoteReplacement(include + '\n'));
-        }
-        source = imports.appendTail(expanded).toString();
+        source = expandImports(source,0);
         if (interlockFragment(name, stage, flags))
             source=VERSION.matcher(source).replaceFirst("$0#extension GL_ARB_fragment_shader_interlock : require\n"
                     + "layout(pixel_interlock_unordered) in;\n");
         compile("gl", name, stage, openGlSource(name, stage, source), defines, flags);
-        if (!stage.equals("comp") && !name.equals("caster_depth") && !flags.contains("CUTOUT_LAYERS")) {
+        if (!stage.equals("comp") && !flags.contains("CUTOUT_LAYERS")) {
             compile("vk", name, stage, VERSION.matcher(source).replaceFirst("#version 450\n"), defines, flags);
         }
+    }
+
+    private String expandImports(String source,int depth) throws IOException {
+        if(depth>16)throw new IOException("Recursive shader import or nesting deeper than 16 includes");
+        var imports=IMPORT.matcher(source);
+        var expanded=new StringBuilder();
+        while(imports.find()){
+            String include=imports.group(1).equals("minecraft")
+                    ? minecraftShader("include/"+imports.group(2))
+                    : Files.readString(sources.resolve(imports.group(2)),UTF_8);
+            include=VERSION.matcher(include).replaceFirst("");
+            if(include.contains("#moj_import"))include=expandImports(include,depth+1);
+            imports.appendReplacement(expanded,Matcher.quoteReplacement(include+'\n'));
+        }
+        return imports.appendTail(expanded).toString();
     }
 
     private static String modelReceiverShader(String stage,String source){
@@ -325,7 +329,7 @@ public final class OfflineShaders {
         if (stage.equals("vsh")) {
             source = requireReplace(source, "void main() {", "#moj_import <mcvulkanrt:receiver_geometry.glsl>\n#moj_import <mcvulkanrt:plant_wind.glsl>\nvoid main() {");
             source = requireReplace(source, "void main() {", "#ifndef COLOR_ONLY\nout vec3 receiverShift;\nout vec3 receiverRest;\n#endif\nvoid main() {\n#ifndef COLOR_ONLY\n    receiverRest = Position;\n    receiverShift = vec3(0., clamp(vec2(UV2) / 16., 0., 15.));\n#endif");
-            source = requireReplace(source, "    gl_Position =", "#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)\n    vec2 shift = stalkOffset(pos,UV0); pos.xz += shift;\n#ifndef COLOR_ONLY\n    receiverShift.x = shift.x / WIND_AXIS.x;\n#endif\n#endif\n    gl_Position =");
+            source = requireReplace(source, "    gl_Position =", "#if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)\n    vec2 shift = stalkOffset(pos,UV0); pos.xz += shift;\n#ifndef COLOR_ONLY\n    receiverRest.xz += shift;\n    receiverShift.x = shift.x / WIND_AXIS.x;\n#endif\n#endif\n    gl_Position =");
             source = requireReplace(source, "out vec4 vertexColor;", "out vec4 vertexColor;\nout vec3 receiverTint;");
             source = requireReplace(source, "out vec3 receiverTint;", "out vec3 receiverTint;\n#ifdef DRY_RELIEF\nout vec3 dryPosition;\nout float drySkyLight;\n#endif");
             source=requireReplace(source, "vertexColor = Color *", "#ifdef DRY_RELIEF\n    dryPosition = pos; drySkyLight = clamp(float(UV2.y) / 240., 0., 1.);\n#endif\n    receiverTint = Color.rgb;\n    vertexColor = Color *");
@@ -389,6 +393,7 @@ public final class OfflineShaders {
                     // depth samples at a crossing can belong to the other sheet or the wall.
                     vec3 restNormal=cross(dFdx(receiverRest),dFdy(receiverRest));
                     int orientation=receiverOrientation(restNormal);
+                    if(receiverShift.x!=0.)orientation=7;
                 #endif
                 #ifdef CUTOUT_LAYERS
                     float solidDepth=texelFetch(DepthSampler,ivec2(gl_FragCoord.xy),0).r;
@@ -475,13 +480,15 @@ public final class OfflineShaders {
                     #endif
                     receiverMaterial = vec4(sqrt(base * receiverTint), response);
                     float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
-                    receiverMotion=vec4(receiverShift.x,float(orientation*256)+round(support*255.),
+                    // The current native triangles already include this wind snapshot.
+                    // Only a residual between the two domains belongs in the packet.
+                    receiverMotion=vec4(0.,float(orientation*256)+round(support*255.),
                             receiverCode(receiverSprite(texCoord0)),encodeReceiverLight(receiverShift.yz));
                     #ifdef DRY_RELIEF
                     // Sign is independent of the atlas allocation.
                     if(labMappedNormal)receiverMotion.b=uintBitsToFloat(floatBitsToUint(receiverMotion.b)|0x80000000u);
                     #endif
-                    if(orientation==6 && receiverShift.x==0.)receiverMotion.x=encodeSheet(restNormal);
+                    if(orientation>=6 && dot(restNormal,restNormal)>0.)receiverMotion.x=encodeSheet(restNormal);
                     #ifdef ALPHA_CUTOUT
                     if(pairedGap && receiverShift.x==0. && (orientation==4 || orientation==5))
                         receiverMotion.x=POINT_MASK_GAP;
@@ -629,9 +636,7 @@ public final class OfflineShaders {
                 byte[] bytes = new byte[binary.remaining()];
                 binary.get(bytes);
                 if (interlockFragment(name, stage, flags)) verifyInterlock(resource, bytes);
-                // Replay-only projections must not ship as a second lighting pipeline.
-                boolean replay = name.equals("caster_depth");
-                Path path = (replay ? output.resolve("fixtures") : output).resolve(resource);
+                Path path = output.resolve(resource);
                 Files.createDirectories(path.getParent());
                 Files.write(path, bytes);
             } finally {

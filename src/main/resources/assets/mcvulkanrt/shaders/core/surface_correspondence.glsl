@@ -13,7 +13,11 @@ bool finite4(vec4 v){return !any(isnan(v))&&!any(isinf(v));}
 bool validPoint(vec3 p){
     return p.z>0. && p.z<=1. && all(lessThan(abs(p.xy),vec2(1.)));
 }
-#if OPTICAL_DIFFUSE
+#if OPTICAL_DIFFUSE || defined(RASTER_FILL)
+#ifdef RASTER_FILL
+// Both samples are from the same deformed raster, not a separate RT grid.
+vec3 translateReceiver(vec3 p,vec2 displacement){return p;}
+#else
 vec3 translateReceiver(vec3 p,vec2 displacement){
     if(all(equal(displacement,vec2(0.))))return p;
     vec4 clip=vec4(p,1.);
@@ -27,6 +31,7 @@ vec4 loadReceiverPlane(ivec2 p){
     return texelFetch(ReceiverPlaneSampler,p,0);
 #endif
 }
+#endif
 float planeSupport(vec4 plane,vec3 point,vec2 pixel){
     // Reverse depth is affine on a plane. Include the slope over the raster
     // subpixel quantization interval as well as the hit-distance error.
@@ -38,7 +43,7 @@ float witness(SurfaceDescriptor s,vec4 plane,vec2 pixel,vec3 visible,vec4 packet
     if(!(coverage>0.)||!finite4(packet)||packet.b!=s.packet.b||packet.y*s.packet.y<=0.
             ||(packet.a<0.)!=(s.packet.a<0.)||receiverAxis(packet.rg)!=receiverAxis(s.packet.rg)
             ||packet.r==POINT_MASK_GAP)return 0.;
-    // Oblique static sheets carry their geometric normal in the first half.
+    // Oblique and synchronously deformed sheets carry a geometric normal.
     if(encodedSheet(s.packet.rg)!=encodedSheet(packet.rg)
             ||(encodedSheet(s.packet.rg)&&packet.r!=s.packet.r))return 0.;
     vec3 rest=translateReceiver(visible,-receiverOffset(packet.rg));
@@ -72,12 +77,24 @@ float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pi
     // A filtered edge can end at a fully covered texel. It lives in the
     // raster, outside the partial-layer list, until owners are published.
     float support=solid>0.?witness(s,plane,pixel,vec3(ndc,solid),texelFetch(ReceiverMotionSampler,p,0),1.,endpoint):0.;
-    for(int i=0;i<8 && cursor!=0u;i++){
+    uint count=head>>24;
+    if(count>MAX_LAYERS)return 0.;
+    // The immutable chain is front-to-back. Once below the plane's entire
+    // acceptance interval no deeper layer can qualify, even for a long chain.
+    float expected=dot(plane.xyz,vec3(ndc,1.));
+    float pad=max(1.e-8,dot(abs(plane.xy),pixel)/128.);
+    float lower=(expected-pad)/(1.+2.e-4);
+    uint previous=0xffffffffu;
+    for(uint i=0u;i<count && cursor!=0u;i++){
         if(cursor>uint(fragments.length()))return 0.;
         CutoutNode node=fragments[cursor-1u];
         cursor=node.next&INDEX_MASK;
         float z=uintBitsToFloat(node.depth);
-        if(!(z>solid))continue;
+        if(!(z>solid)||z<lower)return support;
+        // Match the compositor's deterministic coplanar winner. A discarded
+        // duplicate is neither another witness nor a competing surface.
+        if(node.depth==previous)continue;
+        previous=node.depth;
         vec4 packet=vec4(unpackHalf2x16(node.geometry),unpackHalf2x16(node.light));
         float w=witness(s,plane,pixel,vec3(ndc,z),packet,unpackUnorm4x8(node.colour).a,endpoint);
         if(w>0. && support>0.)return 0.;
@@ -91,15 +108,15 @@ float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pi
 }
 // Supercover walk: include both side pixels when the segment crosses a
 // corner. The total number of crossings is bounded even at grazing angles.
-float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,float support){
+float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,vec2 origin,float support){
     if(receiverTag(s.packet)==0u || s.packet.r==POINT_MASK_GAP)return 0.;
     vec3 end=translateReceiver(vec3(tapNdc,plane.w),receiverOffset(s.packet.rg));
     if(!validPoint(end))return 0.;
     vec2 pixel=2./vec2(screen);
     vec2 destination=(end.xy*.5+.5)*vec2(screen);
-    ivec2 p=ivec2(gl_FragCoord.xy),target=ivec2(floor(destination));
+    ivec2 p=ivec2(origin),target=ivec2(floor(destination));
     if(!inside(target,screen))return 0.;
-    vec2 delta=destination-gl_FragCoord.xy;
+    vec2 delta=destination-origin;
     ivec2 direction=ivec2(sign(delta));
     ivec2 remaining=abs(target-p);
     if(remaining.x+remaining.y>16)return 0.;
@@ -119,6 +136,7 @@ float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,
     }
     return support;
 }
+#if OPTICAL_DIFFUSE
 float sameSurface(SurfaceDescriptor s,ivec2 tap,ivec2 grid,ivec2 screen,bool exact){
     if(!inside(tap,grid)||!validPoint(s.rest)||!finite4(s.packet)||s.packet.y==0.)return 0.;
     vec4 plane=loadReceiverPlane(tap);
@@ -131,9 +149,13 @@ float sameSurface(SurfaceDescriptor s,ivec2 tap,ivec2 grid,ivec2 screen,bool exa
     vec3 normal=receiverSheet(s.packet.rg);
     vec3 n=(vec4(plane.xy,-1.,plane.z)*ClipFromWorldVector).xyz;
     float magnitude=length(n);
-    if(!(magnitude>0. && abs(dot(n,normal))>=.999*magnitude))return 0.;
+    if(!(magnitude>0.))return 0.;
+    // Fade over the normal quantization band rather than popping at its edge.
+    support*=smoothstep(.999,.99975,abs(dot(n,normal))/magnitude);
+    if(!(support>0.))return 0.;
     if(exact)return support;
     vec2 tapNdc=(vec2(tap)+.5)/vec2(grid)*vec2(2.,-2.)+vec2(-1.,1.);
-    return continuousSupport(s,plane,tapNdc,screen,support);
+    return continuousSupport(s,plane,tapNdc,screen,gl_FragCoord.xy,support);
 }
+#endif
 #endif

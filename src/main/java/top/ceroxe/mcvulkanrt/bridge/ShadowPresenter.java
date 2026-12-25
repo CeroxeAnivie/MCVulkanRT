@@ -100,7 +100,7 @@ public final class ShadowPresenter implements AutoCloseable {
             .withVertexShader(Identifier.fromNamespaceAndPath("mcvulkanrt",layers?"core/cutout_tiles":"core/screenquad"))
             .withFragmentShader(Identifier.fromNamespaceAndPath("mcvulkanrt", "core/terrain_shadow"))
             .withShaderDefine("DEBUG_SPECULAR",SPECULAR_DIAGNOSTIC?1:0)
-            .withShaderDefine("SHADOW_RECONSTRUCTION",0).withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
+            .withShaderDefine("FLOAT_GAIN",FLOAT_GAIN?1:0)
             .withShaderDefine("DIRECTIONAL_SPECULAR",specular?1:0).withBindGroupLayout(bindings.build())
             .withShaderDefine("SUN_PENUMBRA",penumbra?1:0)
             .withShaderDefine("OPTICAL_DIFFUSE",opticalDiffuse?1:0)
@@ -441,7 +441,7 @@ public final class ShadowPresenter implements AutoCloseable {
                     if (OpticalDiagnostics.ENABLED)
                         OpticalDiagnostics.receiverTrace(ReceiverTrace.STAGES[plane-1],(GlTexture)traceTexture,currentCamera);
                 }
-                if((TerrainDiffuseReceiver.PBR_TRACE||WorldFrameCapture.FIELD) && WorldFrameCapture.requested()){
+                if((TerrainDiffuseReceiver.PBR_TRACE||WorldFrameCapture.NATIVE_EVIDENCE) && WorldFrameCapture.requested()){
                     for(int i=0;i<ReceiverTrace.EXTRA.length;i++){
                         encoder.clearColorTexture(traceTexture,new Vector4f(-1));
                         drawLighting(encoder,target,traceView,input,useSpecular,receiverInput,
@@ -543,8 +543,8 @@ public final class ShadowPresenter implements AutoCloseable {
 
     // Loaded only for an explicitly requested diagnostic world-stage frame.
     private static final class ReceiverTrace {
-        static final boolean ENABLED=TerrainDiffuseReceiver.PBR_TRACE || WorldFrameCapture.FIELD || Boolean.getBoolean("mcvulkanrt.debugReceiverTrace") || OpticalDiagnostics.ENABLED;
-        static final GpuFormat FORMAT=TerrainDiffuseReceiver.PBR_TRACE||WorldFrameCapture.FIELD?GpuFormat.RGBA32_FLOAT:GpuFormat.RGBA16_FLOAT;
+        static final boolean ENABLED=TerrainDiffuseReceiver.PBR_TRACE || WorldFrameCapture.NATIVE_EVIDENCE || Boolean.getBoolean("mcvulkanrt.debugReceiverTrace") || OpticalDiagnostics.ENABLED;
+        static final GpuFormat FORMAT=TerrainDiffuseReceiver.PBR_TRACE||WorldFrameCapture.NATIVE_EVIDENCE?GpuFormat.RGBA32_FLOAT:GpuFormat.RGBA16_FLOAT;
         static final String[] EXTRA={"grid","screen","gain-r","gain-g","gain-b","bilinear","match","weighted","edge","lighting","specular","indirect",
                 "surface","support","identity","mapping","validity"};
         static final String[] STAGES={"01h-base-gain-weight","01i-final-gain-path","01j-four-taps","01k-support-ring","01l-anchor"};

@@ -19,6 +19,19 @@ class FeatureSceneTest {
     private static FeatureScene immediateSlotRetirement(){
         return new FeatureScene(new ResidentFeatureGeometry.Limits(4096,64L<<20,300),0);
     }
+    @Test void lightsAtSecondaryHitsSurviveBeyondTerrainAndLeaveWithThePose(){
+        var scene=new FeatureScene();
+        var range=new top.ceroxe.mcvulkanrt.lighting.BlockLightIndex.SectionRange(-1,-1,-1,1,1,1);
+        var reflected=new FeatureGeometry.Part(MATERIAL,geometry(),2,
+                new AffineTransform(0,-8,0,-80,1,0,0,100,0,0,-1,0),new Object());
+        update(scene,1,reflected);scene.submitted(scene.primitives());
+        assertTrue(scene.lightRange(range).containsPosition(-103,100,0));
+        assertTrue(scene.lightRange(range).containsPosition(-80,116,0));
+        assertNull(scene.lightRange(null));
+        update(scene,2);
+        assertEquals(range,scene.lightRange(range));
+        scene.close();
+    }
     @Test void temporaryOmissionOnlyChangesTheRayMaskAndClearsAcceptedMotionHistory(){
         var scene=new FeatureScene();var mesh=geometry();Object a=new Object(),b=new Object();
         update(scene,1,part(mesh,a,1),part(mesh,b,2));var first=scene.primitives();scene.submitted(first);
@@ -31,7 +44,7 @@ class FeatureSceneTest {
         scene.submitted(hidden);
         assertFalse(update(scene,3,part(mesh,a,3),part(mesh,b,2)).hasChanges());
         var restored=scene.primitives().primitives().getFirst();
-        assertEquals(2,restored.visibilityMask());assertTrue(restored.castsShadow());
+        assertEquals(14,restored.visibilityMask());assertTrue(restored.castsShadow());
         assertEquals(restored.transform(),restored.previousTransform());
         assertSame(first.primitives().getLast(),scene.primitives().primitives().getLast());
         scene.close();
@@ -42,7 +55,7 @@ class FeatureSceneTest {
         update(scene,1,part(mesh,a,1),part(mesh,b,2),part(mesh,c,3));scene.submitted(scene.primitives());
         assertFalse(update(scene,2,part(mesh,c,3)).hasChanges());
         var parked=scene.primitives();assertEquals(2,parked.size());
-        assertEquals(List.of(2,0),parked.primitives().stream().map(PrimitiveInstance::visibilityMask).toList());
+        assertEquals(List.of(14,0),parked.primitives().stream().map(PrimitiveInstance::visibilityMask).toList());
         assertEquals(2f,parked.primitives().getLast().transform().element(3));
         for(int frame=3;frame<=13;frame++)update(scene,frame,part(mesh,c,3));
         assertEquals(1,scene.primitives().size());assertEquals(3f,scene.primitives().primitives().getFirst().transform().element(3));
@@ -151,6 +164,39 @@ class FeatureSceneTest {
         assertFalse(update(scene,4).hasChanges());
         assertEquals(1,scene.residentMeshCount());scene.close();
     }
+    @Test void deformedVerticesUseCurrentPoseButTintChangesPreserveRigidHistory(){
+        var scene=new FeatureScene();Object key=new Object();var original=geometry();
+        update(scene,1,part(original,key,2));scene.submitted(scene.primitives());
+        var tinted=new FeatureVertices(original.positions(),original.uv(),original.light(),original.normals(),
+                new int[]{0x7fffffff,-1,-1},original.indices());
+        var tint=update(scene,2,part(tinted,key,4));
+        assertEquals(0x7fffffff,tint.upserts().meshes().getFirst().vertexColorsRgba8().get(0));
+        var rigid=scene.primitives().primitives().getFirst();
+        assertEquals(2f,rigid.previousTransform().element(3));
+        scene.submitted(scene.primitives());
+        var changed=update(scene,3,part(deformed(),key,6));
+        assertEquals(.125f,changed.upserts().meshes().getFirst().positions().get(0));
+        assertEquals(6f,scene.primitives().primitives().getFirst().previousTransform().element(3));
+        assertEquals(14,scene.primitives().primitives().getFirst().visibilityMask(),"Shadow, bounce and secondary; do not steal the primary receiver role");
+        scene.close();
+    }
+    @Test void deferredAlphaIsNotReplacedByStaleReadAndPublicationInvalidatesWhenReady(){
+        Object texture=new Object(),gpu=new Object();
+        var old=new FeatureScene.Image(texture,gpu,1);
+        var waiting=FeatureScene.ImageSample.capture(old,2);
+        assertFalse(waiting.ready());
+        old.ready=true;
+        assertTrue(waiting.current(old,texture,gpu,2),"A stale read finishing does not make it current");
+        assertFalse(FeatureScene.ImageSample.capture(old,2).ready());
+        var next=new FeatureScene.Image(texture,gpu,2);
+        var omitted=FeatureScene.ImageSample.capture(next,2);
+        assertFalse(waiting.current(next,texture,gpu,2));
+        assertTrue(omitted.current(next,texture,gpu,2));
+        assertFalse(omitted.current(next,texture,gpu,3));
+        next.ready=true;
+        assertFalse(omitted.current(next,texture,gpu,2),"Same image identity cannot hide the fence transition");
+        assertTrue(FeatureScene.ImageSample.capture(next,2).ready());
+    }
     @Test void changedSharedGeometrySplitsWithoutOverwritingItsOtherUser(){
         var scene=new FeatureScene();Object a=new Object(),b=new Object();var shared=geometry();
         var first=update(scene,1,part(shared,a,0),part(shared,b,3));long original=first.upserts().meshes().getFirst().id();
@@ -224,7 +270,7 @@ class FeatureSceneTest {
         var batch=scene.primitives();assertNotSame(first,batch);
         var primitive=batch.primitives().getFirst();
         assertEquals(moved,primitive.transform().element(3));assertEquals(1f,primitive.previousTransform().element(3));
-        assertEquals(2,primitive.visibilityMask());assertTrue(primitive.castsShadow());
+        assertEquals(14,primitive.visibilityMask());assertTrue(primitive.castsShadow());
         scene.submitted(batch);assertFalse(update(scene,3,part(vertices,key,moved)).hasChanges());
         var settled=scene.primitives();assertEquals(moved,settled.primitives().getFirst().previousTransform().element(3));
         assertFalse(update(scene,4,part(vertices,key,moved)).hasChanges());assertSame(settled,scene.primitives());scene.close();

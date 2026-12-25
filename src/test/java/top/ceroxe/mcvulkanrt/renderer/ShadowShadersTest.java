@@ -91,7 +91,17 @@ class ShadowShadersTest {
             assertTrue(atlas.publish(filteredScene));
             assertTrue(new RetainedTerrainScene().synchronize(terrain,atlas,filteredScene));
             var tinted=filteredScene.build();
-            var optical=tinted.upserts().materials().getFirst();
+            var optical=tinted.upserts().materials().stream().filter(m->m.id()==tile.transmissiveMaterialId()).findFirst().orElseThrow();
+            var transmission=tinted.upserts().textures().stream().filter(t->t.id()==optical.baseColorTextureId()).findFirst().orElseThrow();
+            assertEquals(TextureAsset.ColorSpace.SRGB,transmission.colorSpace());
+            // The shader receives the published, quantized sRGB texture, not
+            // the unquantized optical density and not the vanilla texel alpha.
+            var texel=transmission.rgba8();
+            assertEquals(255,Byte.toUnsignedInt(texel.get(3)));
+            double[] expected={srgbTransmission(texel.get(0)),srgbTransmission(texel.get(1)),srgbTransmission(texel.get(2))};
+            assertEquals(faceSrgbCode(.93),Byte.toUnsignedInt(texel.get(0)),"Published single-face red calibration");
+            assertEquals(faceSrgbCode(.07),Byte.toUnsignedInt(texel.get(1)),"Published single-face green calibration");
+            assertEquals(expected[1],expected[2]);
             var indexMatched=optical.toBuilder().indexOfRefraction(1f).build();
             var highIndex=optical.toBuilder().indexOfRefraction(2.4f).build();
             var opaque=MaterialAsset.builder(tile.transmissiveMaterialId()).doubleSided(true).build();
@@ -114,13 +124,17 @@ class ShadowShadersTest {
                 long revision = renderer.apply(scenes.get(phase)).acceptedSceneRevision();
                 var request = NativeTestFrame.builder(phase + 1, 32, 32, camera)
                         .minimumSceneRevision(revision).lightingInputs(lighting).build();
-                var frame = FrameDelivery.render(renderer, request, Duration.ofSeconds(30));
+                // Read the real native plane before logarithmic UNORM8 gain
+                // encoding: one compact code step can exceed this regression's tolerance.
+                var frame = renderer.render(request, Duration.ofSeconds(30), NativeLightingPlan.Encoding.HDR_FLOAT16);
                 assertEquals(revision, frame.renderedSceneRevision());
-                for (int channel = 0; channel < 3; channel++) gains[phase][channel] = gain(frame, channel);
+                for (int channel = 0; channel < 3; channel++) gains[phase][channel] = frame.pixels().getFloat(((16*32+16)*4+channel)*Float.BYTES);
             }
 
             double[] clear = gains[0], filtered = gains[1], blocked = gains[4];
-            assertEquals(Math.sqrt(.93),(gains[2][0]-1)/(clear[0]-1),.015,"Index matching removes reflection but not dye absorption");
+            for(int channel=0;channel<3;channel++)
+                assertEquals(expected[channel],(gains[2][channel]-1)/(clear[channel]-1),.015,
+                        "Index matching removes reflection but not dye absorption, channel "+channel);
             double retainedHighIndex=(gains[3][0]-1)/(gains[2][0]-1);
             assertTrue(retainedHighIndex>.70&&retainedHighIndex<.85,"Fresnel reflection applies across the glass face: "+retainedHighIndex);
             String[] channels = {"red", "green", "blue"};
@@ -130,10 +144,18 @@ class ShadowShadersTest {
                 assertEquals(1, blocked[channel], .01, "Opaque blocker must fully shadow " + color);
                 double retained = (filtered[channel] - 1) / (clear[channel] - 1);
                 if (channel == 0) assertTrue(retained > .85, "Red texture must retain red illumination: " + retained);
-                else assertEquals(Math.sqrt(.07)*((filtered[0]-1)/(clear[0]-1))/Math.sqrt(.93),retained,.02,
+                else assertEquals(expected[channel]*((filtered[0]-1)/(clear[0]-1))/expected[0],retained,.02,
                         "The glass must filter " + color + " across the whole face");
             }
         }
+    }
+    private static int faceSrgbCode(double unitColorTransmission) {
+        // Density is 2/3 of the original unit value, split between two faces.
+        return (int)Math.round(255*(1.055*Math.pow(Math.cbrt(unitColorTransmission),1/2.4)-.055));
+    }
+    private static double srgbTransmission(byte encoded) {
+        double s=Byte.toUnsignedInt(encoded)/255.;
+        return s<=.04045?s/12.92:Math.pow((s+.055)/1.055,2.4);
     }
     @Test void publishedProgramTracesLocalOcclusionAndReceivesUpdatedData() throws Exception {
         try (var renderer = NativeTestRenderer.open(TerrainRenderer.configuration())) {

@@ -12,6 +12,8 @@ import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
 import top.ceroxe.rt.renderer.api.*;
 import top.ceroxe.rt.renderer.rtxpt.RtxptRenderers;
+import top.ceroxe.rt.renderer.rtxpt.RtxptVisibleSurfaceAccess;
+import top.ceroxe.rt.renderer.rtxpt.VisibleSurfaceShadowTarget;
 import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnosticAccess;
 import top.ceroxe.rt.renderer.rtxpt.RtxptDiagnostics;
 
@@ -70,6 +72,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private RtxptDiagnosticAccess opticalDiagnosticAccess;
     private RtxptDiagnostics.NativeMonitor opticalNativeMonitor;
     private NativeLightingControl lighting;
+    private RtxptVisibleSurfaceAccess sharedSurface;
     private SparseLightingControl sparse;
     private NativeLightingPlan plan;
     private long publishedGeneration;
@@ -230,6 +233,7 @@ final class NativeLightingDriver implements AutoCloseable {
             renderer=RtxptRenderers.openNativeLighting(TerrainRenderer.configuration(),requested,runtimeCacheRoot);
             startupStage(StartupStage.CONFIGURE);
             lighting=renderer.extension(NativeLightingControl.class).orElseThrow();
+            sharedSurface=renderer.extension(RtxptVisibleSurfaceAccess.class).orElse(null);
             sparse=renderer.extension(SparseLightingControl.class).orElseThrow();
             lighting.lightingReconstruction(NativeLightingReconstruction.NONE);
             plan=requested;
@@ -327,9 +331,29 @@ final class NativeLightingDriver implements AutoCloseable {
                     +": requested "+plan.signals()+", received mask="+received+", encoding="+frame.encoding()
                     +", diffuse="+frame.diffuseOutput());
     }
+    CompletableFuture<Optional<VisibleSurfaceShadowTarget>> reserveVisibleSurface(long sequence,long generation,
+            int viewportWidth,int viewportHeight,int gridWidth,int gridHeight){
+        // Run on the existing owner while MC rasterizes. The render thread only
+        // polls the future after the real opaque pass; a late allocation is unused.
+        return CompletableFuture.supplyAsync(()->asyncClosing||lighting==null||sharedSurface==null?Optional.empty():
+                sharedSurface.acquireVisibleSurfaceShadowTarget(sequence,generation,viewportWidth,viewportHeight,gridWidth,gridHeight),owner);
+    }
+    void abandonVisibleSurface(CompletableFuture<Optional<VisibleSurfaceShadowTarget>> reservation,boolean signaled){
+        reservation.handleAsync((value,failure)->{
+            if(value!=null&&sharedSurface!=null&&!closed)try{value.ifPresent(t->sharedSurface.abandonVisibleSurfaceShadowTarget(t,signaled));}
+            catch(RuntimeException|LinkageError rejected){top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Cannot return optional visible-surface target",rejected);}
+            return null;
+        },owner);
+    }
+    void quarantineVisibleSurface(VisibleSurfaceShadowTarget target){
+        owner.execute(()->{
+            if(sharedSurface!=null&&!closed)try{sharedSurface.quarantineVisibleSurfaceShadowTarget(target);}
+            catch(RuntimeException|LinkageError rejected){top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Cannot quarantine optional visible-surface target",rejected);}
+        });
+    }
     Future<Packet> prepare(RenderFrameRequest request,NativeLightingPlan requested,
             NativeLightingPublication attributes,List<SparseLightSource> blocks,List<SparseLightSource> dynamic,
-            BlockLightIndex.SectionRange receiverRange,Duration timeout,LightingFrameTiming timing) {
+            BlockLightIndex.SectionRange receiverRange,Duration timeout,LightingFrameTiming timing,VisibleSurfaceShadowTarget visibleSurface) {
         live();
         if(current!=null||retiring!=null||discarding!=null||discardedPacket!=null)
             throw new IllegalStateException("Previous lighting frame still owned by producer");
@@ -341,6 +365,7 @@ final class NativeLightingDriver implements AutoCloseable {
         if(timing!=null)timing.enqueued=System.nanoTime();
         current=owner.submit(()->{
             boolean applying=true;
+            boolean attached=false;
             try {
             if(timing!=null)timing.workerStart=System.nanoTime();
             if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
@@ -384,6 +409,11 @@ final class NativeLightingDriver implements AutoCloseable {
             long admissionStarted=ComponentTiming.start();
             if(timing!=null)timing.submitStart=admissionStarted;
             if(!startupComplete)startupStage(StartupStage.SUBMIT);
+            if(visibleSurface!=null)try{
+                sharedSurface.publishVisibleSurfaceShadowTarget(visibleSurface);attached=true;
+            }catch(RuntimeException|LinkageError rejected){
+                top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Optional visible-surface input rejected; using ordinary lighting",rejected);
+            }
             int admissionAttempts=0;
             while(true){
                 admissionAttempts++;
@@ -490,6 +520,13 @@ final class NativeLightingDriver implements AutoCloseable {
                         "sequence",request.sequence(),"sceneRevision",revision,"plan",requested,
                         "request",request,"exception",failure.getClass().getName()+":"+failure.getMessage());
                 throw failure;
+            }finally{
+                if(visibleSurface!=null&&lighting!=null)try{
+                    if(attached)lighting.clearVisibleSurfaceShadow();
+                    else sharedSurface.abandonVisibleSurfaceShadowTarget(visibleSurface,true);
+                }catch(RuntimeException|LinkageError rejected){
+                    top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.debug("Cannot retire optional visible-surface input",rejected);
+                }
             }
         });
         offered=offer;

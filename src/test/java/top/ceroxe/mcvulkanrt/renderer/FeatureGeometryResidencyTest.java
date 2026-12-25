@@ -34,31 +34,19 @@ class FeatureGeometryResidencyTest {
         assertFalse(update(scene,3,part(vertices,owner,5)).hasChanges());
         var primitive=scene.primitives().primitives().getFirst();
         assertEquals(id,primitive.meshAssetId());assertEquals(5f,primitive.previousTransform().element(3));
-        assertEquals(5f,primitive.transform().element(3));assertEquals(2,primitive.visibilityMask());scene.close();
+        assertEquals(5f,primitive.transform().element(3));assertEquals(14,primitive.visibilityMask());scene.close();
     }
 
-    @Test void sealedRoomParksAndRestoresActualInstanceWithoutReuploadingGeometry() throws Exception {
+    @Test void beingOutsideThePrimaryViewDoesNotParkAnAdmittedFeature() {
         var scene = new FeatureScene(new ResidentFeatureGeometry.Limits(4,4096,20), 8);
-        var pose = new AffineTransform(1,0,0,7,0,1,0,7,0,0,1,7);
-        var caster = new FeatureGeometry.Part(MATERIAL,geometry(0),2,pose,new Object());
-        var camera = top.ceroxe.mcvulkanrt.bridge.CameraFrame.create(1,256,256,
-                new org.joml.Matrix4f().setPerspective(1,1,1000,.05f,true),new org.joml.Matrix4f(),8,8,32);
-        var frame = new FeatureGeometry.Frame(0,0,0,List.of(caster),true);
-        long[] firstMesh = {-1};
+        var caster=part(geometry(0),new Object(),512);
         try {
-            top.ceroxe.mcvulkanrt.bridge.SealedSectionCellsTest.roomPublications((terrain,hidden) -> {
-                assertTrue(scene.poll(frame,camera,null,terrain));
-                var tx = SceneTransaction.builder(terrain.sequence());
-                scene.synchronize(tx);
-                var primitives = scene.primitives();
-                var row = primitives.primitives().getFirst();
-                assertEquals(hidden ? 0 : 2,row.visibilityMask());
-                assertEquals(!hidden,row.castsShadow());
-                if (firstMesh[0] == -1) firstMesh[0] = row.meshAssetId();
-                else assertTrue(tx.build().upserts().meshes().isEmpty());
-                assertEquals(firstMesh[0],row.meshAssetId());
-                scene.submitted(primitives);
-            });
+            var camera=top.ceroxe.mcvulkanrt.bridge.CameraFrame.create(1,256,256,
+                    new org.joml.Matrix4f().setPerspective(1,1,1000,.05f,true),new org.joml.Matrix4f(),8,8,32);
+            var terrain=new top.ceroxe.mcvulkanrt.bridge.TerrainFrame(1,true,List.of());
+            assertTrue(scene.poll(new FeatureGeometry.Frame(0,0,0,List.of(caster),true),camera,null,terrain));
+            scene.synchronize(SceneTransaction.builder(1));
+            assertEquals(14,scene.primitives().primitives().getFirst().visibilityMask());
         } finally { scene.close(); }
     }
     @Test void captureOwnerAndArrayRecreationStillFindExactImmutableResidentContent(){

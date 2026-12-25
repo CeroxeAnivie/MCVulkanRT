@@ -109,6 +109,8 @@
     "TerrainResortTaskMixin",
     "TerrainNormalMeshMixin",
     "DynamicTextureMixin",
+    "GlTextureContentMixin",
+    "GlTextureWritesMixin",
     "TerrainCompileResultsMixin",
     "FluidBoundaryMixin",
     "LiquidFogMixin",

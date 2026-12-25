@@ -140,7 +140,7 @@ class TerrainCancellationTest {
         var view=CameraFrame.create(1,64,64,new org.joml.Matrix4f().setPerspective(1f,1f,300,.05f,true),new org.joml.Matrix4f(),0,0,0);
         var future=new CompletableFuture<NativeLightingDriver.Packet>();
         var constructor=pendingType().getDeclaredConstructors()[0];constructor.setAccessible(true);
-        var pending=constructor.newInstance(frame,view,future,0,baseline(),null);
+        var pending=constructor.newInstance(frame,view,future,0,baseline(),null,top.ceroxe.mcvulkanrt.bridge.TerrainWind.Frame.STILL);
         field(TerrainRenderer.class,"driver").set(terrain,driver);
         field(TerrainRenderer.class,"pending").set(terrain,pending);
         var ready=TerrainRenderer.class.getDeclaredMethod("readyForFrame",TerrainFrame.class,CameraFrame.class,long.class);
@@ -157,7 +157,7 @@ class TerrainCancellationTest {
         var future=CompletableFuture.completedFuture((NativeLightingDriver.Packet)null);
         var pendingType=pendingType();
         var constructor=pendingType.getDeclaredConstructors()[0];constructor.setAccessible(true);
-        var pending=constructor.newInstance(null,null,future,0,baseline(),null);
+        var pending=constructor.newInstance(null,null,future,0,baseline(),null,top.ceroxe.mcvulkanrt.bridge.TerrainWind.Frame.STILL);
         field(TerrainRenderer.class,"driver").set(terrain,driver);
         field(TerrainRenderer.class,"pending").set(terrain,pending);
         try {

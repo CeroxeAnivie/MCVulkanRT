@@ -56,36 +56,23 @@ vec3 surfaceSlope(ivec2 pixel,ivec2 offset,ivec2 size,vec3 p) {
     return dot(left,left) < dot(right,right) ? left : right;
 }
 
-#moj_import <mcvulkanrt:practical_light.glsl>
-
-vec3 poolLight(vec3 start,vec3 normal){
-    vec3 light=vec3(0.);
-    for(int i=0;i<int(EyeInField.w);i++){
-        vec4 pool=PoolFaces[i];vec3 offset=pool.xyz-start;
-        if(offset.y>=0.)continue;
-        float d2=dot(offset,offset);
-        if(d2>=1764. || d2<1.)continue;
-        float inv=inversesqrt(d2);vec3 ray=offset*inv;
-        float form=pool.w*(-ray.y)*max(dot(normal,ray),0.)/(3.14159*d2+pool.w);
-        form*=1.-smoothstep(784.,1764.,d2);
-        if(form>.001)light+=lightVisibility(start,ray,d2*inv,ivec3(-2))*form;
-    }
-    return light*vec3(9.4,3.3,1.06);
-}
-
 void main() {
     fragColor = vec4(0.);
     // At 1/8 resolution a fragment centre lands on a full-resolution texel *boundary*.
     // Use one integer address for both the sampled depth and its unprojection.
-    ivec2 size=textureSize(DepthSampler,0),pixel=clamp(ivec2(texCoord*vec2(size)),ivec2(0),size-1);
+    ivec2 size=textureSize(DepthSampler,0);
+    int stride=max(1,ReadySections.w);
+    ivec2 grid=(size+stride-1)/stride;
+    ivec2 pixel=((2*ivec2(gl_FragCoord.xy)+1)*size)/(2*grid);
     vec2 receiverUv=(vec2(pixel)+.5)/vec2(size);
     float z=texelFetch(DepthSampler,pixel,0).r;
     if(z <= 0.) return;
     vec3 p = worldRelative(receiverUv,z);
     float dist = length(p);
-    fragColor.a = diffuseGuide(dist);
-    // Keep the distance guide even where there is no nearby secondary light.
-    if(dist >= 92.) return;
+    // Alpha only denotes a valid sample; continuity comes from the actual
+    // depth and geometry attachments, never a quantized distance proxy.
+    fragColor.a = 1.;
+    if(dist >= 16.) return;
     vec3 dx=surfaceSlope(pixel,ivec2(1,0),size,p),dy=surfaceSlope(pixel,ivec2(0,1),size,p);
     vec3 normal = cross(dx,dy);
     float area = length(normal);
@@ -110,15 +97,9 @@ void main() {
                   +bouncedLight(start,.52*normal+.854*b,entrance)+bouncedLight(start,.52*normal-.854*b,entrance);
         }
     }
-    float localFade=1.-smoothstep(18.,48.,dist);
-    vec3 fill=bounce*(.22*useWorld*localFade);
-    // An extended emitter has its own world-space falloff. Do not additionally
-    // extinguish its light merely because the observer is across the courtyard.
-    if(EyeInField.w>0.)fill+=poolLight(start,normal)*(1.-smoothstep(38.,48.,dist));
-    if(localFade>0. && SectionRing.w!=0){
-        vec3 direct=practicalLight(start,normal,4)*22.;
-        fill+=direct/(1.+2.*max(direct.r,max(direct.g,direct.b)))*localFade;
-    }
+    // Local indirect only. DIRECT_GAIN already contains the visibility and
+    // colour of block, area and dynamic sources at the real receiver.
+    vec3 fill=bounce*(.22*useWorld);
     // Light only: an atlas texel sampled here would modulate an entire 8x8 footprint.
     fragColor.rgb=fill/(1.+fill);
 }

@@ -42,7 +42,6 @@ public final class ClientDynamicLights {
     public static int beamSources() { return beams; }
     public static int rejectedSources() { return buffer.rejectedSources(); }
     public static float moonIntensity() { return moonIntensity; }
-    public static top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume.Direction shadowMoon(){return new top.ceroxe.mcvulkanrt.bridge.ShadowCasterVolume.Direction(moonX,moonY,moonZ,moonIntensity>0);}
     public static void moon(float x, float y, float z, float intensity) { moonX=x; moonY=y; moonZ=z; moonIntensity=intensity; }
     public static void reset() { world=null; EntityLightStates.clear(); HeldItemLights.clear(); top.ceroxe.mcvulkanrt.bridge.PlayerShadowPolicy.clear(); buffer=new DynamicLightBuffer(); currentSources=List.of(); entities=items=particles=layers=beams=0; moonIntensity=0; }
     public static List<DynamicLightBuffer.Source> currentSources() { return currentSources; }

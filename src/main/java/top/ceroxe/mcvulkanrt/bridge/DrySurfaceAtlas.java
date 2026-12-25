@@ -27,6 +27,7 @@ final class DrySurfaceAtlas {
     private static boolean requested;
     private static GpuTexture texture;
     private static GpuTextureView view;
+    private static TerrainWind.Weights windWeights;
     private static volatile long generation;
     private DrySurfaceAtlas() {}
 
@@ -160,17 +161,23 @@ final class DrySurfaceAtlas {
         var job=pending;pending=null;Pixels pixels;
         try {pixels=job.join();}catch(CompletionException e){MCVulkanRTClient.LOG.error("Dry surface field failed to build; using flat materials",e.getCause());return null;}
         if(pixels==null)return null;
+        var weights=TerrainWind.Weights.fromAtlas(pixels.w,pixels.h,pixels.rgba);
         var dev=RenderSystem.getDevice();
-        texture=dev.createTexture(()->"MCVulkanRT dry surface field",GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,
+        var uploadedTexture=dev.createTexture(()->"MCVulkanRT dry surface field",GpuTexture.USAGE_COPY_DST|GpuTexture.USAGE_TEXTURE_BINDING,
                 GpuFormat.RGBA8_UNORM,pixels.w,pixels.h,1,1);
-        var staging=MemoryUtil.memAlloc(pixels.rgba.length);
-        try {staging.put(pixels.rgba).flip();dev.createCommandEncoder().writeToTexture(texture,staging,0,0,0,0,pixels.w,pixels.h);}
-        finally {MemoryUtil.memFree(staging);}
-        return view=dev.createTextureView(texture);
+        try{
+            var staging=MemoryUtil.memAlloc(pixels.rgba.length);
+            try {staging.put(pixels.rgba).flip();dev.createCommandEncoder().writeToTexture(uploadedTexture,staging,0,0,0,0,pixels.w,pixels.h);}
+            finally {MemoryUtil.memFree(staging);}
+            var uploaded=dev.createTextureView(uploadedTexture);
+            texture=uploadedTexture;windWeights=weights;
+            return view=uploaded;
+        }catch(RuntimeException|Error failure){uploadedTexture.close();throw failure;}
     }
+    static TerrainWind.Weights windWeights(){return windWeights;}
     static void suspend() {
         if(!requested)return;
-        generation++;requested=false;pending=null;
+        generation++;requested=false;pending=null;windWeights=null;
         if(view!=null){view.close();view=null;}if(texture!=null){texture.close();texture=null;}
     }
     static void close() {suspend();source=null;}

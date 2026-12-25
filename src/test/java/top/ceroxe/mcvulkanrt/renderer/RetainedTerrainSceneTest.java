@@ -9,6 +9,42 @@ import top.ceroxe.rt.renderer.api.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RetainedTerrainSceneTest {
+    @Test void windPublishesIsolatedDeformedMeshThenRestoresStaticLease()throws Exception{
+        var factory=TerrainWind.Weights.class.getDeclaredMethod("fromAtlas",int.class,int.class,byte[].class);
+        factory.setAccessible(true);
+        var weights=(TerrainWind.Weights)factory.invoke(null,1,1,new byte[]{0,0,(byte)255,(byte)255});
+        try(var atlas=new AtlasReader()){
+            byte[] rgba={-1,-1,-1,-1};
+            AtlasTestAccess.stage(atlas,40,1,rgba,rgba,sprite("short_grass"),null);
+            var mesh=TerrainAttributePublicationTest.mesh(0,ChunkSectionLayer.CUTOUT);
+            var terrain=new TerrainFrame(1,true,List.of(mesh.section(0,0,0,1),mesh.section(64,0,0,1)));
+            AtlasTestAccess.selectTerrain(atlas,terrain);
+            var scene=new RetainedTerrainScene();
+            var initial=SceneTransaction.builder(1);
+            var a=new TerrainWind.Frame(weights,0,0,0,1,.5f);
+            scene.synchronize(terrain,atlas,initial,a);
+            var started=initial.build().upserts();
+            var near=started.instances().stream().filter(row->row.transform().element(3)==0).findFirst().orElseThrow();
+            var far=started.instances().stream().filter(row->row.transform().element(3)==64).findFirst().orElseThrow();
+            assertNotEquals(near.meshAssetId(),far.meshAssetId());
+            var original=started.meshes().stream().filter(row->row.id()==near.meshAssetId()).findFirst().orElseThrow();
+            assertNotEquals(0f,original.positions().get(0));
+
+            var phase=SceneTransaction.builder(2);
+            scene.synchronize(terrain,atlas,phase,new TerrainWind.Frame(weights,0,0,0,2,.5f));
+            var edit=phase.build().upserts();
+            assertTrue(edit.instances().isEmpty());assertEquals(1,edit.meshes().size());
+            assertEquals(original.id(),edit.meshes().getFirst().id());
+            assertNotEquals(original.positions().get(0),edit.meshes().getFirst().positions().get(0));
+
+            var calm=SceneTransaction.builder(3);
+            scene.synchronize(terrain,atlas,calm,TerrainWind.Frame.STILL);
+            var restored=calm.build();
+            assertEquals(far.meshAssetId(),restored.upserts().instances().getFirst().meshAssetId());
+            assertEquals(original.id(),restored.removals().meshIds().get());
+        }
+    }
+
     @Test void translucentTerrainIsPublishedOnlyToShadowRays()throws Exception{
         var scene=new RetainedTerrainScene();var source=TerrainAttributePublicationTest.mesh(0,
                 ChunkSectionLayer.TRANSLUCENT);
@@ -50,6 +86,7 @@ class RetainedTerrainSceneTest {
             assertEquals(31,retained.attributes().getFirst().roles(),
                     "The cutout terrain pipeline culls camera backfaces without culling shadows");
             var update=transaction.build().upserts();var material=update.materials().getFirst();
+            assertEquals(7,update.instances().getFirst().visibilityMask(),"The adapter must not mask out published BOUNCE=4");
             var texture=update.textures().getFirst();
             assertNotEquals(tile.transmissiveMaterialId(),material.id());
             assertEquals(material.id(),MeshConverter.convert(mesh,atlas).triangleMaterialIds().get(0));

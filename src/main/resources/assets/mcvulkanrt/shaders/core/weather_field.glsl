@@ -17,7 +17,6 @@ vec3 worldRelative(vec2 uv, float depth) {
     return h.xyz / h.w;
 }
 vec3 viewDir(vec2 uv) { return normalize(worldRelative(uv, .05) - worldRelative(uv, 1.0)); }
-float diffuseGuide(float distanceToEye) { return 1. - log2(1. + min(distanceToEye, 95.)) / 8.; }
 float baseDensity(vec3 bands) {
     return smoothstep(.41 - .14 * (1.0 - Sun.w), .65, dot(bands, vec3(.69,.24,.07)));
 }

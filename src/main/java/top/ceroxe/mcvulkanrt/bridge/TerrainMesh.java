@@ -35,8 +35,6 @@ public final class TerrainMesh {
     private TerrainRoughness roughness;
     public TerrainRoughness roughness(){return roughness;}
     private java.util.BitSet emissiveVertices;
-    private SealedSectionCells sealedCells;
-    SealedSectionCells sealedCells() { return sealedCells; }
     public boolean emissiveVertex(int vertex){return emissiveVertices!=null&&emissiveVertices.get(vertex);}
     public boolean hasEmissiveVertices(){return emissiveVertices!=null&&!emissiveVertices.isEmpty();}
     public boolean sameSurfaceFlags(TerrainMesh other){return java.util.Objects.equals(emissiveVertices,other.emissiveVertices);}
@@ -274,10 +272,8 @@ public final class TerrainMesh {
         }
         var ranges = positions != null && mesh.indexBuffer() == null && !layer.translucent()
                 ? TerrainFaceRanges.capture(positions) : null;
-        // Certificates and raster-facing ranges use the authored geometry. Only the
+        // Raster-facing ranges use the authored geometry. Only the
         // RT copy receives overlap, so separate opaque faces cannot leak along a shared edge.
-        var sealed = stride == 16 && indices == null && (emissive == null || emissive.isEmpty())
-                ? SealedSectionCells.fromOpaqueQuads(positions) : null;
         if (stride == 16 && indices == null) TerrainRayEdges.overlapUnitFaces(positions);
         var normals=mesh instanceof TerrainVertexFrames.Mesh normal?normal.mcvulkanrt$takeNormals():null;
         var captured=positions!=null?new TerrainMesh(positions,firstLight,light,indices,count,normals,layer)
@@ -287,7 +283,6 @@ public final class TerrainMesh {
         captured.emissiveVertices=emissive;
         captured.roughness=opaqueRoughness;
         captured.faceRanges = ranges;
-        captured.sealedCells = sealed;
         return captured;
     }
 
@@ -351,5 +346,5 @@ public final class TerrainMesh {
         return indices == null ? i / 6 * 4 + QUAD_INDICES[i % 6] : indices[i];
     }
     /** Source snapshot arrays only, excluding object headers, API geometry and GPU storage. */
-    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+(packedLight==null?0L:packedLight.length))*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.bytes()) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes())+(sealedCells==null?0L:sealedCells.bytes()); }
+    public long ownedArrayBytes() { return (vertices!=null?vertices.length:(sharedPositions.length+(packedLight==null?0L:packedLight.length))*4L) + (opaqueAtlasUv==null?0:opaqueAtlasUv.bytes()) + (opaqueColors==null?0:opaqueColors.length*4L) + (indices == null ? 0L : indices.length * 4L) + frames.bytes() + (emissiveVertices == null ? 0L : emissiveVertices.size()/8L)+(roughness==null?0:roughness.ownedArrayBytes()); }
 }

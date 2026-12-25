@@ -3,27 +3,34 @@ package top.ceroxe.mcvulkanrt.bridge;
 import com.mojang.blaze3d.vertex.*;
 import java.util.LinkedHashMap;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.block.BlockQuadOutput;
+import net.minecraft.client.renderer.block.ModelBlockRenderer;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.*;
 import net.minecraft.client.renderer.feature.submit.SubmitNode;
 import net.minecraft.client.renderer.rendertype.RenderType;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import top.ceroxe.mcvulkanrt.lighting.EntityLightStates;
 import top.ceroxe.mcvulkanrt.RenderControl;
-import top.ceroxe.mcvulkanrt.renderer.CasterFrustum;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.mixin.BufferBuilderAccess;
 
@@ -72,22 +79,13 @@ public final class ShadowEntityGeometry {
     private static volatile int capturedEntities;
     public static int capturedEntities() { return capturedEntities; }
 
-    public static void capture(CameraRenderState camera, DeltaTracker delta) {
+    public static void capture(CameraRenderState camera, DeltaTracker delta,List<BlockEntityRenderState> rasterBlockEntities) {
         capturedEntities=0;
         var client=Minecraft.getInstance();
         if (client.level == null || !FeatureGeometry.captureEnabled() || RenderControl.disabled()) return;
         long started=top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.start();
         try {
         var dispatcher=client.getEntityRenderDispatcher();
-        float range=client.options.renderDistance().get()*16f;
-        var cameraFrame=TerrainBridge.cameraFrame();
-        var frustum=cameraFrame==null?null:new CasterFrustum(cameraFrame);
-        var environment=TerrainBridge.environment();
-        var sun=new ShadowCasterVolume.Direction(-environment.sunDirectionX(),-environment.sunDirectionY(),
-                -environment.sunDirectionZ(),environment.sunIntensity()>0);
-        var moonLight=TerrainBridge.moonlight();
-        var moon=moonLight==null?new ShadowCasterVolume.Direction(0,0,0,false):
-                new ShadowCasterVolume.Direction(moonLight.x(),moonLight.y(),moonLight.z(),moonLight.weight()>0);
         var submits=new SubmitNodeStorage();
         var pose=new PoseStack();
         Map<RenderType,Builder> buffers=new LinkedHashMap<>();
@@ -95,10 +93,13 @@ public final class ShadowEntityGeometry {
         for(var entity:client.level.entitiesForRendering()) {
             // Visible meshes are copied from MC's actual prepared draws. Supplement
             // only missing models; view-frustum rejection must not erase shadows.
-            if(entity==client.getCameraEntity() || entity.distanceToSqr(camera.pos)>range*range
-                    || EntityLightStates.nativeVisible(entity)) continue;
+            // The client-owned renderable set is the lifetime bound. A sphere
+            // of one render-distance radius incorrectly drops occupied corners
+            // of the loaded square before any ray-contribution test.
+            if(entity==client.getCameraEntity() || EntityLightStates.nativeVisible(entity)) continue;
             if(entity.isSpectator() || entity.isRemoved()) continue;
-            if(outsideCasterFrustum(dispatcher,entity,frustum,sun,moon))continue;
+            // Match LevelExtractor's first-frame interpolation for entities omitted by raster culling.
+            if(entity.tickCount==0){entity.xOld=entity.getX();entity.yOld=entity.getY();entity.zOld=entity.getZ();}
             float partial=delta.getGameTimeDeltaPartialTick(!client.level.tickRateManager().isEntityFrozen(entity));
             var state=extractShadowOnly(dispatcher,entity,partial);
             dispatcher.submit(state,camera,state.x-camera.pos.x,state.y-camera.pos.y,state.z-camera.pos.z,pose,submits);
@@ -107,13 +108,14 @@ public final class ShadowEntityGeometry {
         // The local camera entity is not guaranteed to be in entitiesForRendering().
         var local=client.getCameraEntity();
         if(client.options.getCameraType().isFirstPerson() && local!=null && !local.isSpectator() && !local.isRemoved()
-                && !EntityLightStates.nativeVisible(local)&&!outsideCasterFrustum(dispatcher,local,frustum,sun,moon)) {
+                 && !EntityLightStates.nativeVisible(local)) {
             float partial=delta.getGameTimeDeltaPartialTick(!client.level.tickRateManager().isEntityFrozen(local));
             var state=extractShadowOnly(dispatcher,local,partial);
             dispatcher.submit(state,camera,state.x-camera.pos.x,state.y-camera.pos.y,state.z-camera.pos.z,pose,submits);
             capturedEntities++;
         }
-            submits.drainPhases(phase->phase.sortInto((node,ordered)->copy(node,buffers)));
+            supplementBlockEntities(client,camera,delta,rasterBlockEntities,pose,submits);
+            submits.drainPhases(phase->phase.sortInto((node,ordered)->copy(node,buffers,client)));
             for(var entry:buffers.entrySet()) {
                 entry.getValue().finishSource();
                 if(ComponentTiming.ENABLED)entry.getValue().origin(null);
@@ -129,17 +131,36 @@ public final class ShadowEntityGeometry {
         }
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.nativeSupplement.inclusive",started);}
     }
-    private static boolean outsideCasterFrustum(EntityRenderDispatcher dispatcher,Entity entity,CasterFrustum frustum,
-            ShadowCasterVolume.Direction sun,ShadowCasterVolume.Direction moon){
-        if(frustum==null)return false;
-        EntityRenderer<?,?> renderer;
-        try{renderer=dispatcher.getRenderer(entity);}
-        catch(RuntimeException|LinkageError unavailable){return false;}
-        // Custom renderers may emit geometry outside entity bounds; preserve their exact capture path.
-        if(!ShadowOnlyRendererPolicy.supported(renderer))return false;
-        var box=entity.getBoundingBox();
-        double[] bounds={box.minX-1d,box.minY-2d,box.minZ-1d,box.maxX+1d,box.maxY+2d,box.maxZ+1d};
-        return !frustum.mayCast(bounds,sun,moon);
+    private static void supplementBlockEntities(Minecraft client,CameraRenderState camera,DeltaTracker delta,
+            List<BlockEntityRenderState> raster,PoseStack pose,SubmitNodeStorage submits){
+        var seen=new HashSet<net.minecraft.core.BlockPos>();
+        for(var state:raster)seen.add(state.blockPos);
+        var dispatcher=client.getBlockEntityRenderDispatcher();
+        float partial=delta.getGameTimeDeltaPartialTick(false);
+        Consumer<BlockEntity> capture=blockEntity->{
+            var pos=blockEntity.getBlockPos();
+            if(blockEntity.isRemoved()||seen.contains(pos)||client.level.getBlockEntity(pos)!=blockEntity)return;
+            // Preserve the dispatcher validity and authored extraction, but
+            // not the raster distance test: even remote geometry can block sun.
+            var state=extractBlockEntity(dispatcher,blockEntity,partial,camera);
+            if(state==null)return;
+            seen.add(pos);
+            pose.pushPose();
+            try{
+                pose.translate(pos.getX()-camera.pos.x,pos.getY()-camera.pos.y,pos.getZ()-camera.pos.z);
+                FeatureGeometry.submitFrom(blockEntity,()->dispatcher.submit(state,pose,submits,camera));
+            }finally{pose.popPose();}
+        };
+        OffscreenTerrain.forEachRenderableBlockEntity(client.level,capture);
+        for(var global:client.level.getGloballyRenderedBlockEntities())capture.accept(global);
+    }
+    private static <E extends BlockEntity,S extends BlockEntityRenderState> S extractBlockEntity(
+            BlockEntityRenderDispatcher dispatcher,E entity,float partial,CameraRenderState camera){
+        var renderer=dispatcher.<E,S>getRenderer(entity);
+        if(renderer==null||!entity.hasLevel()||!entity.getType().isValid(entity.getBlockState()))return null;
+        S state=renderer.createRenderState();
+        renderer.extractRenderState(entity,state,partial,camera.pos,null);
+        return state;
     }
     private static EntityRenderState extractShadowOnly(EntityRenderDispatcher dispatcher,Entity entity,float partial){
         EntityRenderer<?,?> renderer;boolean supported;
@@ -190,7 +211,7 @@ public final class ShadowEntityGeometry {
             if(pose.isEmpty())spareModelPose=pose;
         }
     }
-    private static void copy(SubmitNode submit,Map<RenderType,Builder> buffers) {
+    private static void copy(SubmitNode submit,Map<RenderType,Builder> buffers,Minecraft client) {
         var owner=FeatureCaptureSources.owner(submit);
         if(submit instanceof ModelFeatureRenderer.Submit<?> model) model(model,buffers,owner);
         else if(submit instanceof CustomFeatureRenderer.Submit custom)
@@ -204,6 +225,30 @@ public final class ShadowEntityGeometry {
             }
         }
         else if(submit instanceof BlockModelFeatureRenderer.Submit block) block(block,buffers,owner);
+        else if(submit instanceof MovingBlockFeatureRenderer.Submit moving) movingBlock(moving,buffers,owner,client);
+    }
+    private static void movingBlock(MovingBlockFeatureRenderer.Submit submit,Map<RenderType,Builder> buffers,Object owner,Minecraft client){
+        var moving=submit.movingBlockRenderState();var state=moving.blockState;
+        var model=client.getModelManager().getBlockStateModelSet().get(state);
+        boolean cutoutLeaves=client.options.cutoutLeaves().get();
+        boolean opaque=ModelBlockRenderer.forceOpaque(cutoutLeaves,state);
+        var renderer=new ModelBlockRenderer(client.options.ambientOcclusion().get(),false,client.getBlockColors());
+        var pose=new PoseStack();pose.mulPose(submit.pose());
+        BlockQuadOutput output=(x,y,z,quad,instance)->{
+            var layer=opaque?ChunkSectionLayer.SOLID:quad.materialInfo().layer();
+            var type=switch(layer){
+                case SOLID->RenderTypes.solidMovingBlock();
+                case CUTOUT->RenderTypes.cutoutMovingBlock();
+                case TRANSLUCENT->RenderTypes.translucentMovingBlock();
+            };
+            pose.pushPose();
+            try{
+                pose.translate(x,y,z);
+                buffer(type,buffers,"entity.shadowVertices.movingBlock",owner,submit).putBakedQuad(pose.last(),quad,instance);
+            }finally{pose.popPose();}
+        };
+        // Same model, quad tint/light and seed as MovingBlockFeatureRenderer, without outlines or raster output.
+        renderer.tesselateBlock(output,0,0,0,moving,moving.blockPos,state,model,state.getSeed(moving.randomSeedPos));
     }
     private static void block(BlockModelFeatureRenderer.Submit submit,Map<RenderType,Builder> buffers,Object owner) {
         VertexConsumer vertices=buffer(submit.renderType(),buffers,"entity.shadowVertices.block",owner,submit);

@@ -1,4 +1,11 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
-/** Observe native uploads without retaining or duplicating Minecraft's CPU image. */
-public interface DynamicTextureRevision { long mcvulkanrt$revision(); }
+import com.mojang.blaze3d.textures.GpuTexture;
+
+/** Only feature textures requested by the native scene retain an upload snapshot. */
+public interface DynamicTextureRevision {
+    record Upload(GpuTexture texture,long revision,int width,int height,byte[] rgba) {}
+    long mcvulkanrt$revision();
+    Upload mcvulkanrt$watchUpload();
+    void mcvulkanrt$stopWatchingUpload();
+}

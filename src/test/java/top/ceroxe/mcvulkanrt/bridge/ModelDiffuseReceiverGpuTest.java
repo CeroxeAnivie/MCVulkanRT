@@ -84,9 +84,9 @@ class ModelDiffuseReceiverGpuTest {
                 int cells=texture(64,256,bytes(64*256*4));glBindTextureUnit(DisplayShaderLayout.samplerSlot("HistorySampler"),cells);
                 glVertexAttrib3f(0,0,0,-.5f);glVertexAttrib4f(1,.5f,.25f,.125f,1);glVertexAttrib3f(5,0,0,1);
                 glVertexAttribI2i(3,0,0);glVertexAttribI2i(4,0,0);
-                var field=bytes(48+16*(75+32+1));field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f).putInt(32,1|1<<3);
+                var field=bytes(48+16*(32+1));field.putFloat(0,8.5f).putFloat(4,8.5f).putFloat(8,8.5f).putInt(32,1|1<<3);
                 uniform("BounceFrame",field);assertArrayEquals(new int[]{0,0,0,255},draw(),"no incident light");
-                int lamps=48+16*75;
+                int lamps=48;
                 var sources=new PracticalLights();sources.offer(8,8,10,15,0xffffff,false);
                 var nearby=new PracticalLights.Nearby();nearby.include(sources,0,0,0,8.5f,8.5f,8.5f);
                 nearby.write(field,lamps); // Match the renderer's packing of nonempty light buckets.
@@ -121,7 +121,7 @@ class ModelDiffuseReceiverGpuTest {
         glBindTextureUnit(DisplayShaderLayout.samplerSlot("ReceiverMotionSampler"),texture(3,1,bytes(12)));
         // Constant world distance of one gives all covered pixels the exact same guide.
         uniform("AtmosphereFrame",bytes(192).putFloat(56,1).putFloat(60,1));
-        uniform("BounceFrame",bytes(48+16*(75+32+1)));
+        uniform("BounceFrame",bytes(48+16*(32+1)));
         glBindTextureUnit(DisplayShaderLayout.samplerSlot("InSampler"),texture(1,1,bytes(4).putInt(0,0xdf808080)));
         glBindTextureUnit(DisplayShaderLayout.samplerSlot("DepthSampler"),texture(3,1,bytes(12).putInt(0,-1).putInt(4,-1)));
         glBindTextureUnit(DisplayShaderLayout.samplerSlot("ReceiverMaterialSampler"),texture(3,1,bytes(12).putInt(4,0xff104080).putInt(8,-1)));
@@ -131,5 +131,33 @@ class ModelDiffuseReceiverGpuTest {
         // Unit incident gain uses the half-strength display shoulder .5*x/(1+x).
         assertEquals(43,pixels.get(4)&255,1);assertEquals(26,pixels.get(5)&255,1);assertEquals(8,pixels.get(6)&255,1);
         assertEquals(0,pixels.getInt(8),"no terrain depth at cutout hole");assertEquals(GL_NO_ERROR,glGetError());
+
+        // One indirect light sample at x=2. An intermediate hole, material
+        // change or different plane breaks support for x=0, not for x=4.
+        int geometry=glCreateTextures(GL_TEXTURE_2D);glTextureStorage2D(geometry,1,GL_RGBA16F,5,1);
+        glTextureParameteri(geometry,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTextureParameteri(geometry,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glBindTextureUnit(DisplayShaderLayout.samplerSlot("ReceiverMotionSampler"),geometry);
+        uniform("AtmosphereFrame",transforms(192));
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture(5,1,bytes(20)),0);
+        glViewport(0,0,5,1);
+        var white=bytes(20);for(int x=0;x<5;x++)white.putInt(4*x,-1);
+        glBindTextureUnit(DisplayShaderLayout.samplerSlot("ReceiverMaterialSampler"),texture(5,1,white));
+        for(int test=0;test<5;test++){
+            var depths=bytes(20);float[] sheets=new float[20];
+            for(int x=0;x<5;x++){
+                depths.putInt(x*4,x==1&&test==1?0:x==1&&test==2?0xff808080:-1);
+                sheets[x*4+1]=1023;
+                sheets[x*4+2]=Float.float16ToFloat((short)(x==1&&test==3?0x402:0x401));
+            }
+            glTextureSubImage2D(geometry,0,0,0,5,1,GL_RGBA,GL_FLOAT,sheets);
+            glBindTextureUnit(DisplayShaderLayout.samplerSlot("DepthSampler"),texture(5,1,depths));
+            uniform("BounceFrame",bytes(48+16*(32+1)).putFloat(12,test==4?1f:0f));
+            glClearBufferfv(GL_COLOR,0,new float[4]);glDrawArrays(GL_TRIANGLES,0,3);
+            pixels=bytes(20);glReadPixels(0,0,5,1,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+            assertEquals(test==0?64:0,pixels.get(0)&255,1,"left test="+test);
+            assertEquals(test==4?0:64,pixels.get(16)&255,1,"right test="+test);
+            assertEquals(GL_NO_ERROR,glGetError());
+        }
     }
 }

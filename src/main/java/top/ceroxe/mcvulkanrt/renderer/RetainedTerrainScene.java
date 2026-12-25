@@ -11,9 +11,11 @@ import top.ceroxe.mcvulkanrt.RenderPhaseEvent;
 
 /** Native chunk/layer lifetime owns the scene; publications contain only changed slots. */
 final class RetainedTerrainScene {
+    private static final net.minecraft.client.renderer.chunk.ChunkSectionLayer CUTOUT=net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT;
     private static final int RECEIVER = 1, SHADOW = 2, BOUNCE = 4, CULL_RECEIVER_BACKFACES = 8, DOUBLE_SIDED_SHADOW = 16;
     private static final class Node {
         final long id;AffineTransform transform;
+        TerrainFrame.Location location;WindTerrainMesh wind;long boundCutout=-1;
         WeakReference<TerrainMesh> source;long sourceId;int fingerprint;float visibility;
         AtlasReader materialAtlas;long materialEpoch;
         TerrainMesh wakeSource;long wakeCharge;
@@ -22,6 +24,7 @@ final class RetainedTerrainScene {
         MeshConverter.Residency.Lease geometry;long seen;BlockLightIndex.SectionRange bounds;boolean recyclable,emissive;
         Node(long id,TerrainFrame.Location location){this.id=id;place(location);}
         void place(TerrainFrame.Location location){
+            this.location=location;
             transform=new AffineTransform(new float[]{1,0,0,location.x(),0,1,0,location.y(),0,0,1,location.z()});
         }
     }
@@ -41,6 +44,8 @@ final class RetainedTerrainScene {
         void clear(){for(var axis:axes)axis.clear();}
     }
     private final Map<TerrainFrame.Location,Node> nodes=new HashMap<>();
+    private final Set<Node> windOverhangs=new HashSet<>(),windNearby=new HashSet<>(),windDirty=new HashSet<>();
+    private TerrainWind.Frame previousWind=TerrainWind.Frame.STILL;
     private final ParkedLeaves<TerrainFrame.Location,Node> parked=new ParkedLeaves<>(192,16L*1024*1024);
     private record SlotTransfer(TerrainFrame.Location origin,ViewAreaDepartures.Ticket ticket,Node donor) {}
     private final Long2ObjectOpenHashMap<SlotTransfer> slotTargets=new Long2ObjectOpenHashMap<>();
@@ -57,11 +62,15 @@ final class RetainedTerrainScene {
     private Object publicationOwner;
     private BlockLightIndex.SectionRange range;
     boolean synchronize(TerrainFrame frame,AtlasReader atlas,SceneTransaction.Builder transaction){
+        return synchronize(frame,atlas,transaction,TerrainWind.Frame.STILL);
+    }
+    boolean synchronize(TerrainFrame frame,AtlasReader atlas,SceneTransaction.Builder transaction,TerrainWind.Frame wind){
         attributes.clear();
         var delta=frame.sceneDelta();
         if(frame.sections()==previous&&(delta==null?publicationOwner==null:delta.owner()==publicationOwner&&delta.revision()==publicationRevision)){
             ComponentTiming.count("scene.residentStableFrames",1);
-            if(!retireParked(false,transaction))return false;
+            boolean changed=synchronizeWind(wind,transaction);
+            if(!retireParked(false,transaction))return changed;
             meshes.flush(transaction);return true;
         }
         long started=ComponentTiming.start();
@@ -80,6 +89,9 @@ final class RetainedTerrainScene {
                     var ticket=delta.rotations().get(key.sectionKey());
                     if(ticket!=null&&!hadTorchFaces&&!node.emissive&&!usesTorchMaterial(node,atlas)
                             &&parked.park(key,node,ticket,node.geometry.payloadBytes())){
+                        if(node.location.layer()==CUTOUT){
+                            windDirty.remove(node);windNearby.remove(node);windOverhangs.remove(node);
+                        }
                         retainWakeSource(node);
                         if(node.recyclable&&node.geometry.users()==1){
                             node.transfer=new SlotTransfer(key,ticket,node);
@@ -133,9 +145,12 @@ final class RetainedTerrainScene {
                 }
                 ComponentTiming.count("scene.residentSnapshotNodes",frame.sections().size());
             }
+            changed|=synchronizeWind(wind,transaction);
             changed|=retireParked(!incremental,transaction);
-            for(var parkedNode:newlyParked)if(parkedNode.hidden)
+            for(var parkedNode:newlyParked)if(parkedNode.hidden){
+                changed|=parkWind(parkedNode,transaction);
                 attributes.add(new NativeLightingPublication.Instance(parkedNode.id,0,0,0,0,0,0,0));
+            }
             var meshChanges=meshes.flush(transaction,phase!=null);changed|=meshChanges.changed();
             if(phase!=null){phase.meshUploads=meshChanges.uploads();phase.meshRemovals=meshChanges.removals();
                 phase.payloadBytes=meshChanges.exportedBytes();phase.sceneApplied=changed;}
@@ -180,8 +195,19 @@ final class RetainedTerrainScene {
             forgetSlotTarget(node);
             takeWakeSource(node);
             node.hidden=false;
+            if(node.wind!=null&&node.wind.published)transaction.removeMesh(node.wind.id);
             transaction.removeInstance(node.id);meshes.release(node.geometry);
         });
+    }
+    private static boolean parkWind(Node node,SceneTransaction.Builder transaction){
+        var wind=node.wind;node.wind=null;
+        if(wind==null||!wind.published)return false;
+        // A dormant owner holds only the base lease, never a frame-dependent
+        // mesh that could wake at an old pose. Don't rebind a same-frame wake.
+        long base=node.geometry.asset().id();
+        transaction.upsert(SceneInstance.builder(node.id,base).transform(node.transform).visibilityMask(rayMask(false)).build());
+        transaction.removeMesh(wind.id);node.boundCutout=base;
+        return true;
     }
     private void retainWakeSource(Node node){
         var source=node.source.get();
@@ -226,8 +252,13 @@ final class RetainedTerrainScene {
             }
             // Updating a definition affects its existing users. Only a new binding or
             // a different transform needs its own instance publication in the same transaction.
-            if(fresh||moved||node.geometry.asset().id()!=boundMesh){
-                int rayMask=source.layer.translucent()?2:3;
+            if(source.layer==CUTOUT){
+                if(source.minX< -16||source.minY< -16||source.minZ< -16||source.maxX>32||source.maxY>32||source.maxZ>32)
+                    windOverhangs.add(node);
+                else windOverhangs.remove(node);
+                windDirty.add(node);
+            }else if(fresh||moved||node.geometry.asset().id()!=boundMesh){
+                int rayMask=rayMask(source.layer.translucent());
                 transaction.upsert(SceneInstance.builder(node.id,node.geometry.asset().id()).transform(node.transform).visibilityMask(rayMask).build());
                 changed=true;
             }
@@ -262,13 +293,63 @@ final class RetainedTerrainScene {
         }
         node.seen=epoch;return changed;
     }
+    // The adapter intersects this traversal mask with the roles published
+    // above. Mask 3 silently drops the already-declared one-bounce role 4.
+    static int rayMask(boolean translucent){return translucent?SHADOW:RECEIVER|SHADOW|BOUNCE;}
     private void remove(Node node,SceneTransaction.Builder transaction){
+        windDirty.remove(node);windNearby.remove(node);windOverhangs.remove(node);
+        if(node.wind!=null&&node.wind.published)transaction.removeMesh(node.wind.id);
         transaction.removeInstance(node.id);meshes.releaseDeparted(node.geometry);bounds.change(node.bounds,-1);
         ComponentTiming.count("scene.residentRetired",1);
     }
     private static int lightSection(int origin,float local,int margin){
         if(!Float.isFinite(local))return margin<0?Integer.MIN_VALUE:Integer.MAX_VALUE;
         return (int)Math.clamp(Math.floor((origin+(double)local+margin*.01)/16.0)+margin,(double)Integer.MIN_VALUE,(double)Integer.MAX_VALUE);
+    }
+    private boolean synchronizeWind(TerrainWind.Frame frame,SceneTransaction.Builder transaction){
+        if(!frame.equals(previousWind)){
+            windDirty.addAll(windNearby);previousWind=frame;
+            if(frame.enabled()){
+                // With ordinary local bounds in [-16,32], owners outside
+                // four section steps cannot meet the 28-block wind envelope.
+                // Overhanging mod meshes are tracked separately, never culled
+                // merely because their compile origin is outside the stencil.
+                int cx=(int)Math.floor(frame.eyeX()/16)*16,cy=(int)Math.floor(frame.eyeY()/16)*16,cz=(int)Math.floor(frame.eyeZ()/16)*16;
+                for(int z=-48;z<=48;z+=16)for(int x=-48;x<=48;x+=16)for(int y=-48;y<=48;y+=16){
+                    var local=nodes.get(new TerrainFrame.Location(cx+x,cy+y,cz+z,CUTOUT));
+                    if(local!=null)windDirty.add(local);
+                }
+                windDirty.addAll(windOverhangs);
+            }
+        }
+        boolean changed=false;
+        for(var node:windDirty){
+            var source=node.source.get();var origin=node.location;var base=node.geometry.asset();
+            var owned=node.wind;long selected=base.id();
+            boolean nearby=frame.enabled()&&source!=null&&frame.mayDeform(origin.x()+(double)source.minX,origin.y()+(double)source.minY,origin.z()+(double)source.minZ,
+                    origin.x()+(double)source.maxX,origin.y()+(double)source.maxY,origin.z()+(double)source.maxZ);
+            if(nearby){
+                windNearby.add(node);
+                if(owned==null||owned.weights!=frame.weights()||owned.base!=base||owned.source!=source){
+                    var next=new WindTerrainMesh(base,source,frame.weights());
+                    if(owned!=null){next.id=owned.id;next.published=owned.published;}
+                    node.wind=owned=next;
+                }
+                if(owned.id==0&&owned.moves())owned.id=nextMesh++;
+                var upload=owned.update(frame,origin);
+                if(owned.displaced())selected=owned.id;
+                if(upload!=null){transaction.upsert(upload);owned.published=true;changed=true;}
+            }
+            if(owned!=null&&owned.published&&selected!=owned.id){
+                transaction.removeMesh(owned.id);owned.published=false;changed=true;
+            }
+            if(!nearby){node.wind=null;windNearby.remove(node);}
+            if(node.boundCutout!=selected){
+                transaction.upsert(SceneInstance.builder(node.id,selected).transform(node.transform).visibilityMask(rayMask(false)).build());
+                node.boundCutout=selected;changed=true;
+            }
+        }
+        windDirty.clear();return changed;
     }
     List<NativeLightingPublication.Instance> attributes(){return attributes;}
     List<OpticalTriangleEmitter> opticalTriangleEmitters(AtlasReader atlas){return torchEmitters.snapshot(atlas);}
@@ -277,5 +358,5 @@ final class RetainedTerrainScene {
     int parkedCount(){return parked.size();}
     long parkedBytes(){return parked.bytes()+wakeSourceBytes;}
     long exactSourceWakes(){return exactSourceWakes;}
-    void reset(){nodes.clear();parked.clear();slotTargets.clear();wakeSourceBytes=exactSourceWakes=0;meshes.reset();torchEmitters.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
+    void reset(){nodes.clear();windOverhangs.clear();windNearby.clear();windDirty.clear();previousWind=TerrainWind.Frame.STILL;parked.clear();slotTargets.clear();wakeSourceBytes=exactSourceWakes=0;meshes.reset();torchEmitters.reset();bounds.clear();attributes.clear();previous=null;range=null;epoch=publicationRevision=0;publicationOwner=null;}
 }

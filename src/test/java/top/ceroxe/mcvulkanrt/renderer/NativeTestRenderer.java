@@ -60,6 +60,9 @@ final class NativeTestRenderer implements AutoCloseable {
         return render(new NativeTestFrame(request,List.of()),timeout);
     }
     FrameSnapshot render(NativeTestFrame fixture,Duration timeout) {
+        return render(fixture,timeout,NativeLightingPlan.Encoding.COMPACT_RESPONSE_UNORM8);
+    }
+    FrameSnapshot render(NativeTestFrame fixture,Duration timeout,NativeLightingPlan.Encoding encoding) {
         var request=fixture.request();
         if(request.minimumSceneRevision()!=fixtureRevision)throw new AssertionError("Fixture requested stale geometry");
         var data=fixture.data();
@@ -83,7 +86,7 @@ final class NativeTestRenderer implements AutoCloseable {
         }
         lighting.publishLightingAttributes(new NativeLightingPublication(++generation,attributes,List.of(),null,null,
             response(data.size()>3?data.get(3):null)));
-        lighting.nativeLightingPlan(plan(request.width(),request.height(),request.environment(),data.size()>2?data.get(2):DynamicLightBuffer.empty()));
+        lighting.nativeLightingPlan(plan(request.width(),request.height(),request.environment(),data.size()>2?data.get(2):DynamicLightBuffer.empty()).withEncoding(encoding));
         var actual=request.toBuilder().minimumSceneRevision(actualRevision).build();
         long deadline=System.nanoTime()+timeout.toNanos();
         for(;;) {

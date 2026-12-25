@@ -72,7 +72,7 @@ final class DielectricComposite implements AutoCloseable {
                 .withSampler("DielectricSampler").withSampler("DielectricRefinementSampler");
         if(air)bindings.withUniform("BounceFrame",UniformType.UNIFORM_BUFFER).withSampler("SceneSampler");
         if(water)bindings.withUniform("FilterMaterial",UniformType.UNIFORM_BUFFER).withUniform("BounceFrame",UniformType.UNIFORM_BUFFER)
-                .withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("SceneSampler").withSampler("DepthSampler")
+                .withSampler("InSampler").withSampler("ReceiverMaterialSampler").withSampler("ReceiverMotionSampler").withSampler("SceneSampler").withSampler("DepthSampler")
                 .withSampler("HistorySampler").withSampler("BedFaceSampler").withSampler("BedAtlasSampler");
         var builder = RenderPipeline.builder()
             .withLocation(id((water?"pipeline/dielectric_water_light":air?"pipeline/dielectric_glass_air":"pipeline/dielectric_solid")+(trace?"_trace":"")))
@@ -252,8 +252,11 @@ final class DielectricComposite implements AutoCloseable {
             pass.bindTexture("DielectricRefinementSampler", refinement != null ? refinement : radiance, sampler);
             var local=WorldAtmosphere.localLightFrame();
             var fill=WorldAtmosphere.incidentLight();
+            var geometry=TerrainDiffuseReceiver.motion();
+            if(geometry==null)fill=null;
             if(fill!=null){
-                pass.bindTexture("InSampler",fill,RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+                pass.bindTexture("InSampler",fill,sampler);
+                pass.bindTexture("ReceiverMotionSampler",geometry,sampler);
                 pass.bindTexture("DepthSampler",WorldAtmosphere.receiverDepth(),sampler);
                 pass.bindTexture("HistorySampler",WorldBounceField.view(),sampler);
                 pass.bindTexture("BedFaceSampler",WorldBounceField.faces(),sampler);

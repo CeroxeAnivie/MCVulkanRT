@@ -7,6 +7,8 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.*;
 import com.mojang.blaze3d.platform.BlendFactor;
 import com.mojang.blaze3d.shaders.UniformType;
+import com.mojang.blaze3d.systems.CommandEncoder;
+import com.mojang.blaze3d.systems.GpuDevice;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.*;
 import java.nio.ByteBuffer;
@@ -38,7 +40,8 @@ public final class WorldAtmosphere {
     private static final RenderPipeline LOCAL_PRINT = pipeline("local_print", null, "InSampler", "NativeSampler", "DepthSampler", "SceneSampler");
     private static final RenderPipeline FINISH = pipeline("image_finish", null, "InSampler");
     private static final SmallTarget finishedWorld = new SmallTarget("image finish source",1);
-    private static final SmallTarget clouds = new SmallTarget("cloud radiance", 4), diffuseFill = new SmallTarget("local diffuse fill", 8),
+    static final int FILL_STRIDE=8;
+    private static final SmallTarget clouds = new SmallTarget("cloud radiance", 4), diffuseFill = new SmallTarget("local diffuse fill", FILL_STRIDE),
             highlights = new SmallTarget("world highlights", 8), glow = new SmallTarget("lens glow", 8);
     private static final ByteBuffer data = ByteBuffer.allocateDirect(192).order(ByteOrder.nativeOrder());
     private static final Matrix4f clip = new Matrix4f();
@@ -104,6 +107,12 @@ public final class WorldAtmosphere {
                 && (camera.fogType == FogType.ATMOSPHERIC || camera.fogType == FogType.NONE) && !LiquidMedia.submerged();
     }
     public static boolean wantsTerrainAlbedo(){return RenderSettings.LOCAL_DIFFUSE_FILL.enabled() && airView();}
+    static boolean needsLocalTransport(){
+        // Native bounce is the primary receiver's irradiance, not an optical
+        // terminal's. A water ray may still consume the local indirect field.
+        return !top.ceroxe.mcvulkanrt.renderer.TerrainRenderer.nativeBounceEnabled()
+                ||(RenderSettings.DIELECTRIC_RADIANCE.enabled()&&TerrainBridge.hasOpticalReceivers());
+    }
 
     static void lightOpaqueTerrain(Matrix4fc projection) {
         if (!airView() || !TerrainBridge.worldPresented() || projection == null) return;
@@ -120,6 +129,22 @@ public final class WorldAtmosphere {
         bounceFrame=WorldBounceField.prepare(enc,mc.level,camera.pos);
         var receiver=TerrainDiffuseReceiver.current();
         if(receiver==null)return;
+        var cache = RenderSystem.getSamplerCache();
+        var nearest = cache.getClampToEdge(FilterMode.NEAREST);
+        var linear = cache.getClampToEdge(FilterMode.LINEAR);
+        if(needsLocalTransport())prepareLocalTransport(target,dev,enc,receiver,nearest);
+        try(var pass=enc.createRenderPass(()->"MCVulkanRT terrain diffuse resolve", target.getColorTextureView(),Optional.empty())){
+            pass.setPipeline(TERRAIN_FILL);pass.setUniform("AtmosphereFrame",uniform);
+            pass.setUniform("BounceFrame",bounceFrame);pass.bindTexture("HistorySampler",WorldBounceField.view(),nearest);
+            pass.bindTexture("SceneSampler",SectionIrradiance.view(),linear);
+            pass.bindTexture("InSampler",filled?diffuseFill.view:receiver,nearest);
+            pass.bindTexture("ReceiverMotionSampler",TerrainDiffuseReceiver.motion(),nearest);
+            pass.bindTexture("ReceiverMaterialSampler",receiver,nearest);pass.bindTexture("DepthSampler",target.getDepthTextureView(),nearest);
+            pass.draw(3,1,0,0);
+        }
+    }
+
+    private static void prepareLocalTransport(RenderTarget target,GpuDevice dev,CommandEncoder enc,GpuTextureView receiver,GpuSampler nearest){
         diffuseFill.ensure(target);
         // Keep depth paired with the opaque material. Later draws write water into scene depth.
         var depth = target.getDepthTexture();
@@ -130,9 +155,6 @@ public final class WorldAtmosphere {
                     GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING, depth.getFormat(), target.width, target.height, 1, 1));
         }
         LiquidTargetCopy.copy(enc, depth, receiverDepth.texture(), target.width, target.height);
-        var cache = RenderSystem.getSamplerCache();
-        var nearest = cache.getClampToEdge(FilterMode.NEAREST);
-        var linear = cache.getClampToEdge(FilterMode.LINEAR);
         try (var pass = enc.createRenderPass(() -> "MCVulkanRT local diffuse fill",diffuseFill.view,Optional.empty())) {
             pass.setPipeline(DIFFUSE_FILL); pass.setUniform("AtmosphereFrame", uniform);
             pass.setUniform("BounceFrame",bounceFrame);pass.bindTexture("HistorySampler",WorldBounceField.view(),nearest);
@@ -144,15 +166,6 @@ public final class WorldAtmosphere {
         WorldFrameCapture.signal("02a-albedo-raw",receiver.texture());
         WorldFrameCapture.signal("02b-fill-gain-raw",diffuseFill.texture);
         filled = true;
-        try(var pass=enc.createRenderPass(()->"MCVulkanRT terrain diffuse resolve", target.getColorTextureView(),Optional.empty())){
-            pass.setPipeline(TERRAIN_FILL);pass.setUniform("AtmosphereFrame",uniform);
-            pass.setUniform("BounceFrame",bounceFrame);pass.bindTexture("HistorySampler",WorldBounceField.view(),nearest);
-            pass.bindTexture("SceneSampler",SectionIrradiance.view(),linear);
-            pass.bindTexture("InSampler",diffuseFill.view,linear);
-            pass.bindTexture("ReceiverMotionSampler",TerrainDiffuseReceiver.motion(),nearest);
-            pass.bindTexture("ReceiverMaterialSampler",receiver,nearest);pass.bindTexture("DepthSampler",target.getDepthTextureView(),nearest);
-            pass.draw(3,1,0,0);
-        }
     }
 
     static void atmosphere() {
@@ -277,7 +290,7 @@ public final class WorldAtmosphere {
         PhotographicSensor.finish(target, meter);
         WorldFrameCapture.scene("13-world-final");
     }
-    public static void close() { eligible = drew = false; uniform = bounceFrame = null; clouds.close(); diffuseFill.close(); releaseReceiverDepth(); WorldBounceField.close(); highlights.close(); glow.close(); finishedWorld.close(); PhotographicSensor.close(); PhotoOptics.close(); }
+    public static void close() { eligible = drew = filled = false; uniform = bounceFrame = null; clouds.close(); diffuseFill.close(); releaseReceiverDepth(); WorldBounceField.close(); highlights.close(); glow.close(); finishedWorld.close(); PhotographicSensor.close(); PhotoOptics.close(); }
 
     private static final class SmallTarget {
         private final String name; private final int scale;

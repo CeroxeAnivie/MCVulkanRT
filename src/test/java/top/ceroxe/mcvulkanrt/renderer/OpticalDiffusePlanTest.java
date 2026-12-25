@@ -19,6 +19,17 @@ import static top.ceroxe.rt.renderer.api.NativeLightingPlan.Signal.INDIRECT_DIFF
 import static top.ceroxe.rt.renderer.api.NativeLightingPlan.Signal.NORMAL_DISTANCE;
 
 class OpticalDiffusePlanTest {
+    @Test void optionalBounceUsesOneGuidedUnitAlbedoPacketWithOrWithoutMedia() {
+        for(boolean medium:new boolean[]{false,true}){
+            var plan=TerrainRenderer.directPlan(33,25,131,97,EnvironmentState.neutral(),null,0,medium,medium,HDR_FLOAT16,2);
+            assertEquals(2,plan.giSamples());assertTrue(plan.giStrength()>0);
+            assertEquals(NativeLightingPlan.DiffuseOutput.MATERIAL_INDEPENDENT,plan.diffuseOutput());
+            assertTrue(plan.signals().containsAll(List.of(DIRECT_GAIN,INDIRECT_DIFFUSE,NORMAL_DISTANCE)));
+            assertFalse(plan.signals().contains(NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT));
+        }
+        assertThrows(IllegalArgumentException.class,()->TerrainRenderer.directPlan(33,25,131,97,
+                EnvironmentState.neutral(),null,0,false,false,COMPACT_RESPONSE_UNORM8,2));
+    }
     @Test void offscreenMediaCanContributeWithoutEnablingCameraRefractionOrBounceGi() {
         var plan = plan(false, true, HDR_FLOAT16);
         assertAll(() -> assertTrue(plan.signals().contains(DIRECT_GAIN)),
@@ -77,14 +88,15 @@ class OpticalDiffusePlanTest {
         assertFalse(plan.signals().contains(DIELECTRIC_REFINEMENT));
     }
 
-    @Test void glassTransmissionKeepsRasterPixelSpacingAtEveryShadowDivisor() {
+    @Test void explicitTransmissionQualityIsIndependentOfMediumNameAndShadowDivisor() {
         String previous=System.getProperty("mcvulkanrt.pixelAlignedTransmission");
         try {
             System.clearProperty("mcvulkanrt.pixelAlignedTransmission");
             for (String profile : List.of("glass", "stained_glass:cyan"))
                 assertFalse(ShadowSampling.pixelAlignedTransmission(optics(profile),true));
             System.setProperty("mcvulkanrt.pixelAlignedTransmission","true");
-            for (String profile : List.of("glass", "stained_glass:cyan")) {
+            assertFalse(ShadowSampling.pixelAlignedTransmission(optics(null),true));
+            for (String profile : List.of("glass", "stained_glass:cyan", "water", "pack:custom")) {
                 var optics=optics(profile);
                 assertTrue(ShadowSampling.pixelAlignedTransmission(optics,true));
                 assertFalse(ShadowSampling.pixelAlignedTransmission(optics,false));

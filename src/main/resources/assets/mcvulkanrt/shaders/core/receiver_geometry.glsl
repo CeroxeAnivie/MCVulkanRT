@@ -1,6 +1,6 @@
-// RG of the winning RGBA16F raster fragment. The wind field is rank one, so a
-// single half carries its amplitude. The second half is a signed exact integer:
-// negative for cutouts, 3 bits of rest-plane identity + 8 bits of incident support.
+// RG of the winning RGBA16F raster fragment. R carries the encoded current
+// sheet or a residual displacement relative to the native surface. G is a
+// signed exact integer: cutout sign, 3 plane bits, 8 bits of incident support.
 // Zero is reserved for clear pixels and passes without an authored receiver.
 const vec2 WIND_AXIS=vec2(.024,.011);
 // Static crossed sheets can report a filtered gap at their horizontal quad
@@ -16,9 +16,11 @@ float encodeSheet(vec3 n){
     uint code=q.x|(q.y<<7);
     return unpackHalf2x16((0x4400u+(code&8191u))|((code&8192u)<<2)).x;
 }
-bool encodedSheet(vec2 packet){return abs(packet.x)>=4. && receiverAxis(packet)==6;}
-bool staticReceiver(vec2 packet){return packet.x==0. || packet.x==POINT_MASK_GAP || encodedSheet(packet);}
-vec2 receiverOffset(vec2 packet){return staticReceiver(packet)?vec2(0.):packet.x*WIND_AXIS;}
+// 6 = fixed oblique plane, 7 = a deformed sheet already present in native
+// geometry. The latter is moving, but has no extra displacement to undo.
+bool encodedSheet(vec2 packet){return abs(packet.x)>=4. && (receiverAxis(packet)==6||receiverAxis(packet)==7);}
+bool staticReceiver(vec2 packet){return packet.x==0. || packet.x==POINT_MASK_GAP || (encodedSheet(packet)&&receiverAxis(packet)==6);}
+vec2 receiverOffset(vec2 packet){return staticReceiver(packet)||encodedSheet(packet)?vec2(0.):packet.x*WIND_AXIS;}
 // Ordinary support starts at .09 (code 23). Code 1 retains full support
 // and certifies a sky-15 cutout without another attachment.
 const int OPEN_SKY_CUTOUT=1;

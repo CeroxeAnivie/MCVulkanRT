@@ -63,6 +63,11 @@ public final class FeatureGeometry {
     }
     public static int lastWorldShadowParts() { return lastWorldShadowParts; }
     public static boolean worldFrame() { return active; }
+    /** Vanilla block-entity submits have no EntityRenderState owner. */
+    public static void submitFrom(Object owner,Runnable submit) {
+        var previous=FeatureCaptureSources.submitting(owner);
+        try {submit.run();} finally {FeatureCaptureSources.submitting(previous);}
+    }
     // The first read follows finishVertices. A later append (or capture failure)
     // must break the token shared by early submission and opaque presentation.
     public static Frame snapshot() {

@@ -50,7 +50,7 @@ class ShadowReconstructionGpuTest {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);return texture;
     }
     private static void bind(int unit,int texture){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,texture);}
-    private static int composite(boolean hdr,boolean contours)throws Exception {
+    static int composite(boolean hdr,boolean contours)throws Exception {
         int p=program(source("terrain_shadow.fsh").replace("#version 330","#version 450\n#define OPTICAL_DIFFUSE 1\n#define FLOAT_GAIN "+(hdr?1:0)+"\n#define SUN_PENUMBRA "+(contours?1:0)));
         float[] frame=new float[56];
         for(int m=0;m<3;m++)for(int i=0;i<4;i++)frame[16*m+5*i]=1;
@@ -58,7 +58,7 @@ class ShadowReconstructionGpuTest {
         glBindBufferBase(GL_UNIFORM_BUFFER,2,buffer);glUniformBlockBinding(p,glGetUniformBlockIndex(p,"OpticalFrame"),2);
         return p;
     }
-    private static int constant(int w,int h,float... rgba){
+    static int constant(int w,int h,float... rgba){
         int id=texture(w,h,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
         GL44.glClearTexImage(id,0,GL_RGBA,GL_FLOAT,rgba);
         return id;

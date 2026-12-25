@@ -1,18 +1,11 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.RenderSettings;
-import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 
 /** Sizes the shared RT lighting grid; raster color, depth and output stay native. */
 public final class ShadowSampling {
     private ShadowSampling() {}
-    // Linear detail follows the actual sample area, not a menu setting.
-    // Integral density keeps world lattice phases stable across origin rebases.
-    public static int samplesPerBlock(int w,int h,int rasterWidth,int rasterHeight){
-        double fraction=((double)w*h)/((double)rasterWidth*rasterHeight);
-        return Math.clamp(Math.round(16*Math.sqrt(fraction)),1,16);
-    }
     public static int extent(int nativeExtent) {
         return extent(nativeExtent,RenderSettings.SHADOW_SCALE.value(),false);
     }
@@ -39,19 +32,10 @@ public final class ShadowSampling {
     }
 
     static boolean pixelAlignedTransmission(TerrainFrame.OpticalSections optics,boolean indirectDiffuse) {
-        // Full-raster transmission preserves exact pixel spacing at glass edges, but can
-        // multiply the native lighting workload. Keep the quality mode explicit so the
-        // ordinary shadow-scale path remains the default.
+        // Explicit full-raster transmission applies to the shared grid, regardless
+        // of how a resident medium was named or whether it is directly visible.
         if (!indirectDiffuse || !RenderSettings.PIXEL_TRANSMISSION.enabled()) return false;
-        // Native publishes gain and transmitted light on the same grid. Use
-        // raster pixel centers for glass transmission so crossing a color or
-        // coverage edge cannot change a sample shared by several raster pixels.
-        // Consider offscreen panes too: their projected light can be visible.
-        for (var section : optics.resident()) {
-            for (var medium : section.media()) {
-                if (OpticalBlockMaterials.isGlassPreset(medium.profileId())) return true;
-            }
-        }
+        for (var section : optics.resident()) if (!section.media().isEmpty()) return true;
         return false;
     }
 

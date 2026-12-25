@@ -45,6 +45,8 @@ public final class TerrainDiffuseReceiver {
         device.precompilePipeline(DRY_ONLY);device.precompilePipeline(FOLIAGE_ONLY);
     }
     private static GpuTextureView detail;
+    private static boolean detailLatched;
+    private static TerrainWind.Frame wind=TerrainWind.Frame.STILL;
     private static final RainExposure rainExposure=new RainExposure();
     private static GpuBuffer rainColumns;
     private static final GpuBufferSlice[] drySurfaceFrames = new GpuBufferSlice[2];
@@ -54,7 +56,8 @@ public final class TerrainDiffuseReceiver {
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
     private static GpuTextureView view, motionView, atlasPages,drawAtlas;
-    private static boolean alignedGrid;
+    private static GpuTextureView rasterDepth;
+    private static boolean needsSpatialTags;
     private static GpuTexture motion;
     private static boolean active;
     private static boolean mineralReceiver;
@@ -69,7 +72,8 @@ public final class TerrainDiffuseReceiver {
 
     private TerrainDiffuseReceiver() {}
 
-    public static void beginFrame() { active = false; mineralReceiver=false; detail=null; illumination=null; atlasPages=drawAtlas=null; }
+    public static void beginFrame() { active = false; rasterDepth=null; mineralReceiver=false; detail=null; illumination=null; atlasPages=drawAtlas=null;
+        detailLatched=false;wind=TerrainWind.Frame.STILL; }
 
     public static RenderPass beginOpaque(CommandEncoder encoder, Supplier<String> label, GpuTextureView color,
             Optional<Vector4fc> clear, GpuTextureView depth, OptionalDouble clearDepth, GpuTextureView atlasView) {
@@ -77,9 +81,13 @@ public final class TerrainDiffuseReceiver {
         active=false;
         if(view==null || view.getWidth(0)!=width || view.getHeight(0)!=height)resizeTargets(width,height);
         drawAtlas=atlasView;
-        alignedGrid=TerrainBridge.alignedLightingGrid(width,height);
+        // The optional near-field indirect pass has its own coarse lattice,
+        // even when the direct signal is co-sited. It needs sprite ownership
+        // only while it actually produces a contribution.
+        needsSpatialTags=!TerrainBridge.alignedLightingGrid(width,height)
+                ||(WorldAtmosphere.wantsTerrainAlbedo()&&WorldAtmosphere.needsLocalTransport());
         var blocks=BlockAtlas.get(net.minecraft.client.Minecraft.getInstance());
-        atlasPages=TerrainBridge.writesDiffuseReceiver() && (!alignedGrid||detail!=null||GRASS_DIAGNOSTICS)
+        atlasPages=TerrainBridge.writesDiffuseReceiver() && (needsSpatialTags||detail!=null||GRASS_DIAGNOSTICS)
                 && atlasView.texture()==blocks.getTexture()?ReceiverAtlas.lookup(blocks):null;
         var descriptor=RenderPassDescriptor.create(label).withColorAttachment(color, clear)
                 .withColorAttachment(view, Optional.of(CLEAR)).withColorAttachment(motionView, Optional.of(CLEAR));
@@ -89,6 +97,7 @@ public final class TerrainDiffuseReceiver {
             var pass=encoder.createRenderPass(descriptor.withDepthAttachment(depth, clearDepth)
                     .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
             active=true;
+            rasterDepth=depth;
             return pass;
         } catch(RuntimeException|Error failure){
             CutoutLayers.end();
@@ -121,21 +130,38 @@ public final class TerrainDiffuseReceiver {
         System.arraycopy(views,2,grassDiagnosticViews,0,extras);
     }
 
-    public static void prepareDetail(CommandEncoder encoder, GpuTextureView color) {
+    /** Selection and raster use exactly one detail/phase publication per world frame. */
+    static void latchDetail() {
+        if(detailLatched)return;
+        detailLatched=true;
         boolean air=WorldAtmosphere.airView();
         boolean ores=top.ceroxe.mcvulkanrt.RenderSettings.ORE_GLOW.enabled() && WorldAtmosphere.dryMineralView();
         LabPbrAtlas.flush();
         boolean rendering=top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE;
         detail=(air || ores || LabPbrAtlas.present()) && rendering ? DrySurfaceAtlas.ready():null;
         mineralReceiver = ores && detail != null;
+        var weights=detail==null||!air?null:DrySurfaceAtlas.windWeights();
+        if(detail!=null||rendering&&LabPbrAtlas.modelsPresent()){
+            var mc=net.minecraft.client.Minecraft.getInstance();var level=mc.gameRenderer.gameRenderState().levelRenderState;
+            var eye=level.cameraRenderState.pos;
+            double ticks=level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+            double t=plantWindTime(ticks,Boolean.getBoolean("mcvulkanrt.freezePlantWind"));
+            wind=new TerrainWind.Frame(weights,eye.x,eye.y,eye.z,(float)(t*.91%(2*Math.PI)),(float)(t*1.37%(2*Math.PI)));
+        }
+    }
+
+    public static void prepareDetail(CommandEncoder encoder, GpuTextureView color) {
+        latchDetail();
+        boolean air=WorldAtmosphere.airView();
+        boolean ores=top.ceroxe.mcvulkanrt.RenderSettings.ORE_GLOW.enabled() && WorldAtmosphere.dryMineralView();
+        boolean rendering=top.ceroxe.mcvulkanrt.RenderStatus.current().mode()==top.ceroxe.mcvulkanrt.RenderStatus.Mode.ACTIVE;
         if(detail!=null||rendering&&LabPbrAtlas.modelsPresent()) {
             var mc=net.minecraft.client.Minecraft.getInstance(); var level=mc.gameRenderer.gameRenderState().levelRenderState;
             var state=level.skyRenderState;var eye=level.cameraRenderState.pos;float y=(float)Math.cos(state.sunAngle);
             double ticks=level.gameTime+(double)mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
             boolean frozen=Boolean.getBoolean("mcvulkanrt.freezePlantWind");
-            double t=frozen ? 30.0 : WeatherClock.PLANTS.time(ticks)*.05;
             sky.clear();sky.putFloat(-(float)Math.sin(state.sunAngle)).putFloat(y).putFloat(0).putFloat(Math.clamp(y*3,0,1)*state.rainBrightness)
-                    .putFloat((float)(eye.x%64)).putFloat((float)(eye.z%64)).putFloat((float)(t*.91%(2*Math.PI))).putFloat((float)(t*1.37%(2*Math.PI)));
+                    .putFloat(wind.periodicX()).putFloat(wind.periodicZ()).putFloat(wind.phaseA()).putFloat(wind.phaseB());
             float rain=air && top.ceroxe.mcvulkanrt.RenderSettings.RAIN_SURFACE_FILM.enabled()
                     ? mc.level.getRainLevel(1) * top.ceroxe.mcvulkanrt.RenderSettings.WETNESS.factor() : 0;
             rainColumns=rainExposure.prepare(encoder,mc.level,level.cameraRenderState.blockPos,rain>.01f);
@@ -186,6 +212,10 @@ public final class TerrainDiffuseReceiver {
         }
     }
 
+    public static TerrainWind.Frame nativeWindFrame(){return wind.enabled()?wind:TerrainWind.Frame.STILL;}
+
+    private static double plantWindTime(double ticks,boolean frozen){return frozen?30.0:WeatherClock.PLANTS.time(ticks)*.05;}
+
     static GpuBufferSlice materialFrame(){return illumination;}
     static GpuTextureView windAtlas(){return detail;}
     public static RenderPipeline pipeline(RenderPipeline original) {
@@ -206,7 +236,7 @@ public final class TerrainDiffuseReceiver {
             // The draw atlas itself is never the size of its page table. Its
             // extent tells the shader to skip the fetch on co-sited solids.
             boolean solid=selected==SOLID||selected==DRY;
-            boolean pages=atlasPages!=null&&!atlasPages.isClosed()&&(!alignedGrid||GRASS_DIAGNOSTICS||!solid);
+            boolean pages=atlasPages!=null&&!atlasPages.isClosed()&&(needsSpatialTags||GRASS_DIAGNOSTICS||!solid);
             pass.bindTexture("ReceiverAtlasSampler",pages?atlasPages:drawAtlas,
                     RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
         }
@@ -260,6 +290,7 @@ public final class TerrainDiffuseReceiver {
 
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
     static GpuTextureView motion() { return active ? motionView : null; }
+    static GpuTextureView currentDepth() { return active ? rasterDepth : null; }
     static GpuTextureView current() { return active ? view : null; }
     public static boolean needsMineralReceiver() { return mineralReceiver; }
     public static boolean dryDetailActive() { return detail != null; }
@@ -274,10 +305,11 @@ public final class TerrainDiffuseReceiver {
             drySurfaceFrames[slot] = null;
         }
         nextDrySurfaceFrame=0;
-        detail=null;illumination=null;
+        detail=null;illumination=null;detailLatched=false;wind=TerrainWind.Frame.STILL;
     }
     private static void releaseTarget() {
         active = false;
+        rasterDepth=null;
         if (motionView != null) { motionView.close(); motionView=null; }
         if (motion != null) { motion.close(); motion=null; }
         if (view != null) { view.close(); view = null; }

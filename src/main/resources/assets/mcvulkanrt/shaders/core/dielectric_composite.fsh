@@ -33,7 +33,9 @@ uniform sampler2D ReceiverMaterialSampler;
 uniform sampler2D DepthSampler;
 uniform sampler2D BedFaceSampler;
 uniform sampler2D BedAtlasSampler;
-#moj_import <mcvulkanrt:practical_light.glsl>
+uniform sampler2D ReceiverMotionSampler;
+#moj_import <mcvulkanrt:receiver_geometry.glsl>
+#moj_import <mcvulkanrt:receiver_fill.glsl>
 in vec3 surfaceNormal;
 float receiverGap(vec3 point, out vec2 uv) {
     // CameraFrame already moved the eye by the projection's view-bob offset.
@@ -160,24 +162,24 @@ vec3 transmittedFill(vec3 normal,vec3 geometric){
     vec3 terminal=viewPosition+ray*path;
     vec3 bed=transpose(mat3(ViewRotation))*terminal+EyeInField.xyz;
     vec3 ambient=incidentField(bed,vec3(0)).rgb;
-    if(submerged && SectionRing.w>0){
-        vec3 direct=practicalLight(bed+face*.035,face,4)*22.;
-        vec3 local=direct/(1.+2.*max(direct.r,max(direct.g,direct.b)))*(1.-smoothstep(18.,48.,length(terminal)));
-        field=local/(1.+local);
-    }
+    // Off-screen terminals get their direct light in the native dielectric
+    // query. Only add secondary illumination here, never another lamp pass.
     if(receiver){
-        field=textureLod(InSampler,hit,0.).rgb;
+        ivec2 size=textureSize(DepthSampler,0),pixel=ivec2(floor(hit*vec2(size)));
+        if(inside(pixel,size) && all(equal(textureSize(ReceiverMotionSampler,0),size))){
+            mat4 worldFromClip=mat4(transpose(mat3(ViewRotation)))*ViewFromClip;
+            field=receiverFill(pixel,texelFetch(ReceiverMotionSampler,pixel,0),worldFromClip);
+        }
         material=textureLod(ReceiverMaterialSampler,hit,0.).rgb;
     }
     if(receiver||submerged){
-        vec3 gain=field/max(1.-field,vec3(1./255.));
-        vec3 fill=material*(gain+ambient);
+        vec3 fill=material*(field+ambient);
         diffuse=srgb_to_linear(fill/(1.+fill))*pow(UnitTransmission.rgb,vec3(path));
     }
 #ifdef WATER_PATH_TRACE
     traceHit=vec4(hit,path,back);
     traceMaterial=vec4(material,textureLod(DepthSampler,hit,0.).r);
-    traceFill=vec4(field,gap);
+    traceFill=vec4(field/(1.+field),gap);
     traceAmbient=vec4(ambient,receiver?0.:submerged?2.:1.);
 #endif
     float cosine=clamp(-dot(incident,geometric),0.,1.);

@@ -338,6 +338,14 @@ public final class FeatureVertices {
         if (packedLight != null && other.packedLight != null) return packedLight.same(other.packedLight);
         return Arrays.equals(light(), other.light());
     }
+    /** Affine motion maps corresponding vertices; tint, UV and lighting do not move them. */
+    public boolean sameMotionGeometry(FeatureVertices other){
+        if(this==other)return true;
+        if(!Arrays.equals(positions,other.positions))return false;
+        if(generatedIndexCount>=0&&other.generatedIndexCount>=0)
+            return generatedIndexCount==other.generatedIndexCount&&generatedQuadWinding==other.generatedQuadWinding;
+        return Arrays.equals(indices(),other.indices());
+    }
     /** Geometry/color comparison; native-lighting baseline coordinates are compared separately by same(). */
     public boolean sameRtxptContent(FeatureVertices other) {
         if(this==other)return true;

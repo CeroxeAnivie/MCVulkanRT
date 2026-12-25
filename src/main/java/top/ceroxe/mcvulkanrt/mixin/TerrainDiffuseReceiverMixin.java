@@ -25,7 +25,8 @@ abstract class TerrainDiffuseReceiverMixin {
             GpuTextureView depth, OptionalDouble clearDepth, Operation<RenderPass> draw, @Local(argsOnly=true) ChunkSectionLayerGroup group) {
         if (group == ChunkSectionLayerGroup.OPAQUE) {
             TerrainDiffuseReceiver.prepareDetail(encoder, color);
-            if (TerrainDiffuseReceiver.needsMineralReceiver() || WorldAtmosphere.wantsTerrainAlbedo() || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.writesDiffuseReceiver())
+            if (TerrainDiffuseReceiver.needsMineralReceiver() || WorldAtmosphere.wantsTerrainAlbedo() || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.writesDiffuseReceiver()
+                    || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.capturesVisibleSurface())
                 return TerrainDiffuseReceiver.beginOpaque(encoder, label, color, clear, depth, clearDepth,
                         ((ChunkSectionsToRender)(Object)this).textureView());
         }
