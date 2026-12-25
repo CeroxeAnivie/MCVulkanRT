@@ -161,6 +161,14 @@ class LocalCasterFieldGpuTest {
             assertTrue(LocalCasterField.intersects(range, 16, 0, 0), "support reaches into the neighboring section");
             assertFalse(LocalCasterField.intersects(range, 32, 0, 0), "beyond the axial support");
             assertFalse(LocalCasterField.intersects(range, 16, 16, 0), "outside L1 support despite overlapping its AABB");
+            for(int edge:new int[]{64,40,32,24,128,32}){
+                field.update(camera,mask,edge);
+                assertEquals(offscreenSlot,field.slot(offscreen));
+                assertEquals(3*edge,glGetTextureLevelParameteri(field.texture(),0,GL_TEXTURE_WIDTH));
+                assertEquals(2*edge,glGetTextureLevelParameteri(field.filter(),0,GL_TEXTURE_HEIGHT));
+                assertEquals(edge,field.faceSize());
+            }
+            texture=field.texture();
             assertEquals(GL_NO_ERROR, glGetError());
         }
         assertEquals(0, field.texture());

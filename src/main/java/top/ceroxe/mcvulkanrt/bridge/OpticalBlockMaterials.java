@@ -1,8 +1,10 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
@@ -24,18 +26,23 @@ public final class OpticalBlockMaterials {
     static final Profile SLIME = profile("slime", 1.38f, .14f, .035f, .21f);
     private static final Profile[] STAINED = new Profile[DyeColor.values().length];
     private static final Map<String, Profile> PRESETS;
+    private static final Set<String> GLASS_PRESETS;
     private static volatile Snapshot active;
 
     static {
         var presets = new HashMap<String, Profile>();
         for (var preset : new Profile[]{GLASS, ICE, HONEY, SLIME}) presets.put(preset.id(), preset);
+        var glass = new HashSet<String>();
+        glass.add(GLASS.id());
         for (DyeColor color : DyeColor.values()) {
             int rgb = color.getTextureDiffuseColor();
             STAINED[color.ordinal()] = profile("stained_glass:" + color.getName(), 1.52f,
                     glassExtinction((rgb >>> 16) & 255), glassExtinction((rgb >>> 8) & 255), glassExtinction(rgb & 255));
             presets.put(STAINED[color.ordinal()].id(), STAINED[color.ordinal()]);
+            glass.add(STAINED[color.ordinal()].id());
         }
         PRESETS = Map.copyOf(presets);
+        GLASS_PRESETS = Set.copyOf(glass);
     }
 
     private OpticalBlockMaterials() {}
@@ -48,7 +55,7 @@ public final class OpticalBlockMaterials {
     static Profile authoredBlock(Block block) {
         // Extended pane states can move or replace parts at mesh emission time. Their emitted
         // quads still cast shadows; a second boundary built from four vanilla arms would be wrong.
-        if (block instanceof IronBarsBlock && !VANILLA_PANE_PROPERTIES.containsAll(block.getStateDefinition().getProperties())) return null;
+        if (block instanceof IronBarsBlock && !PaneProperties.VANILLA.containsAll(block.getStateDefinition().getProperties())) return null;
         if (block == Blocks.GLASS || block == Blocks.GLASS_PANE) return GLASS;
         if (block == Blocks.ICE || block == Blocks.FROSTED_ICE) return ICE;
         if (block == Blocks.HONEY_BLOCK) return HONEY;
@@ -61,6 +68,9 @@ public final class OpticalBlockMaterials {
 
     static Profile authoredPreset(String id) { return PRESETS.get(id); }
 
+    /** Resource packs can change optical constants without changing a glass block or pane's preset identity. */
+    public static boolean isGlassPreset(String id) { return GLASS_PRESETS.contains(id); }
+
     /** Pin this once per terrain compiler so every section it produces uses the same generation. */
     public static Snapshot snapshot() {
         var current = active;
@@ -71,8 +81,11 @@ public final class OpticalBlockMaterials {
         private static final Snapshot SNAPSHOT = buildSnapshot(Map.of(), Map.of());
     }
 
-    private static final java.util.Set<net.minecraft.world.level.block.state.properties.Property<?>> VANILLA_PANE_PROPERTIES = java.util.Set.of(
-            IronBarsBlock.NORTH, IronBarsBlock.SOUTH, IronBarsBlock.EAST, IronBarsBlock.WEST, IronBarsBlock.WATERLOGGED);
+    // Preset classification does not require Minecraft's block registry to be bootstrapped.
+    private static final class PaneProperties {
+        static final Set<net.minecraft.world.level.block.state.properties.Property<?>> VANILLA = Set.of(
+                IronBarsBlock.NORTH, IronBarsBlock.SOUTH, IronBarsBlock.EAST, IronBarsBlock.WEST, IronBarsBlock.WATERLOGGED);
+    }
 
     static void publish(Snapshot next) { active = next; }
 

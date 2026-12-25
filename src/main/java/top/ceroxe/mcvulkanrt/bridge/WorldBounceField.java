@@ -67,6 +67,12 @@ public final class WorldBounceField {
         }
     }
     static GpuTextureView view(){return view;}
+    /** Render-thread snapshot for comparisons of fully populated light fields. */
+    public static boolean settled(ClientLevel level){
+        if(world!=level||texture==null||!SectionIrradiance.settled())return false;
+        for(int i=0;i<SLOTS;i++)if(dirty[i]||(ready[i>>>5]&(1<<(i&31)))==0)return false;
+        return true;
+    }
     static GpuTextureView faces(){return faces.view;}
 
     public static int mapLight(net.minecraft.client.renderer.entity.state.ItemFrameRenderState state,int packed){

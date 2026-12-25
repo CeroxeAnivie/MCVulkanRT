@@ -1,22 +1,49 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
 import com.mojang.blaze3d.opengl.GlTexture;
+import it.unimi.dsi.fastutil.ints.IntList;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.BitSet;
 import net.minecraft.client.Minecraft;
 import top.ceroxe.rt.renderer.api.AffineTransform;
 import top.ceroxe.rt.renderer.api.MaterialAsset;
 import top.ceroxe.rt.renderer.api.SparseLightSource;
 import static org.lwjgl.opengl.GL45C.*;
 
-/** Overlay moving casters onto one contiguous copy of the current static
- * projections. Do not interleave framebuffer writes with per-lamp copies. */
+/** Restore changed runs of the static projections before drawing current casters. */
 final class LocalFeatureCasters implements AutoCloseable {
+    static final class RestorePages {
+        private final BitSet dirty=new BitSet();
+        void allocate(int size){dirty.clear();dirty.set(0,size);}
+        void write(int page){dirty.set(page);}
+        int next(int from,int limit){int i=dirty.nextSetBit(from);return i<limit?i:-1;}
+        int end(int from,int limit){return Math.min(limit,dirty.nextClearBit(from));}
+        // Layers above the active high-water mark may be reused later.
+        void restored(int limit){dirty.clear(0,limit);}
+    }
+    private final RestorePages depths=new RestorePages(),colours=new RestorePages();
+    void republished(int page){depths.write(page);colours.write(page);}
     static final class Part {
         final FeatureGeometry.Part part;
         final AffineTransform pose;
         final double[] box;
+        IntList pages;
+        // null requests an exhaustive scan, an empty bucket proves no support.
+        // A reused entity part must query the current frame's page assignment.
+        IntList candidates(LocalCasterField field){
+            if(pages!=null)return pages;
+            int x=(int)Math.floor((box[0]+box[3])*.5)&~15;
+            int y=(int)Math.floor((box[1]+box[4])*.5)&~15;
+            int z=(int)Math.floor((box[2]+box[5])*.5)&~15;
+            if(!containedInSection(x,y,z))return null;
+            var bucket=field.pages(x,y,z);
+            return bucket==null?IntList.of():bucket;
+        }
+        boolean containedInSection(int x,int y,int z){
+            return box[0]>=x-1 && box[1]>=y-1 && box[2]>=z-1 && box[3]<=x+17 && box[4]<=y+17 && box[5]<=z+17;
+        }
         int first,count,texture,faces,handle,x,y,z;
         float mode;
         Part(FeatureGeometry.Part part,AffineTransform pose,double[] box){
@@ -36,11 +63,12 @@ final class LocalFeatureCasters implements AutoCloseable {
                     (a-x>=edge?8:0)|(b-y>=edge?16:0)|(c-z>=edge?32:0);
         }
     }
-    private static final int SIZE=LocalCasterField.SIZE,W=3*SIZE,H=2*SIZE,STRIDE=28;
+    private static final int STRIDE=28;
+    private int edge;
     private final ArrayList<Part> draws=new ArrayList<>();
     private ByteBuffer vertices=direct(65536);
     private ByteBuffer instances=direct(65536);
-    private int[] ranges=new int[1024],masks=new int[0];
+    private int[] ranges=new int[1024],hits=new int[0],masks=new int[0];
     private int layered,instanceBuffer;
     private float cameraX,cameraY,cameraZ,wind;
     void wind(float x,float y,float z,boolean enabled){cameraX=x;cameraY=y;cameraZ=z;wind=enabled?1:0;}
@@ -49,18 +77,25 @@ final class LocalFeatureCasters implements AutoCloseable {
     int texture(LocalCasterField local){return overlay?depth:local.texture();}
     int filter(LocalCasterField local){return tinted?filter:local.filter();}
     private static ByteBuffer direct(int bytes){return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());}
-    private static void copy(int from,int to,int layers){
-        glCopyImageSubData(from,GL_TEXTURE_2D_ARRAY,0,0,0,0,to,GL_TEXTURE_2D_ARRAY,0,0,0,0,W,H,layers);
+    private void restore(int from,int to,int layers,RestorePages pages){
+        for(int p=pages.next(0,layers);p>=0;){
+            int end=pages.end(p,layers);
+            glCopyImageSubData(from,GL_TEXTURE_2D_ARRAY,0,0,0,p,to,GL_TEXTURE_2D_ARRAY,0,0,0,p,3*edge,2*edge,end-p);
+            p=pages.next(end,layers);
+        }
+        pages.restored(layers);
     }
-    private void reserve(int layers){
-        if(layers>capacity){
+    private void reserve(int layers,int faceSize){
+        if(layers>capacity||edge!=faceSize){
+            edge=faceSize;
             if(depth!=0)glDeleteTextures(depth);
             if(filter!=0){glDeleteTextures(filter);filter=0;}
             capacity=Integer.highestOneBit(Math.max(1,layers-1))*2;depth=glCreateTextures(GL_TEXTURE_2D_ARRAY);
-            glTextureStorage3D(depth,1,GL_DEPTH_COMPONENT16,W,H,capacity);
+            glTextureStorage3D(depth,1,GL_DEPTH_COMPONENT16,3*edge,2*edge,capacity);
+            depths.allocate(capacity);
             glTextureParameteri(depth,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTextureParameteri(depth,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         }
-        if(tinted&&filter==0)filter=DirectionalCasterField.transmission(W,H,capacity);
+        if(tinted&&filter==0){filter=DirectionalCasterField.transmission(3*edge,2*edge,capacity);colours.allocate(capacity);}
     }
     private void append(Part item,int ox,int oy,int oz){
         var mesh=item.part.vertices();var pose=item.pose;var mat=item.part.material();
@@ -91,14 +126,20 @@ final class LocalFeatureCasters implements AutoCloseable {
         overlay=tinted=false;
         if(parts.isEmpty()||local.lights().isEmpty())return;
         vertices.clear();
-        for(var part:parts){
-            if(part.handle!=0)continue;
-            append(part,ox,oy,oz);tinted|=Math.abs(part.mode)==5;
+        boolean instanced=org.lwjgl.opengl.GL.getCapabilities().GL_ARB_shader_viewport_layer_array;
+        if(instanced){
+            pack(parts,local,ox,oy,oz);
+            if(instances.position()==0)return;
+        }else{
+            for(var part:parts){
+                if(part.handle!=0)continue;
+                append(part,ox,oy,oz);tinted|=Math.abs(part.mode)==5;
+            }
         }
         int layers=local.layers();overlay=true;
-        reserve(layers);
-        copy(local.texture(),depth,layers);
-        if(tinted)copy(local.filter(),filter,layers);
+        reserve(layers,local.faceSize());
+        restore(local.texture(),depth,layers,depths);
+        if(tinted)restore(local.filter(),filter,layers,colours);
         else {
             glNamedFramebufferTexture(fbo,GL_COLOR_ATTACHMENT0,0,0);
             glNamedFramebufferDrawBuffer(fbo,GL_NONE);
@@ -106,37 +147,53 @@ final class LocalFeatureCasters implements AutoCloseable {
         if(buffer==0)buffer=glCreateBuffers();
         if(vertices.position()!=0)glNamedBufferData(buffer,vertices.flip(),GL_STREAM_DRAW);
         glDisableVertexArrayAttrib(vao,3);
-        glScissorIndexed(0,0,0,W,H);
-        if(org.lwjgl.opengl.GL.getCapabilities().GL_ARB_shader_viewport_layer_array){
-            batch(parts,terrain,vao,fbo,ox,oy,oz);
+        glScissorIndexed(0,0,0,3*edge,2*edge);
+        if(instanced){
+            batch(parts,terrain,vao,fbo);
         }else separate(parts,terrain,vao,fbo,program,ox,oy,oz);
         glEnableVertexArrayAttrib(vao,3);glVertexArrayVertexBuffer(vao,0,0,0,STRIDE);
     }
+    // Do not hash light records inside the part/face loops. Each allocated
+    // page has one owner; only its intersecting faces need instance data.
+    static int packPart(Part part,LocalCasterField field,int[] hits,int[] masks){
+        int count=0;
+        var pages=part.candidates(field);
+        for(int i=0,n=pages==null?field.activeCount():pages.size();i<n;i++){
+            int page=pages==null?field.pageAt(i):pages.getInt(i);
+            int mask=part.faces(field.owner(page));
+            if(mask==0)continue;
+            hits[count]=page;
+            masks[count++]=mask;
+        }
+        return count;
+    }
     // One instance per intersecting (part, light, face). Six viewports are
     // issued serially, but each draw writes every affected layer at once.
-    private void batch(ArrayList<Part> parts,DirectionalCasterField terrain,int vao,int fbo,int ox,int oy,int oz){
-        if(layered==0){
-            layered=DirectionalCasterField.link(true);instanceBuffer=glCreateBuffers();
-            for(int i=4;i<=5;i++){
-                glVertexArrayAttribFormat(vao,i,4,GL_FLOAT,false,(i-4)*16);
-                glVertexArrayAttribBinding(vao,i,2);
-            }
-            glVertexArrayBindingDivisor(vao,2,1);
+    private final BitSet writtenDepth=new BitSet(),writtenColour=new BitSet();
+    private void pack(ArrayList<Part> parts,LocalCasterField local,int ox,int oy,int oz){
+        writtenDepth.clear();writtenColour.clear();
+        if(masks.length<local.layers()){
+            hits=new int[local.layers()];masks=new int[hits.length];
         }
-        var local=terrain.local;
-        if(masks.length<local.layers())masks=new int[local.layers()];
         if(ranges.length<7*parts.size())ranges=new int[14*parts.size()];
         instances.clear();
         for(int index=0;index<parts.size();index++){
-            var p=parts.get(index);int faces=0;
-            for(var l:local.lights()){
-                int slot=local.slot(l);if(slot>=0)faces|=masks[slot]=p.faces(l);
+            var part=parts.get(index);
+            int count=packPart(part,local,hits,masks);
+            if(count==0){
+                java.util.Arrays.fill(ranges,index*7,index*7+7,instances.position()/32);
+                continue;
             }
+            if(part.handle==0)append(part,ox,oy,oz);
+            boolean translucent=Math.abs(part.mode)==5;
+            tinted|=translucent;
+            var written=translucent?writtenColour:writtenDepth;
+            for(int i=0;i<count;i++)written.set(hits[i]);
             for(int face=0;face<6;face++){
                 ranges[index*7+face]=instances.position()/32;
-                if((faces&(1<<face))==0)continue;
-                for(var l:local.lights()){
-                    int slot=local.slot(l);if(slot<0||(masks[slot]&(1<<face))==0)continue;
+                for(int i=0;i<count;i++){
+                    if((masks[i]&(1<<face))==0)continue;
+                    int slot=hits[i];var l=local.owner(slot);
                     if(instances.remaining()<32){
                         var grown=direct(instances.capacity()*2);grown.put(instances.flip());instances=grown;
                     }
@@ -148,7 +205,17 @@ final class LocalFeatureCasters implements AutoCloseable {
             }
             ranges[index*7+6]=instances.position()/32;
         }
-        if(instances.position()==0)return;
+    }
+    private void batch(ArrayList<Part> parts,DirectionalCasterField terrain,int vao,int fbo){
+        depths.dirty.or(writtenDepth);colours.dirty.or(writtenColour);
+        if(layered==0){
+            layered=DirectionalCasterField.link(true);instanceBuffer=glCreateBuffers();
+            for(int i=4;i<=5;i++){
+                glVertexArrayAttribFormat(vao,i,4,GL_FLOAT,false,(i-4)*16);
+                glVertexArrayAttribBinding(vao,i,2);
+            }
+            glVertexArrayBindingDivisor(vao,2,1);
+        }
         glNamedBufferData(instanceBuffer,instances.flip(),GL_STREAM_DRAW);
         glVertexArrayVertexBuffer(vao,2,instanceBuffer,0,32);
         glEnableVertexArrayAttrib(vao,4);glEnableVertexArrayAttrib(vao,5);
@@ -159,7 +226,7 @@ final class LocalFeatureCasters implements AutoCloseable {
         for(int pass=0;pass<=(tinted?1:0);pass++){
             terrain.pass(pass==1);
             for(int face=0;face<6;face++){
-                glViewportIndexedf(0,(face%3)*SIZE,face/3*SIZE,SIZE,SIZE);
+                glViewportIndexedf(0,(face%3)*edge,face/3*edge,edge,edge);
                 glProgramUniform4f(layered,16,0,0,0,face+1);
                 for(int index=0;index<parts.size();index++){
                     int at=index*7+face,start=ranges[at],n=ranges[at+1]-start;
@@ -183,17 +250,19 @@ final class LocalFeatureCasters implements AutoCloseable {
         var local=terrain.local;
         int bound=-1,sampler=-1;float mode=-10;
         terrain.pass(false);
-        for(var l:local.lights()){
-            int slot=local.slot(l);if(slot<0)continue;
+        for(int i=0,n=local.activeCount();i<n;i++){
+            int slot=local.pageAt(i);
+            var l=local.owner(slot);
             draws.clear();int faces=0;
             boolean translucent=false;
             for(var part:parts)if(part.count>0&&(part.faces=part.faces(l))!=0){draws.add(part);faces|=part.faces;translucent|=Math.abs(part.mode)==5;}
             if(faces==0)continue;
+            depths.write(slot);if(translucent)colours.write(slot);
             glNamedFramebufferTextureLayer(fbo,GL_DEPTH_ATTACHMENT,depth,0,slot);
             if(tinted){glNamedFramebufferTextureLayer(fbo,GL_COLOR_ATTACHMENT0,filter,0,slot);glNamedFramebufferDrawBuffer(fbo,GL_COLOR_ATTACHMENT0);}
             terrain.support(l);
             for(int face=0;face<6;face++)if((faces&(1<<face))!=0){
-                glViewportIndexedf(0,(face%3)*SIZE,face/3*SIZE,SIZE,SIZE);
+                glViewportIndexedf(0,(face%3)*edge,face/3*edge,edge,edge);
                 glProgramUniform4f(program,16,(float)(l.x()-ox),(float)(l.y()-oy),(float)(l.z()-oz),face+1);
                 for(int pass=0;pass<=(translucent?1:0);pass++){
                     if(tinted)terrain.pass(pass==1);

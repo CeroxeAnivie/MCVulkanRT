@@ -23,7 +23,7 @@ MCVulkanRT 不替换 Minecraft 的渲染窗口。它通过 [RTRendererAPI](https
 
 构建在 Windows x64 上进行，使用仓库自带的 Gradle Wrapper。需要 JDK、Python，以及 Visual Studio 的 C++ x64 生成工具和 Windows SDK；JDK 版本见 [build.gradle](build.gradle) 里的 toolchain 设置。
 
-1. **准备渲染模块。** 依赖 `top.ceroxe.rt` 下的 `renderer-api` 和 `renderer-rtxpt`，版本写在 [build.gradle](build.gradle) 的 `rendererVersion` 里。Gradle 先查 Maven Local，再查 Maven Central。需要本地联调，或者中央仓库还没有同版本制品时，按 [RTRendererAPI 的本地构建说明](https://github.com/CeroxeAnivie/RTRendererAPI#local-build) 先把两个模块发布到 Maven Local。
+1. **准备渲染模块。** 依赖 `top.ceroxe.rt` 下的 `renderer-api` 和 `renderer-rtxpt-adapter`，版本写在 [build.gradle](build.gradle) 的 `rendererVersion` 里。Gradle 先查 Maven Local，再查 Maven Central。需要本地联调，或者中央仓库还没有同版本制品时，按 [RTRendererAPI 的本地构建说明](https://github.com/CeroxeAnivie/RTRendererAPI#local-build) 先把两个模块发布到 Maven Local。
 2. **准备 Streamline SDK。** 把环境变量 `STREAMLINE_SDK_ROOT` 指向 SDK 根目录，目录下要有 `include/sl_version.h` 和 `license.txt`。SDK 的版本必须和渲染器附带的 Streamline 运行库一致，编译桥接时会核对，对不上直接报错。只构建一次时，可以用 `-PframeGenerationSdkRoot=<目录>` 代替环境变量。
 3. **构建玩家包。**
 

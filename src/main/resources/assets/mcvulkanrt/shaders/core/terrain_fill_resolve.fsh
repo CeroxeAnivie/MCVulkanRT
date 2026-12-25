@@ -95,7 +95,7 @@ void main() {
     // both sides of high-contrast texels to 255 before the print could see them.
     vec3 incident=vec3(0.);
     vec2 geometry=texelFetch(ReceiverMotionSampler,pixel,0).rg;
-    vec3 plane=receiverNormal(receiverAxis(geometry));
+    vec3 plane=receiverSheet(geometry);
     if(plane==vec3(0.))plane=fallbackPlane(pixel,z,pos);
     if(ToIrradiance.w!=0. && dot(plane,plane)>1.e-15){
         vec3 normal=normalize(plane); if(dot(normal,pos)>0.)normal=-normal;

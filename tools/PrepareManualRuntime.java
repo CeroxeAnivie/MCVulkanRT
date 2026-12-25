@@ -10,7 +10,7 @@ class PrepareManualRuntime {
         try {
             try (var mod = new JarFile(args[0])) {
                 var candidates = mod.stream().filter(entry -> entry.getName().matches(
-                        "META-INF/jars/renderer-rtxpt-[^/]+\\.jar")).toList();
+                        "META-INF/jars/renderer-rtxpt-adapter-[^/]+\\.jar")).toList();
                 if (candidates.size() != 1) throw new IllegalArgumentException("Expected one packaged renderer in " + args[0]);
                 try (var input = mod.getInputStream(candidates.getFirst()); var output = Files.newOutputStream(renderer)) {
                     input.transferTo(output);

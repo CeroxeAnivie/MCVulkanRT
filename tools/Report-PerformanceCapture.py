@@ -899,16 +899,25 @@ def main():
         "formal-window long-frame trace": deep and deep["frameTracePresent"] and not deep["frameTraceMissingLongFrames"],
     }
     if combined:
-        check["valid 600-tick stress route at 2 blocks per tick"] = (
-            route in ("new-world-combined-stress", "1122-combined-stress")
-            and travel and travel.get("valid") is True and travel["route"] == route
-            and travel["ticks"] == 600 and travel["blocksPerTick"] == 2)
+        if travel and travel.get('route') == 'new-world-stationary-sample':
+            check['fixed camera for the full 600-tick sample'] = (
+                route == 'new-world-combined-stress' and travel.get('valid') is True
+                and travel['ticks'] == 600 and travel['blocksPerTick'] == 0 and frame_rows
+                and all(tuple(float(row[k]) for k in ('x', 'y', 'z', 'yaw', 'pitch')) ==
+                        (329.231, 94.36814, 186.926, 125.4, 9.1) for row in frame_rows))
+        else:
+            check["valid 600-tick stress route at 2 blocks per tick"] = (
+                route in ("new-world-combined-stress", "1122-combined-stress")
+                and travel and travel.get("valid") is True and travel["route"] == route
+                and travel["ticks"] == 600 and travel["blocksPerTick"] == 2)
         if (status or {}).get("cpuFrameTimeline") is True:
             check["CPU timeline joined to formal frame intervals"] = jfr and jfr['cpuFrameDiagnostics'].get('matchedFrames', 0) > 0
         if route == "new-world-combined-stress":
             check["new-world stress start position"] = travel and all(
                 abs(travel[key] - value) < .1
                 for key, value in zip(("startX", "startY", "startZ"), (329.231, 94.36814, 186.926)))
+        if travel and travel.get('route') == 'new-world-stationary-sample':
+            route = travel['route']
     has_steady_deep = bool(deep and deep["nativeEvents"] and deep["javaEvents"]
                            and not deep["nativeLostEventsMax"] and not deep["javaLostEventsMax"])
     window_only = (status or {}).get("nativeSlowFrameWindowOnly") is True

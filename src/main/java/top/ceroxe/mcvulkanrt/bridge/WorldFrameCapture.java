@@ -17,6 +17,46 @@ public final class WorldFrameCapture {
     private static final boolean BANK_MOTION = Boolean.getBoolean("mcvulkanrt.waterBankMotion") || Boolean.getBoolean("mcvulkanrt.waterBankWalk");
     private static final int[] REGION = region(System.getProperty("mcvulkanrt.photonRegion", ""), WATER);
     private static Path pending, active, awaitingDisplay;
+    private static final String LIGHTING_SERIES=System.getProperty("mcvulkanrt.lightingSeries","");
+    private static final boolean SETTLED_CAPTURE=Boolean.getBoolean("mcvulkanrt.captureSettledLighting");
+    private static final int SERIES_LIMIT=Math.clamp(Integer.getInteger("mcvulkanrt.lightingSeriesFrames",32),1,96);
+    private static int seriesFrame;
+    // Begin only on delivered frames. Limit automatic capture to a small, explicit ROI.
+    static void delivered(CameraFrame camera,long sequence,long generation,long revision,long attributes,boolean reused){
+        if(SETTLED_CAPTURE){
+            if(active==null)return;
+        }else{
+            if(LIGHTING_SERIES.isBlank()||active!=null||seriesFrame>=SERIES_LIMIT)return;
+            if(REGION.length!=4||(long)REGION[2]*REGION[3]>131072L)throw new IllegalArgumentException("Lighting series needs a bounded photonRegion");
+            active=Path.of(LIGHTING_SERIES).resolve("frame-"+(++seriesFrame)+"-"+camera.sequence);
+            scene("01-opaque-raster");
+        }
+        var client=Minecraft.getInstance();
+        var blocks=new StringBuilder();
+        var base=net.minecraft.core.BlockPos.containing(camera.x(),camera.y(),camera.z());
+        for(int dy=0;dy>=-12;dy--)for(int dz=-6;dz<=6;dz++)for(int dx=-6;dx<=6;dx++){
+            var p=base.offset(dx,dy,dz);
+            var state=client.level.getBlockState(p);
+            if(state.isAir())continue;
+            blocks.append(p.toShortString()).append('\t').append(state).append('\t')
+                    .append(client.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK,p.above())).append('\t')
+                    .append(client.level.getBrightness(net.minecraft.world.level.LightLayer.SKY,p.above())).append('\n');
+        }
+        try{
+            if(SETTLED_CAPTURE){
+                var response=MinecraftLighting.hostResponse();
+                java.nio.file.Files.writeString(active.resolve("host-response.txt"),MinecraftLighting.diagnosticCaptureState()+"\n"
+                        +(response==null?"absent":java.util.Arrays.toString(response.values())));
+                var lightmap=client.gameRenderer.lightmap().texture();
+                DielectricProbe.writeImage(active,"01-vanilla-lightmap",lightmap);
+            }
+            java.nio.file.Files.writeString(active.resolve("scene.tsv"),"camera\tnative\tgeneration\tscene\tattributes\treused\n"
+                    +camera.sequence+"\t"+sequence+"\t"+generation+"\t"+revision+"\t"+attributes+"\t"+reused+"\n"
+                    +"xyz\tstate\tblockAbove\tskyAbove\n"+blocks);
+        }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+        signal("01v-material",TerrainDiffuseReceiver.current()==null?null:TerrainDiffuseReceiver.current().texture());
+        signal("01m-receiver-displacement",TerrainDiffuseReceiver.motion()==null?null:TerrainDiffuseReceiver.motion().texture());
+    }
     private WorldFrameCapture() {}
     static int[] region(String value,boolean water){
         if(value.isBlank()&&!water)return new int[0];
@@ -141,7 +181,7 @@ public final class WorldFrameCapture {
                     org.lwjgl.opengl.GL45C.GL_RGBA,org.lwjgl.opengl.GL45C.GL_UNSIGNED_BYTE,bytes);
             writeField("01-sky-filter.bin",bytes.limit(size*size*8));
             writeField("01-grid.bin",ReceiverLightGrid.pack(local.lights(),local));
-            int width=3*LocalCasterField.SIZE,height=2*LocalCasterField.SIZE;
+            int width=3*local.faceSize(),height=2*local.faceSize();
             var page=org.lwjgl.system.MemoryUtil.memAlloc(width*height*6+4);
             try(var stream=java.nio.channels.FileChannel.open(active.resolve("01-lamps.bin"),
                     java.nio.file.StandardOpenOption.CREATE,java.nio.file.StandardOpenOption.WRITE,
@@ -185,7 +225,7 @@ public final class WorldFrameCapture {
     static void signal(String stage, GpuTexture texture) {
         if (active==null || texture==null)return;
         if(BANK_MOTION && !stage.startsWith("08b-") && !stage.startsWith("08c-"))return;
-        if((GRASS||PBR_DIAGNOSTICS||FIELD&&!stage.equals("01a-direct-gain")) && REGION.length!=0){
+        if((SETTLED_CAPTURE||!LIGHTING_SERIES.isBlank()||GRASS||PBR_DIAGNOSTICS||FIELD&&!stage.equals("01a-direct-gain")) && REGION.length!=0){
             if(!stage.startsWith("01")&&!stage.startsWith("02"))return;
             var c=TerrainBridge.cameraFrame();
             boolean top=stage.matches("01[a-g]-.*");
@@ -211,7 +251,11 @@ public final class WorldFrameCapture {
             DielectricProbe.writePlane(active,stage,texture,false,r[0],r[1],r[2],r[3]);
         }else if(REGION.length!=0){
             if(stage.equals("01a-direct-gain") || (!PHOTON_ONLY && (stage.startsWith("08b-") || stage.startsWith("08c-"))) || stage.startsWith("01-opaque-raster-grass-"))DielectricProbe.writePlane(active,stage,texture,false);
-            else if (stage.startsWith("01h-") || stage.startsWith("01i-") || stage.startsWith("01j-") || stage.startsWith("01m-") || stage.equals("02a-albedo-raw"))
+            else if(!PHOTON_ONLY && stage.equals("01g-receiver-identity")){
+                var camera=TerrainBridge.cameraFrame();
+                int[] r=map(REGION,camera.width,camera.height,texture.getWidth(0),texture.getHeight(0),true);
+                DielectricProbe.writePlane(active,stage,texture,false,r[0],r[1],r[2],r[3]);
+            }else if (stage.startsWith("01h-") || stage.startsWith("01i-") || stage.startsWith("01j-") || stage.startsWith("01k-") || stage.startsWith("01l-") || stage.startsWith("01m-") || stage.equals("02a-albedo-raw"))
                 DielectricProbe.writePlane(active,stage,texture,false,REGION[0],glY(texture),REGION[2],REGION[3]);
         }else if(!PHOTON_ONLY || stage.equals("01a-direct-gain")) DielectricProbe.writePlane(active,stage,texture,false);
     }

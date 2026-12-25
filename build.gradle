@@ -5,7 +5,7 @@ plugins {
 repositories { mavenLocal(); mavenCentral() }
 
 ext.rendererVersion = '8.0.0'
-ext.rendererModules = ['renderer-api', 'renderer-rtxpt'].asImmutable()
+ext.rendererModules = ['renderer-api', 'renderer-rtxpt-adapter'].asImmutable()
 
 loom {
     runs {

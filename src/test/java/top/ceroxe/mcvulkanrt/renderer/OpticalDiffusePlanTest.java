@@ -30,11 +30,17 @@ class OpticalDiffusePlanTest {
                 () -> assertEquals(0f, plan.giStrength()));
     }
 
-    @Test void dryAndCompactFramesDoNotRequestTheOpticalDiffusePair() {
-        for (var plan : new NativeLightingPlan[]{plan(false, false, HDR_FLOAT16), plan(true, true, COMPACT_RESPONSE_UNORM8)}) {
-            assertFalse(plan.signals().contains(INDIRECT_DIFFUSE));
-            assertFalse(plan.signals().contains(NORMAL_DISTANCE));
+    @Test void dryReceiversNeedGeometryButNotIndirectLight() {
+        for(int width:new int[]{30,37,90}){
+            var dry=TerrainRenderer.directPlan(width,60,90,60,EnvironmentState.neutral(),null,0,false,false,HDR_FLOAT16);
+            assertTrue(dry.signals().contains(NORMAL_DISTANCE));
+            assertFalse(dry.signals().contains(INDIRECT_DIFFUSE));
+            assertEquals(0,dry.giSamples());
         }
+        var compact=plan(true,true,COMPACT_RESPONSE_UNORM8);
+        assertFalse(compact.signals().contains(INDIRECT_DIFFUSE));
+        assertTrue(compact.signals().contains(NORMAL_DISTANCE));
+        assertTrue(compact.signals().contains(NativeLightingPlan.Signal.RECEIVER_IDENTITY));
     }
 
     @Test void visibleOpticsRequestRefinementWithTheCoarseSignalAndKeepSamplerSlotsStable() {

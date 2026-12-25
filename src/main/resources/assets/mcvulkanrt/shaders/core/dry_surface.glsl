@@ -206,6 +206,7 @@ vec2 drySurface(vec2 uv,out vec3 light,out float emission,out float coat,out flo
     vec3 n=normalize(cross(dp,dq)),eye=-normalize(dryPosition); if(dot(n,eye)<0.) n=-n;
     int margin=(layer&(layer<128?63:127))-1;
     vec2 shifted=uv;
+    vec2 flutter=vec2(0.);
     if(layer<128 && margin>0 && m.a<.996 && length(dryPosition)<14.) {
         // Intersect a shallow height field. The encoded margin prevents entering the neighbouring atlas sprite.
         vec2 offset=vec2(dot(eye,tx),dot(eye,ty))*(2.25*detail/max(dot(n,eye),.25));
@@ -216,17 +217,20 @@ vec2 drySurface(vec2 uv,out vec3 light,out float emission,out float coat,out flo
             if(diff<=0.) {shifted=p-stride*(1.-prev/max(.00001,prev-diff));break;}
             prev=diff;
         }
-    } else if(layer>=128 && layer<255 && margin>0) {
-        // Rustling stays within the authored outline; no moving geometry detached from its traced shadow.
+    } else if(layer>=128 && layer<255) {
+        // A crown is a rigid cutout hull with moving microfacets. Transport
+        // the wind through the tangent frame, not through the atlas: scrolling
+        // across a texel boundary would replace both pigment and visibility.
         vec2 world=WindEye.xy+dryPosition.xz;
-        float wave=sin(dot(world,vec2(.19634954,.09817477))+WindEye.z)+.38*sin(dot(world,vec2(-.29452431,.39269908))+WindEye.w);
-        shifted+=vec2(.36,.13)*wave*detail/atlas;
+        vec2 wave=sin(vec2(dot(world,vec2(.19634954,.09817477)),dot(world,vec2(-.29452431,.39269908)))+WindEye.zw);
+        flutter=vec2(.18*wave.x+.07*wave.y,.065*wave.x-.09*wave.y);
     }
     if(any(notEqual(shifted,uv)))m=textureLod(HistorySampler,shifted,0.);
     // Parallax must move mineral emission and albedo together, including at vein boundaries.
     int shiftedLayer=int(round(m.b*255.));
     emission=shiftedLayer<128 && (shiftedLayer&64)!=0 ? vein : 0.;
-    vec2 xy=(m.rg*255.-128.)/127.; vec3 normal=normalize(n*sqrt(max(.015,1.-dot(xy,xy)))+tx*xy.x-ty*xy.y);
+    vec2 xy=(m.rg*255.-128.)/127.;
+    vec3 normal=normalize(n*sqrt(max(.015,1.-dot(xy,xy)))+tx*(xy.x+flutter.x)-ty*(xy.y+flutter.y));
     float sky=DrySun.w*drySkyLight*detail;
     light+=sky*.38*(max(0.,dot(normal,DrySun.xyz))-max(0.,dot(n,DrySun.xyz)));
     if(layer>=128) light+=sky*.17*max(0.,-dot(n,DrySun.xyz))*max(0.,dot(-eye,DrySun.xyz));

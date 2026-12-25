@@ -5,7 +5,7 @@ uniform sampler2D LabSpecSampler;
 in vec3 dryPosition;
 in float drySkyLight;
 float labEmission=0.,labPorosity=0.;
-bool labDisplaced=false;
+bool labDisplaced=false,labMappedNormal=false;
 vec3 labReflection=vec3(0.);
 #ifdef GRASS_DIAGNOSTIC
 vec4 pbrLod=vec4(-1.),pbrUv=vec4(-1.),pbrHit=vec4(-1.),pbrNormal=vec4(0.);
@@ -103,6 +103,7 @@ vec2 labSurface(vec2 uv,ivec4 page,vec3 dp,vec3 dq,vec2 du,vec2 dv,out vec3 ligh
     ivec2 offset=(page.xy<<16)>>16;
     ivec2 pixel=clamp(ivec2(uv*atlas),ivec2(0),ivec2(atlas)-1)+offset;
     bool hasN=(page.z&1)!=0,hasS=(page.z&2)!=0;
+    labMappedNormal=hasN;
     float footprint=max(length(du*atlas),length(dv*atlas));
     int mip=min(textureQueryLevels(LabNormalSampler)-1,int(log2(max(1.,footprint))+.5));
     #ifdef GRASS_DIAGNOSTIC

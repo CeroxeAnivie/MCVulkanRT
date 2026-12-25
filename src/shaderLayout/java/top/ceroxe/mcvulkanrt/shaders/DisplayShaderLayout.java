@@ -35,7 +35,7 @@ public final class DisplayShaderLayout {
             case "IndirectSampler" -> "SceneSampler";
             // Direct and dielectric atlases are consumed by separate draws.
             case "DirectRefinementSampler" -> "DielectricRefinementSampler";
-            case "EmitterCellSampler" -> "ParticleDepthSampler";
+            case "ReceiverIdentitySampler" -> "ParticleDepthSampler";
             case "Sampler0" -> "InSampler";
             case "Sampler1" -> "DepthSampler";
             case "Sampler2" -> "NativeSampler";
@@ -45,6 +45,7 @@ public final class DisplayShaderLayout {
             case "LabSpecSampler" -> "SpecularSampler";
             case "DissolveMaskSampler" -> "SpecularSampler";
             case "ReceiverMotionSampler" -> "LightSampler";
+            case "ReceiverAtlasSampler" -> "SceneSampler";
             case "ReceiverMaterialSampler" -> "OpticalDepthSampler";
             default -> name;
         });
@@ -55,6 +56,7 @@ public final class DisplayShaderLayout {
         if (name.equals("screenquad")) {
             return "assets/mcvulkanrt/shaders/precompiled/" + target + "/screenquad.vsh.spv";
         }
+        if(name.equals("cutout_tiles"))return "assets/mcvulkanrt/shaders/precompiled/"+target+"/cutout_tiles.vsh.spv";
         var macros = new TreeMap<>(defines);
         for (String flag : flags) macros.put(flag, "flag");
         var file = new StringBuilder("assets/mcvulkanrt/shaders/precompiled/").append(target).append('/').append(name);

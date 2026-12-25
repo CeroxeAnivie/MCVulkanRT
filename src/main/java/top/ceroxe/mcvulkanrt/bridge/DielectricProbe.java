@@ -420,6 +420,8 @@ final class DielectricProbe {
     }
     static void writePlane(Path stageOutput,String stage,GpuTexture source,boolean depth,int x,int glY,int width,int height) {
             if (!(source instanceof GlTexture texture)) throw new IllegalStateException("stage capture requires OpenGL");
+            boolean unsigned=source.getFormat()==com.mojang.blaze3d.GpuFormat.RGBA32_UINT;
+            if(unsigned&&depth)throw new IllegalArgumentException("An integer identity plane cannot contain depth");
             int channels = depth ? 1 : 4;
             int bytes = Math.multiplyExact(Math.multiplyExact(width, height), channels * Float.BYTES);
             int header = 3 * Integer.BYTES;
@@ -427,11 +429,12 @@ final class DielectricProbe {
         try (var ignored = new PackState()) {
                 raw.putInt(width).putInt(height).putInt(channels);
                 GL45.glGetTextureSubImage(texture.glId(), 0, x, glY, 0, width, height, 1,
-                        depth ? GL11.GL_DEPTH_COMPONENT : GL11.GL_RGBA, GL11.GL_FLOAT, raw);
+                        unsigned ? GL45.GL_RGBA_INTEGER : depth ? GL11.GL_DEPTH_COMPONENT : GL11.GL_RGBA,
+                        unsigned ? GL11.GL_UNSIGNED_INT : GL11.GL_FLOAT, raw);
                 int error = GL11.glGetError();
                 if (error != GL11.GL_NO_ERROR) throw new IllegalStateException("stage readback error 0x" + Integer.toHexString(error));
                 Files.createDirectories(stageOutput);
-                try (var file = java.nio.channels.FileChannel.open(stageOutput.resolve(stage + ".f32"),
+                try (var file = java.nio.channels.FileChannel.open(stageOutput.resolve(stage + (unsigned?".u32":".f32")),
                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
                         java.nio.file.StandardOpenOption.WRITE)) {
                     raw.rewind();

@@ -36,6 +36,8 @@ public final class TerrainDiffuseReceiver {
     private static final RenderPipeline DRY = variant(RenderPipelines.SOLID_TERRAIN, false, true,true), FOLIAGE = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,true);
     private static final RenderPipeline DRY_ONLY = variant(RenderPipelines.SOLID_TERRAIN, false, true,false), FOLIAGE_ONLY = variant(RenderPipelines.CUTOUT_TERRAIN, true, true,false);
     private static final RenderPipeline TRANSLUCENT_MAPPED=variant(RenderPipelines.TRANSLUCENT_TERRAIN,true,true,false);
+    private static final RenderPipeline LAYERS=variant(RenderPipelines.CUTOUT_TERRAIN,true,false,true,true);
+    private static final RenderPipeline DRY_LAYERS=variant(RenderPipelines.CUTOUT_TERRAIN,true,true,true,true);
     public static void precompileSteadyPipelines(){
         var device=RenderSystem.getDevice();
         device.precompilePipeline(SOLID);device.precompilePipeline(CUTOUT);
@@ -51,7 +53,8 @@ public final class TerrainDiffuseReceiver {
     private static GpuBufferSlice illumination;
     private static final Vector4fc CLEAR = new Vector4f();
     private static GpuTexture texture;
-    private static GpuTextureView view, motionView;
+    private static GpuTextureView view, motionView, atlasPages,drawAtlas;
+    private static boolean alignedGrid;
     private static GpuTexture motion;
     private static boolean active;
     private static boolean mineralReceiver;
@@ -66,33 +69,56 @@ public final class TerrainDiffuseReceiver {
 
     private TerrainDiffuseReceiver() {}
 
-    public static void beginFrame() { active = false; mineralReceiver=false; detail=null; illumination=null; }
+    public static void beginFrame() { active = false; mineralReceiver=false; detail=null; illumination=null; atlasPages=drawAtlas=null; }
 
     public static RenderPass beginOpaque(CommandEncoder encoder, Supplier<String> label, GpuTextureView color,
-            Optional<Vector4fc> clear, GpuTextureView depth, OptionalDouble clearDepth) {
+            Optional<Vector4fc> clear, GpuTextureView depth, OptionalDouble clearDepth, GpuTextureView atlasView) {
         int width = color.getWidth(0), height = color.getHeight(0);
-        if (view == null || view.getWidth(0) != width || view.getHeight(0) != height) {
-            releaseTarget();
-            var device = RenderSystem.getDevice();
-            texture = device.createTexture(() -> "MCVulkanRT raster diffuse receiver", GpuTexture.USAGE_RENDER_ATTACHMENT
-                    | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA8_UNORM, width, height, 1, 1);
-            view = device.createTextureView(texture);
-            motion = device.createTexture(() -> "MCVulkanRT receiver displacement", GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING, GpuFormat.RGBA16_FLOAT,width,height,1,1);
-            motionView = device.createTextureView(motion);
-            if(GRASS_DIAGNOSTICS)for(int i=0;i<grassDiagnostics.length;i++){
-                final int index=i;
-                grassDiagnostics[i]=device.createTexture(()->"MCVulkanRT grass receiver diagnostic "+index,
-                        GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING|GpuTexture.USAGE_COPY_SRC,
-                        TRACE_FORMAT,width,height,1,1);
-                grassDiagnosticViews[i]=device.createTextureView(grassDiagnostics[i]);
-            }
-        }
-        active = true;
+        active=false;
+        if(view==null || view.getWidth(0)!=width || view.getHeight(0)!=height)resizeTargets(width,height);
+        drawAtlas=atlasView;
+        alignedGrid=TerrainBridge.alignedLightingGrid(width,height);
+        var blocks=BlockAtlas.get(net.minecraft.client.Minecraft.getInstance());
+        atlasPages=TerrainBridge.writesDiffuseReceiver() && (!alignedGrid||detail!=null||GRASS_DIAGNOSTICS)
+                && atlasView.texture()==blocks.getTexture()?ReceiverAtlas.lookup(blocks):null;
         var descriptor=RenderPassDescriptor.create(label).withColorAttachment(color, clear)
                 .withColorAttachment(view, Optional.of(CLEAR)).withColorAttachment(motionView, Optional.of(CLEAR));
         if(GRASS_DIAGNOSTICS)for(var diagnosticView:grassDiagnosticViews)descriptor=descriptor.withColorAttachment(diagnosticView,Optional.of(CLEAR));
-        return encoder.createRenderPass(descriptor.withDepthAttachment(depth, clearDepth)
-                .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
+        CutoutLayers.begin(color,depth);
+        try {
+            var pass=encoder.createRenderPass(descriptor.withDepthAttachment(depth, clearDepth)
+                    .withRenderArea(new RenderPass.RenderArea(0, 0, width, height)));
+            active=true;
+            return pass;
+        } catch(RuntimeException|Error failure){
+            CutoutLayers.end();
+            throw failure;
+        }
+    }
+
+    private static void resizeTargets(int width,int height){
+        int extras=GRASS_DIAGNOSTICS?grassDiagnostics.length:0;
+        var textures=new GpuTexture[2+extras];
+        var views=new GpuTextureView[textures.length];
+        var device=RenderSystem.getDevice();
+        try {
+            for(int i=0;i<textures.length;i++){
+                String name=i==0?"raster diffuse receiver":i==1?"receiver geometry":"receiver diagnostic "+(i-2);
+                var format=i==0?GpuFormat.RGBA8_UNORM:i==1?GpuFormat.RGBA16_FLOAT:TRACE_FORMAT;
+                int usage=GpuTexture.USAGE_RENDER_ATTACHMENT|GpuTexture.USAGE_TEXTURE_BINDING;
+                if(i>=2)usage|=GpuTexture.USAGE_COPY_SRC;
+                textures[i]=device.createTexture(()->"MCVulkanRT "+name,usage,format,width,height,1,1);
+                views[i]=device.createTextureView(textures[i]);
+            }
+        }catch(RuntimeException|Error failure){
+            for(var v:views)if(v!=null)v.close();
+            for(var t:textures)if(t!=null)t.close();
+            throw failure;
+        }
+        releaseTarget();
+        texture=textures[0];view=views[0];motion=textures[1];motionView=views[1];
+        System.arraycopy(textures,2,grassDiagnostics,0,extras);
+        System.arraycopy(views,2,grassDiagnosticViews,0,extras);
     }
 
     public static void prepareDetail(CommandEncoder encoder, GpuTextureView color) {
@@ -170,12 +196,22 @@ public final class TerrainDiffuseReceiver {
             return original;
         }
         if (original == RenderPipelines.SOLID_TERRAIN) return detail!=null ? DRY:SOLID;
+        if(original==RenderPipelines.CUTOUT_TERRAIN && CutoutLayers.writing())return detail!=null?DRY_LAYERS:LAYERS;
         if (original == RenderPipelines.CUTOUT_TERRAIN) return detail!=null ? FOLIAGE:CUTOUT;
         return original;
     }
 
     public static void bindDetail(RenderPass pass,RenderPipeline selected) {
-        if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY&&selected!=TRANSLUCENT_MAPPED)return;
+        if(selected==SOLID || selected==CUTOUT || selected==DRY || selected==FOLIAGE || selected==LAYERS || selected==DRY_LAYERS){
+            // The draw atlas itself is never the size of its page table. Its
+            // extent tells the shader to skip the fetch on co-sited solids.
+            boolean solid=selected==SOLID||selected==DRY;
+            boolean pages=atlasPages!=null&&!atlasPages.isClosed()&&(!alignedGrid||GRASS_DIAGNOSTICS||!solid);
+            pass.bindTexture("ReceiverAtlasSampler",pages?atlasPages:drawAtlas,
+                    RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST));
+        }
+        if(selected==LAYERS || selected==DRY_LAYERS)CutoutLayers.bindSolidDepth(pass);
+        if(selected!=DRY && selected!=FOLIAGE && selected!=DRY_LAYERS && selected!=DRY_ONLY && selected!=FOLIAGE_ONLY&&selected!=TRANSLUCENT_MAPPED)return;
         pass.setUniform("DrySurfaceFrame",illumination);
         if(selected==DRY || selected==DRY_ONLY)pass.setUniform("RainColumns",rainColumns);
         var nearest=RenderSystem.getSamplerCache().getClampToEdge(com.mojang.blaze3d.textures.FilterMode.NEAREST);
@@ -190,8 +226,11 @@ public final class TerrainDiffuseReceiver {
         for(int i=0;i<grassDiagnostics.length;i++)WorldFrameCapture.signal(stage+(PBR_TRACE?"-pbr-":"-grass-")+(i+1),grassDiagnostics[i]);
     }
     private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver) {
+        return variant(original,cutout,detail,receiver,false);
+    }
+    private static RenderPipeline variant(RenderPipeline original, boolean cutout, boolean detail, boolean receiver,boolean layers) {
         boolean translucent=original==RenderPipelines.TRANSLUCENT_TERRAIN;
-        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (translucent?"translucent":cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")))
+        var builder = RenderPipeline.builder().withLocation(id("pipeline/terrain_diffuse_receiver_" + (translucent?"translucent":cutout ? "cutout" : "solid")+(detail?"_relief":"")+(receiver?"":"_only")+(layers?"_layers":"")))
                 .withVertexShader(SHADER).withFragmentShader(SHADER)
                 .withPrimitiveTopology(original.getPrimitiveTopology()).withCull(original.isCull())
                 .withDepthStencilState(original.getDepthStencilState())
@@ -204,12 +243,16 @@ public final class TerrainDiffuseReceiver {
                 builder.withColorTargetState(3+i,new ColorTargetState(Optional.empty(),TRACE_FORMAT,ColorTargetState.WRITE_ALL));
         } else builder.withShaderDefine("COLOR_ONLY");
         original.getBindGroupLayouts().forEach(builder::withBindGroupLayout);
+        if(receiver)builder.withBindGroupLayout(com.mojang.blaze3d.pipeline.BindGroupLayout.builder()
+                .withSampler("ReceiverAtlasSampler").build());
         if(detail){var bindings=com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("HistorySampler")
                 .withSampler("LabPageSampler").withSampler("LabBoundsSampler").withSampler("LabNormalSampler").withSampler("LabSpecSampler")
                 .withUniform("DrySurfaceFrame",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             if(!cutout)bindings.withUniform("RainColumns",com.mojang.blaze3d.shaders.UniformType.UNIFORM_BUFFER);
             builder.withShaderDefine("DRY_RELIEF").withBindGroupLayout(bindings.build());}
         if (cutout) builder.withShaderDefine("ALPHA_CUTOUT",translucent?.1f:.5f);
+        if(layers)builder.withShaderDefine("CUTOUT_LAYERS").withBindGroupLayout(
+                com.mojang.blaze3d.pipeline.BindGroupLayout.builder().withSampler("DepthSampler").build());
         if(translucent)builder.withShaderDefine("LAB_TRANSLUCENT");
         if(GRASS_DIAGNOSTICS&&receiver)builder.withShaderDefine("GRASS_DIAGNOSTIC");
         return builder.build();
@@ -222,6 +265,9 @@ public final class TerrainDiffuseReceiver {
     public static boolean dryDetailActive() { return detail != null; }
 
     public static void close() {
+        atlasPages=drawAtlas=null;
+        ReceiverAtlas.close();
+        CutoutLayers.close();
         releaseTarget();rainExposure.close();rainColumns=null;
         for (int slot = 0; slot < drySurfaceFrames.length; slot++) {
             if (drySurfaceFrames[slot] != null) drySurfaceFrames[slot].buffer().close();

@@ -7,6 +7,23 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AtlasFeatureTest {
+    @Test void sameAtlasGenerationStillInvalidatesAfterPublishingAnAnimatedMask() throws Exception {
+        try(var atlas=new AtlasReader()){
+            var tile=AtlasTestAccess.tile(20,4,AtlasTestAccess.pattern(4,0));
+            long generation=atlas.generation();
+            AtlasTestAccess.select(atlas,tile,false,true);
+            assertTrue(atlas.publish(top.ceroxe.rt.renderer.api.SceneTransaction.builder(1)));
+            atlas.accepted();long original=atlas.contentRevision();
+            assertFalse(atlas.publish(top.ceroxe.rt.renderer.api.SceneTransaction.builder(2)));
+            atlas.accepted();assertEquals(original,atlas.contentRevision());
+            AtlasTestAccess.stagePixels(tile,AtlasTestAccess.pattern(4,1));
+            AtlasTestAccess.select(atlas,tile,false,true);
+            assertTrue(atlas.publish(top.ceroxe.rt.renderer.api.SceneTransaction.builder(2)));
+            assertEquals(original,atlas.contentRevision(),"polling must not acknowledge a pending change");
+            atlas.accepted();assertEquals(original+1,atlas.contentRevision());
+            assertEquals(generation,atlas.generation());
+        }
+    }
     @Test void zeroThicknessSidesAreCulledBeforeSamplingButBothWindingsOfThinFacesSurvive() throws Exception {
         try(var atlas=new AtlasReader()){
             AtlasTestAccess.stage(atlas,20,4,null,null);

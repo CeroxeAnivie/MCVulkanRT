@@ -42,8 +42,10 @@ public final class TerrainBridge {
     public static long missedAfterTakeover(){return missedAfterTakeover;}
     public static void beginWorld(){worldPresented=false;opaqueReached=false;TerrainDiffuseReceiver.beginFrame();}
     public static boolean writesDiffuseReceiver(){return !resourceReloading&&sink!=null&&frame!=null&&frame.complete()&&sink.requiresDiffuseMaterial(frame);}
+    static boolean alignedLightingGrid(int width,int height){return sink!=null&&sink.alignedLightingGrid(width,height);}
     private static boolean complete;
     private static Sink sink;
+    private static Sink pendingShutdown;
     private static boolean clientStarted;
     private static EnvironmentState environment = EnvironmentState.neutral();
     private static float rainAmount;
@@ -54,6 +56,7 @@ public final class TerrainBridge {
     public interface Sink extends AutoCloseable {
         default void atlasesReady() {}
         default boolean requiresDiffuseMaterial(TerrainFrame frame) { return false; }
+        default boolean alignedLightingGrid(int width,int height) { return false; }
         default void warmup(int framebufferWidth,int framebufferHeight) {}
         default boolean reportWarmup() { return false; }
         default boolean startupReady() { return false; }
@@ -141,6 +144,10 @@ public final class TerrainBridge {
         }
     }
     public static void afterOpaque() {
+        CutoutLayers.end();
+        try{presentOpaque();}finally{CutoutLayers.recover();}
+    }
+    private static void presentOpaque(){
         opaqueReached=true;
         var client = Minecraft.getInstance();
         if (client.level != world) {
@@ -162,6 +169,7 @@ public final class TerrainBridge {
             WorldFrameCapture.scene("01-opaque-raster");
             TerrainDiffuseReceiver.captureDiagnostics("01-opaque-raster");
             worldPresented=sink.render(frame, camera);
+            CutoutLayers.recover();
             WorldFrameCapture.scene("02-rt-light");
         }
         catch (RuntimeException | LinkageError failure) {
@@ -184,14 +192,19 @@ public final class TerrainBridge {
         }
     }
     private static void stopFailedSink(String phase,Throwable failure) {
-        var failed=sink; sink=null;
+        pendingShutdown=sink;sink=null;
         clearPresentedWorld();
         RenderStatus.failed();
         MCVulkanRTClient.LOG.error("RT_WORLD_PRESENTATION_STOPPED: phase={}, cameraSequence={}; original terrain remains available",
                 phase,projectionSequence,failure);
         // Do not turn a presentation timeout into a synchronous join on the same GPU task.
-        try { if(failed!=null)failed.shutdown(); }
+        try { retryShutdown(); }
         catch(RuntimeException|LinkageError releaseFailure){MCVulkanRTClient.LOG.error("Could not start RT shutdown",releaseFailure);}
+    }
+    private static void retryShutdown(){
+        if(pendingShutdown==null)return;
+        pendingShutdown.shutdown();
+        pendingShutdown=null;
     }
     /** Atlas UVs change before vanilla retires the compiled terrain using the old layout. */
     public static void beginResourceReload() {
@@ -227,6 +240,7 @@ public final class TerrainBridge {
         TerrainDiffuseReceiver.close();
         WorldBounceField.close();
         LiquidMedia.close();
+        retryShutdown();
         if (sink != null) sink.resetWorld();
         frame = null; camera = null; finalProjection = null; world = null; selected.clear();
         tookOver=false; missedStreak=0;
@@ -236,18 +250,19 @@ public final class TerrainBridge {
         clearPresentedWorld();
         TerrainDiffuseReceiver.close();
         LiquidMedia.close();
+        retryShutdown();
         if (sink != null) { sink.close(); sink = null; }
     }
     public static void shutdown() {
         clearPresentedWorld();
         clientStarted = false;
-        DrySurfaceAtlas.close();
-        LabPbrAtlas.close();
         Throwable failure=null;
-        try{LiquidMedia.close();}catch(RuntimeException|Error e){failure=e;}
-        var active=sink;sink=null;
-        if(active!=null)try{active.shutdown();}catch(RuntimeException|Error e){
-            if(failure==null)failure=e;else failure.addSuppressed(e);
+        if(sink!=null){pendingShutdown=sink;sink=null;}
+        for(Runnable release:new Runnable[]{TerrainDiffuseReceiver::close,DrySurfaceAtlas::close,
+                LabPbrAtlas::close,WorldBounceField::close,LiquidMedia::close,TerrainBridge::retryShutdown}){
+            try{release.run();}catch(RuntimeException|Error e){
+                if(failure==null)failure=e;else if(failure!=e)failure.addSuppressed(e);
+            }
         }
         frame=null;camera=null;finalProjection=null;world=null;selected.clear();
         if(failure instanceof RuntimeException e)throw e;

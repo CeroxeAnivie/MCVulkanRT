@@ -26,7 +26,8 @@ abstract class TerrainDiffuseReceiverMixin {
         if (group == ChunkSectionLayerGroup.OPAQUE) {
             TerrainDiffuseReceiver.prepareDetail(encoder, color);
             if (TerrainDiffuseReceiver.needsMineralReceiver() || WorldAtmosphere.wantsTerrainAlbedo() || top.ceroxe.mcvulkanrt.bridge.TerrainBridge.writesDiffuseReceiver())
-                return TerrainDiffuseReceiver.beginOpaque(encoder, label, color, clear, depth, clearDepth);
+                return TerrainDiffuseReceiver.beginOpaque(encoder, label, color, clear, depth, clearDepth,
+                        ((ChunkSectionsToRender)(Object)this).textureView());
         }
         return draw.call(encoder, label, color, clear, depth, clearDepth);
     }

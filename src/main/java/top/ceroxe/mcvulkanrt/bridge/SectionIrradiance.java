@@ -34,6 +34,8 @@ final class SectionIrradiance {
     private static final DiffuseTransport.Brick SKY=new DiffuseTransport.Brick();
     static {Arrays.fill(owners,EMPTY);Arrays.fill(SKY.port,(short)-1);Arrays.fill(SKY.sky,(byte)255);}
     private static CompletableFuture<int[]> solve;
+    private static final java.util.BitSet solvingSlots=new java.util.BitSet(N);
+    private static boolean obsolete;
     private static int workX,workY,workZ,publishedX,publishedY,publishedZ,preview;
     private static long center=EMPTY;
     private static boolean changed,published;
@@ -87,9 +89,14 @@ final class SectionIrradiance {
         return brick;
     }
     private static int slot(int x,int y,int z){return Math.floorMod(x,W)+W*(Math.floorMod(y,H)+H*Math.floorMod(z,W));}
-    static void invalidate(int x,int y,int z){int i=slot(x,y,z);if(owners[i]==SectionPos.asLong(x,y,z)){owners[i]=EMPTY;nextSection=0;}}
-    static void invalidateColumn(int x,int z){for(int y=0;y<H;y++){int i=slot(x,y,z);long o=owners[i];if(o!=EMPTY&&SectionPos.x(o)==x&&SectionPos.z(o)==z){owners[i]=EMPTY;nextSection=0;}}}
+    private static void invalidateSlot(int i){
+        if(solve!=null&&solvingSlots.get(i))obsolete=true;
+        owners[i]=EMPTY;nextSection=0;
+    }
+    static void invalidate(int x,int y,int z){int i=slot(x,y,z);if(owners[i]==SectionPos.asLong(x,y,z))invalidateSlot(i);}
+    static void invalidateColumn(int x,int z){for(int y=0;y<H;y++){int i=slot(x,y,z);long o=owners[i];if(o!=EMPTY&&SectionPos.x(o)==x&&SectionPos.z(o)==z)invalidateSlot(i);}}
     static GpuTextureView view(){return view;}
+    static boolean settled(){return published&&nextSection==N&&!changed&&solve==null;}
     private static int anchor(double eye,int previous){
         return eye>=previous*16.-1 && eye<previous*16.+17 ? previous:(int)Math.floor(eye/16.);
     }
@@ -99,12 +106,18 @@ final class SectionIrradiance {
         }
         int cx=center==EMPTY?sx:anchor(eye.x,SectionPos.x(center)),cy=center==EMPTY?sy:anchor(eye.y,SectionPos.y(center)),cz=center==EMPTY?sz:anchor(eye.z,SectionPos.z(center));
         int x0=cx-W/2,y0=cy-H/2,z0=cz-W/2;
-        long key=SectionPos.asLong(cx,cy,cz);if(key!=center){changed=true;center=key;nextSection=0;}
+        long key=SectionPos.asLong(cx,cy,cz);
+        if(key!=center){changed=true;center=key;nextSection=0;obsolete=solve!=null;}
         if(solve!=null && solve.isDone()){
             int[] result=solve.join();solve=null;
-            pixels.clear();pixels.asIntBuffer().put(result);
-            enc.writeToTexture(texture,pixels,0,0,0,0,DiffuseTransport.X,DiffuseTransport.Y*DiffuseTransport.Z);
-            published=true;publishedX=workX;publishedY=workY;publishedZ=workZ;
+            if(obsolete){
+                changed=true;
+                if(!published)preview=0;
+            }else{
+                pixels.clear();pixels.asIntBuffer().put(result);
+                enc.writeToTexture(texture,pixels,0,0,0,0,DiffuseTransport.X,DiffuseTransport.Y*DiffuseTransport.Z);
+                published=true;publishedX=workX;publishedY=workY;publishedZ=workZ;
+            }
         }
         int reads=0;while(nextSection<N){int k=ORDER[nextSection++],x=x0+k%W,y=y0+k/W%H,z=z0+k/(W*H),i=slot(x,y,z);long owner=SectionPos.asLong(x,y,z);
             if(owners[i]==owner)continue;var brick=read(level,x,y,z);cache[i]=brick;owners[i]=owner;changed=true;
@@ -116,7 +129,11 @@ final class SectionIrradiance {
         int nextPreview=nextSection==N?3:nextSection>=650?2:nextSection>=80?1:0;
         if(changed && solve==null && (nextSection==N || nextPreview>preview)){
             var snapshot=new DiffuseTransport.Brick[N];
-            for(int i=0;i<N;i++){int x=x0+i%W,y=y0+i/W%H,z=z0+i/(W*H),k=slot(x,y,z);if(owners[k]==SectionPos.asLong(x,y,z))snapshot[i]=cache[k];}
+            solvingSlots.clear();obsolete=false;
+            for(int i=0;i<N;i++){
+                int x=x0+i%W,y=y0+i/W%H,z=z0+i/(W*H),k=slot(x,y,z);
+                if(owners[k]==SectionPos.asLong(x,y,z)){snapshot[i]=cache[k];solvingSlots.set(k);}
+            }
             workX=x0;workY=y0;workZ=z0;solve=CompletableFuture.supplyAsync(()->DiffuseTransport.solve(snapshot));preview=Math.max(preview,nextPreview);changed=false;
         }
         // Shader starts in the fine-grained bounce field, whose origin is two sections west/north and one below the eye section.

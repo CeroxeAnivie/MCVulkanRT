@@ -22,6 +22,7 @@ public final class BlockAtlas {
 
     public static void beginUpload() {
         spriteFinder = null;
+        ReceiverAtlas.close();
         DrySurfaceAtlas.close();
         LabPbrAtlas.close();
         WorldBounceField.close();

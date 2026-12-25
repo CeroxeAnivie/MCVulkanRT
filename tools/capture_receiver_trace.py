@@ -43,7 +43,7 @@ def runtime_hashes(renderer):
 def verify_renderer_candidate(mod, expected):
     # Check the actual Fabric dependency, not a similarly named file beside the mod.
     nested = json.loads(mod.read('fabric.mod.json')).get('jars', [])
-    matches = [entry['file'] for entry in nested if Path(entry['file']).name.startswith('renderer-rtxpt-')]
+    matches = [entry['file'] for entry in nested if Path(entry['file']).name.startswith('renderer-rtxpt-adapter-')]
     if len(matches) != 1:
         raise ValueError(f'Expected one nested RTXPT renderer, found {matches}')
     with zipfile.ZipFile(io.BytesIO(mod.read(matches[0]))) as renderer:

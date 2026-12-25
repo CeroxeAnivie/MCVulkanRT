@@ -91,6 +91,13 @@ public final class SurfaceRoughness {
             return pendingSpec!=null||pendingNormal!=null||pendingEmission!=null;
         }
         public void accepted(){pendingSpec=pendingNormal=pendingEmission=null;}
+        public boolean unchanged(long ticks){
+            if(!animated())return initialized && pendingSpec==null && pendingNormal==null && pendingEmission==null;
+            return initialized && pendingSpec==null && pendingNormal==null && pendingEmission==null
+                    && (spec==null||spec.state(ticks)==specState)
+                    && (normal==null||normal.state(ticks)==normalState)
+                    && (!hasEmission||(sprite!=null?sprite.mcvulkanrt$revision():base.state(ticks))==baseState);
+        }
         public void update(long ticks){
             if(initialized&&spec==null&&normal==null)return;
             long s=spec==null?0:spec.state(ticks),n=normal==null?0:normal.state(ticks);

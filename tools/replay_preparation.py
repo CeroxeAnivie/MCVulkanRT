@@ -11,7 +11,7 @@ from capture_artifacts import read_json
 
 
 RUNTIME_MEMBER = "META-INF/native/windows-x86_64/rtxpt-runtime.zip"
-RTXPT_JAR_PREFIX = "META-INF/jars/renderer-rtxpt-"
+RTXPT_JAR_PREFIX = "META-INF/jars/renderer-rtxpt-adapter-"
 STAGED_MOD_PREFIX = "-Dfabric.addMods="
 # TerrainRenderer passes <game>/mcvulkanrt to the bridge, even with a runtime bin override.
 PIPELINE_LIBRARY = Path("mcvulkanrt/D3D12PipelineCache/pipeline-library.bin")

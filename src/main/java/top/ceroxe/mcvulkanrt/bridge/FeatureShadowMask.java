@@ -43,7 +43,10 @@ public final class FeatureShadowMask {
     }
 
     public void begin(double x,double y,double z,double sx,double sy,double sz,float angularRadius){
-        projection.begin(x,y,z,sx,sy,sz);
+        begin(x,y,z,sx,sy,sz,angularRadius,16);
+    }
+    public void begin(double x,double y,double z,double sx,double sy,double sz,float angularRadius,int density){
+        projection.begin(x,y,z,sx,sy,sz,density);
         parts.clear();
         Arrays.fill(rows,0);occupied=false;
         if(boxes!=null)boxes.setLength(0);

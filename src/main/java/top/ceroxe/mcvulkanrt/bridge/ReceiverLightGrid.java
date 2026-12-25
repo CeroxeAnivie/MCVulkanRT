@@ -1,10 +1,10 @@
 package top.ceroxe.mcvulkanrt.bridge;
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.Arrays;
 import top.ceroxe.rt.renderer.api.SparseLightSource;
 
 /** Spatial index over the actual BOX lights published to this lighting frame.
@@ -21,10 +21,16 @@ final class ReceiverLightGrid {
     private static float wrapped(double p){return (float)(p-Math.floor(p/8192.)*8192.);}
 
     static ByteBuffer pack(List<SparseLightSource> lights,LocalCasterField field){
-        var cells=new Int2ObjectOpenHashMap<IntArrayList>();
-        int references=0;
-        for(int i=0;i<lights.size();i++){
-            var l=lights.get(i);
+        return new ReceiverLightGrid().update(lights,field);
+    }
+    // A page can change owner even if the camera never moves. Cache only the
+    // exact support of its immutable source, not visibility or the packed index.
+    private static final class Support {
+        SparseLightSource source;
+        final IntArrayList keys=new IntArrayList();
+        void set(SparseLightSource l){
+            if(l.equals(source))return;
+            keys.clear();
             double r=l.range();
             for(int z=cell(l.z()-l.halfZ()-r);z<=cell(l.z()+l.halfZ()+r);z++){
                 double rz=r-gap(l.z(),z,l.halfZ());
@@ -34,32 +40,70 @@ final class ReceiverLightGrid {
                     if(ry<=0)continue;
                     for(int x=cell(l.x()-l.halfX()-ry);x<=cell(l.x()+l.halfX()+ry);x++){
                         if(gap(l.x(),x,l.halfX())>=ry)continue;
-                        int key=key(x,y,z);
-                        var indices=cells.get(key);
-                        if(indices==null){indices=new IntArrayList(2);cells.put(key,indices);}
-                        indices.add(i);references++;
+                        keys.add(key(x,y,z));
                     }
                 }
             }
+            source=l;
         }
-        int slots=2;while(slots<cells.size()*2)slots<<=1;
-        int first=4+slots*3,base=first+references;
-        var data=ByteBuffer.allocateDirect((base+lights.size()*12)*4).order(ByteOrder.nativeOrder());
+    }
+    private Support[] supports=new Support[0];
+    private int[] keys=new int[256],counts=new int[256],cursor=new int[256];
+    private int[] pages=new int[0];
+    private ByteBuffer storage;
+    private int lookup(int key){
+        int mask=keys.length-1,slot=hash(key)&mask;
+        while(counts[slot]!=0&&keys[slot]!=key)slot=(slot+1)&mask;
+        return slot;
+    }
+    private void grow(){
+        int[] old=keys,n=counts;
+        keys=new int[old.length*2];counts=new int[keys.length];cursor=new int[keys.length];
+        for(int i=0;i<n.length;i++)if(n[i]!=0){
+            int slot=lookup(old[i]);keys[slot]=old[i];counts[slot]=n[i];
+        }
+    }
+    // Returned memory is borrowed until the next upload on this render thread.
+    ByteBuffer update(List<SparseLightSource> lights,LocalCasterField field){
+        if(field.layers()>supports.length)supports=Arrays.copyOf(supports,field.layers());
+        if(lights.size()>pages.length)pages=new int[lights.size()];
+        Arrays.fill(counts,0);
+        int references=0,cells=0;
+        for(int i=0;i<lights.size();i++){
+            var l=lights.get(i);int page=pages[i]=field.slot(l);
+            // availableLight ignores a negative layer before updating either
+            // coverage or maximum. Preserve the source table but omit those links.
+            if(page<0)continue;
+            var support=supports[page];
+            if(support==null)support=supports[page]=new Support();
+            support.set(l);
+            var indices=support.keys;references+=indices.size();
+            for(int j=0;j<indices.size();j++){
+                int k=indices.getInt(j),slot=lookup(k);
+                if(counts[slot]++==0){keys[slot]=k;if(++cells*2>keys.length)grow();}
+            }
+        }
+        int slots=keys.length,first=4+slots*3,base=first+references;
+        int bytes=(base+lights.size()*12)*4;
+        if(storage==null||storage.capacity()<bytes)
+            storage=ByteBuffer.allocateDirect(bytes+bytes/2).order(ByteOrder.nativeOrder());
+        var data=storage.clear();data.limit(bytes);
         data.putInt(slots-1).putInt(base).putInt(lights.size()).putInt(references);
-        int cursor=first;
-        for(var entry:cells.int2ObjectEntrySet()){
-            int key=entry.getIntKey(),slot=hash(key)&(slots-1);
-            while(data.getInt(24+12*slot)!=0)slot=(slot+1)&(slots-1);
-            int offset=16+slot*12;
-            var indices=entry.getValue();
-            data.putInt(offset,key).putInt(offset+4,cursor).putInt(offset+8,indices.size());
-            for(int j=0;j<indices.size();j++)data.putInt(cursor++*4,base+indices.getInt(j)*12);
+        int start=first;
+        for(int i=0;i<slots;i++){
+            cursor[i]=start;
+            data.putInt(keys[i]).putInt(start).putInt(counts[i]);start+=counts[i];
+        }
+        for(int i=0;i<lights.size();i++)if(pages[i]>=0){
+            var indices=supports[pages[i]].keys;
+            for(int j=0;j<indices.size();j++)data.putInt(cursor[lookup(indices.getInt(j))]++*4,base+i*12);
         }
         data.position(base*4);
-        for(var l:lights){
+        for(int i=0;i<lights.size();i++){
+            var l=lights.get(i);
             data.putFloat(wrapped(l.x())).putFloat(wrapped(l.y())).putFloat(wrapped(l.z())).putFloat(l.range());
             data.putFloat(l.halfX()).putFloat(l.halfY()).putFloat(l.halfZ()).putFloat(l.intensity());
-            int flags=field.slot(l)+1;
+            int flags=pages[i]+1;
             if(l.layer()==SparseLightSource.Layer.DYNAMIC)flags|=1<<16;
             if(l.visibility()==SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1)flags|=1<<17;
             data.putFloat(l.red()).putFloat(l.green()).putFloat(l.blue()).putInt(flags);

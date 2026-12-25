@@ -22,7 +22,7 @@ public final class AtlasReader implements AutoCloseable {
     private final Map<Identifier,AtlasLayout> featureAtlases=new HashMap<>();
     private GpuTexture source;
     private ResourceManager resourceManager;
-    private long epoch;
+    private long epoch,contentRevision;
     private int width,height,gridWidth;
     private List<Tile> tiles=List.of();
     private Tile torchTile;
@@ -37,6 +37,11 @@ public final class AtlasReader implements AutoCloseable {
     private final Map<TerrainFrame.Location,Tile[]> residentSampledTerrain=new HashMap<>();
     private TerrainFrame.SceneDelta lastSelection;
     public long generation(){return epoch;}
+    public long contentRevision(){return contentRevision;}
+    public boolean hasMaskedTerrain(){return !residentCutouts.isEmpty()||residentTranslucent!=0;}
+    public int residentCutoutCount(){return residentCutouts.size();}
+    public int residentTranslucentCount(){return residentTranslucent;}
+    private int residentTranslucent;
     public boolean contains(Identifier texture){return BlockAtlas.TEXTURE_LOCATION.equals(texture)||featureAtlases.containsKey(texture);}
     public boolean poll(TerrainFrame terrain){return poll(terrain,List.of());}
     public boolean poll(TerrainFrame terrain,Iterable<FeatureGeometry.Part> features){
@@ -62,7 +67,19 @@ public final class AtlasReader implements AutoCloseable {
             ComponentTiming.count("atlas.selectionStableOrderFrames",selection.stableOrder()?1:0);
             ComponentTiming.count("atlas.selectedTiles",selected.size());
         } finally {ComponentTiming.end("atlas.select",started);}
-        started=ComponentTiming.start();
+        return sampleSelected();
+    }
+    // Recheck only the selected inputs. Do not rebuild terrain selection, advance
+    // publication, or consume dirty data before a cancelled packet is retired.
+    public boolean stillPublished(long revision){
+        if(revision!=contentRevision || source==null || source.isClosed()
+                || BlockAtlas.get(Minecraft.getInstance()).getTexture()!=source || !sampleSelected()
+                || !dirty.isEmpty() || !materialDirty.isEmpty() || !pendingSurfaces.isEmpty())return false;
+        for(var tile:animatedRoughness)if(selected.contains(tile)&&!tile.maps.unchanged(LabPbr.tick()))return false;
+        return true;
+    }
+    private boolean sampleSelected(){
+        long started=ComponentTiming.start();
         try {
             for(var tile:selected){
                 long revision=tile.pixels.mcvulkanrt$revision();
@@ -146,13 +163,14 @@ public final class AtlasReader implements AutoCloseable {
         if(incremental){
             for(var key:delta.removals()){
                 var old=residentCutouts.remove(key);if(old!=null)selection.release(meshUsedTiles.get(old));
-                var sampled=residentSampledTerrain.remove(key);if(sampled!=null)selection.release(sampled);
+                var sampled=residentSampledTerrain.remove(key);
+                if(sampled!=null){if(key.layer().translucent())residentTranslucent--;selection.release(sampled);}
             }
         }else{
             for(var old:residentCutouts.values())selection.release(meshUsedTiles.get(old));
             residentCutouts.clear();
             for(var old:residentSampledTerrain.values())selection.release(old);
-            residentSampledTerrain.clear();
+            residentSampledTerrain.clear();residentTranslucent=0;
         }
         for(var section:incremental?delta.upserts():terrain.sections()){
             var mesh=section.mesh();
@@ -168,6 +186,7 @@ public final class AtlasReader implements AutoCloseable {
                             require(quads[quad],OPAQUE_COLOR_VARIANT|EMISSIVE_VARIANT);
                     }
                     var old=residentSampledTerrain.put(location,used);
+                    if(old==null&&translucent)residentTranslucent++;
                     if(Arrays.equals(old,used)){residentSampledTerrain.put(location,old);continue;}
                     if(old!=null)selection.release(old);
                     selection.retain(used);
@@ -422,6 +441,8 @@ public final class AtlasReader implements AutoCloseable {
         return srgb<=.04045f?srgb/12.92f:(float)Math.pow((srgb+.055f)/1.055f,2.4);
     }
     public void accepted(){
+        if(!dirty.isEmpty()||!materialDirty.isEmpty()||!pendingSurfaces.isEmpty())contentRevision++;
+        else for(var tile:animatedRoughness)if(selected.contains(tile)&&!tile.maps.unchanged(LabPbr.tick())){contentRevision++;break;}
         for(var tile:pendingSurfaces){
             if(tile.rgbCaptured && selected.contains(tile))tile.publishedSurfaces=tile.surfaces.size();
         }
@@ -526,5 +547,5 @@ public final class AtlasReader implements AutoCloseable {
             return torchPatches;
         }
     }
-    public void close(){epoch++;source=null;resourceManager=null;tiles=List.of();torchTile=null;grid=new Tile[0];roughnessTiles.clear();animatedRoughness.clear();meshTiles.clear();meshUsedTiles.clear();featureTiles.clear();featureAtlases.clear();selection.clear();residentCutouts.clear();residentSampledTerrain.clear();lastSelection=null;dirty.clear();materialDirty.clear();pendingSurfaces.clear();}
+    public void close(){epoch++;source=null;resourceManager=null;tiles=List.of();torchTile=null;grid=new Tile[0];roughnessTiles.clear();animatedRoughness.clear();meshTiles.clear();meshUsedTiles.clear();featureTiles.clear();featureAtlases.clear();selection.clear();residentCutouts.clear();residentSampledTerrain.clear();residentTranslucent=0;lastSelection=null;dirty.clear();materialDirty.clear();pendingSurfaces.clear();}
 }

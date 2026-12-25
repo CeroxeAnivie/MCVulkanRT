@@ -308,8 +308,8 @@ public final class OpticalDiagnostics {
             case "01h-base-gain-weight" -> "rgba=baseGain.rgb,receiverWeight.a; -1=discarded";
             case "01i-final-gain-path" -> "rgba=finalGain.rgb,tracePath.a; -1=discarded-or-unused";
             case "01j-four-taps" -> "rgba=tapWeights.xyzw; -1=discarded,nonnegative=per-tap receiver weights";
-            case "01k-support-ring" -> "rgba=support,outerWeight,recovered,missing; -1=field-not-written";
-            case "01l-anchor" -> "rgba=anchor.xy,ownerFlag,bestContourWeight; all -1=not-applicable";
+            case "01k-support-ring" -> "rgba=directConfidence,indirectMass,specularMass,missing; -1=field-not-written";
+            case "01l-anchor" -> "rgba=anchor.xy,ownerFlag,anchorSupport; all -1=not-applicable";
             default -> "rgba=shader trace payload; -1=sentinel";
         };
         MCVulkanRTClient.LOG.info("OPTICAL_RECEIVER_TRACE stage={} meaning={} {}",stage,meaning,stats("trace-"+stage,texture,frame));

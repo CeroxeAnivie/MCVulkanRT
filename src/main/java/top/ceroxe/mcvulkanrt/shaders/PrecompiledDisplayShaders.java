@@ -10,16 +10,23 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GLCapabilities;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.system.MemoryStack;
 import static org.lwjgl.opengl.ARBGLSPIRV.*;
 import static org.lwjgl.opengl.GL20C.*;
+import static org.lwjgl.opengl.GL30C.glGetStringi;
 import static org.lwjgl.opengl.GL31C.*;
 import static org.lwjgl.opengl.GL41C.glShaderBinary;
 import static org.lwjgl.opengl.GL43C.GL_COMPUTE_SHADER;
+import static org.lwjgl.opengl.GL46C.GL_NUM_SPIR_V_EXTENSIONS;
+import static org.lwjgl.opengl.GL46C.GL_SPIR_V_EXTENSIONS;
+import static org.lwjgl.util.spvc.Spvc.*;
 
 /** Loads build-time SPIR-V for mod-owned render pipelines. */
 public final class PrecompiledDisplayShaders {
@@ -71,6 +78,58 @@ public final class PrecompiledDisplayShaders {
         return index;
     }
 
+    private static boolean hasSpirvInterlock(GLCapabilities caps) {
+        if (!caps.OpenGL46 && !caps.GL_ARB_spirv_extensions) return false;
+        int count = glGetInteger(GL_NUM_SPIR_V_EXTENSIONS);
+        for (int i = 0; i < count; i++) {
+            if ("SPV_EXT_fragment_shader_interlock".equals(glGetStringi(GL_SPIR_V_EXTENSIONS, i))) return true;
+        }
+        return false;
+    }
+
+    public record CutoutSupport(boolean spirvInterlock, String glslVersion, String rejection) {
+        public boolean supported() { return rejection == null; }
+    }
+
+    private static GLCapabilities cutoutContext;
+    private static CutoutSupport cutoutSupport;
+
+    public static synchronized CutoutSupport cutoutSupport(GLCapabilities caps) {
+        if (caps == cutoutContext) return cutoutSupport;
+        boolean spirv = caps.OpenGL46 || caps.GL_ARB_gl_spirv;
+        boolean interlock = spirv && hasSpirvInterlock(caps);
+        String version = glGetString(GL_SHADING_LANGUAGE_VERSION);
+        String rejection = null;
+        if (!spirv) rejection = "missing OpenGL SPIR-V for layer consumers";
+        else if (!caps.GL_ARB_fragment_shader_interlock) rejection = "missing GL_ARB_fragment_shader_interlock";
+        else if (!interlock && (version == null || !version.matches("(?:4\\.[5-9]|[5-9]\\.).*"))) {
+            // A requested 3.3 context can report GLSL 3.30 yet accept newer shaders.
+            // Ask the driver about the real module, not a synthetic version-only shader.
+            rejection = probeInterlockGlsl();
+        }
+        cutoutSupport = new CutoutSupport(interlock, version, rejection);
+        cutoutContext = caps;
+        return cutoutSupport;
+    }
+
+    private static String probeInterlockGlsl() {
+        var bytes = read(DisplayShaderLayout.resource("gl", "terrain_diffuse_receiver", "fsh",
+                Map.of("ALPHA_CUTOUT", "0.5"), Set.of("CUTOUT_LAYERS")));
+        int shader = glCreateShader(GL_FRAGMENT_SHADER);
+        if (shader == 0) return "cannot create interlock probe";
+        try {
+            var binary = MemoryUtil.memAlloc(bytes.length).put(bytes).flip();
+            try {
+                compileInterlockGlsl(shader, binary);
+            } finally {
+                MemoryUtil.memFree(binary);
+            }
+            return glGetShaderi(shader, GL_COMPILE_STATUS) != 0 ? null : "GLSL 450 rejected: " + glGetShaderInfoLog(shader);
+        } finally {
+            glDeleteShader(shader);
+        }
+    }
+
     public static GlShaderModule loadOpenGl(Identifier id, ShaderType type, ShaderDefines defines) {
         var capabilities = GL.getCapabilities();
         if (!capabilities.OpenGL46 && !capabilities.GL_ARB_gl_spirv) {
@@ -78,25 +137,68 @@ public final class PrecompiledDisplayShaders {
         }
         String stage = type == ShaderType.VERTEX ? "vsh" : "fsh";
         String name = id.getPath().substring("core/".length());
+        // A program cannot mix SPIR-V and GLSL stages. Select by producer variant,
+        // not by the fragment-only OpExtension or the shared resolve flags alone.
+        boolean producer = name.equals("terrain_diffuse_receiver") && defines.flags().contains("CUTOUT_LAYERS");
+        var support = producer ? cutoutSupport(capabilities) : null;
+        if (producer && !support.supported()) throw new UnsupportedOperationException(support.rejection());
+        boolean translate = producer && !support.spirvInterlock();
         byte[] bytes = read(DisplayShaderLayout.resource("gl", name, stage, defines.values(), defines.flags()));
         int shader = glCreateShader(type == ShaderType.VERTEX ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
         try {
             ByteBuffer binary = MemoryUtil.memAlloc(bytes.length).put(bytes).flip();
             try {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    glShaderBinary(stack.ints(shader), GL_SHADER_BINARY_FORMAT_SPIR_V_ARB, binary);
+                if (translate) {
+                    compileInterlockGlsl(shader, binary);
+                } else {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        glShaderBinary(stack.ints(shader), GL_SHADER_BINARY_FORMAT_SPIR_V_ARB, binary);
+                    }
+                    specialize(shader, capabilities.OpenGL46);
                 }
-                specialize(shader, capabilities.OpenGL46);
             } finally {
                 MemoryUtil.memFree(binary);
             }
             if (glGetShaderi(shader, GL_COMPILE_STATUS) == 0) {
-                throw new IllegalStateException("GPU rejected packaged shader " + id + ": " + glGetShaderInfoLog(shader));
+                throw new IllegalStateException("GPU rejected packaged shader " + id + " (" + stage
+                        + (translate ? ", interlock GLSL" : ", SPIR-V") + "): " + glGetShaderInfoLog(shader));
             }
             return new GlShaderModule(shader, id, type);
         } catch (RuntimeException | Error failure) {
             glDeleteShader(shader);
             throw failure;
+        }
+    }
+
+    // Some drivers expose ARB interlock only to GLSL. Use Minecraft's SPIRV-Cross
+    // to preserve the packaged module's bindings and interlock without shipping source.
+    private static void compileInterlockGlsl(int shader, ByteBuffer binary) {
+        try (var stack = MemoryStack.stackPush()) {
+            var out = stack.mallocPointer(1);
+            if (spvc_context_create(out) != SPVC_SUCCESS) throw new IllegalStateException("Cannot create SPIRV-Cross context");
+            long context = out.get(0);
+            try {
+                var words = binary.asIntBuffer();
+                checkCross(context, spvc_context_parse_spirv(context, words, words.remaining(), out));
+                checkCross(context, spvc_context_create_compiler(context, SPVC_BACKEND_GLSL, out.get(0),
+                        SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, out));
+                long compiler = out.get(0);
+                checkCross(context, spvc_compiler_create_compiler_options(compiler, out));
+                long options = out.get(0);
+                checkCross(context, spvc_compiler_options_set_uint(options, SPVC_COMPILER_OPTION_GLSL_VERSION, 450));
+                checkCross(context, spvc_compiler_install_compiler_options(compiler, options));
+                checkCross(context, spvc_compiler_compile(compiler, out));
+                glShaderSource(shader, out, (java.nio.IntBuffer) null);
+            } finally {
+                spvc_context_destroy(context);
+            }
+        }
+        glCompileShader(shader);
+    }
+
+    private static void checkCross(long context, int result) {
+        if (result != SPVC_SUCCESS) {
+            throw new IllegalStateException("Cutout SPIRV-Cross error " + result + ": " + spvc_context_get_last_error_string(context));
         }
     }
 

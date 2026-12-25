@@ -50,13 +50,13 @@ final class FeatureScene {
     private final int parkedSlotLimit;
     private final double[] localBounds=new double[6];
     private final double[] transformedBounds=new double[6];
-    private final FeatureShadowMask[] shadowMasks={new FeatureShadowMask(),new FeatureShadowMask()};
-    private int shadowSlot;
-    FeatureShadowMask shadowMask(){return shadowMasks[shadowSlot];}
     private final Map<Identifier,Image> images=new HashMap<>();
     private final Map<FeatureGeometry.Material,Material> materials=new HashMap<>();
     private final List<FeatureGeometry.Part> selected=new ArrayList<>();
     private final List<AffineTransform> selectedPoses=new ArrayList<>();
+    private FeatureGeometry.Frame selectionFrame;
+    private final Map<Identifier,Image> sampledImages=new HashMap<>();
+    private long materialRevision;
     private final List<FeatureGeometry.Part> atlasParts=new ArrayList<>();
     Iterable<FeatureGeometry.Part> atlasParts(){return atlasParts;}
     private AtlasReader atlas;
@@ -90,12 +90,8 @@ final class FeatureScene {
         var sun=new ShadowCasterVolume.Direction(-light.sunDirectionX(),-light.sunDirectionY(),-light.sunDirectionZ(),light.sunIntensity()>0);
         var moon=top.ceroxe.mcvulkanrt.lighting.ClientDynamicLights.shadowMoon();
         selected.clear();selectedPoses.clear();atlasParts.clear();
+        selectionFrame=frame;sampledImages.clear();
         if(!frame.complete())return false;
-        shadowSlot^=1;
-        var direction=!sun.active() && moon.active()?moon:sun;
-        shadowMask().begin(camera==null?0:camera.x(),camera==null?0:camera.y(),camera==null?0:camera.z(),
-                direction.x(),direction.y(),direction.z(),
-                MinecraftLighting.sunAngularRadius(TerrainBridge.rainAmount()));
         Set<Identifier> seen=new HashSet<>();
         int sealedCasters=0;
         AffineTransform sectionOrigin=null;
@@ -135,6 +131,7 @@ final class FeatureScene {
                     images.put(key,next);read(key,next);image=next;
                     if(image.ready)image.previousReady=null;
                 }
+                sampledImages.put(key,image.usable());
             }
             // A fresh GPU-only texture can miss one or more frames. Defer just its casters.
             if(image.usable()!=null)select(part,transform);
@@ -148,10 +145,46 @@ final class FeatureScene {
         } finally {top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming.end("entity.selectTextures",started);}
     }
     private void select(FeatureGeometry.Part part,AffineTransform pose){
-        shadowMask().addMesh(transformedBounds,part.vertices(),pose);
-        shadowMask().local(part,pose,transformedBounds);
         selected.add(part);
         selectedPoses.add(pose);
+    }
+    // Keep the admitted subset, not all captured geometry. Only poll mutates
+    // the selection; neither poll nor validation changes the submitted batch.
+    record Selection(List<FeatureGeometry.Part> parts,List<AffineTransform> poses,long materials,boolean complete){
+        boolean matches(List<FeatureGeometry.Part> current,List<AffineTransform> transforms,long revision){
+            if(!complete || materials!=revision || parts.size()!=current.size() || !poses.equals(transforms))return false;
+            for(int i=0;i<parts.size();i++){
+                var a=parts.get(i);var b=current.get(i);
+                if(a==b)continue;
+                if(!Objects.equals(a.identity(),b.identity()) || a.visibilityMask()!=b.visibilityMask()
+                        || !a.material().equals(b.material()) || (a.vertices()!=b.vertices()&&!a.vertices().same(b.vertices())))return false;
+            }
+            return true;
+        }
+    }
+    Selection selection(){
+        return new Selection(List.copyOf(selected),List.copyOf(selectedPoses),materialRevision,selectionFrame.complete());
+    }
+    boolean sameCapture(FeatureGeometry.Frame frame){return selectionFrame==frame;}
+    boolean stillSelected(Selection previous,FeatureGeometry.Frame frame,CameraFrame camera,AtlasReader atlas,TerrainFrame terrain){
+        if(!previous.complete()||!frame.complete()||previous.materials()!=materialRevision)return false;
+        if(selectionFrame!=frame&&!poll(frame,camera,atlas,terrain))return false;
+        if(!previous.matches(selected,selectedPoses,materialRevision))return false;
+        for(var entry:sampledImages.entrySet()){
+            var key=entry.getKey();var image=images.get(key);
+            if(image==null||image.usable()!=entry.getValue())return false;
+            if(key==null)continue;
+            var texture=Minecraft.getInstance().getTextureManager().getTexture(key);
+            if(texture!=image.texture||texture.getTexture()!=image.gpu
+                    || texture instanceof DynamicTextureRevision dynamic&&dynamic.mcvulkanrt$revision()!=image.revision)return false;
+        }
+        for(var material:materials.entrySet()){
+            var value=material.getValue();
+            if(value.resolvedEpoch!=epoch||value.usesAtlas)continue;
+            if(value.image!=sampledImages.get(material.getKey().texture()))return false;
+            if(value.maps!=null&&value.maps.animated()&&!value.maps.unchanged(Minecraft.getInstance().level.getGameTime()))return false;
+        }
+        return true;
     }
     private void read(Identifier key,Image image){
         if(key==null){image.ready=true;return;}
@@ -183,11 +216,6 @@ final class FeatureScene {
         long stage=ComponentTiming.start();
         for(int selectedIndex=0;selectedIndex<selected.size();selectedIndex++){
             var part=selected.get(selectedIndex);var source=part.material();
-            var texture=images.get(source.texture());
-            var imageData=texture==null?null:texture.usable();
-            shadowMask().projection.add(part.vertices(),selectedPoses.get(selectedIndex),source,
-                    atlas!=null&&atlas.contains(source.texture())?atlas:null,
-                    imageData==null?null:imageData.rgba,imageData==null?0:imageData.width,imageData==null?0:imageData.height);
             if(source!=lastSource){
                 material=materials.get(source);
                 if(material==null){material=new Material(MATERIAL_BASE+4*nextMaterial++);materials.put(source,material);}
@@ -236,7 +264,9 @@ final class FeatureScene {
         for(var it=materials.entrySet().iterator();it.hasNext();){
             var item=it.next();var retired=item.getValue();
             if(residents.hasMaterial(retired.id)){
-                if(retired.resolvedEpoch==epoch)changed|=resolveMaterial(transaction,item.getKey(),retired);
+                if(retired.resolvedEpoch==epoch&&resolveMaterial(transaction,item.getKey(),retired)){
+                    materialRevision++;changed=true;
+                }
                 continue;
             }
             if(retired.image!=null){transaction.removeMaterial(retired.id);if(retired.image.rgba!=null)transaction.removeTexture(retired.id);}
@@ -378,7 +408,7 @@ final class FeatureScene {
         ComponentTiming.end("entity.sceneCommitPoses",stage);
     }
     void resetAssets(){entries.clear();primitiveSlots.clear();parkedSlots.clear();submittedSlots.clear();framePrimitives=FramePrimitiveBatch.empty();residents.clear();materials.clear();nextMaterial=epoch=0;lastParts=lastCasters=0;auditCamera=null;auditSameCamera=false;auditPoseSamples=0;}
-    void reset(){resetAssets();selected.clear();selectedPoses.clear();atlasParts.clear();images.clear();atlas=null;}
+    void reset(){resetAssets();selected.clear();selectedPoses.clear();atlasParts.clear();images.clear();sampledImages.clear();selectionFrame=null;atlas=null;}
     void close(){
         long meshesUploaded = residents.takeUploadCount();
         var logger = top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG;

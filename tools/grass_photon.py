@@ -87,7 +87,7 @@ def build_probe(api, base, work, pixel, window=(1,1), area_reference=False, grid
     if not (1 <= w*h <= 32 and min(w,h)>0 and 0 <= x <= grid[0]-w and y <= grid[1]-h and capacity>=3 and y*grid[0]>=w*h*capacity):
         raise ValueError(f'Choose a {grid[0]}×{grid[1]} shadow pixel outside the event reservation')
     work.mkdir(parents=True)
-    src = api/'renderer-rtxpt/src/main/cpp'
+    src = api/'renderer-rtxpt-adapter/src/main/cpp'
     sdk = api/'build/upstream-rtxpt/source'
     includes = [src] + [sdk/p for p in ('Rtxpt/Shaders', 'Rtxpt/ProcessingPasses', 'Rtxpt', 'External/Donut/include', 'External/Nrd/Shaders', 'External/Rtxdi/Include', 'External')]
     command = [api/'build/toolchain/dxc-1.10.2611/bin/x64/dxc.exe', '-T', 'cs_6_9', '-E', 'main', '-HV', '2021', '-Zpr', '-Qstrip_debug', '-D', 'TARGET_D3D12', '-D', 'ENABLE_DEBUG_PRINT']

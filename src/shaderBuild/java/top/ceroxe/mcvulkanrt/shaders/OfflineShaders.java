@@ -1,6 +1,8 @@
 package top.ceroxe.mcvulkanrt.shaders;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -15,13 +17,14 @@ import java.util.zip.ZipFile;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.lwjgl.util.shaderc.Shaderc.*;
+import static org.lwjgl.util.spvc.Spv.*;
 
 /** Builds all supported display variants without a game process or GPU. */
 public final class OfflineShaders {
     private static final Pattern VERSION = Pattern.compile("(?m)^#version [^\\r\\n]+\\R");
     private static final Pattern IMPORT = Pattern.compile("(?m)^#moj_import <(minecraft|mcvulkanrt):([a-z_.]+)>\\R");
     private static final Pattern INTERFACE = Pattern.compile("(?m)^((?:flat )?)(in|out) [a-z0-9]+ (\\w+);");
-    private static final Pattern SAMPLER = Pattern.compile("(?m)^uniform sampler2D (\\w+);");
+    private static final Pattern SAMPLER = Pattern.compile("(?m)^uniform u?sampler2D (\\w+);");
     private static final Pattern BLOCK = Pattern.compile("(?m)^layout\\(std140\\) uniform (\\w+)");
     private final Path sources;
     private final Path output;
@@ -57,6 +60,8 @@ public final class OfflineShaders {
             }
             try (var files = Files.list(build.sources)) {
                 var unbuilt = files.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
+                        // Legacy replays read this source directly from the fixture classpath.
+                        .filter(name -> !name.equals("shadow_reconstruct.fsh"))
                         .filter(name -> name.matches(".*\\.(vsh|fsh|comp)") && !build.processedSources.contains(name)).toList();
                 if (!unbuilt.isEmpty()) throw new IllegalStateException("Unpackaged shader sources: " + unbuilt);
             }
@@ -84,6 +89,9 @@ public final class OfflineShaders {
         Files.writeString(fogResource, worldFog, UTF_8);
         new OfflineWorldFog(this, minecraft, output, worldFog).build();
         shader("screenquad", "vsh");
+        shader("cutout_tiles","vsh",Map.of(),Set.of("CUTOUT_LAYERS"));
+        shader("cutout_recover","fsh",Map.of(),Set.of("CUTOUT_LAYERS"));
+        shader("cutout_owner","fsh",Map.of(),Set.of("CUTOUT_LAYERS"));
         shader("highlight_resolve", "vsh");
         shader("print_resolve", "fsh", Map.of(), Set.of("LOCAL_EXPOSURE"));
         shader("terrain_fill_resolve", "fsh");
@@ -135,6 +143,9 @@ public final class OfflineShaders {
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of());
             shader("terrain_diffuse_receiver", stage, Map.of(), Set.of("DRY_RELIEF"));
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF"));
+            for(var flags:List.of(Set.of("CUTOUT_LAYERS"),Set.of("CUTOUT_LAYERS","DRY_RELIEF"),
+                    Set.of("CUTOUT_LAYERS","GRASS_DIAGNOSTIC"),Set.of("CUTOUT_LAYERS","DRY_RELIEF","GRASS_DIAGNOSTIC")))
+                shader("terrain_diffuse_receiver",stage,Map.of("ALPHA_CUTOUT","0.5"),flags);
             shader("terrain_diffuse_receiver", stage, Map.of(), Set.of("DRY_RELIEF", "COLOR_ONLY"));
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.5"), Set.of("DRY_RELIEF", "COLOR_ONLY"));
             shader("terrain_diffuse_receiver", stage, Map.of("ALPHA_CUTOUT", "0.1"), Set.of("DRY_RELIEF", "COLOR_ONLY", "LAB_TRANSLUCENT"));
@@ -142,35 +153,31 @@ public final class OfflineShaders {
                 for(var flags:List.of(Set.of("GRASS_DIAGNOSTIC"),Set.of("DRY_RELIEF","GRASS_DIAGNOSTIC")))
                     shader("terrain_diffuse_receiver",stage,defines,flags);
         }
-        for (String gain : List.of("0", "1")) {
-            for (String motion : List.of("0", "1")) {
-                shader("shadow_reconstruct", "fsh", Map.of("FLOAT_GAIN", gain, "SHADOW_MOTION", motion), Set.of());
-            }
-        }
         terrainShadows();
     }
 
     private void terrainShadows() throws IOException {
         for (String gain : List.of("0", "1")) {
-            for (int mask = 0; mask < 16; mask++) {
+            for (int mask = 0; mask < 8; mask++) {
                 var defines = new HashMap<>(Map.of("FLOAT_GAIN", gain, "DEBUG_SPECULAR", bit(mask, 0),
-                        "SHADOW_RECONSTRUCTION", bit(mask, 1), "DIRECTIONAL_SPECULAR", bit(mask, 2),
-                        "SUN_PENUMBRA", bit(mask, 3),"OPTICAL_DIFFUSE","0"));
+                        "SHADOW_RECONSTRUCTION", "0", "DIRECTIONAL_SPECULAR", bit(mask, 1),
+                        "SUN_PENUMBRA", bit(mask, 2),"OPTICAL_DIFFUSE","0"));
                 shader("terrain_shadow", "fsh", defines, Set.of());
-                if ((mask & 1) == 0) shader("terrain_shadow", "fsh", defines, Set.of("MINERAL_RECEIVER"));
-                if (gain.equals("1") && (mask & 1) == 0) {
+                if ((mask & 1) == 0) {
+                    shader("terrain_shadow", "fsh", defines, Set.of("MINERAL_RECEIVER"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("CUTOUT_LAYERS"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("CUTOUT_LAYERS","MINERAL_RECEIVER"));
                     defines.put("OPTICAL_DIFFUSE", "1");
                     shader("terrain_shadow", "fsh", defines, Set.of());
-                    if ((mask & 10) == 10) {
-                        shader("terrain_shadow", "fsh", defines, Set.of("WORLD_OCCLUSION"));
-                    }
-                    if ((mask & 2) == 0) shader("terrain_shadow", "fsh", defines, Set.of("INLINE_RECEIVER_PLANE"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("CUTOUT_LAYERS"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("RECEIVER_IDENTITY"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("RECEIVER_IDENTITY","CUTOUT_LAYERS"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("INLINE_RECEIVER_PLANE"));
+                    shader("terrain_shadow", "fsh", defines, Set.of("INLINE_RECEIVER_PLANE","CUTOUT_LAYERS"));
                     for (int plane = 1; plane <= 5; plane++) {
                         defines.put("RECEIVER_TRACE", Integer.toString(plane));
                         shader("terrain_shadow", "fsh", defines, Set.of());
-                        if ((mask & 10) == 10) {
-                            shader("terrain_shadow", "fsh", defines, Set.of("WORLD_OCCLUSION"));
-                        }
+                        shader("terrain_shadow", "fsh", defines, Set.of("RECEIVER_IDENTITY"));
                     }
                 }
             }
@@ -206,11 +213,15 @@ public final class OfflineShaders {
                     : Files.readString(sources.resolve(imports.group(2)), UTF_8);
             include = VERSION.matcher(include).replaceFirst("");
             if(imports.group(2).equals("dry_surface.glsl"))include=requireReplace(include,"#moj_import <mcvulkanrt:lab_material.glsl>",Files.readString(sources.resolve("lab_material.glsl"),UTF_8));
+            if(imports.group(2).equals("cutout_layers.glsl"))include=requireReplace(include,"#moj_import <mcvulkanrt:cutout_spill.glsl>",Files.readString(sources.resolve("cutout_spill.glsl"),UTF_8));
             imports.appendReplacement(expanded, Matcher.quoteReplacement(include + '\n'));
         }
         source = imports.appendTail(expanded).toString();
+        if (interlockFragment(name, stage, flags))
+            source=VERSION.matcher(source).replaceFirst("$0#extension GL_ARB_fragment_shader_interlock : require\n"
+                    + "layout(pixel_interlock_unordered) in;\n");
         compile("gl", name, stage, openGlSource(name, stage, source), defines, flags);
-        if (!stage.equals("comp") && !name.equals("caster_depth") && !flags.contains("WORLD_OCCLUSION")) {
+        if (!stage.equals("comp") && !name.equals("caster_depth") && !flags.contains("CUTOUT_LAYERS")) {
             compile("vk", name, stage, VERSION.matcher(source).replaceFirst("#version 450\n"), defines, flags);
         }
     }
@@ -357,14 +368,50 @@ public final class OfflineShaders {
         source = requireReplace(source, "out vec4 fragColor;", "layout(location=0) out vec4 fragColor;\n#ifndef COLOR_ONLY\nlayout(location=1) out vec4 receiverMaterial;\nlayout(location=2) out vec4 receiverMotion;\nin vec3 receiverShift;\nin vec3 receiverRest;\n#endif\n#ifdef GRASS_DIAGNOSTIC\nlayout(location=3) out vec4 grassDiagMaterial;\nlayout(location=4) out vec4 grassDiagVertex;\nlayout(location=5) out vec4 grassDiagTerms;\nlayout(location=6) out vec4 grassDiagFinal;\nlayout(location=7) out vec4 grassDiagCoverage;\n#endif");
         source = requireReplace(source, "void main() {", """
                 #moj_import <mcvulkanrt:receiver_geometry.glsl>
+                #moj_import <mcvulkanrt:cutout_footprint.glsl>
+                #moj_import <mcvulkanrt:cutout_layers.glsl>
+                #ifndef COLOR_ONLY
+                uniform sampler2D ReceiverAtlasSampler;
+                uint receiverSprite(vec2 uv){
+                    ivec2 extent=textureSize(Sampler0,0);
+                    ivec2 pixel=ivec2(floor(uv*vec2(extent)));
+                    if(any(lessThan(pixel,ivec2(0)))||any(greaterThanEqual(pixel,extent)))return 0u;
+                    int page=4;
+                    while(max(extent.x,extent.y)>2048*page)page*=2;
+                    if(any(notEqual(textureSize(ReceiverAtlasSampler,0),(extent+page-1)/page)))return 0u;
+                    uvec2 tag=uvec2(round(texelFetch(ReceiverAtlasSampler,pixel/page,0).rg*255.));
+                    return tag.x|(tag.y<<8u);
+                }
+                #endif
                 void main() {
                 #ifndef COLOR_ONLY
                     // Take derivatives inside the primitive, before alpha discard. Neighbouring
                     // depth samples at a crossing can belong to the other sheet or the wall.
-                    int orientation=receiverOrientation(cross(dFdx(receiverRest),dFdy(receiverRest)));
+                    vec3 restNormal=cross(dFdx(receiverRest),dFdy(receiverRest));
+                    int orientation=receiverOrientation(restNormal);
+                #endif
+                #ifdef CUTOUT_LAYERS
+                    float solidDepth=texelFetch(DepthSampler,ivec2(gl_FragCoord.xy),0).r;
+                    bool hidden=gl_FragCoord.z<solidDepth;
+                    // The gap derivative still needs both horizontal lanes at
+                    // a silhouette. When both are hidden, neither mask is used.
+                    float pairChange=dFdxFine(float(hidden));
                 #endif
                 """);
-        source = requireReplace(source, "vec4 color = (UseRgss", "vec4 material = (UseRgss");
+        source = requireReplace(source, "vec4 color = (UseRgss", """
+                #ifdef CUTOUT_LAYERS
+                    vec2 uvDx=dFdx(texCoord0),uvDy=dFdy(texCoord0);
+                    vec4 material=vec4(0.);
+                    if(!hidden || pairChange!=0.)material=cutoutFootprint(Sampler0,texCoord0,uvDx,uvDy);
+                    #ifdef DRY_RELIEF
+                    // Wind and relief move pigment and normals, not the caster mask.
+                    if(any(notEqual(materialUv,texCoord0)) && material.a>0.){
+                        vec4 pigment=cutoutFootprint(Sampler0,materialUv,uvDx,uvDy);
+                        material.rgb=mix(material.rgb,pigment.rgb,pigment.a);
+                    }
+                    #endif
+                #else
+                    vec4 material = (UseRgss""");
         source = requireReplace(source, ") * vertexColor;", """
                 );
                 #if defined(DRY_RELIEF) && defined(ALPHA_CUTOUT)
@@ -377,6 +424,7 @@ public final class OfflineShaders {
                         if(material.a<ALPHA_CUTOUT)material.rgb=coverage.rgb;
                         material.a=coverage.a;
                     }
+                #endif
                 #endif
                     vec4 color = material * vertexColor;
                 #if defined(ALPHA_CUTOUT) && !defined(COLOR_ONLY)
@@ -398,6 +446,23 @@ public final class OfflineShaders {
                     color.rgb += max(vec3(0.),material.rgb*receiverTint-color.rgb)*labEmission;
                 #endif
                 """);
+        source=requireReplace(source,"    if (color.a < ALPHA_CUTOUT) {\n        discard;\n    }", """
+                #ifndef CUTOUT_LAYERS
+                    if(color.a < ALPHA_CUTOUT)discard;
+                #endif""");
+        source=requireReplace(source,"FogRenderDistanceEnd, FogColor);", """
+                FogRenderDistanceEnd, FogColor);
+                #ifdef CUTOUT_LAYERS
+                    // Keep the interlock pair unconditional and in main. Only
+                    // fractional fragments strictly in front of solids enqueue.
+                    bool partialCoverage=color.a < 1.-.5/255.;
+                    bool enqueue=partialCoverage && color.a>=.5/255. && gl_FragCoord.z>solidDepth;
+                    beginInvocationInterlockARB();
+                    if(enqueue && !gl_HelperInvocation)
+                        storeCutout(vec4(fragColor.rgb,color.a),receiverMaterial,receiverMotion);
+                    endInvocationInterlockARB();
+                    if(hidden || partialCoverage)discard;
+                #endif""");
         return requireReplace(source, "    fragColor = apply_fog", """
                     #ifndef COLOR_ONLY
                     vec3 base = mix(material.rgb / 12.92, pow((material.rgb + .055) / 1.055, vec3(2.4)), greaterThan(material.rgb, vec3(.04045)));
@@ -410,8 +475,13 @@ public final class OfflineShaders {
                     #endif
                     receiverMaterial = vec4(sqrt(base * receiverTint), response);
                     float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
-                    // Preserve the smoothly interpolated UV2 block and sky levels (0..15) independently of the XY tags.
-                    receiverMotion=vec4(receiverShift.x,float(orientation*256)+round(support*255.),receiverShift.yz);
+                    receiverMotion=vec4(receiverShift.x,float(orientation*256)+round(support*255.),
+                            receiverCode(receiverSprite(texCoord0)),encodeReceiverLight(receiverShift.yz));
+                    #ifdef DRY_RELIEF
+                    // Sign is independent of the atlas allocation.
+                    if(labMappedNormal)receiverMotion.b=uintBitsToFloat(floatBitsToUint(receiverMotion.b)|0x80000000u);
+                    #endif
+                    if(orientation==6 && receiverShift.x==0.)receiverMotion.x=encodeSheet(restNormal);
                     #ifdef ALPHA_CUTOUT
                     if(pairedGap && receiverShift.x==0. && (orientation==4 || orientation==5))
                         receiverMotion.x=POINT_MASK_GAP;
@@ -499,6 +569,31 @@ public final class OfflineShaders {
         return slot;
     }
 
+    private static boolean interlockFragment(String name, String stage, Set<String> flags) {
+        return name.equals("terrain_diffuse_receiver") && stage.equals("fsh") && flags.contains("CUTOUT_LAYERS");
+    }
+
+    // ARB is the GLSL spelling; GL binaries require the EXT pixel-interlock instructions.
+    private static void verifyInterlock(String resource, byte[] bytes) {
+        var words = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        boolean extension = false, pixel = false, unordered = false, begin = false, end = false;
+        for (int i = 5, count; i < words.limit(); i += count) {
+            count = words.get(i) >>> SpvWordCountShift;
+            if (count == 0 || i + count > words.limit()) throw new IllegalStateException("Malformed SPIR-V: " + resource);
+            switch (words.get(i) & SpvOpCodeMask) {
+                case SpvOpExtension -> extension |= new String(bytes, (i + 1) * 4, (count - 1) * 4, UTF_8)
+                        .startsWith("SPV_EXT_fragment_shader_interlock\0");
+                case SpvOpCapability -> pixel |= count == 2 && words.get(i + 1) == SpvCapabilityFragmentShaderPixelInterlockEXT;
+                case SpvOpExecutionMode -> unordered |= count == 3 && words.get(i + 2) == SpvExecutionModePixelInterlockUnorderedEXT;
+                case SpvOpBeginInvocationInterlockEXT -> begin = count == 1;
+                case SpvOpEndInvocationInterlockEXT -> end = begin && count == 1;
+            }
+        }
+        if (words.get(1) != shaderc_spirv_version_1_0 || !extension || !pixel || !unordered || !begin || !end) {
+            throw new IllegalStateException("Expected SPIR-V 1.0 with unordered EXT pixel interlock: " + resource);
+        }
+    }
+
     void compile(String target, String name, String stage, String source,
                          Map<String, String> defines, Set<String> flags) throws IOException {
         String resource = DisplayShaderLayout.resource(target, name, stage, defines, flags);
@@ -520,6 +615,7 @@ public final class OfflineShaders {
                 shaderc_compile_options_add_macro_definition(options, "gl_InstanceID", "gl_InstanceIndex");
             } else {
                 shaderc_compile_options_set_target_env(options, shaderc_target_env_opengl, shaderc_env_version_opengl_4_5);
+                shaderc_compile_options_set_target_spirv(options, shaderc_spirv_version_1_0);
             }
             defines.forEach((key, value) -> shaderc_compile_options_add_macro_definition(options, key, value));
             flags.forEach(key -> shaderc_compile_options_add_macro_definition(options, key, ""));
@@ -532,7 +628,10 @@ public final class OfflineShaders {
                 var binary = shaderc_result_get_bytes(result);
                 byte[] bytes = new byte[binary.remaining()];
                 binary.get(bytes);
-                Path path = output.resolve(resource);
+                if (interlockFragment(name, stage, flags)) verifyInterlock(resource, bytes);
+                // Replay-only projections must not ship as a second lighting pipeline.
+                boolean replay = name.equals("caster_depth");
+                Path path = (replay ? output.resolve("fixtures") : output).resolve(resource);
                 Files.createDirectories(path.getParent());
                 Files.write(path, bytes);
             } finally {

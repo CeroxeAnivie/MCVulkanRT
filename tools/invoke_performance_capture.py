@@ -34,6 +34,7 @@ def parse_args():
     mode.add_argument('--analyze-existing', type=Path)
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--vtune-executable', default='')
+    parser.add_argument('--vtune-cli-report', action='store_true')
     parser.add_argument('--vtune-report-timeout-seconds', type=bounded_int(60, 3600), default=900)
     parser.add_argument('--require-steady-deep', action='store_true')
     parser.add_argument('--attach-after-render-init', action='store_true')
@@ -211,7 +212,9 @@ def main():
                              '--vtune-report-timeout-seconds', str(a.vtune_report_timeout_seconds), '--require-complete')
     if a.baseline:
         command.extend(('--baseline', (REPO / a.baseline).resolve()))
-    if descriptor:
+    if a.vtune_cli_report:
+        command.append('--vtune-cli-report')
+    if descriptor and a.baseline:
         command.append('--require-frame-latency-reduction')
     if descriptor or a.require_steady_deep:
         command.append('--require-steady-deep')

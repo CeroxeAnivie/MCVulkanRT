@@ -34,7 +34,7 @@ import top.ceroxe.mcvulkanrt.bridge.TerrainBridge;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.renderer.TerrainRenderer;
 
-/** Test-only continuous streaming/camera stress. Shared unchanged by API 5 and API 8 runs. */
+/** Test-only continuous streaming/camera stress and fixed-view sampling. */
 public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final boolean SAVED_ROUTE = Boolean.getBoolean("mcvulkanrt.combinedStressSavedWorld");
     // F3 feet position and viewing angles in the new performance fixture.
@@ -46,6 +46,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
     private static final double STEP_BLOCKS = SAVED_ROUTE ? 2 : Boolean.getBoolean("mcvulkanrt.checkRtContinuity") ? .65 : 6;
     private static final int[] STREAM_HEADINGS = {0, 35, 0, -35};
     private static final boolean RT_ENABLED = !Boolean.getBoolean("mcvulkanrt.stressNoRt");
+    private static final boolean STATIONARY_SAMPLE = Boolean.getBoolean("mcvulkanrt.stationarySample");
     private static final Path OUTPUT = Path.of(System.getProperty("mcvulkanrt.benchmarkOutput", "benchmark"));
     private static final int CAPACITY = 200_000;
     private static final long[] intervals = new long[CAPACITY], frameTimes = new long[CAPACITY];
@@ -187,12 +188,14 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 missedBefore = TerrainBridge.missedAfterTakeover();
                 finished = false; lastFrame = 0; started = System.nanoTime();
                 sampleStartedUtc = Instant.now();
-                ComponentTiming.beginWindow(RT_ENABLED, true);
+                ComponentTiming.beginWindow(RT_ENABLED, !STATIONARY_SAMPLE);
                 ComponentTiming.nameWindow("combined-stress");
                 deliveryStart = FrameDeliveryProbe.totals();
                 window = new Window(); window.begin(); running = true;
                 MCVulkanRTClient.LOG.info("COMBINED_STRESS_TIMING_WINDOW_BEGIN utc={}", sampleStartedUtc);
-                MCVulkanRTClient.LOG.info("COMBINED_STRESS_START: route={}, ticks={}, blocksPerTick={}, legTicks={}, yawAmplitude=135, yawHz=3.2, pitchHz=2.7, snapEverySeconds=.75, extent={}x{}, RD={}, heapMiB={}, seed={}, initialChunks={}, x={}, y={}, z={}",
+                if(STATIONARY_SAMPLE)MCVulkanRTClient.LOG.info("COMBINED_STRESS_START: route={}, ticks={}, blocksPerTick=0, yaw={}, pitch={}, extent={}x{}, RD={}, seed={}, x={}, y={}, z={}",
+                        routeName(),TICKS,client.player.getYRot(),client.player.getXRot(),width,height,rd,worldSeed,startX,startY,startZ);
+                else MCVulkanRTClient.LOG.info("COMBINED_STRESS_START: route={}, ticks={}, blocksPerTick={}, legTicks={}, yawAmplitude=135, yawHz=3.2, pitchHz=2.7, snapEverySeconds=.75, extent={}x{}, RD={}, heapMiB={}, seed={}, initialChunks={}, x={}, y={}, z={}",
                         routeName(), TICKS, STEP_BLOCKS, LEG_TICKS, width, height, rd, Runtime.getRuntime().maxMemory()/1048576,
                         worldSeed, client.level.getChunkSource().getLoadedChunksCount(), startX, startY, startZ);
             });
@@ -252,6 +255,11 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
 
     private static void move(Minecraft client) {
         if (!running || client.player == null || client.level == null) return;
+        if (STATIONARY_SAMPLE) {
+            if (tick >= TICKS) { finished = true; releaseKeys(client); return; }
+            tick++;
+            return;
+        }
         double x = client.player.getX(), z = client.player.getZ();
         double step = Math.hypot(x - previousX, z - previousZ);
         distance += step; previousX = x; previousZ = z;
@@ -296,7 +304,15 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
                 tick, event.leg, heading, Math.round(distance), visited.size(), event.chunks, missingChunks(client), event.x, event.y, event.z);
     }
 
-    public static void beforeFrame(Minecraft client) { if (running && client.player != null) camera(client); }
+    public static void beforeFrame(Minecraft client) {
+        if (!running || client.player == null) return;
+        if (STATIONARY_SAMPLE) {
+            client.player.setYRot(SAVED_ROUTE ? ACCEPTANCE_YAW : 135);
+            client.player.yRotO = client.player.getYRot();
+            client.player.setXRot(SAVED_ROUTE ? ACCEPTANCE_PITCH : 25);
+            client.player.xRotO = client.player.getXRot();
+        } else camera(client);
+    }
     private static void camera(Minecraft client) {
         double seconds = (tick + client.getDeltaTracker().getGameTimeDeltaPartialTick(false)) / 20.0;
         float snap = ((int)(seconds / .75) & 1) == 0 ? 90 : -90;
@@ -365,7 +381,8 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         window.ticks=tick;window.frames=count;window.fps=fps;window.end();window.commit();
         var result=new LinkedHashMap<String,Object>();
         result.put("schema",1);result.put("route",routeName());result.put("seed",worldSeed);
-        result.put("blocksPerTick", STEP_BLOCKS);
+        result.put("blocksPerTick", STATIONARY_SAMPLE?0:STEP_BLOCKS);
+        result.put("gridWidth",TerrainRenderer.shadowWidth());result.put("gridHeight",TerrainRenderer.shadowHeight());
         result.put("ticks",tick);result.put("seconds",total/1e9);result.put("frames",count);result.put("fps",fps);result.put("meanMs",total/1e6/count);
         result.put("p50Ms",percentile(sorted,.5));result.put("p95Ms",percentile(sorted,.95));result.put("p99Ms",percentile(sorted,.99));result.put("p999Ms",percentile(sorted,.999));result.put("maxMs",sorted[count-1]/1e6);
         result.put("over16ms",over16);result.put("over25ms",over25);result.put("over33ms",over33);result.put("over50ms",over50);result.put("over100ms",over100);result.put("longestSlowRun",longest);
@@ -394,8 +411,13 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
             result.put("focusedPresents", focused); result.put("generatedFrames", generated);
             result.put("sdkOutputFps", (count + generated) * 1e9 / total);
         }
-        boolean routeValid = distance >= TICKS * STEP_BLOCKS * .98 && netDistance >= TICKS * STEP_BLOCKS * .88
+        boolean routeValid = STATIONARY_SAMPLE ? netDistance < .01
+                : distance >= TICKS * STEP_BLOCKS * .98 && netDistance >= TICKS * STEP_BLOCKS * .88
                 && movingTicks >= TICKS * .98 && collisionTicks == 0 && visited.size() >= TICKS * STEP_BLOCKS / 20;
+        if(STATIONARY_SAMPLE)for(int i=0;i<count;i++){
+            routeValid &= frameX[i]==startX && frameY[i]==startY && frameZ[i]==startZ
+                    && frameYaw[i]==(SAVED_ROUTE?ACCEPTANCE_YAW:135) && framePitch[i]==(SAVED_ROUTE?ACCEPTANCE_PITCH:25);
+        }
         result.put("routeValid", routeValid);
         result.put("waitingFrames",waiting);
         result.put("unlitWorldFrames",missedAfter-missedBefore);
@@ -407,6 +429,7 @@ public final class CombinedStressBenchmark implements FabricClientGameTest {
         if(!Boolean.TRUE.equals(result.get("valid")))throw new AssertionError("Invalid combined stress sample: "+result);
     }
     private static String routeName() {
+        if (STATIONARY_SAMPLE) return "new-world-stationary-sample";
         if (SAVED_ROUTE) return "new-world-combined-stress";
         return Boolean.getBoolean("mcvulkanrt.checkRtContinuity") ? "combined-rt-continuity" : "combined-fast-traverse-v2";
     }

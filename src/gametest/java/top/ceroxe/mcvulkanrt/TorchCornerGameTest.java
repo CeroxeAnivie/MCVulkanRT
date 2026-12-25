@@ -64,8 +64,14 @@ final class TorchCornerGameTest {
                     long before=TerrainRenderer.tracedFrames();context.waitFor(c -> {
                         var status=RenderStatus.current();
                         if(status.mode()==RenderStatus.Mode.FALLBACK||status.mode()==RenderStatus.Mode.DISABLED)throw new AssertionError(status);
-                        return status.mode()==RenderStatus.Mode.ACTIVE&&TerrainRenderer.tracedFrames()>=before+8;
+                        return status.mode()==RenderStatus.Mode.ACTIVE&&TerrainRenderer.tracedFrames()>=before+8
+                                &&top.ceroxe.mcvulkanrt.bridge.WorldBounceField.settled(c.level);
                     },12000);
+                    if(Boolean.getBoolean("mcvulkanrt.captureSettledLighting")){
+                        var out=java.nio.file.Path.of("lighting-evidence","mode-"+mode);
+                        context.runOnClient(c->top.ceroxe.mcvulkanrt.bridge.WorldFrameCapture.request(out));
+                        context.waitFor(c->java.nio.file.Files.exists(out.resolve("13-world-final.png")),300);
+                    }
                     try { frames[i]=ImageIO.read(context.takeScreenshot("torch-corner-"+mode).toFile()); }
                     catch(IOException e){throw new AssertionError(e);}
                 }

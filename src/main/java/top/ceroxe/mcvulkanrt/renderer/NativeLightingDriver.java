@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.LockSupport;
 import top.ceroxe.mcvulkanrt.RenderStatus;
+import top.ceroxe.mcvulkanrt.bridge.LightingFrameCopy;
 import top.ceroxe.mcvulkanrt.bridge.OpticalDiagnostics;
 import top.ceroxe.mcvulkanrt.diagnostics.ComponentTiming;
 import top.ceroxe.mcvulkanrt.lighting.BlockLightIndex;
@@ -71,6 +72,8 @@ final class NativeLightingDriver implements AutoCloseable {
     private NativeLightingControl lighting;
     private SparseLightingControl sparse;
     private NativeLightingPlan plan;
+    private long publishedGeneration;
+    private volatile Throwable mutationFailure;
     private long revision;
     private Future<Packet> current;
     private CompletableFuture<Packet> offered;
@@ -78,12 +81,24 @@ final class NativeLightingDriver implements AutoCloseable {
     private static final boolean SCHEDULED_OUTPUT=Boolean.parseBoolean(System.getProperty("mcvulkanrt.scheduledLighting","true"));
     private Packet retiring;
     private Packet discardedPacket;
+    private volatile LightingFrameLease producerRelease;
     private Future<RenderFrameRequest> discarding;
     private CompletableFuture<Void> asyncClose;
     private boolean closing;
     private volatile boolean closed;
 
-    private void live(){if(closing)throw new IllegalStateException("Lighting driver is closing");}
+    private void live(){
+        if(closing)throw new IllegalStateException("Lighting driver is closing");
+        if(producerRelease!=null)throw new IllegalStateException("Previous lighting lease still requires producer release");
+        if(mutationFailure!=null)throw new IllegalStateException("Rebuild lighting session after rejected scene or attribute publication",mutationFailure);
+    }
+    private void releaseProducerLease(LightingFrameLease lease){
+        try{lease.close();producerRelease=null;}
+        catch(RuntimeException|Error failure){producerRelease=lease;throw failure;}
+    }
+    private void rejectLease(LightingFrameLease lease,Throwable failure){
+        try{releaseProducerLease(lease);}catch(RuntimeException|Error cleanup){append(failure,cleanup);}
+    }
     private void captureOpticalNativeEvents(long frameSequence,long sceneRevision){
         if(opticalNativeMonitor==null)return;
         try{
@@ -235,6 +250,7 @@ final class NativeLightingDriver implements AutoCloseable {
     private void submitWarmupFrame(NativeLightingPlan requested, int viewportWidth, int viewportHeight){
         var neutralResponse=new NativeLightingHostResponse(new float[NativeLightingHostResponse.SAMPLES]);
         lighting.publishLightingAttributes(new NativeLightingPublication(1,List.of(),List.of(),null,null,neutralResponse));
+        publishedGeneration=1;
         var projection = startupProjection(viewportWidth, viewportHeight);
         var frame=RenderFrameRequest.builder(1,requested.width(),requested.height(),CameraState.exactProjection(projection))
                 .environment(EnvironmentState.neutral()).build();
@@ -242,18 +258,21 @@ final class NativeLightingDriver implements AutoCloseable {
         while(true){
             if(asyncClosing)throw new CancellationException("Client shutdown stopped RTXPT startup warmup");
             var attempt=renderer.trySubmit(frame);
-            if(attempt instanceof Renderer.FrameSubmitted)break;
+            if(attempt instanceof Renderer.FrameSubmitted accepted){
+                validateSubmission(accepted.submission(),frame);
+                break;
+            }
             pause(deadline);
         }
         while(true){
             if(asyncClosing)throw new CancellationException("Client shutdown stopped RTXPT startup frame acquisition");
             var output=lighting.acquireLightingFrame();
             if(output.isPresent()){
-                try(var lease=output.orElseThrow()){
-                    if(lease.frame().sequence()!=frame.sequence())
-                        throw new IllegalStateException("RTXPT startup frame sequence mismatch");
-                    return;
-                }
+                var lease=output.orElseThrow();
+                try{validateEvidence(lease.frame(),frame,requested,1);}
+                catch(RuntimeException|Error failure){rejectLease(lease,failure);throw failure;}
+                releaseProducerLease(lease);
+                return;
             }
             pause(deadline);
         }
@@ -269,19 +288,59 @@ final class NativeLightingDriver implements AutoCloseable {
                 .cameraToWorld(camera.cameraToWorld()).clipFromView(camera.projection()).build();
     }
     void apply(SceneTransaction transaction){live();pending.add(transaction);}
+    // Only the two viewport atlases may be omitted by native capacity admission.
+    private static final int OPTIONAL_PLANES=(1<<NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT.ordinal())
+            |(1<<NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT.ordinal());
+    private static void validateSubmission(Renderer.FrameSubmissionResult submission,RenderFrameRequest request){
+        if(submission.frameSequence()!=request.sequence()||submission.scheduledSceneRevision()!=request.minimumSceneRevision())
+            throw new IllegalStateException("Committed lighting frame differs from its reservation");
+    }
+    private static void validateEvidence(LightingFrameLease.Frame frame,RenderFrameRequest request,
+            NativeLightingPlan plan,long generation){
+        if(frame.sequence()!=request.sequence()||frame.sceneRevision()!=request.minimumSceneRevision()
+                ||frame.width()!=plan.width()||frame.height()!=plan.height()||!request.clock().equals(frame.clock())
+                ||frame.width()!=request.width()||frame.height()!=request.height()||frame.attributeGeneration()!=generation)
+            throw new IllegalStateException("Lighting packet differs from submitted raster, scene or attributes");
+        // Basis/FOV submissions have no host raster. They can transfer a lease,
+        // but cannot supply evidence to the exact-projection terrain presenter.
+        if(!request.camera().hasExactProjection())return;
+        int expected=plan.signalMask(),received=LightingFrameCopy.validateLayout(frame);
+        // ExactProjectionState defines top-left pixel centres. The GL copy preserves
+        // row order; the composite maps the raster origin once at sampling time.
+        var projection=request.camera().exactProjection();
+        int width=projection.viewportWidth(),height=projection.viewportHeight();
+        if(projection.matrixLayout()!=ExactProjectionState.MatrixLayout.ROW_MAJOR
+                ||projection.coordinateSystem()!=ExactProjectionState.CoordinateSystem.RIGHT_HANDED_NEGATIVE_Z_FORWARD
+                ||projection.depthConvention()!=ExactProjectionState.DepthConvention.ZERO_TO_ONE
+                ||projection.jitterConvention()!=ExactProjectionState.JitterConvention.NONE
+                ||frame.width()>width||frame.height()>height
+                ||(received&(1<<NativeLightingPlan.Signal.RECEIVER_IDENTITY.ordinal()))!=0&&frame.width()==width&&frame.height()==height
+                ||(received&(1<<NativeLightingPlan.Signal.DIRECT_GAIN_REFINEMENT.ordinal()))!=0
+                    &&!ShadowSampling.canRefineDirect(frame.width(),frame.height(),width,height)
+                ||(received&(1<<NativeLightingPlan.Signal.DIELECTRIC_REFINEMENT.ordinal()))!=0
+                    &&!ShadowSampling.canRefineDielectric(frame.width(),frame.height(),width,height))
+            throw new IllegalStateException("Lighting evidence incompatible with the submitted projection");
+        if((received&~expected)!=0
+                || (expected&~received&~OPTIONAL_PLANES)!=0 || frame.encoding()!=plan.encoding()
+                || frame.diffuseOutput()!=plan.diffuseOutput() || frame.maximumGi()!=plan.style().maximumGi())
+            throw new IllegalStateException("Incompatible lighting evidence at frame "+frame.sequence()
+                    +": requested "+plan.signals()+", received mask="+received+", encoding="+frame.encoding()
+                    +", diffuse="+frame.diffuseOutput());
+    }
     Future<Packet> prepare(RenderFrameRequest request,NativeLightingPlan requested,
             NativeLightingPublication attributes,List<SparseLightSource> blocks,List<SparseLightSource> dynamic,
             BlockLightIndex.SectionRange receiverRange,Duration timeout,LightingFrameTiming timing) {
         live();
-        if(current!=null||retiring!=null||discarding!=null)throw new IllegalStateException("Previous lighting frame still owned by producer");
-        var transactions=List.copyOf(pending);pending.clear();
+        if(current!=null||retiring!=null||discarding!=null||discardedPacket!=null)
+            throw new IllegalStateException("Previous lighting frame still owned by producer");
+        var transactions=List.copyOf(pending);
         Thread consumer=Thread.currentThread();
         // Both presenters commit the native submission before swapping. GL waits on this frame's ready fence.
         var offer=SCHEDULED_OUTPUT&&startupComplete
                 ?new CompletableFuture<Packet>():null;
-        offered=offer;
         if(timing!=null)timing.enqueued=System.nanoTime();
         current=owner.submit(()->{
+            boolean applying=true;
             try {
             if(timing!=null)timing.workerStart=System.nanoTime();
             if(asyncClosing)throw new CancellationException("Client shutdown started before the lighting frame");
@@ -297,13 +356,20 @@ final class NativeLightingDriver implements AutoCloseable {
                 var transaction=transactions.get(i);
                 if(i+1==transactions.size())combined=transaction;
                 else {
-                    revision=renderer.apply(transaction).acceptedSceneRevision();
+                    long acceptedRevision=renderer.apply(transaction).acceptedSceneRevision();
+                    if(acceptedRevision!=transaction.revision())throw new IllegalStateException("Lighting transaction revision mismatch");
+                    revision=acceptedRevision;
                     if(transaction.reset())sources.reset();
                 }
             }
             var accepted=sources.apply(sparse,combined,revision,blocks,dynamic,receiverRange);
             if(accepted!=null)revision=accepted.revision();
-            if(attributes!=null)lighting.publishLightingAttributes(attributes);
+            if(attributes!=null){
+                lighting.publishLightingAttributes(attributes);
+                publishedGeneration=attributes.generation();
+            }
+            applying=false;
+            long expectedGeneration=publishedGeneration;
             var actual=request.toBuilder().minimumSceneRevision(revision).build();
              if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("submit-begin",
                     "sequence",actual.sequence(),"sceneRevision",actual.minimumSceneRevision(),
@@ -323,20 +389,17 @@ final class NativeLightingDriver implements AutoCloseable {
                 admissionAttempts++;
                 long submitBegin=slowFrames==null?0:slowFrames.beginSubmit();
                 var attempt=offer==null?renderer.trySubmit(actual):lighting.trySubmitLighting(actual,NativeLightingControl.ConsumerScheduling.ORDERED,lease->{
+                    boolean transferred=false;
                     try {
-                        var frame=lease.frame();
-                        if(frame.sequence()!=actual.sequence()||frame.sceneRevision()!=actual.minimumSceneRevision()
-                                ||frame.width()!=requested.width()||frame.height()!=requested.height()||!frame.clock().equals(actual.clock())
-                                ||attributes!=null&&frame.attributeGeneration()!=attributes.generation())
-                            throw new IllegalStateException("Reserved lighting frame does not match the raster frame");
+                        validateEvidence(lease.frame(),actual,requested,expectedGeneration);
                         var packet=new Packet(actual,lease);
                         synchronized(handoff){
                             if(asyncClosing)throw new CancellationException("Lighting renderer is closing");
-                            lease.transferTo(consumer);published=packet;
+                            lease.transferTo(consumer);transferred=true;published=packet;
                             if(timing!=null)timing.outputOffered=System.nanoTime();
                             offer.complete(packet);
                         }
-                    }catch(RuntimeException|Error failure){lease.close();throw failure;}
+                    }catch(RuntimeException|Error failure){if(!transferred)rejectLease(lease,failure);throw failure;}
                 });
                 if(timing!=null)timing.submitEnd=System.nanoTime();
                 long submitEnd=submitBegin==0?0:System.nanoTime();
@@ -366,8 +429,7 @@ final class NativeLightingDriver implements AutoCloseable {
                 // monitor after the committed lease is available on the owner thread.
                  if (OpticalDiagnostics.ENABLED)
                      captureOpticalNativeEvents(actual.sequence(),submission.scheduledSceneRevision());
-                if(submission.frameSequence()!=actual.sequence()||submission.scheduledSceneRevision()!=actual.minimumSceneRevision())
-                    throw new IllegalStateException("Committed lighting frame differs from its reservation");
+                validateSubmission(submission,actual);
                 if(timing!=null)timing.acquired=System.nanoTime();
                 return result;
             }
@@ -381,6 +443,7 @@ final class NativeLightingDriver implements AutoCloseable {
                 var packet=lighting.acquireLightingFrame();ComponentTiming.count("delivery.completionPolls",1);
                 if(packet.isPresent()){
                     var lease=packet.get();
+                    boolean transferred=false;
                     try{
                         var frame=lease.frame();
                          if (OpticalDiagnostics.ENABLED) captureOpticalNativeEvents(frame.sequence(),frame.sceneRevision());
@@ -393,11 +456,8 @@ final class NativeLightingDriver implements AutoCloseable {
                                 "readyFence",Long.toUnsignedString(frame.fenceHandle()),"readyValue",frame.readyValue(),
                                 "completionValue",frame.completionValue(),"outputPolls",outputPolls,
                                 "acquireWaitMs",(System.nanoTime()-completionStarted)/1_000_000.0);
-                        if(frame.sequence()!=submission.frameSequence()||frame.sceneRevision()!=submission.scheduledSceneRevision()
-                                ||frame.width()!=requested.width()||frame.height()!=requested.height()
-                                ||!frame.clock().equals(actual.clock())
-                                ||attributes!=null&&frame.attributeGeneration()!=attributes.generation())
-                            throw new IllegalStateException("RTXPT lighting sequence/revision/extent/clock/attributes mismatch");
+                        validateEvidence(frame,actual,requested,expectedGeneration);
+                        validateSubmission(submission,actual);
                         var result=new Packet(actual,lease);
                         if(!startupComplete){
                             startupStage(StartupStage.PRESENT);
@@ -408,30 +468,44 @@ final class NativeLightingDriver implements AutoCloseable {
                         boolean discard;
                         synchronized(handoff){
                             discard=asyncClosing;
-                            if(!discard){lease.transferTo(consumer);published=result;}
+                            if(!discard){lease.transferTo(consumer);transferred=true;published=result;}
                         }
-                        if(discard){lease.close();return null;}
+                        if(discard){releaseProducerLease(lease);return null;}
                         if(timing!=null)timing.acquired=System.nanoTime();
                         return result;
-                    }catch(RuntimeException|Error failure){lease.close();throw failure;}
+                    }catch(RuntimeException|Error failure){
+                        if(!transferred&&producerRelease!=lease)rejectLease(lease,failure);
+                        throw failure;
+                    }
                 }
                 if(asyncClosing)throw new CancellationException("Client shutdown stopped lighting frame polling");
                 pause(deadline);
             }
             }catch(RuntimeException|Error failure){
+                // Host snapshots may have advanced before an immutable delta reached the API.
+                // Do not replay an accepted prefix or label the old generation as current.
+                if(applying&&!asyncClosing)mutationFailure=failure;
+                if(offer!=null)offer.completeExceptionally(failure);
                  if (OpticalDiagnostics.ENABLED) OpticalDiagnostics.indirectChain("submit-or-acquire-failed",
                         "sequence",request.sequence(),"sceneRevision",revision,"plan",requested,
                         "request",request,"exception",failure.getClass().getName()+":"+failure.getMessage());
-                if(offer!=null)offer.completeExceptionally(failure);throw failure;
+                throw failure;
             }
         });
+        offered=offer;
+        pending.clear();
         return current;
     }
     Future<Packet> outputReady(Future<Packet> future){return offered==null?future:offered;}
     Packet takeOutput(Future<Packet> future){
         if(offered==null)return complete(future);
         if(current!=future||displayCommit!=null)throw new IllegalStateException("Unexpected pending lighting output");
-        var packet=await(offered);
+        Packet packet;
+        try{packet=await(offered);}
+        catch(RuntimeException|Error failure){
+            try{retire();}catch(RuntimeException|Error cleanup){append(failure,cleanup);}
+            throw failure;
+        }
         synchronized(handoff){published=null;}
         offered=null;displayCommit=current;current=null;
         return packet;
@@ -451,16 +525,23 @@ final class NativeLightingDriver implements AutoCloseable {
     }
     Packet complete(Future<Packet> future){
         if(future!=current)throw new IllegalStateException("Lighting producer task changed");
-        try{return await(future);}finally{
-            current=null;offered=null;
+        try{
+            var packet=await(future);
             synchronized(handoff){published=null;}
-        }
+            return packet;
+        }catch(RuntimeException|Error failure){
+            // ORDERED may have transferred the lease before native submission failed.
+            synchronized(handoff){retiring=published;published=null;}
+            if(retiring!=null)try{retiring.lease().close();retiring=null;}
+                catch(RuntimeException|Error cleanup){append(failure,cleanup);}
+            throw failure;
+        }finally{current=null;offered=null;}
     }
     void discardCompleted(Future<Packet> future){
         if(!future.isDone())throw new IllegalStateException("Cannot discard unfinished lighting on the presentation thread");
-        var packet=complete(future);
+        var packet=retiring=complete(future);
         packet.lease().transferTo(ownerThread);
-        discardedPacket=packet;
+        discardedPacket=packet;retiring=null;
         discarding=owner.submit(()->{
             packet.lease().close();
             discardedPacket=null;
@@ -519,28 +600,38 @@ final class NativeLightingDriver implements AutoCloseable {
                 asyncClosing=true;
             }
         }
-        var frame=current!=null?current:displayCommit;
+        var frame=current;
+        var commit=displayCommit;
         current=null;displayCommit=null;offered=null;
         pending.clear();
         var completion=new CompletableFuture<Void>();
         asyncClose=completion;
-        owner.execute(()->finishAsyncClose(frame,completion));
+        try{owner.execute(()->finishAsyncClose(frame,commit,completion));}
+        catch(RuntimeException|Error failure){
+            current=frame;displayCommit=commit;completion.completeExceptionally(failure);
+        }
         return completion.minimalCompletionStage();
     }
 
-    private void finishAsyncClose(Future<Packet> frame,CompletableFuture<Void> completion){
+    private void finishAsyncClose(Future<Packet> frame,Future<Packet> commit,CompletableFuture<Void> completion){
         Throwable failure=null;
-        // The same executor ran this frame first. Observe its result or failure here.
-        if(frame!=null)try{await(frame);}catch(CancellationException ignored){}
+        // A skipped swap can leave an ordered display commit and the next early
+        // submission in flight together. Both precede this task on the same owner.
+        if(commit!=null)try{await(commit);}catch(CancellationException ignored){}
             catch(RuntimeException|Error e){failure=e;}
+        if(frame!=null)try{await(frame);}catch(CancellationException ignored){}
+            catch(RuntimeException|Error e){failure=append(failure,e);}
+        if(producerRelease!=null)try{releaseProducerLease(producerRelease);}
+            catch(RuntimeException|Error e){failure=append(failure,e);}
         if(discardedPacket!=null)try{discardedPacket.lease().close();discardedPacket=null;}
             catch(RuntimeException|Error e){failure=append(failure,e);}
         if(published!=null)try{published.lease().close();published=null;}
             catch(RuntimeException|Error e){failure=append(failure,e);}
-        if(renderer!=null)try{renderer.close();renderer=null;}
+        boolean leasesRetired=published==null&&discardedPacket==null&&producerRelease==null;
+        if(leasesRetired&&renderer!=null)try{renderer.close();renderer=null;}
             catch(RuntimeException|Error e){failure=append(failure,e);}
-        if(slowFrames!=null)slowFrames.close();
-        if(published==null&&discardedPacket==null&&renderer==null){
+        if(slowFrames!=null)try{slowFrames.close();}catch(RuntimeException|Error e){failure=append(failure,e);}
+        if(leasesRetired&&renderer==null){
             sources.reset();owner.shutdown();closed=true;
         }
         if(failure==null)completion.complete(null);else completion.completeExceptionally(failure);
@@ -554,25 +645,6 @@ final class NativeLightingDriver implements AutoCloseable {
 
     @Override public void close(){
         if(closed)return;
-        if(asyncClose!=null||discarding!=null){await(closeAsync().toCompletableFuture());return;}
-        closing=true;
-        Throwable failure=null;
-        try{retire();}catch(RuntimeException|Error e){failure=e;}
-        try{
-            await(owner.submit(()->{
-                try{if(renderer!=null)renderer.close();}
-                finally{if(slowFrames!=null)slowFrames.close();}
-                return null;
-            }));
-            renderer=null;closed=true;
-        }
-        catch(RuntimeException|Error e){if(failure==null)failure=e;else failure.addSuppressed(e);}
-        finally{
-            // A live imported consumer can legitimately prevent API shutdown.
-            // Keep its owner available so completion can retire and close retry.
-            if(closed){owner.shutdown();pending.clear();sources.reset();}
-        }
-        if(failure instanceof RuntimeException e)throw e;
-        if(failure instanceof Error e)throw e;
+        await(closeAsync().toCompletableFuture());
     }
 }

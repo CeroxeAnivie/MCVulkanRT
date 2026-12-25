@@ -78,6 +78,7 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
     private static ByteBuffer direct(int bytes){return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());}
     private static final class Batch {
         int handle,count,offset;
+        final ArrayList<it.unimi.dsi.fastutil.ints.IntArrayList> lampDraws=new ArrayList<>();
         int[] slots=new int[256];
         final ArrayList<Animated> moving=new ArrayList<>();
         void add(int x,int y,int z,int layer,int first,int n){
@@ -109,11 +110,15 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
         if(layer==ChunkSectionLayer.CUTOUT){
             if(!r.scanned){r.split=MovingCutouts.split(meshIdentity,n,x,y,z,r.animation);r.scanned=true;}
             if(r.split!=null){
-                boolean nearby=r.split.moving&&local.reaches(x,y,z);
+                var nearby=r.split.moving?local.pages(x,y,z):null;
                 for(var run:r.split.runs){
                     if(run.animated()||run.stalk()){
                         if(run.animated())batch.moving.add(new Animated(x-ox,y-oy,z-oz,first,run));
-                        if(nearby)liveParts.add(new LocalFeatureCasters.Part(handle,first,run,x-ox,y-oy,z-oz,atlas.glId()));
+                        if(nearby!=null){
+                            var part=new LocalFeatureCasters.Part(handle,first,run,x-ox,y-oy,z-oz,atlas.glId());
+                            if(part.containedInSection(x,y,z))part.pages=nearby;
+                            liveParts.add(part);
+                        }
                     }
                     if(run.animated()){animated=true;continue;}
                     batch.add(x-ox,y-oy,z-oz,run.stalk()?3:1,first+4*run.start(),6*(run.end()-run.start()));
@@ -202,11 +207,12 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
         glSamplerParameteri(nearest,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         fbo=glCreateFramebuffers();glNamedFramebufferDrawBuffer(fbo,GL_NONE);glNamedFramebufferReadBuffer(fbo,GL_NONE);
     }
-    private void resize(int radius){
+    private void resize(int radius,int samples){
         int span=2*(radius+48);
-        float pitch=Math.min(16,(8192*32/span)/32f);
-        int size=Math.min(8192,span*16);
+        float pitch=Math.min(samples,(8192*32/span)/32f);
+        int size=Math.min(8192,span*samples);
         if(depth!=0 && side==size && density==pitch)return;
+        for(var page:pages)page.backing.close();
         if(depth!=0)glDeleteTextures(depth);
         if(filter!=0)glDeleteTextures(filter);
         filter=transmission(size,size,2);
@@ -326,17 +332,41 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
                 light.visibility()==SparseLightSource.Visibility.CENTER_SPHERE_SUPPORT_V1?
                         (light.visibilityRadius()>0?light.visibilityRadius():light.halfX()):0);
     }
+    // Invert section membership once, in original batch order. These offsets
+    // address this frame's arena only; rebuild them before every dirty pass.
+    void indexLocalDraws(java.util.BitSet dirty){
+        for(int i=0;i<active;i++){
+            var batch=batches.get(i);var lists=batch.lampDraws;
+            while(lists.size()<dirty.length())lists.add(null);
+            for(int p=dirty.nextSetBit(0);p>=0;p=dirty.nextSetBit(p+1)){
+                var list=lists.get(p);if(list!=null)list.clear();
+            }
+            int[] a=batch.slots;
+            for(int j=0;j<batch.count*6;j+=6){
+                if(a[j+3]==3)continue;
+                var pages=local.pages(a[j]+ox,a[j+1]+oy,a[j+2]+oz);
+                if(pages==null)continue;
+                for(int k=0;k<pages.size();k++){
+                    int p=pages.getInt(k);if(!dirty.get(p))continue;
+                    var list=lists.get(p);
+                    if(list==null){list=new it.unimi.dsi.fastutil.ints.IntArrayList();lists.set(p,list);}
+                    list.add(j);
+                }
+            }
+        }
+    }
     void drawLocal(int texture,int slot,SparseLightSource light){
-        int size=LocalCasterField.SIZE;
+        dynamic.republished(slot);
+        int size=local.faceSize();
         beginPage(texture,local.filter(),slot,0,0,3*size,2*size);
         support(light);
         float x=(float)(light.x()-ox),y=(float)(light.y()-oy),z=(float)(light.z()-oz);
         for(int iPass=0;iPass<2;iPass++){
             pass(iPass!=0);
-            drawFaces(light,size,x,y,z,iPass!=0);
+            drawFaces(slot,size,x,y,z,iPass!=0);
         }
     }
-    private void drawFaces(SparseLightSource light,int size,float x,float y,float z,boolean transmitting){
+    private void drawFaces(int slot,int size,float x,float y,float z,boolean transmitting){
         for(int face=0;face<6;face++){
             int axis=face%3,sign=face<3?1:-1;
             glViewportIndexedf(0,axis*size,face/3*size,size,size);
@@ -344,10 +374,12 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
             draws.clear();positions.clear();
             for(int i=0;i<active;i++){
                 Batch b=batches.get(i);b.offset=draws.position();int[] a=b.slots;
-                for(int j=0;j<b.count*6;j+=6){
-                    if(a[j+3]==3||(a[j+3]==2)!=transmitting)continue;
+                var list=b.lampDraws.get(slot);
+                if(list==null)continue;
+                for(int k=0;k<list.size();k++){
+                    int j=list.getInt(k);
+                    if((a[j+3]==2)!=transmitting)continue;
                     int sx=a[j],sy=a[j+1],sz=a[j+2];
-                    if(!LocalCasterField.intersects(light,sx+ox,sy+oy,sz+oz))continue;
                     float dx=sx+8-x,dy=sy+8-y,dz=sz+8-z;
                     float far=sign*(axis==0?dx:axis==1?dy:dz)+9;
                     if(far<=0||Math.max(Math.abs(dx),Math.max(Math.abs(dy),Math.abs(dz)))>far+9)continue;
@@ -377,10 +409,10 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
         glProgramUniform4f(program,16,0,0,0,0);
         glProgramUniform1f(program,18,-10);
     }
-    void prepare(CameraFrame camera,ByteBuffer data,double dx,double dy,FeatureShadowMask features){
+    void prepare(CameraFrame camera,ByteBuffer data,double dx,double dy,FeatureShadowMask features,int samples){
         var client=Minecraft.getInstance();var terrain=TerrainBridge.snapshot();
         if(program==0)init();
-        resize(client.options.getEffectiveRenderDistance()*16);
+        resize(client.options.getEffectiveRenderDistance()*16,samples);
         var blocks=BlockAtlas.get(client);var current=(GlTexture)blocks.getTexture();
         if(current!=atlas){atlas=current;classify(blocks);invalidate();}
         var delta=terrain.sceneDelta();Object scene=delta==null?terrain.sections():delta.owner();
@@ -389,7 +421,7 @@ final class DirectionalCasterField implements AutoCloseable, OffscreenTerrain.Ca
         }
         int lo=lower(dx,dy);float t=(float)(Math.atan2(dx,dy)/STEP-lo);
         boolean wind=TerrainDiffuseReceiver.windAtlas()!=null&&TerrainDiffuseReceiver.materialFrame()!=null;
-        local.update(camera,features);
+        local.update(camera,features,8*samples);
         collect(camera);VisibleBlockAnimations.flush();
         try(var state=new CasterRasterState()){
             bind(camera,wind);

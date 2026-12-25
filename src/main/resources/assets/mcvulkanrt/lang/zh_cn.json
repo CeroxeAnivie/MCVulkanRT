@@ -257,7 +257,7 @@
   "mcvulkanrt.tip.directionalSpecular": "让金属等表面在日光和月光下出现随视角移动的亮斑。",
   "mcvulkanrt.tip.sunPenumbra": "柔化太阳阴影边缘。需要开启阴影重建。",
   "mcvulkanrt.tip.shadowReconstruction": "重建低分辨率阴影的边缘。",
-  "mcvulkanrt.tip.shadowMotion": "在相机移动时复用之前画面的阴影。需要开启阴影重建。",
+  "mcvulkanrt.tip.shadowMotion": "按当前帧的表面位移恢复低分辨率阴影，不复用上一帧画面。需要开启阴影重建。",
   "mcvulkanrt.tip.shadowScale": "性能开销随阴影分辨率升高而增加：1× 最清晰、开销最大；1/4 是默认平衡档，1/5 更省显卡。只改变光照采样，画面分辨率不变。",
   "mcvulkanrt.tip.opticalDiffuse": "开启玻璃、水等介质的漫射透光效果。",
   "mcvulkanrt.tip.dielectricRadiance": "让玻璃、冰和水面呈现周围环境的光线与反射。",

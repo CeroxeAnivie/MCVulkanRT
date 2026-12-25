@@ -17,7 +17,7 @@ def rendererCandidate = providers.gradleProperty('rendererCandidateJar')
 if (rendererCandidate.isPresent()) {
     dependencies.add(fgRenderer.name, files(file(rendererCandidate.get())))
 } else {
-    dependencies.add(fgRenderer.name, "top.ceroxe.rt:renderer-rtxpt:${rendererVersion}")
+    dependencies.add(fgRenderer.name, "top.ceroxe.rt:renderer-rtxpt-adapter:${rendererVersion}")
 }
 
 def sdkFiles = layout.buildDirectory.dir('frame-generation/streamline')
@@ -31,7 +31,7 @@ def extractSdk = tasks.register('extractFrameGenerationSdk') {
         destination.mkdirs()
         new ZipFile(fgRenderer.singleFile).withCloseable { jar ->
             def runtime = jar.getEntry('META-INF/native/windows-x86_64/rtxpt-runtime.zip')
-            if (runtime == null) throw new GradleException('renderer-rtxpt JAR is missing its Windows runtime bundle')
+            if (runtime == null) throw new GradleException('renderer-rtxpt-adapter JAR is missing its Windows runtime bundle')
             new ZipInputStream(jar.getInputStream(runtime)).withCloseable { zip ->
                 while (!missing.isEmpty()) {
                     def entry = zip.nextEntry
@@ -86,7 +86,7 @@ def playerFiles = (fgLibraries.collect { 'bin/' + it } + [
 def playerEntry = { String name -> playerFiles.contains(name) || name == 'Assets/EnvironmentMaps/' ||
         name ==~ /bin\/(AdapterShaders|ShaderPrecompiled)\/[A-Za-z0-9_.\/-]+\.bin/ ||
         name ==~ /bin\/PrecompiledShaders\/blobs\/[0-9a-f]{64}\.bin/ }
-def patchedJar = layout.buildDirectory.file("frame-generation/renderer-rtxpt-${rendererVersion}.jar")
+def patchedJar = layout.buildDirectory.file("frame-generation/renderer-rtxpt-adapter-${rendererVersion}.jar")
 def contourTool = file('tools/contour_contract.py')
 def contourDxc = file(providers.gradleProperty('contourDxc').getOrElse('../APIs/RTRendererAPI/build/toolchain/dxc-1.10.2611/bin/x64'))
 def contourExec = project.services.get(org.gradle.process.ExecOperations)
@@ -127,7 +127,7 @@ def bundle = tasks.register('bundleFrameGeneration') {
                 def supportsPlayer = original.getInputStream(original.getEntry('META-INF/MANIFEST.MF')).withCloseable {
                     new Manifest(it).mainAttributes.getValue('Rtr-Player-Shader-Layout') == '1'
                 }
-                if (!supportsPlayer) throw new GradleException('The resolved renderer-rtxpt lacks binary-only player runtime support. Rebuild the renderer before packaging.')
+                if (!supportsPlayer) throw new GradleException('The resolved renderer-rtxpt-adapter lacks binary-only player runtime support. Rebuild the renderer before packaging.')
                 def retained = new LinkedHashSet<String>()
                 [runtimeZip, runtimeHash, filesHash].each {
                     if (original.getEntry(it) == null) throw new GradleException("Missing ${it} in RTXPT artifact")
@@ -172,8 +172,8 @@ def bundle = tasks.register('bundleFrameGeneration') {
                         }
                         // Loom normally adds Fabric metadata when including the plain Maven JAR.
                         if (original.getEntry('fabric.mod.json') == null) {
-                            def metadata = [schemaVersion: 1, id: 'top_ceroxe_rt_renderer-rtxpt',
-                                    name: 'renderer-rtxpt', version: rendererVersion,
+                            def metadata = [schemaVersion: 1, id: 'top_ceroxe_rt_renderer-rtxpt-adapter',
+                                    name: 'renderer-rtxpt-adapter', version: rendererVersion,
                                     custom: ['fabric-loom:generated': true]]
                             writeEntry(zip, 'fabric.mod.json', JsonOutput.toJson(metadata).getBytes('UTF-8'))
                         }

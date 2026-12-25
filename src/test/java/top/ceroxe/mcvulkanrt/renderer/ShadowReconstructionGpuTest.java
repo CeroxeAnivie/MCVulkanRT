@@ -13,10 +13,18 @@ import static org.lwjgl.opengl.GL33.*;
 
 @Tag("native")
 class ShadowReconstructionGpuTest {
-    private static String source(String name)throws Exception {
-        try(var input=ShadowReconstructionGpuTest.class.getClassLoader().getResourceAsStream("assets/mcvulkanrt/shaders/core/"+name)) {
-            assertNotNull(input);return new String(input.readAllBytes(),StandardCharsets.UTF_8);
+    private static String resource(String path)throws Exception {
+        try(var input=ShadowReconstructionGpuTest.class.getClassLoader().getResourceAsStream("assets/mcvulkanrt/"+path)) {
+            assertNotNull(input,path);
+            return new String(input.readAllBytes(),StandardCharsets.UTF_8);
         }
+    }
+    private static String source(String name)throws Exception {
+        String text=resource("shaders/core/"+name);
+        var imports=java.util.regex.Pattern.compile("(?m)^#moj_import <mcvulkanrt:([a-z_]+\\.glsl)>$").matcher(text);
+        var expanded=new StringBuilder();
+        while(imports.find())imports.appendReplacement(expanded,java.util.regex.Matcher.quoteReplacement(source(imports.group(1))));
+        return imports.appendTail(expanded).toString();
     }
     private static int program(String source) {
         int vertex=glCreateShader(GL_VERTEX_SHADER),fragment=glCreateShader(GL_FRAGMENT_SHADER);
@@ -27,7 +35,8 @@ class ShadowReconstructionGpuTest {
         int p=glCreateProgram();glAttachShader(p,vertex);glAttachShader(p,fragment);glLinkProgram(p);
         assertEquals(GL_TRUE,glGetProgrami(p,GL_LINK_STATUS),glGetProgramInfoLog(p));glDeleteShader(vertex);glDeleteShader(fragment);
         WorldShaderFixture.bindNeutralFog(p);
-        glUseProgram(p);String[] names={"InSampler","DepthSampler","NativeSampler","ReconstructionSampler"};
+        glUseProgram(p);String[] names={"InSampler","DepthSampler","NativeSampler","ReceiverPlaneSampler",
+                "DirectRefinementSampler","ReceiverMotionSampler","ReceiverMaterialSampler","PenumbraSampler","IndirectSampler"};
         for(int unit=0;unit<names.length;unit++)glUniform1i(glGetUniformLocation(p,names[unit]),unit);
         // Match ShadowPresenter's no-atlas binding; unit 0 is the coarse gain, not a pointer table.
         glUniform1i(glGetUniformLocation(p,"DirectRefinementSampler"),1);
@@ -41,6 +50,26 @@ class ShadowReconstructionGpuTest {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);return texture;
     }
     private static void bind(int unit,int texture){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,texture);}
+    private static int composite(boolean hdr,boolean contours)throws Exception {
+        int p=program(source("terrain_shadow.fsh").replace("#version 330","#version 450\n#define OPTICAL_DIFFUSE 1\n#define FLOAT_GAIN "+(hdr?1:0)+"\n#define SUN_PENUMBRA "+(contours?1:0)));
+        float[] frame=new float[56];
+        for(int m=0;m<3;m++)for(int i=0;i<4;i++)frame[16*m+5*i]=1;
+        int buffer=glGenBuffers();glBindBuffer(GL_UNIFORM_BUFFER,buffer);glBufferData(GL_UNIFORM_BUFFER,frame,GL_STATIC_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER,2,buffer);glUniformBlockBinding(p,glGetUniformBlockIndex(p,"OpticalFrame"),2);
+        return p;
+    }
+    private static int constant(int w,int h,float... rgba){
+        int id=texture(w,h,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
+        GL44.glClearTexImage(id,0,GL_RGBA,GL_FLOAT,rgba);
+        return id;
+    }
+    private static int flatSheet(int w,int h,int mw,int mh){
+        int planes=constant(mw,mh,0,0,.5f,.5f);
+        int motion=constant(w,h,0,1023,Float.float16ToFloat((short)0x401),Float.float16ToFloat((short)0x400));
+        int black=constant(w,h,0,0,0,0);
+        bind(3,planes);bind(5,motion);bind(6,black);bind(8,black);glActiveTexture(GL_TEXTURE0);
+        return planes;
+    }
     @Test void reliefAtlasUsesDisplayCentresAndRejectsForeignHits() throws Exception {
         assertTrue(ShadowSampling.canRefineDirect(640,374,2560,1494));
         assertFalse(ShadowSampling.canRefineDirect(2560,1494,2560,1494));
@@ -49,11 +78,9 @@ class ShadowReconstructionGpuTest {
         long window=GLFW.glfwCreateWindow(32,30,"Display-centre direct refinement",0,0);assertNotEquals(0,window);
         GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
         try {
-            int pipeline=program(source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define FLOAT_GAIN 1"));
+            int pipeline=composite(true,false);
             glUseProgram(pipeline);glUniform1i(glGetUniformLocation(pipeline,"DirectRefinementSampler"),4);
-            float[] matrices=new float[52];for(int i=0;i<4;i++)matrices[5*i]=1;
-            int buffer=glGenBuffers();glBindBuffer(GL_UNIFORM_BUFFER,buffer);glBufferData(GL_UNIFORM_BUFFER,matrices,GL_STATIC_DRAW);
-            glBindBufferBase(GL_UNIFORM_BUFFER,2,buffer);glUniformBlockBinding(pipeline,glGetUniformBlockIndex(pipeline,"OpticalFrame"),2);
+            flatSheet(32,30,8,8);
             // Grid row 3 begins at display row 11, not 12. The second site sees a foreign receiver.
             var atlas=ByteBuffer.allocateDirect(8*8*16).order(ByteOrder.nativeOrder()).asFloatBuffer();
             atlas.put(3*8+2,1);atlas.position(16*4);
@@ -79,9 +106,7 @@ class ShadowReconstructionGpuTest {
         long window=GLFW.glfwCreateWindow(8,4,"Receiver plane",0,0);assertNotEquals(0,window);
         GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
         try {
-            String shader=source("optical_receiver.fsh")
-                    .replace("#moj_import <mcvulkanrt:receiver_geometry.glsl>",source("receiver_geometry.glsl"))
-                    .replace("#moj_import <mcvulkanrt:receiver_plane.glsl>",source("receiver_plane.glsl"));
+            String shader=source("optical_receiver.fsh");
             int pipeline=program(shader);glUseProgram(pipeline);
             String[] samplers={"ReceiverDistanceSampler","ReceiverMotionSampler","DepthSampler"};
             for(int i=0;i<3;i++)glUniform1i(glGetUniformLocation(pipeline,samplers[i]),i);
@@ -91,12 +116,16 @@ class ShadowReconstructionGpuTest {
             // With identity view-from-clip the two rays hit z=.5 at x=+/- .25.
             FloatBuffer hit=ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer();
             for(int i=0;i<2;i++)hit.put(.6f).put(0).put(.8f).put((float)Math.sqrt(.3125));hit.flip();
-            FloatBuffer geometry=ByteBuffer.allocateDirect(8*4*8).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            FloatBuffer geometry=ByteBuffer.allocateDirect(8*4*16).order(ByteOrder.nativeOrder()).asFloatBuffer();
             FloatBuffer depths=ByteBuffer.allocateDirect(8*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-            // RG16F: zero wind, opaque Z face (axis 3) with full support. Only depth differs.
+            // Mapped sprite 1, zero wind, opaque Z face. Only depth differs.
             int zFace=(3<<8)|255;
-            for(int i=0;i<32;i++){geometry.put(0).put(zFace);depths.put(i%8<4?.5f:.75f);}geometry.flip();depths.flip();
-            int distances=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,hit),motion=texture(8,4,GL_RG16F,GL_RG,GL_FLOAT,geometry);
+            for(int i=0;i<32;i++){
+                geometry.put(0).put(zFace).put(-Float.float16ToFloat((short)0x401)).put(Float.float16ToFloat((short)0x400));
+                depths.put(i%8<4?.5f:.75f);
+            }
+            geometry.flip();depths.flip();
+            int distances=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,hit),motion=texture(8,4,GL_RGBA16F,GL_RGBA,GL_FLOAT,geometry);
             int depth=texture(8,4,GL_R32F,GL_RED,GL_FLOAT,depths),target=texture(2,1,GL_RGBA32F,GL_RGBA,GL_FLOAT,null);
             glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
@@ -125,19 +154,18 @@ class ShadowReconstructionGpuTest {
         GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
         long window=GLFW.glfwCreateWindow(8,4,"Hidden cube-edge reconstruction regression",0,0);assertNotEquals(0,window);
         GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
-        int composite=0,legacyComposite=0,vao=0,fbo=0;
+        int composite=0,vao=0,fbo=0;
         int mask=0,depth=0,nativeColor=0,reconstruction=0,target=0;
         try {
-            String compositeSource=source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define SHADOW_RECONSTRUCTION 1");
-            String legacySource=compositeSource.replace("if(difference<.03){low=min(low,factor);high=max(high,factor);}","low=min(low,factor);high=max(high,factor);");
-            assertNotEquals(compositeSource,legacySource,"Regression must compare against the former cross-depth range behavior");
-            legacyComposite=program(legacySource);composite=program(compositeSource);
+            composite=composite(false,false);
             vao=glGenVertexArrays();glBindVertexArray(vao);fbo=glGenFramebuffers();glBindFramebuffer(GL_FRAMEBUFFER,fbo);
             glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_FRAMEBUFFER_SRGB);
+            // Vary the neighbour's colour by row, keeping the shaded receiver unchanged.
+            int[][] neighbour={{128,128,128},{32,128,64},{128,64,32},{64,32,128}};
             var maskPixels=ByteBuffer.allocateDirect(4*4*4);
             for(int y=0;y<4;y++)for(int x=0;x<4;x++){
-                byte gain=(byte)(x==0?51:128);
-                maskPixels.put(gain).put(gain).put(gain).put((byte)255);
+                for(int c=0;c<3;c++)maskPixels.put((byte)(x==0?51:neighbour[y][c]));
+                maskPixels.put((byte)255);
             }maskPixels.flip();
             mask=texture(4,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,maskPixels);
             var depthPixels=ByteBuffer.allocateDirect(8*4*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -146,29 +174,61 @@ class ShadowReconstructionGpuTest {
             var nativePixels=ByteBuffer.allocateDirect(8*4*4);
             for(int i=0;i<8*4;i++)nativePixels.put((byte)120).put((byte)120).put((byte)120).put((byte)255);
             nativePixels.flip();nativeColor=texture(8,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,nativePixels);
-            var reconstructionPixels=ByteBuffer.allocateDirect(4*4*4*Float.BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer();
-            for(int i=0;i<4*4;i++)reconstructionPixels.put(1f).put(0f).put(-.75f).put(1f);
-            reconstructionPixels.flip();reconstruction=texture(4,4,GL_RGBA16F,GL_RGBA,GL_FLOAT,reconstructionPixels);
+            reconstruction=flatSheet(8,4,4,4);
+            bind(3,reconstruction);
+            for(int row=0;row<4;row++)for(int x=1;x<4;x++)glTexSubImage2D(GL_TEXTURE_2D,0,x,row,1,1,GL_RGBA,GL_FLOAT,new float[]{0,0,.8f,.8f});
+            glActiveTexture(GL_TEXTURE0);
             target=texture(8,4,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null);
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
             assertEquals(GL_FRAMEBUFFER_COMPLETE,glCheckFramebufferStatus(GL_FRAMEBUFFER));
             glViewport(0,0,8,4);bind(0,mask);bind(1,depth);bind(2,nativeColor);bind(3,reconstruction);
             var output=ByteBuffer.allocateDirect(8*4*4);
-            glUseProgram(legacyComposite);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
-            int legacyShadedFacePixel=Byte.toUnsignedInt(output.get((1*8+2)*4));
-            output.clear();glUseProgram(composite);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
-            int shadedFacePixel=Byte.toUnsignedInt(output.get((1*8+2)*4));
-            assertTrue(legacyShadedFacePixel>75,"Legacy reconstruction must reproduce adjacent-face brightening; red="+legacyShadedFacePixel);
-            assertTrue(shadedFacePixel<=60,"Depth-aware reconstruction must preserve the shaded face; red="+shadedFacePixel);
-            System.out.println("CUBE_EDGE_SHADOW_RECONSTRUCTION legacyRed="+legacyShadedFacePixel+" fixedRed="+shadedFacePixel);
+            // The left tap is centred at display coordinate 1, the right at 3.
+            // At x=1 the surviving 75% is sufficient. At x=2 only 25% survives:
+            // the low-confidence ramp reaches full support at .4, not at the first hit.
+            double shaded=120*51./128, mass=(3-2.5)/2, t=mass/.4;
+            int weak=(int)Math.round(120+(shaded-120)*t*t*(3-2*t));
+            glUseProgram(composite);glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
+            for(int y=0;y<4;y++)for(int c=0;c<3;c++){
+                int row=4*y*8+c;
+                assertEquals(Math.round(shaded),output.get(row+4)&255,"Supported shadow must reject the foreign tap");
+                assertEquals(weak,output.get(row+8)&255,"Weak shadow must fade toward raster, never toward the other face");
+                assertEquals(Math.round(120*neighbour[3-y][c]/128.),output.get(row+12)&255,"Neighbour must retain its own colour");
+            }
+            // Positive control: remove only the depth discontinuity. The same colours
+            // must now contribute at their full bilinear weight on a continuous sheet.
+            GL44.glClearTexImage(depth,0,GL_RED,GL_FLOAT,new float[]{.5f});
+            GL44.glClearTexImage(reconstruction,0,GL_RGBA,GL_FLOAT,new float[]{0,0,.5f,.5f});
+            glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
+            for(int y=0;y<4;y++)for(int c=0;c<3;c++){
+                double gain=(mass*51+(1-mass)*neighbour[3-y][c])/128.;
+                assertEquals(Math.round(120*gain),output.get(4*(y*8+2)+c)&255,"Same-face colour must interpolate");
+            }
+            GL44.glClearTexImage(depth,0,GL_RED,GL_FLOAT,new float[]{.8f});
+            glDrawArrays(GL_TRIANGLES,0,3);glReadPixels(0,0,8,4,GL_RGBA,GL_UNSIGNED_BYTE,output);
+            for(int i=0;i<8*4;i++)for(int c=0;c<3;c++)assertEquals(120,output.get(i*4+c)&255,"No matching plane must preserve raster");
             assertEquals(GL_NO_ERROR,glGetError());
         } finally {
             if(target!=0)glDeleteTextures(target);if(reconstruction!=0)glDeleteTextures(reconstruction);
             if(nativeColor!=0)glDeleteTextures(nativeColor);if(depth!=0)glDeleteTextures(depth);if(mask!=0)glDeleteTextures(mask);
             if(fbo!=0)glDeleteFramebuffers(fbo);if(vao!=0)glDeleteVertexArrays(vao);
-            if(legacyComposite!=0)glDeleteProgram(legacyComposite);if(composite!=0)glDeleteProgram(composite);
+            if(composite!=0)glDeleteProgram(composite);
             GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();
         }
+    }
+    private static int frozenR4Gain()throws Exception {
+        // R4 returns a decoded gain or a fitted line, not a native gain packet.
+        // This comparison disables contours on both sides. Keep the original tap
+        // for lines, and re-encode the [0,1] gains with their input coverage tag.
+        String r4=resource("reference/shadow-r4/shadow_reconstruct.fsh");
+        return program(r4.replace("void main()", "void reconstructR4()")+"""
+
+                void main() {
+                    reconstructR4();
+                    vec4 tap=texelFetch(InSampler,ivec2(gl_FragCoord.xy),0);
+                    fragColor=fragColor.a>0.0 ? tap : vec4(fragColor.rgb*(128.0/255.0),tap.a);
+                }
+                """);
     }
     @Test void integratedCoverageAvoidsDoubleBlurWithoutChangingUnresolvedOrOpaqueSamples()throws Exception {
         assertTrue(GLFW.glfwInit());GLFW.glfwDefaultWindowHints();GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE);
@@ -176,48 +236,53 @@ class ShadowReconstructionGpuTest {
         GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
         long window=GLFW.glfwCreateWindow(64,64,"Hidden integrated coverage comparison",0,0);assertNotEquals(0,window);
         GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
-        int oldPrepass=0,newPrepass=0,composite=0,vao=0,fbo=0;
+        int composite=0,r4=0,vao=0,fbo=0;
         Path output=Path.of("build/leaf-antialias/far-edge-gpu");Files.createDirectories(output);
         try {
-            String frozen;
-            try(var input=getClass().getClassLoader().getResourceAsStream("assets/mcvulkanrt/reference/shadow-r4/shadow_reconstruct.fsh")) {
-                assertNotNull(input);frozen=new String(input.readAllBytes(),StandardCharsets.UTF_8);
-            }
-            oldPrepass=program(frozen);newPrepass=program(source("shadow_reconstruct.fsh"));
-            composite=program(source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define SHADOW_RECONSTRUCTION 1"));
+            composite=composite(false,false);
+            r4=frozenR4Gain();
             vao=glGenVertexArrays();glBindVertexArray(vao);fbo=glGenFramebuffers();glBindFramebuffer(GL_FRAMEBUFFER,fbo);
             glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_FRAMEBUFFER_SRGB);
             double[] error=new double[2],motionError=new double[2];long pixels=0,motionPixels=0,exactPixels=0;int cases=0;
             for(int scale:new int[]{3,4}) {
                 int w=240,h=192,mw=w/scale,mh=h/scale;
+                flatSheet(w,h,mw,mh);
                 var white=ByteBuffer.allocateDirect(w*h*4);var depthData=ByteBuffer.allocateDirect(w*h*4).order(ByteOrder.nativeOrder());
                 for(int i=0;i<w*h;i++){white.put((byte)200).put((byte)200).put((byte)200).put((byte)255);depthData.putFloat(.5f);}white.flip();depthData.flip();
                 int nativeColor=texture(w,h,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,white),depth=texture(w,h,GL_R32F,GL_RED,GL_FLOAT,depthData);
-                int mask=texture(mw,mh,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null),aux=texture(mw,mh,GL_RGBA16F,GL_RGBA,GL_FLOAT,null);
+                int mask=texture(mw,mh,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null),filtered=texture(mw,mh,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null);
                 int target=texture(w,h,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,null);
                 try {
                     for(int marker:new int[]{64,0,255})for(double slope:new double[]{.13,.31,.73,1.3}) {
                         byte[][] previous=null;double[] previousTruth=null;
                         for(int phase=0;phase<16;phase++) {
                             double intercept=w*.5-slope*h*.5+phase*.19;byte[][] frames=new byte[2][];
+                            var maskData=ByteBuffer.allocateDirect(mw*mh*4);
+                            for(int y=0;y<mh;y++)for(int x=0;x<mw;x++) {
+                                double coverage=area((x+.5)*scale-slope*(h-(y+.5)*scale)-intercept,scale,Math.abs(slope)*scale);
+                                if(marker==255)coverage=coverage>.5?1:0;
+                                int value=(int)Math.round(128*(.4+.6*coverage));
+                                maskData.put((byte)value).put((byte)value).put((byte)value).put((byte)marker);
+                            }maskData.flip();bind(0,mask);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_UNSIGNED_BYTE,maskData);
+                            bind(1,depth);bind(2,nativeColor);
+                            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,filtered,0);glViewport(0,0,mw,mh);
+                            glUseProgram(r4);glDrawArrays(GL_TRIANGLES,0,3);
+                            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);glViewport(0,0,w,h);
                             for(int mode=0;mode<2;mode++) {
-                                var maskData=ByteBuffer.allocateDirect(mw*mh*4);
-                                for(int y=0;y<mh;y++)for(int x=0;x<mw;x++) {
-                                    double coverage=area((x+.5)*scale-slope*(h-(y+.5)*scale)-intercept,scale,Math.abs(slope)*scale);
-                                    if(marker==255)coverage=coverage>.5?1:0;
-                                    int value=(int)Math.round(128*(.4+.6*coverage));
-                                    int a=marker==64&&mode==0?0:marker;
-                                    maskData.put((byte)value).put((byte)value).put((byte)value).put((byte)a);
-                                }maskData.flip();bind(0,mask);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_UNSIGNED_BYTE,maskData);
-                                bind(1,depth);bind(2,nativeColor);bind(3,aux);
-                                glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,aux,0);glViewport(0,0,mw,mh);
-                                glUseProgram(mode==0?oldPrepass:newPrepass);glDrawArrays(GL_TRIANGLES,0,3);
-                                glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);glViewport(0,0,w,h);
+                                bind(0,mode==0?filtered:mask);
                                 glUseProgram(composite);glDrawArrays(GL_TRIANGLES,0,3);
                                 var data=ByteBuffer.allocateDirect(w*h*4);glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data);
                                 frames[mode]=new byte[data.remaining()];data.get(frames[mode]);
                             }
-                            if(marker!=64){assertArrayEquals(frames[0],frames[1],"Unresolved/opaque final pixels must not change");exactPixels+=(long)w*h;}
+                            if(marker!=64){
+                                assertArrayEquals(frames[0],frames[1],"Unresolved/opaque final pixels must not change");
+                                for(int y=2;y<h-2;y++)for(int x=2;x<w-2;x++){
+                                    double d=x+.5-slope*(y+.5)-intercept;
+                                    if(marker==0||Math.abs(d)>2*scale*(1+slope))
+                                        assertEquals(marker==0||d>0?200:80,frames[1][4*(x+y*w)]&255);
+                                }
+                                exactPixels+=(long)w*h;
+                            }
                             else {
                                 double[] truth=new double[w*h];byte[] reference=new byte[w*h*4];
                                 for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
@@ -241,7 +306,7 @@ class ShadowReconstructionGpuTest {
                         }
                     }
                     assertEquals(GL_NO_ERROR,glGetError());
-                } finally {glDeleteTextures(nativeColor);glDeleteTextures(depth);glDeleteTextures(mask);glDeleteTextures(aux);glDeleteTextures(target);}
+                } finally {glDeleteTextures(nativeColor);glDeleteTextures(depth);glDeleteTextures(mask);glDeleteTextures(filtered);glDeleteTextures(target);}
             }
             String report="cases="+cases+" integratedPixels="+pixels+" exactUnresolvedOpaquePixels="+exactPixels
                     +" beforeMeanAbsoluteByteError="+error[0]/pixels+" afterMeanAbsoluteByteError="+error[1]/pixels
@@ -252,7 +317,7 @@ class ShadowReconstructionGpuTest {
             assertTrue(motionError[1]<=motionError[0],"Moving-edge error must not regress: "+report);
         } finally {
             if(fbo!=0)glDeleteFramebuffers(fbo);if(vao!=0)glDeleteVertexArrays(vao);
-            if(oldPrepass!=0)glDeleteProgram(oldPrepass);if(newPrepass!=0)glDeleteProgram(newPrepass);if(composite!=0)glDeleteProgram(composite);
+            if(r4!=0)glDeleteProgram(r4);if(composite!=0)glDeleteProgram(composite);
             GL.setCapabilities(null);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();
         }
     }
@@ -262,12 +327,11 @@ class ShadowReconstructionGpuTest {
         GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE);
         long window=GLFW.glfwCreateWindow(64,64,"Hidden shadow reconstruction oracle",0,0);assertNotEquals(0,window);
         GLFW.glfwMakeContextCurrent(window);GL.createCapabilities();
-        int baseline=0,candidate=0,prepass=0,vao=0,fbo=0;
+        int baseline=0,candidate=0,vao=0,fbo=0;
         Path output=Path.of("build/leaf-antialias/gpu-oracle");Files.createDirectories(output);
         try {
-            baseline=program(source("terrain_shadow.fsh"));
-            candidate=program(source("terrain_shadow.fsh").replace("#version 330","#version 330\n#define SHADOW_RECONSTRUCTION 1"));
-            prepass=program(source("shadow_reconstruct.fsh"));
+            baseline=composite(false,false);
+            candidate=composite(false,true);
             vao=glGenVertexArrays();glBindVertexArray(vao);fbo=glGenFramebuffers();glBindFramebuffer(GL_FRAMEBUFFER,fbo);
             glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_CULL_FACE);glDisable(GL_FRAMEBUFFER_SRGB);
             double oldError=0,newError=0;long pixels=0;int cases=0;
@@ -275,6 +339,7 @@ class ShadowReconstructionGpuTest {
             byte[][] previousFrames=null;byte[] previousReference=null;
             for(int scale:new int[]{2,3,4}) {
                 int w=240,h=192,mw=w/scale,mh=h/scale;
+                flatSheet(w,h,mw,mh);
                 ByteBuffer white=ByteBuffer.allocateDirect(w*h*4),depthData=ByteBuffer.allocateDirect(w*h*4).order(ByteOrder.nativeOrder());
                 for(int i=0;i<w*h;i++){white.put((byte)200).put((byte)200).put((byte)200).put((byte)255);depthData.putFloat(.5f);}white.flip();depthData.flip();
                 int nativeColor=texture(w,h,GL_RGBA8,GL_RGBA,GL_UNSIGNED_BYTE,white),depth=texture(w,h,GL_R32F,GL_RED,GL_FLOAT,depthData);
@@ -295,10 +360,19 @@ class ShadowReconstructionGpuTest {
                                 int value=(int)Math.round(128*(.4+.6*coverage/offsets.length));
                                 maskData.put((byte)value).put((byte)value).put((byte)value).put((byte)255);
                             }maskData.flip();bind(0,mask);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_UNSIGNED_BYTE,maskData);
-                            bind(1,depth);bind(2,nativeColor);bind(3,aux);
+                            bind(1,depth);bind(2,nativeColor);bind(7,aux);
                             if(mode==1) {
-                                glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,aux,0);
-                                glViewport(0,0,mw,mh);glUseProgram(prepass);glDrawArrays(GL_TRIANGLES,0,3);
+                                // Analytic signed normal and distance in native cell units.
+                                float[] contour=new float[mw*mh*4];double length=Math.hypot(1,slope);
+                                for(int y=0;y<mh;y++)for(int x=0;x<mw;x++){
+                                    int k=4*(x+mw*y);
+                                    double distance=((x+.5)-slope*(mh-y-.5)-intercept/scale)/length;
+                                    float sign=distance>0?1:-1;
+                                    contour[k]=sign;contour[k+1]=-1;
+                                    contour[k+2]=(float)(sign*(4+Math.abs(distance))/length);
+                                    contour[k+3]=(float)(contour[k+2]*slope);
+                                }
+                                glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_FLOAT,contour);
                             }
                             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
                             glViewport(0,0,w,h);glUseProgram(mode==0?baseline:candidate);glDrawArrays(GL_TRIANGLES,0,3);
@@ -329,9 +403,9 @@ class ShadowReconstructionGpuTest {
                     var checker=ByteBuffer.allocateDirect(mw*mh*4);
                     for(int y=0;y<mh;y++)for(int x=0;x<mw;x++){byte c=(byte)(((x+y)&1)==0?128:51);checker.put(c).put(c).put(c).put((byte)0);}checker.flip();
                     bind(0,mask);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_UNSIGNED_BYTE,checker);bind(1,depth);
-                    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,aux,0);glViewport(0,0,mw,mh);glUseProgram(prepass);glDrawArrays(GL_TRIANGLES,0,3);
-                    var info=ByteBuffer.allocateDirect(mw*mh*16).order(ByteOrder.nativeOrder()).asFloatBuffer();glReadPixels(0,0,mw,mh,GL_RGBA,GL_FLOAT,info);
-                    for(int y=2;y<mh-2;y++)for(int x=2;x<mw-2;x++)assertEquals(0f,info.get((y*mw+x)*4+3),"Unresolved checkerboard must not become a line");
+                    glUseProgram(candidate);glDrawArrays(GL_TRIANGLES,0,3);
+                    var info=ByteBuffer.allocateDirect(w*h*4);glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,info);
+                    for(int i=0;i<w*h;i++)assertEquals(200,info.get(4*i)&255,"Unresolved checkerboard must not become a line");
                     // Fine alpha can alias into a perfectly straight-looking coarse
                     // edge. The RT complexity flag must veto fitting even then.
                     checker.clear();
@@ -340,8 +414,8 @@ class ShadowReconstructionGpuTest {
                         checker.put(c).put(c).put(c).put((byte)0);
                     }checker.flip();
                     bind(0,mask);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mw,mh,GL_RGBA,GL_UNSIGNED_BYTE,checker);
-                    glDrawArrays(GL_TRIANGLES,0,3);info.clear();glReadPixels(0,0,mw,mh,GL_RGBA,GL_FLOAT,info);
-                    for(int y=2;y<mh-2;y++)for(int x=2;x<mw-2;x++)assertEquals(0f,info.get((y*mw+x)*4+3),"Aliased alpha edge must not become an invented line");
+                    glDrawArrays(GL_TRIANGLES,0,3);info.clear();glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,info);
+                    for(int i=0;i<w*h;i++)assertEquals(200,info.get(4*i)&255,"Aliased alpha edge must not become an invented line");
                     assertEquals(GL_NO_ERROR,glGetError());
                 } finally {glDeleteTextures(nativeColor);glDeleteTextures(depth);glDeleteTextures(mask);glDeleteTextures(aux);glDeleteTextures(target);}
             }
@@ -353,7 +427,7 @@ class ShadowReconstructionGpuTest {
             assertTrue(newMotionError<oldMotionError,"Moving-edge error must also improve: "+report);
         } finally {
             if(fbo!=0)glDeleteFramebuffers(fbo);if(vao!=0)glDeleteVertexArrays(vao);
-            if(baseline!=0)glDeleteProgram(baseline);if(candidate!=0)glDeleteProgram(candidate);if(prepass!=0)glDeleteProgram(prepass);
+            if(baseline!=0)glDeleteProgram(baseline);if(candidate!=0)glDeleteProgram(candidate);
             GL.setCapabilities(null);GLFW.glfwMakeContextCurrent(0);GLFW.glfwDestroyWindow(window);GLFW.glfwTerminate();
         }
     }

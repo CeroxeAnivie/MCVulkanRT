@@ -35,6 +35,7 @@ public final class FeatureGeometry {
     public record Frame(int x, int y, int z, List<Part> parts, boolean complete) {}
     static final int SHADOW_CASTER = 2;
     private static boolean active, complete;
+    private static Frame captured;
     private static double cameraX, cameraY, cameraZ;
     private static int x, y, z;
     private static long bytes;
@@ -48,7 +49,7 @@ public final class FeatureGeometry {
     private FeatureGeometry() {}
     static boolean captureEnabled() { return RenderSettings.ENTITY_GEOMETRY.enabled(); }
     public static void begin(CameraRenderState camera) {
-        active = true; complete = true; parts.clear(); bytes = 0; RigidFeatureCapture.clear();
+        active = true; complete = true; captured=null; parts.clear(); bytes = 0; RigidFeatureCapture.clear();
         worldCapture.begin();
         shadowParts = 0; ModelPartGeometry.beginFrame();
         cameraX = camera.pos.x; cameraY = camera.pos.y; cameraZ = camera.pos.z;
@@ -58,11 +59,16 @@ public final class FeatureGeometry {
     public static void end() {
         lastWorldShadowParts = shadowParts;
         worldCapture.end();
-        active = false; parts.clear(); RigidFeatureCapture.clear();
+        active = false; captured=null; parts.clear(); RigidFeatureCapture.clear();
     }
     public static int lastWorldShadowParts() { return lastWorldShadowParts; }
     public static boolean worldFrame() { return active; }
-    public static Frame snapshot() { return new Frame(x, y, z, List.copyOf(parts), complete); }
+    // The first read follows finishVertices. A later append (or capture failure)
+    // must break the token shared by early submission and opaque presentation.
+    public static Frame snapshot() {
+        if(captured==null)captured=new Frame(x,y,z,List.copyOf(parts),active&&complete);
+        return captured;
+    }
     public static int partCount() { return parts.size(); }
     public static long bytes() { return bytes; }
     static double relativeCameraX() { return cameraX-x; }
@@ -87,6 +93,7 @@ public final class FeatureGeometry {
     }
     static boolean add(Part part) {
         if (!active || !complete || !captureEnabled()) return false;
+        captured=null;
         if (part.vertices().bytes()>BUDGET-bytes) {
             complete=false;parts.clear();
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature geometry exceeds owned CPU budget {}",BUDGET);
@@ -141,7 +148,7 @@ public final class FeatureGeometry {
             RetainedFeatureCapture.visitRanges(type,(int)count,topology==PrimitiveTopology.QUADS?4:3,sources,spans,
                     (owner,first,end)->captureShadowRange(type,mesh,material,first,end,owner));
         } catch (RuntimeException failure) {
-            complete = false; parts.clear();
+            complete = false; captured=null; parts.clear();
             top.ceroxe.mcvulkanrt.MCVulkanRTClient.LOG.error("World feature capture incomplete; keep native frame", failure);
         }
 

@@ -15,7 +15,7 @@
   "license": "LicenseRef-MCVulkanRT-MC-1.0",
   "entrypoints": { "client": ["top.ceroxe.mcvulkanrt.MCVulkanRTClient"] },
   "mixins": ["mcvulkanrt.mixins.json"],
-  "jars": [{ "file": "META-INF/jars/renderer-rtxpt-${rendererVersion}.jar" }],
+  "jars": [{ "file": "META-INF/jars/renderer-rtxpt-adapter-${rendererVersion}.jar" }],
   "depends": {
     "fabricloader": ">=${loaderVersion}",
     "minecraft": "26.2",

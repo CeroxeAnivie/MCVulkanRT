@@ -1,11 +1,18 @@
 package top.ceroxe.mcvulkanrt.renderer;
 
 import top.ceroxe.mcvulkanrt.RenderSettings;
+import top.ceroxe.mcvulkanrt.bridge.OpticalBlockMaterials;
 import top.ceroxe.mcvulkanrt.bridge.TerrainFrame;
 
 /** Sizes the shared RT lighting grid; raster color, depth and output stay native. */
 public final class ShadowSampling {
     private ShadowSampling() {}
+    // Linear detail follows the actual sample area, not a menu setting.
+    // Integral density keeps world lattice phases stable across origin rebases.
+    public static int samplesPerBlock(int w,int h,int rasterWidth,int rasterHeight){
+        double fraction=((double)w*h)/((double)rasterWidth*rasterHeight);
+        return Math.clamp(Math.round(16*Math.sqrt(fraction)),1,16);
+    }
     public static int extent(int nativeExtent) {
         return extent(nativeExtent,RenderSettings.SHADOW_SCALE.value(),false);
     }
@@ -17,18 +24,18 @@ public final class ShadowSampling {
 
     /** The early lease requires the same plane mask as the actual native packet. */
     static boolean canRefineDielectric(int width,int height,int viewportWidth,int viewportHeight) {
-        // Mirror native refinement admission. Native removes the plane when the coarse
-        // grid already samples each raster pixel, is too coarse, or cannot fit one job.
-        if(viewportWidth<width||viewportHeight<height||viewportWidth>4L*width||viewportHeight>4L*height
-                ||(viewportWidth==width&&viewportHeight==height))return false;
-        long rays=(1+(viewportWidth-1L)/width)*(1+(viewportHeight-1L)/height);
-        long texels=(long)width*height;
-        return texels-(texels+3)/4>=rays && (long)viewportWidth*viewportHeight>=32*rays;
+        if(!canRefineDirect(width,height,viewportWidth,viewportHeight))return false;
+        long rays=(long)Math.ceilDiv(viewportWidth,width)*Math.ceilDiv(viewportHeight,height);
+        return (long)viewportWidth*viewportHeight>=32*rays;
     }
 
     static boolean canRefineDirect(int width,int height,int viewportWidth,int viewportHeight) {
-        return width==extent(viewportWidth,4,false)&&height==extent(viewportHeight,4,false)
-                &&canRefineDielectric(width,height,viewportWidth,viewportHeight);
+        if(width<=0||height<=0||viewportWidth<width||viewportHeight<height
+                ||viewportWidth>4L*width||viewportHeight>4L*height
+                ||(viewportWidth==width&&viewportHeight==height))return false;
+        long rays=(long)Math.ceilDiv(viewportWidth,width)*Math.ceilDiv(viewportHeight,height);
+        long texels=(long)width*height;
+        return texels-(texels+3)/4>=rays;
     }
 
     static boolean pixelAlignedTransmission(TerrainFrame.OpticalSections optics,boolean indirectDiffuse) {
@@ -42,8 +49,7 @@ public final class ShadowSampling {
         // Consider offscreen panes too: their projected light can be visible.
         for (var section : optics.resident()) {
             for (var medium : section.media()) {
-                String id=medium.profileId();
-                if (id.equals("glass") || id.startsWith("stained_glass:")) return true;
+                if (OpticalBlockMaterials.isGlassPreset(medium.profileId())) return true;
             }
         }
         return false;
