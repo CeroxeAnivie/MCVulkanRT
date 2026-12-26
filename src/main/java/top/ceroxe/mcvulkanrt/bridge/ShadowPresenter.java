@@ -383,7 +383,7 @@ public final class ShadowPresenter implements AutoCloseable {
             nativeColor=snapshot.texture();nativeView=snapshot.view();
             if(previous!=null)new TextureTarget(previous.texture(),previous).close();
         }
-        var cameraUniform = opticalReconstruction.cameraUniform(encoder,currentCamera,0,useIndirect,false);
+        var cameraUniform = opticalReconstruction.cameraUniform(encoder,currentCamera,0,useIndirect,false,penumbraValid);
         if(WorldFrameCapture.requested())opticalReconstruction.captureDirectReplay(
                 directRefinementValid&&currentCamera.width==target.width&&currentCamera.height==target.height?directRefinement:null);
         // Both opaque and fractional receivers can derive the same equation at
@@ -445,7 +445,7 @@ public final class ShadowPresenter implements AutoCloseable {
                     for(int i=0;i<ReceiverTrace.EXTRA.length;i++){
                         encoder.clearColorTexture(traceTexture,new Vector4f(-1));
                         drawLighting(encoder,target,traceView,input,useSpecular,receiverInput,
-                                opticalReconstruction.cameraUniform(encoder,currentCamera,i+1,useIndirect,false),5);
+                                opticalReconstruction.cameraUniform(encoder,currentCamera,i+1,useIndirect,false,penumbraValid),5);
                         WorldFrameCapture.signal("01p-"+ReceiverTrace.EXTRA[i],traceTexture);
                     }
                 }

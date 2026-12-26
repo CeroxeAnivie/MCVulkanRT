@@ -5,6 +5,10 @@ layout(std140) uniform OpticalFrame {
     float Reserved; float ProbePlane; vec2 Padding;
 #if OPTICAL_DIFFUSE
     ivec4 EvidenceFlags; // x: irradiance, y: motion reconstruction, z: reused packet
+#if SUN_PENUMBRA
+    vec4 PrimaryDimming;
+    uvec4 HostLightmap[64];
+#endif
 #endif
 };
 #ifndef DEBUG_SPECULAR

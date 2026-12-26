@@ -134,7 +134,7 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
 #endif
 #endif
 #if OPTICAL_DIFFUSE && SUN_PENUMBRA
-        if(contours && (match>0.||all(equal(tap,anchor)))){
+        if(contours){
             vec4 packet=texelFetch(PenumbraSampler,tap,0);
             if(finite4(packet))f.contour[i]=packet;
         }
@@ -206,6 +206,8 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
                 float confidence=packet.r< -2.&&packet.r> -2048.?1.:evidenceSupport(result.mass.x);
                 result.direct=mix(result.direct,detail,confidence);
             }else result.direct=contourGain(f,result.direct,anchor,position,vec2(grid)/vec2(screen),result.mass.x);
+            if(abs(f.contour[0].r)==1.5 && (any(greaterThan(f.contour[0].ba,vec2(0.))) || any(lessThan(f.support,vec4(1.)))))
+                result.direct=resolveSegmentShadow(s,f,result.direct,grid,screen,fraction);
 #if RECEIVER_TRACE
             traceAnchor=vec4(vec2(anchor),float(f.support[k]>0.),f.support[k]);
 #endif

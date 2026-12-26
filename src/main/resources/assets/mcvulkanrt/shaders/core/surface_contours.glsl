@@ -1,3 +1,88 @@
+// A segment may have two lit endpoints but a measured shadow between them.
+// Evaluate the host response at the receiving pixel's own light levels. The
+// profile is visibility, not a licence to copy a neighbour's material gain.
+vec3 hostTexel(ivec2 p){
+    uint word=HostLightmap[p.y*4+(p.x>>2)][p.x&3];
+    return vec3(uvec3(word,word>>8u,word>>16u)&255u);
+}
+vec3 hostRow(float block,int sky){
+    int x=int(block);
+    return mix(hostTexel(ivec2(x,sky)),hostTexel(ivec2(min(x+1,15),sky)),fract(block));
+}
+vec3 hostAt(vec2 levels){
+    int y=int(levels.y);
+    return mix(hostRow(levels.x,y),hostRow(levels.x,min(y+1,15)),fract(levels.y));
+}
+vec3 blockedResponse(vec2 levels){
+    vec3 before=hostAt(levels);
+    vec3 sky=levels.y*(1.-clamp((1.-levels.x/15.)*PrimaryDimming.rgb,0.,1.));
+    vec3 after=hostAt(vec2(levels.x,sky.x));
+    if(sky.y!=sky.x)after.y=hostAt(vec2(levels.x,sky.y)).y;
+    if(sky.z!=sky.x)after.z=hostAt(vec2(levels.x,sky.z)).z;
+    return mix(vec3(1.),after/max(before,vec3(1.e-6)),greaterThan(before,vec3(0.)));
+}
+// Require two parallel measured profiles on the same continuous opaque
+// sheet. Saddle points, broken edges and partial layers retain normal resolve.
+float segmentShadow(vec4 a,vec4 b,int axis,vec2 uv,vec2 pixel){
+    float bits=a[2+axis];
+    if(abs(a.r)!=1.5 || !(abs(b.r)==1. || abs(b.r)==1.5) || a.g<0. ||
+       bits==0. || bits< -128. || bits>=511. || floor(bits)!=bits)return -1.;
+    if(bits<0.){
+        if(a.r*b.r>=0.)return -1.;
+        float d=sign(b.r)*(uv[axis]-(-bits-.5)/128.);
+        float halfPixel=.5*pixel[axis];
+        float light=clamp(.5+d/pixel[axis],0.,1.);
+        if(a.g>halfPixel)light=mix(light,sunDiskCoverage(d,a.g),smoothstep(halfPixel,2.*halfPixel,a.g));
+        return 1.-light;
+    }
+    int mask=int(bits);
+    if(((mask&1)!=0)!=(a.r>0.) || ((mask&256)!=0)!=(b.r>0.))return -1.;
+    return 1.-segmentLight(mask,uv[axis],clamp(.7*a.g,.5*pixel[axis],pixel[axis]));
+}
+vec3 resolveSegmentShadow(SurfaceDescriptor s,DirectFootprint f,vec3 coarse,ivec2 grid,ivec2 screen,vec2 uv){
+    if(EvidenceFlags.z!=0 || !(PrimaryDimming.z>0.) || s.coverage!=1. || s.packet.y<=0. ||
+       s.packet.a<0. || !staticReceiver(s.packet.rg) || s.packet.r==POINT_MASK_GAP ||
+       s.packet.b<=0. || receiverTag(s.packet)==0u)return coarse;
+    vec2 pixel=vec2(grid)/vec2(screen);
+    float shadow=-1.;
+    for(int axis=0;axis<2;axis++){
+        int along=1<<axis,across=1<<(1-axis);
+        float a=segmentShadow(f.contour[0],f.contour[along],axis,uv,pixel);
+        float b=segmentShadow(f.contour[across],f.contour[3],axis,uv,pixel);
+        if(min(a,b)<0.)continue;
+        if(shadow>=0.)return coarse;
+        shadow=mix(a,b,uv[1-axis]);
+    }
+    if(shadow<0.)return coarse;
+    vec2 levels=receiverLight(s.packet);
+    if(levels.y<=0. || levels.x>=15.)return coarse;
+    float support=1.;
+    vec3 low=vec3(0.),high=vec3(0.);
+    float darkMass=0.,litMass=0.;
+    for(int i=0;i<4;i++){
+        vec2 w=mix(1.-uv,uv,vec2(i&1,i>>1));
+        float weight=w.x*w.y*f.support[i];
+        if(f.contour[i].r<0.){low+=weight*f.gain[i];darkMass+=weight;}
+        else{high+=weight*f.gain[i];litMass+=weight;}
+        if(f.support[i]==1.)continue;
+        ivec2 tap=f.base+ivec2(i&1,i>>1);
+        vec4 plane=loadReceiverPlane(tap);
+        if(!finite4(plane)||!(plane.w>0.&&plane.w<=1.))return coarse;
+        vec3 n=(vec4(plane.xy,-1.,plane.z)*ClipFromWorldVector).xyz;
+        if(!(abs(dot(n,receiverSheet(s.packet.rg)))>.99975*length(n)))return coarse;
+        support=min(support,planeSupport(plane,s.rest,2./vec2(screen)));
+        vec2 tapNdc=(vec2(tap)+.5)/vec2(grid)*vec2(2.,-2.)+vec2(-1.,1.);
+        support=continuousSupport(s,plane,tapNdc,screen,gl_FragCoord.xy,support,true);
+        if(!(support>0.))return coarse;
+    }
+    // Prefer the native endpoint when present. A missing dark endpoint
+    // contributes only the primary correction, not a neighbouring colour.
+    vec3 lit=supportedGain(high,litMass);
+    vec3 dark=mix(lit*blockedResponse(levels),low/max(darkMass,1.e-6),evidenceSupport(darkMass));
+    PATH(28)
+    return mix(coarse,mix(lit,dark,shadow),support);
+}
+
 // Edges use only endpoints already admitted by the current receiver. The
 // footprint is in native cells per display pixel, independently on each axis.
 vec3 contourGain(DirectFootprint f,vec3 baseGain,ivec2 anchor,vec2 position,vec2 pixel,float mass){

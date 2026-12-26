@@ -284,7 +284,7 @@ class CutoutFootprintGpuTest {
             glLinkProgram(program);assertEquals(GL_TRUE,glGetProgrami(program,GL_LINK_STATUS),glGetProgramInfoLog(program));
             glUseProgram(program);glBindVertexArray(glGenVertexArrays());glBindFramebuffer(GL_FRAMEBUFFER,glGenFramebuffers());
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture(null,side,0,0,0,0),0);glViewport(0,0,side,side);
-            float[] frame=new float[312];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
+            float[] frame=new float[60+256];for(int i=0;i<3;i++)for(int j=0;j<4;j++)frame[16*i+5*j]=1;
             frame[48]=.60f;
             frame[53]=Float.intBitsToFloat(reconstruction?1:0); // EvidenceFlags.y
             int buffer=glCreateBuffers();glNamedBufferData(buffer,frame,GL_STATIC_DRAW);
@@ -737,6 +737,44 @@ class CutoutFootprintGpuTest {
                             "vertical="+vertical+", pattern="+pattern);
                 }
             }
+        });
+    }
+
+    @Test void segmentVisibilityUsesOnlyTheCurrentOpaqueReceiversResponse(){
+        withReceiver(true,16,()->{
+            int buffer=glGetIntegeri(GL_UNIFORM_BUFFER_BINDING,DisplayShaderLayout.BLOCKS.indexOf("OpticalFrame"));
+            glNamedBufferSubData(buffer,224,new float[]{.6f,.4f,.2f,0});
+            int[] table=new int[256];
+            for(int i=0;i<256;i++)table[i]=(i/16)*0x111111;
+            glNamedBufferSubData(buffer,240,table);
+            int plane=texture("ReceiverPlaneSampler",4,0,0,.02f,.02f);
+            int motion=texture("ReceiverMotionSampler",16,0,1023,SHEET_TAG,2);
+            texture("IndirectSampler",4,0,0,0,0);
+            int gain=texture("InSampler",4,1,1,1,1);
+            int packets=texture("PenumbraSampler",4,1,0,0,0);
+            // Pixel (8,7) lies at .625 inside both parallel links. Both
+            // endpoints are lit but samples 2..7 are all occluded.
+            for(int lane=1;lane<=2;lane++)put(packets,lane,1,1.5f,0,0,259);
+            float[] expected={.4f,.6f,.8f,28};
+            assertArrayEquals(expected,directAt(8,7),.0001f);
+            put(packets,2,1,1.5f,0,0,0);
+            assertEquals(1,directAt(8,7)[0],.0001f,"broken link");
+            // The receiving sprite is thinner than the grid. The other
+            // sprite's RGB is intentionally wrong for this receiver.
+            put(motion,8,7,0,1023,Float.float16ToFloat((short)0x402),2);
+            for(int lane=1;lane<=2;lane++){
+                put(gain,lane,2,.1f,.9f,.2f,1);
+                put(packets,lane,2,-1,0,0,0);
+            }
+            for(int code:new int[]{7,-2}){
+                for(int lane=1;lane<=2;lane++)put(packets,lane,1,1.5f,0,0,code);
+                assertArrayEquals(expected,directAt(8,7),.0001f,"visibility, not borrowed material RGB");
+            }
+            put(plane,1,1,0,0,.04f,.04f);
+            assertEquals(1,directAt(8,7)[0],.0001f,"different depth");
+            put(plane,1,1,0,0,.02f,.02f);
+            put(motion,8,7,0,-1023,SHEET_TAG,2);
+            assertEquals(1,directAt(8,7)[0],.0001f,"cutout cannot borrow opaque support");
         });
     }
 

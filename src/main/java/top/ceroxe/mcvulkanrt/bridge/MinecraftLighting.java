@@ -19,12 +19,16 @@ public final class MinecraftLighting {
     private static volatile String diagnosticCaptureState = "uninitialized";
     public static top.ceroxe.rt.renderer.api.NativeLightingHostResponse hostResponse(){return hostResponse;}
     public static float skyFactor(){return skyFactor;}
+    // Same primary selection and response table as the submitted directional plan.
+    // This is a material response, not another estimate of world visibility.
     static void writeReceiverResponse(ByteBuffer target){
         var sun=TerrainBridge.environment();
         var moon=TerrainBridge.moonlight();
-        if(sun.sunIntensity()<=0 && moon!=null)target.putFloat(moon.x()).putFloat(moon.y()).putFloat(moon.z()).putFloat(0);
-        else target.putFloat(-sun.sunDirectionX()).putFloat(-sun.sunDirectionY()).putFloat(-sun.sunDirectionZ())
-                .putFloat(hostResponse==null?0:DAYLIGHT_DIMMING*sun.sunIntensity());
+        float day=DAYLIGHT_DIMMING*sun.sunIntensity();
+        float night=moon==null?0:MOONLIGHT_DIMMING*moon.weight();
+        if(hostResponse==null)target.putLong(0).putLong(0);
+        else if(night>day)target.putFloat(.8f*night).putFloat(.9f*night).putFloat(night).putFloat(0);
+        else target.putFloat(day).putFloat(day).putFloat(day).putFloat(0);
         cache.writeTo(target);
     }
     // Keep the contour reconstruction and the submitted sun disk in sync.

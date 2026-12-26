@@ -39,10 +39,15 @@ float planeSupport(vec4 plane,vec3 point,vec2 pixel){
     float tolerance=max(1.e-8,point.z*2.e-4+dot(abs(plane.xy),pixel)/128.);
     return 1.-smoothstep(.4*tolerance,tolerance,residual);
 }
-float witness(SurfaceDescriptor s,vec4 plane,vec2 pixel,vec3 visible,vec4 packet,float coverage,vec3 endpoint){
-    if(!(coverage>0.)||!finite4(packet)||packet.b!=s.packet.b||packet.y*s.packet.y<=0.
+float witness(SurfaceDescriptor s,vec4 plane,vec2 pixel,vec3 visible,vec4 packet,float coverage,vec3 endpoint,bool visibilityOnly){
+    if(!(coverage>0.)||!finite4(packet)||packet.y*s.packet.y<=0.
             ||(packet.a<0.)!=(s.packet.a<0.)||receiverAxis(packet.rg)!=receiverAxis(s.packet.rg)
             ||packet.r==POINT_MASK_GAP)return 0.;
+    // A geometric witness may carry visibility across a texture seam,
+    // never a neighbour's gain, indirect light or reflection.
+    if(visibilityOnly){
+        if(packet.b<=0.||receiverTag(packet)==0u||coverage!=1.||packet.r!=s.packet.r)return 0.;
+    }else if(packet.b!=s.packet.b)return 0.;
     // Oblique and synchronously deformed sheets carry a geometric normal.
     if(encodedSheet(s.packet.rg)!=encodedSheet(packet.rg)
             ||(encodedSheet(s.packet.rg)&&packet.r!=s.packet.r))return 0.;
@@ -64,7 +69,7 @@ float witness(SurfaceDescriptor s,vec4 plane,vec2 pixel,vec3 visible,vec4 packet
     }
     return support;
 }
-float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pixel){
+float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pixel,bool visibilityOnly){
     vec2 ndc=(vec2(p)+.5)*pixel-1.;
     float solid=texelFetch(DepthSampler,p,0).r;
 #ifdef CUTOUT_LAYERS
@@ -76,7 +81,7 @@ float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pi
     uint cursor=head&INDEX_MASK;
     // A filtered edge can end at a fully covered texel. It lives in the
     // raster, outside the partial-layer list, until owners are published.
-    float support=solid>0.?witness(s,plane,pixel,vec3(ndc,solid),texelFetch(ReceiverMotionSampler,p,0),1.,endpoint):0.;
+    float support=solid>0.?witness(s,plane,pixel,vec3(ndc,solid),texelFetch(ReceiverMotionSampler,p,0),1.,endpoint,visibilityOnly):0.;
     uint count=head>>24;
     if(count>MAX_LAYERS)return 0.;
     // The immutable chain is front-to-back. Once below the plane's entire
@@ -96,19 +101,19 @@ float rasterWitness(SurfaceDescriptor s,vec4 plane,ivec2 p,vec3 endpoint,vec2 pi
         if(node.depth==previous)continue;
         previous=node.depth;
         vec4 packet=vec4(unpackHalf2x16(node.geometry),unpackHalf2x16(node.light));
-        float w=witness(s,plane,pixel,vec3(ndc,z),packet,unpackUnorm4x8(node.colour).a,endpoint);
+        float w=witness(s,plane,pixel,vec3(ndc,z),packet,unpackUnorm4x8(node.colour).a,endpoint,visibilityOnly);
         if(w>0. && support>0.)return 0.;
         support=max(support,w);
     }
     return cursor==0u?support:0.;
 #else
     if(!(solid>0.))return 0.;
-    return witness(s,plane,pixel,vec3(ndc,solid),texelFetch(ReceiverMotionSampler,p,0),1.,endpoint);
+    return witness(s,plane,pixel,vec3(ndc,solid),texelFetch(ReceiverMotionSampler,p,0),1.,endpoint,visibilityOnly);
 #endif
 }
 // Supercover walk: include both side pixels when the segment crosses a
 // corner. The total number of crossings is bounded even at grazing angles.
-float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,vec2 origin,float support){
+float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,vec2 origin,float support,bool visibilityOnly){
     if(receiverTag(s.packet)==0u || s.packet.r==POINT_MASK_GAP)return 0.;
     vec3 end=translateReceiver(vec3(tapNdc,plane.w),receiverOffset(s.packet.rg));
     if(!validPoint(end))return 0.;
@@ -126,15 +131,18 @@ float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,
         bool x=p.x!=target.x && (p.y==target.y||next.x<=next.y);
         bool y=p.y!=target.y && (p.x==target.x||next.y<=next.x);
         if(x&&y){
-            support=min(support,rasterWitness(s,plane,p+ivec2(direction.x,0),vec3(0.),pixel));
-            support=min(support,rasterWitness(s,plane,p+ivec2(0,direction.y),vec3(0.),pixel));
+            support=min(support,rasterWitness(s,plane,p+ivec2(direction.x,0),vec3(0.),pixel,visibilityOnly));
+            support=min(support,rasterWitness(s,plane,p+ivec2(0,direction.y),vec3(0.),pixel,visibilityOnly));
         }
         p+=direction*ivec2(x,y);next+=stride*vec2(x,y);
         vec3 endpoint=all(equal(p,target))?vec3(tapNdc,plane.w):vec3(0.);
-        support=min(support,rasterWitness(s,plane,p,endpoint,pixel));
+        support=min(support,rasterWitness(s,plane,p,endpoint,pixel,visibilityOnly));
         if(!(support>0.))return 0.;
     }
     return support;
+}
+float continuousSupport(SurfaceDescriptor s,vec4 plane,vec2 tapNdc,ivec2 screen,vec2 origin,float support){
+    return continuousSupport(s,plane,tapNdc,screen,origin,support,false);
 }
 #if OPTICAL_DIFFUSE
 float sameSurface(SurfaceDescriptor s,ivec2 tap,ivec2 grid,ivec2 screen,bool exact){

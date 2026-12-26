@@ -24,7 +24,8 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
             .withBindGroupLayout(BindGroupLayout.builder().withSampler("ReceiverDistanceSampler")
                     .withSampler("ReceiverMotionSampler").withSampler("DepthSampler")
                     .withUniform("OpticalFrame", UniformType.UNIFORM_BUFFER).build()).build();
-    private final ByteBuffer frame = ByteBuffer.allocateDirect(224).order(ByteOrder.nativeOrder());
+    private static final int FRAME_BYTES=224;
+    private final ByteBuffer frame = ByteBuffer.allocateDirect(FRAME_BYTES+16+256*4).order(ByteOrder.nativeOrder());
     private final Matrix4d transform = new Matrix4d();
     private final Matrix4d clipFromView=new Matrix4d();
     private Attachment receiver;
@@ -38,9 +39,9 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
     private static Identifier id(String path) { return Identifier.fromNamespaceAndPath("mcvulkanrt", path); }
 
     void captureDirectReplay(GpuTexture refinement) {
-        WorldFrameCapture.directReplay(frame,refinement);
+        WorldFrameCapture.directReplay(frame.duplicate().limit(FRAME_BYTES),refinement);
     }
-    GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera,int probe,boolean indirect,boolean reused) {
+    GpuBufferSlice cameraUniform(CommandEncoder encoder, CameraFrame camera,int probe,boolean indirect,boolean reused,boolean contours) {
         frame.clear();
         // RT input is forward [0,1]; the depth attachment is reverse [0,1].
         double[] projection = camera.projection();
@@ -55,6 +56,7 @@ final class OpticalReceiverReconstruction implements AutoCloseable {
         boolean motion=top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_RECONSTRUCTION.enabled()
                 && top.ceroxe.mcvulkanrt.RenderSettings.SHADOW_MOTION.enabled();
         frame.putInt(indirect?1:0).putInt(motion?1:0).putInt(reused?1:0).putInt(0);
+        if(contours)MinecraftLighting.writeReceiverResponse(frame);
         return encoder.transientMemory().uploadGpu(frame.flip(), 256, GpuBuffer.USAGE_UNIFORM);
     }
 
