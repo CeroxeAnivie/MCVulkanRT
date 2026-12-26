@@ -9,6 +9,30 @@ struct LightingEvidence {
 bool validLight(vec3 light){
     return all(greaterThanEqual(light,vec3(0.)))&&!any(isinf(light));
 }
+#if OPTICAL_DIFFUSE
+bool usableDirect(vec4 direct){
+    // RECONSTRUCTION_COVERAGE_V1 is categorical, never a multiplier.
+    float code=round(direct.a*255.);
+    return finite4(direct)&&(code==255.||code==64.||(code==128.&&EvidenceFlags.z==0));
+}
+#ifdef RECEIVER_IDENTITY
+// Even coplanar geometry can carry conflicting light. Only bridge a split
+// when all supported rays corroborate the correction in every channel.
+// Evaluate this veto only at an actual inter-instance/geometry conflict.
+bool compatibleGain(ivec2 base,vec4 matches){
+    vec3 low=vec3(1.),high=vec3(1.);
+    for(int i=0;i<4;i++){
+        if(!(matches[i]>0.))continue;
+        vec4 direct=texelFetch(InSampler,base+ivec2(i&1,i>>1),0);
+        if(!usableDirect(direct))return false;
+        vec3 gain=decodeGain(direct.rgb);
+        if(!validLight(gain))return false;
+        low=min(low,gain);high=max(high,gain);
+    }
+    return !any(lessThan((low-1.)*(high-1.),vec3(0.)));
+}
+#endif
+#endif
 LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
     LightingEvidence result=LightingEvidence(vec3(1.),vec3(0.),vec3(0.),vec3(0.));
     bool exact=all(equal(grid,screen))&&all(equal(s.rest,s.visible));
@@ -35,8 +59,10 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
     // Instance slots belong to this native packet only. The raster has no
     // TLAS indices: establish the reference ray by surface correspondence,
     // never by equating a GL draw or sprite number to a native instance.
-    // A triangle seam on a static, fully covered sheet is not a new surface.
+    // A completely witnessed static sheet owns the hit across draw, geometry
+    // and instance boundaries. Never mix a partial witness into that group.
     bool strict=s.coverage<1.||!staticReceiver(s.packet.rg);
+    bool continuous=!strict && s.packet.y>0. && s.packet.a>=0.;
     uvec3 identities[4];vec4 matches=vec4(0.),mass=vec4(0.);
     for(int i=0;i<(exact?1:4);i++){
         ivec2 offset=ivec2(i&1,i>>1),tap=base+offset;
@@ -46,6 +72,7 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
         matches[i]=sameSurface(s,tap,grid,screen,exact);
         if(!(matches[i]>0.))continue;
         identities[i]=uvec3(id.xy,strict?id.z:0u);
+        continuous=continuous && matches[i]==1.;
         vec2 axis=mix(1.-fraction,fraction,vec2(offset));
         int group=i;
         for(int j=0;j<i;j++){
@@ -60,13 +87,16 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
         if(mass[i]>best){reference=i;conflict=best;best=mass[i];}
         else conflict=max(conflict,mass[i]);
     }
-    if(reference>=0){
+    // sameSurface checked the plane, normal and every raster witness from
+    // this pixel to each surviving tap. Only arbitrate uncertain handoffs.
+    if(reference<0)matches=vec4(0.);
+    else if(conflict>0. && !(continuous && compatibleGain(base,matches))){
         for(int i=0;i<4;i++){
             if(matches[i]>0. && any(notEqual(identities[i],identities[reference])))matches[i]=0.;
         }
         // At an ambiguous handoff the competing rays lose support together.
-        if(conflict>0.)matches*=smoothstep(0.,best,best-conflict);
-    }else matches=vec4(0.);
+        matches*=smoothstep(0.,best,best-conflict);
+    }
 #endif
 #else
     // Without hit geometry only the primary ray at its own pixel is usable.
@@ -127,13 +157,10 @@ LightingEvidence resolveSurface(SurfaceDescriptor s,ivec2 grid,ivec2 screen){
         }
 #endif
         vec4 direct=texelFetch(InSampler,tap,0);
-        if(!finite4(direct))continue;
 #if OPTICAL_DIFFUSE
-        // RECONSTRUCTION_COVERAGE_V1 is categorical, never a multiplier.
-        // A moving visibility result is usable on this frame's qualified
-        // surface, but cannot be carried over to another frame.
-        float code=round(direct.a*255.);
-        if(code!=255.&&code!=64.&&!(code==128.&&EvidenceFlags.z==0))continue;
+        if(!usableDirect(direct))continue;
+#else
+        if(!finite4(direct))continue;
 #endif
         vec3 gain=decodeGain(direct.rgb);
         if(!validLight(gain))continue;

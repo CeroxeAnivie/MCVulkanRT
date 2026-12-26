@@ -441,6 +441,12 @@ class CutoutFootprintGpuTest {
                 int other=3-foreign;
                 glTextureSubImage2D(ids,0,other%2,other/2,1,1,GL_RGBA_INTEGER,GL_UNSIGNED_INT,new int[]{slot+1,3,2,1});
                 assertEquals(1,directAt(1,1)[0],1e-5f,"no unique owner");
+                // Same plane and sprite, 2:2 split across a section. A fully
+                // measured shadow is not ambiguous because the mesh was split.
+                put(gain,foreign%2,foreign/2,.4f,.5f,.6f,128f/255);
+                assertArrayEquals(new float[]{.25f,.35f,.45f,0},directAt(1,1),1e-5f,"continuous shadow across instances");
+                put(gain,foreign%2,foreign/2,.4f,.5f,.6f,0);
+                assertEquals(1,directAt(1,1)[0],1e-5f,"an unresolved hit cannot certify a handoff");
                 glClearTexImage(ids,0,GL_RGBA_INTEGER,GL_UNSIGNED_INT,new int[]{slot,3,1,0});
                 assertEquals(1,directAt(1,1)[0],1e-5f,"no valid native identity");
             }
