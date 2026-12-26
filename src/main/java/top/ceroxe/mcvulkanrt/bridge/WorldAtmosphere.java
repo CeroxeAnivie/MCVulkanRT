@@ -31,7 +31,7 @@ public final class WorldAtmosphere {
     private static final Identifier WEATHER = id("textures/environment/weather.png");
     private static final RenderPipeline CLOUD = pipeline("cloud_layer", null, "NativeSampler");
     private static final RenderPipeline DIFFUSE_FILL = pipeline("diffuse_fill", null, "DepthSampler", "HistorySampler");
-    private static final RenderPipeline TERRAIN_FILL = pipeline("terrain_fill_resolve", new BlendFunction(BlendFactor.ONE, BlendFactor.ONE_MINUS_SRC_COLOR), "InSampler", "DepthSampler", "ReceiverMaterialSampler", "ReceiverMotionSampler", "HistorySampler", "SceneSampler");
+    private static final RenderPipeline TERRAIN_FILL = pipeline("terrain_fill_resolve", null, "InSampler", "DepthSampler", "ReceiverMaterialSampler", "ReceiverMotionSampler", "HistorySampler", "SceneSampler", "NativeSampler");
     private static final RenderPipeline RESOLVE = pipeline("cloud_resolve", BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA, "InSampler", "NativeSampler", "DepthSampler");
     private static final RenderPipeline HIGHLIGHTS = pipeline("highlight_filter", null, "NativeSampler");
     private static final RenderPipeline SPREAD = pipeline("highlight_resolve", null, "InSampler", "DepthSampler", "NativeSampler");
@@ -133,8 +133,17 @@ public final class WorldAtmosphere {
         var nearest = cache.getClampToEdge(FilterMode.NEAREST);
         var linear = cache.getClampToEdge(FilterMode.LINEAR);
         if(needsLocalTransport())prepareLocalTransport(target,dev,enc,receiver,nearest);
+        // Read exactly the corresponding resolved pixel. As in PRINT, a backend
+        // without texture barriers uses the existing full-size scratch target.
+        boolean inPlace=ShadowPresenter.canCompositeInPlace(target.getColorTexture());
+        if(inPlace)ShadowPresenter.nativeColorBarrier();
+        else {
+            finishedWorld.ensure(target);
+            enc.copyTextureToTexture(target.getColorTexture(),finishedWorld.texture,0,0,0,0,0,target.width,target.height);
+        }
         try(var pass=enc.createRenderPass(()->"MCVulkanRT terrain diffuse resolve", target.getColorTextureView(),Optional.empty())){
             pass.setPipeline(TERRAIN_FILL);pass.setUniform("AtmosphereFrame",uniform);
+            pass.bindTexture("NativeSampler",inPlace?target.getColorTextureView():finishedWorld.view,nearest);
             pass.setUniform("BounceFrame",bounceFrame);pass.bindTexture("HistorySampler",WorldBounceField.view(),nearest);
             pass.bindTexture("SceneSampler",SectionIrradiance.view(),linear);
             pass.bindTexture("InSampler",filled?diffuseFill.view:receiver,nearest);

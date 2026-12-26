@@ -345,8 +345,9 @@ public final class OfflineShaders {
                         vec3 moon=mix(vec3(diffuse),skyOnly,.15)*vec3(.42,.45,.50);
                         vertexColor.rgb+=(moon-skyOnly)*NightSky.x;
                     }
-                    // Shape only the local-light contribution before RT modulates visibility.
-                    // The lightmap already encodes the material's block and sky light levels.
+                    #ifdef COLOR_ONLY
+                    // The RT receiver must match the vertex lightmap used as the gain
+                    // denominator. Only a standalone raster draw owns the extra lift.
                     float practical = clamp(float(UV2.x)/240.,0.,1.);
                     float spill = practical*practical*(1.-.84*drySkyLight*DrySun.w)*DryMaterial.y;
                     // The raster attachment is UNORM. Spend remaining lightmap headroom,
@@ -356,6 +357,7 @@ public final class OfflineShaders {
                              +Color.rgb*(1.-DrySun.w)*vec3(.34,.116,.034))*spill;
                     vec3 room=max(Color.rgb-vertexColor.rgb,vec3(0.));
                     vertexColor.rgb+=room*lift/(room+lift+vec3(.00001));
+                    #endif
                     #endif
                     #endif
                     texCoord0 = UV0;""");
@@ -479,7 +481,9 @@ public final class OfflineShaders {
                     response=(16.*round(15.*shelter*ChunkVisibility)+round(15.*mineralLight*ChunkVisibility))/255.;
                     #endif
                     receiverMaterial = vec4(sqrt(base * receiverTint), response);
-                    float support=mix(.09+.91*smoothstep(1.,9.,receiverShift.y),1.,smoothstep(1.,10.,receiverShift.z));
+                    // Keep the sky support floor here. The local component comes from
+                    // the resolved receiver, not the baked light that RT replaces.
+                    float support=mix(.09,1.,smoothstep(1.,10.,receiverShift.z));
                     // The current native triangles already include this wind snapshot.
                     // Only a residual between the two domains belongs in the packet.
                     receiverMotion=vec4(0.,float(orientation*256)+round(support*255.),

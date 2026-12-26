@@ -43,15 +43,15 @@ final class SectionIrradiance {
     private static GpuTexture texture;
     private static GpuTextureView view;
 
-    private record Material(boolean open,int colour,int power,boolean filter){}
+    private record Material(boolean open,int colour,int power,int transmission){}
     private static Material material(BlockState s){
         var b=s.getBlock();var dye=b instanceof StainedGlassBlock g?g.getColor():b instanceof StainedGlassPaneBlock p?p.getColor():null;
-        if(dye!=null)return new Material(true,dye.getTextureDiffuseColor()&0xffffff,0,true);
+        if(dye!=null)return new Material(true,dye.getTextureDiffuseColor()&0xffffff,0,WorldBounceField.surfaceCell(s)&0xffffff);
         int power=s.getLightEmission();
         if(power==0 && b==Blocks.AMETHYST_BLOCK){var emission=EmissionMaterials.block(s);power=emission.level();}
         int rgb=power==0?0:EmissionMaterials.block(s).rgb()&0xffffff;
         if(b==Blocks.LAVA)rgb=0xff6526;
-        return new Material(!s.isSolidRender() || power!=0,rgb,power,false);
+        return new Material(!s.isSolidRender() || power!=0,rgb,power,0);
     }
     private static DiffuseTransport.Brick read(ClientLevel level,int sx,int sy,int sz){
         var chunk=level.getChunkSource().getChunkNow(sx,sz);int n=level.getSectionIndexFromSectionY(sy);
@@ -66,10 +66,12 @@ final class SectionIrradiance {
             int i=(x>>2)+4*(y>>2)+16*(z>>2);var state=section.getBlockState(x,y,z);
             if(!state.isAir()){
                 var m=materials.get(state);if(m==null){m=material(state);materials.put(state,m);}if(!m.open)continue;
-                int power=m.filter?(block==null?0:block.get(x,y,z)):m.power;
+                boolean filter=m.transmission!=0;
+                if(filter)brick.filter(i,x&3,y&3,z&3,m.transmission);
+                int power=filter?(block==null?0:block.get(x,y,z)):m.power;
                 if(state.is(Blocks.GLOW_LICHEN))power=Math.min(15,power+(++colony[i]>>1));
                 if(power>0){
-                    int[] dst=m.filter?tint:brick.seed;int rgb=m.colour;
+                    int[] dst=filter?tint:brick.seed;int rgb=m.colour;
                     // Store incident chromaticity, not squared display RGB. A dark filter still colours bright incident light.
                     int peak=Math.max(1,Math.max(rgb>>16,Math.max((rgb>>8)&255,rgb&255)));
                     int q=power*power*255/225;

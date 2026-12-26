@@ -8,6 +8,7 @@ uniform sampler2D DepthSampler;
 #moj_import <mcvulkanrt:receiver_geometry.glsl>
 uniform sampler2D ReceiverMotionSampler;
 uniform sampler2D ReceiverMaterialSampler;
+uniform sampler2D NativeSampler;
 #moj_import <mcvulkanrt:receiver_fill.glsl>
 in vec2 texCoord;
 out vec4 fragColor;
@@ -61,6 +62,7 @@ void main() {
     vec3 gain=dist<16.&&EyeInField.w==0.?receiverFill(pixel,packet,WorldFromClip):vec3(0.);
     // Only illumination is interpolated. A thin cutout keeps its own atlas texel.
     vec3 albedo=texelFetch(ReceiverMaterialSampler,pixel,0).rgb;
+    vec4 direct=texelFetch(NativeSampler,pixel,0);
     // Consume only remaining display headroom. An additive UNORM write flattened
     // both sides of high-contrast texels to 255 before the print could see them.
     vec3 incident=vec3(0.);
@@ -70,8 +72,14 @@ void main() {
     if(ToIrradiance.w!=0. && dot(plane,plane)>1.e-15){
         vec3 normal=normalize(plane); if(dot(normal,pos)>0.)normal=-normal;
         vec3 start=pos+EyeInField.xyz+normal*.035;
-        incident=receiverIrradiance(start,normal,receiverSupport(geometry))*(1.-smoothstep(72.,92.,dist));
+        // Block levels are relative to the material. Use the strongest resolved
+        // response as the scalar support, without applying its colour a second time.
+        vec3 response=direct.rgb/max(albedo,vec3(1./255.));
+        float local=15.*max(response.r,max(response.g,response.b));
+        float support=mix(receiverSupport(geometry),1.,smoothstep(1.,9.,local));
+        incident=receiverIrradiance(start,normal,support)*(1.-smoothstep(72.,92.,dist));
     }
     vec3 fill=albedo*(gain+incident);
-    fragColor=vec4(LOCAL_DIFFUSE_FILL_STRENGTH*fill/(1.+fill),1.);
+    vec3 fraction=LOCAL_DIFFUSE_FILL_STRENGTH*fill/(1.+fill);
+    fragColor=vec4(mix(direct.rgb,vec3(1.),fraction),direct.a);
 }

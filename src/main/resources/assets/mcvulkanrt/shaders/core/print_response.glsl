@@ -21,6 +21,11 @@ vec3 printResponse(vec3 scene, vec3 bloom, float gain, float daylight) {
     chroma += tint * (balance - dot(balance,weights));
     float high = max(chroma.r,max(chroma.g,chroma.b));
     float low = min(chroma.r,min(chroma.g,chroma.b));
-    float scale = min(1.0,min((1.0-curve)/max(high,.0001),curve/max(-low,.0001)));
+    // A hard gamut boundary pins the brightest channel to 1 across a whole
+    // lamp footprint. Roll off chroma over the last half of the available
+    // headroom instead. The slope is continuous at the knee and the peak
+    // approaches 1 without flattening. Keep luminance and hue unchanged.
+    float tail = max(0., 1. - .5 * (1. - curve) / max(high, .0001));
+    float scale = min(1. - tail * tail, curve / max(-low, .0001));
     return vec3(curve) + scale * chroma;
 }

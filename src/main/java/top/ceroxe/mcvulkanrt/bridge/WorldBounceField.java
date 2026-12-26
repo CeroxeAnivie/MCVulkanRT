@@ -201,7 +201,7 @@ public final class WorldBounceField {
         brick.flip();enc.writeToTexture(texture,brick,0,0,slot%PLANE*16,slot/PLANE*256,16,256);
         faces.upload(enc,slot);
     }
-    private static int surfaceCell(BlockState state) {
+    static int surfaceCell(BlockState state) {
         // Preserve STOP for ordinary bounce and visibility rays. Only the water
         // resolve can cross this tag; waterlogged solids keep their own shape.
         if(state.is(net.minecraft.world.level.block.Blocks.WATER))return 65<<24 | STOP;
